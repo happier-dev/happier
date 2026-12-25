@@ -5,7 +5,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deserializeUsageCostUsd, remainingUsageCostUsd, subtractUsageMoney, usageMoneyFromNumber, usageMoneyToNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
@@ -3491,8 +3491,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(claim.signal ? { signal: claim.signal } : {}),
     });
     try {
-    const { sessionStartup } = params.execution;
     const { materializedLeaves } = accepted;
+    const { sessionStartup: startSession } = params.execution;
+    const sessionStartup: typeof startSession = startSession && (request => startSession({ ...request, isAcceptedStep: creationKey =>
+      isAcceptedWorkflowStep({ runId: claim.runId, creationKey, materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow }) }));
     const freshConversation = createProductionFreshWorkflowSessionConversation({
       credentials: params.execution.credentials,
       serverId: params.execution.serverId,
@@ -3509,8 +3511,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       visibleTeamId: initial.keyCensus.visibleTeamId,
       runStartupScope,
       ...(params.execution.action ? { action: params.execution.action } : {}),
-      ...(sessionStartup ? { sessionStartup: request => sessionStartup({ ...request, isAcceptedStep: creationKey =>
-        isAcceptedWorkflowStep({ runId: claim.runId, creationKey, materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow }) }) } : {}),
+      ...(sessionStartup ? { sessionStartup } : {}),
     });
     const resolveFrozenRole = (executionParams: Pick<Parameters<WorkflowStepExecutor>[0], 'role'>) => executionParams.role;
     const conversations = createProductionWorkflowConversationOwner({
@@ -3641,6 +3642,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }) : null;
     const automationId = currentRun.origin.kind === 'automation' ? currentRun.origin.automationId : undefined;
     const action = params.execution.action && { ...params.execution.action,
+      ...(sessionStartup && params.execution.credentials.heldWorkflowRun ? { executor: { ...params.execution.action.executor,
+        prepare: async (...[actionId, input, context, options]: Parameters<WorkflowActionExecutor['executor']['prepare']>) => (
+          actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && context
+            ? (await import('./heldWorkflowSessionStart')).prepareHeldSessionAction({ credentials: params.execution.credentials, runId: claim.runId,
+              serverId: params.execution.serverId, machineId: params.machineId, workDepth: accepted.workDepth,
+              directory: accepted.workspaceTarget.project.directory, machineAdmissionTransport: params.execution.machineAdmissionTransport,
+              sessionStartup, runStartupScope }, input, context) : null)
+          ?? await params.execution.action!.executor.prepare(actionId, input, context, options) } } : {}),
       buildContext: async (execution: Parameters<WorkflowActionExecutor['buildContext']>[0]) =>
         await params.execution.action!.buildContext({ ...execution, ...(automationId === undefined ? {} : { automationId }) }) };
     let paidWorkSettlementFailure: Error | undefined;

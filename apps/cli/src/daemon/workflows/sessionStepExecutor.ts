@@ -100,6 +100,7 @@ import {
   SessionSpawnNewInputV2BaseSchema, SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2,
   type SessionSpawnNewActionInputV2,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 /**
  * The profile a step asks of the Session it runs in: its own, else the one its Run was admitted with. A profile chosen
@@ -209,7 +210,9 @@ export type WorkflowSessionStartup = (input: Readonly<{
   /** Per-child-step-admission Account settings reuse (shared within one child step only). */
   stepAccountSettingsScope?: WorkflowStepAccountSettingsScope;
   onObservation?: (operation: ActionOperationSnapshotV1) => Promise<void>;
-}>) => Promise<Readonly<{ sessionId: string }>>;
+}>) => Promise<Readonly<{ sessionId: string;
+  /** What the start itself answered, such as whether the Session took its first message. */
+  started?: Extract<SessionSpawnNewActionResultV1, { type: 'success' }> }>>;
 
 /**
  * Binds workflow fresh-conversation creation to the same target preparation,

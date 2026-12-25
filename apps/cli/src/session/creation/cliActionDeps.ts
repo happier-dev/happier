@@ -290,8 +290,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       ]);
       const targetRefusal = error instanceof MachineRpcTargetNotCurrentError ? error : null;
       const targetRpcCause = readSessionCreationTargetRpcCause(error);
+      const failureCause = projectActionFailureCauseV1(error, 'session.target_preparation');
       const failure = projectSessionSpawnFailure({
-        errorCode: targetRefusal?.code ?? targetRpcCause?.code ?? 'SPAWN_FAILED',
+        errorCode: targetRefusal?.code ?? targetRpcCause?.code ?? failureCause.errorCode ?? 'SPAWN_FAILED',
         errorMessage: targetRefusal?.reason ?? targetRpcCause?.message ?? 'Session target preparation failed',
         ...(targetRpcCause ? { errorDetail: {
           kind: 'launch_error', code: targetRpcCause.code, message: targetRpcCause.message,
@@ -302,7 +303,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         ok: false,
         // These strict refusals carry no lower-layer cause.
         result: failure.code === 'update_required' || failure.code === 'session_team_credential_binding_rejected' ? failure
-          : { ...failure, failureCause: projectActionFailureCauseV1(error, 'session.target_preparation') },
+          : { ...failure, failureCause },
       };
     }
 
@@ -498,10 +499,15 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           || !input.executeSessionIsolationAcquire || !params.acquireSessionIsolationSandbox) {
           return { type: 'error', code: 'target_unavailable', retryable: false };
         }
+        // On the Preset owner's computer the approved request arrived with the start.
+        const approvedArtifactId = context.approvedActionReplay?.artifactId;
+        const approvedAsk = approvedArtifactId ? { artifactId: approvedArtifactId, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1 }
+          : context.externalRequesterPolicy?.approvedAsk;
         const started = await params.acquireSessionIsolationSandbox({
           acquisition, executeSessionIsolationAcquire: input.executeSessionIsolationAcquire,
           parent: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: input.admittedInput },
-          enrolledSession: { input: { ...input.admittedInput, creationKey: input.creationKey }, tag: input.sessionCreationTag },
+          enrolledSession: { input: { ...input.admittedInput, creationKey: input.creationKey }, tag: input.sessionCreationTag,
+            ...(approvedAsk ? { approvedAsk } : {}) },
           context: { ...context, sessionCreationPresetPlacement: preparedPreset },
           ...(input.signal ? { signal: input.signal } : {}),
         });

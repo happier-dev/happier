@@ -12,6 +12,8 @@ import { WorkflowSessionCompositionError } from './workflowConversation';
 export { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import type { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import type { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { createWithheldRequesterAccountSettings, readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import type { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -596,6 +598,9 @@ function buildWorkflowStartupHarness(params: Readonly<{
         }, scopedSecretOperationContext)
       : deps.createActionSettingsProvider({
           scopeKey: resolveAccountSettingsScopeKey(params.credentials), allowEnvironmentOverride: false,
+          // An encrypted guest's own Off and Ask, as their App last sent them.
+          ...(params.credentials.heldWorkflowRun && readRequesterActionChoices(readAccountIdFromToken(params.credentials.token) ?? '')
+            ? { getAccountSettings: () => createWithheldRequesterAccountSettings(params.credentials, 0).settings } : {}),
         }),
     machineAdmissionTransport: params.machineAdmissionTransport,
     acquireSessionIsolationSandbox: params.host.managedMachineAction?.acquireSessionIsolationSandbox,
@@ -895,7 +900,7 @@ export async function runObservedWorkflowSessionStartup(
                 executor: harness.executor,
               });
             }
-            const requester = host.rpcContext.requesterSessionBootstrap;
+            const { requesterSessionBootstrap: requester, machineAdmission, verifyMachineAdmissionCurrent } = host.rpcContext;
             const workflowRequesterCustody = requester && actionInput.initialTriggers?.length
               ? (await import('./requesterCustody')).createWorkflowSessionRequesterCustody(configuration.happyHomeDir, requester)
               : undefined;
@@ -945,6 +950,10 @@ export async function runObservedWorkflowSessionStartup(
             const result = await harness.invocationStorage.run(bindingWithSettings, async () => {
               const prepared = await harness.executor.prepare('session.spawn_new', actionInput, {
                 ...context,
+                // The start's own computer and person. Without them, that computer's own questions would leave through the Home,
+                // as if to another one, and its own look at the Agent would be refused.
+                ...(machineAdmission && !context.machineAdmission
+                  ? { machineAdmission, verifyMachineAdmissionCurrent, runtimeAccountId: machineAdmission.actorAccountId } : {}),
                 ...operation,
                 actionRequestId: input.creationKey,
                 agentStartWorkDepth: input.request.workDepth,
@@ -975,8 +984,7 @@ export async function runObservedWorkflowSessionStartup(
             if (!created.success || created.data.type !== 'success') {
               throw new WorkflowSessionCompositionError('workflow_session_startup_unavailable');
             }
-            return { ok: true, result: { sessionId: created.data.sessionId,
-              ...('agentUpdate' in created.data && created.data.agentUpdate ? { agentUpdate: created.data.agentUpdate } : {}) } };
+            return { ok: true, result: created.data };
           } catch (error) {
             try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
             if (operation.signal.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
@@ -1024,7 +1032,8 @@ export async function runObservedWorkflowSessionStartup(
       const result = operation.result;
       if (!result || typeof result !== 'object' || Array.isArray(result) || !('sessionId' in result)
         || typeof result.sessionId !== 'string' || !result.sessionId) throw new Error('workflow_invocation_fact_conflict');
-      return { sessionId: result.sessionId };
+      const started = SessionSpawnNewActionResultV1Schema.safeParse(result);
+      return { sessionId: result.sessionId, ...(started.success && started.data.type === 'success' ? { started: started.data } : {}) };
     })();
     if (!launch) return await completion;
     const settled = await Promise.race([

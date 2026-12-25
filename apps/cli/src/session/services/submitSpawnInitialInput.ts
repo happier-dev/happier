@@ -84,7 +84,8 @@ async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promis
     : initialInputHandoff.meta;
   let signedStartSession: Awaited<ReturnType<typeof openRestrictedStartSession>> = null;
   try {
-    if (params.restrictedStart) {
+    // A held Workflow Run opens the Sessions of its own steps with the Run's key, as its later messages to them do.
+    if (params.restrictedStart && !params.credentials.heldWorkflowRun) {
       const refuse = <Disposition extends SessionSpawnNewInitialInputDispositionV1 & { code: string }>(disposition: Disposition, reason: string) => {
         logger.warn('[SESSION SPAWN] Initial input admission did not accept the message', {
           sessionId: params.sessionId, localId: params.localId, status: disposition.status, code: disposition.code, reason });
@@ -152,7 +153,7 @@ async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promis
       ...(params.callerInputAuthorization ? { callerInputAuthorization: params.callerInputAuthorization } : {}),
       ...(signedStartSession ? { signedStartSession } : {}),
       // The Start already launched this Session; the Machine owner's credential cannot resume it.
-      ...(params.resumeInactiveSession === false || signedStartSession ? { resumeInactiveSession: false } : {}),
+      ...(params.resumeInactiveSession === false || params.restrictedStart ? { resumeInactiveSession: false } : {}),
       ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
       ...(messageMeta ? { messageMeta } : {}),
       requestedAction: resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap' }),

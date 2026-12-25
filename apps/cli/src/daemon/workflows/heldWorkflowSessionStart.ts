@@ -1,6 +1,7 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import type { ActionExecutorContext, ActionPrepareResult } from '@happier-dev/protocol';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -10,6 +11,8 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -28,6 +31,7 @@ import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
+import { readDefaultSessionAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 
 import { deriveHeldWorkflowStepSessionId } from './heldWorkflowStepSession';
 import { WorkflowSessionCompositionError } from './workflowConversation';
@@ -42,6 +46,47 @@ function signAsThisComputer(token: string) {
     return proof ? { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
       [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: proof } : null;
   };
+}
+
+/**
+ * The Action step "Create Session" in a held Run. The Run's sign-in can't ask this computer for a Session the way a person's
+ * can, so the step takes the start every Agent step of the Run takes. Null when the Session belongs on another computer.
+ */
+export function prepareHeldSessionAction(deps: Readonly<{
+  credentials: StoredCredentials;
+  runId: string;
+  serverId: string;
+  machineId: string;
+  workDepth: number;
+  directory: string;
+  machineAdmissionTransport: Parameters<WorkflowSessionStartup>[0]['request']['machineAdmissionTransport'];
+  sessionStartup: WorkflowSessionStartup;
+  runStartupScope: Parameters<WorkflowSessionStartup>[0]['runStartupScope'];
+}>, rawInput: unknown, context: ActionExecutorContext): ActionPrepareResult | null {
+  const authored = SessionSpawnNewMachineActionInputV2Schema.safeParse(rawInput);
+  const recordId = context.workflowSessionInput?.purpose === 'invocation' ? context.workflowSessionInput.invocationRecordId : undefined;
+  if (!authored.success || !recordId || (authored.data.executionTarget?.machineId ?? deps.machineId) !== deps.machineId) return null;
+  const agentTarget = authored.data.agentTarget ?? readDefaultSessionAgentTarget();
+  const { credentials, runId, serverId, machineId } = deps;
+  const creationKey = `workflow:${runId}:${recordId}`;
+  const input = projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2({ ...authored.data, creationKey,
+    ...(agentTarget ? { agentTarget } : {}), executionTarget: authored.data.executionTarget ?? { serverId, machineId } }));
+  return { kind: 'ready', invocation: { run: async () => {
+    try {
+      const { sessionId, started } = await deps.sessionStartup({ creationKey, actionAdmission: { input, context },
+        ...(deps.runStartupScope ? { runStartupScope: deps.runStartupScope } : {}),
+        request: { credentials, serverId, machineId, directory: input.directory.kind === 'path' ? input.directory.path : deps.directory,
+          approvedNewDirectoryCreation: false, spawnNonce: creationKey, originKind: 'run_step', originRunId: runId, workDepth: deps.workDepth + 1,
+          sessionCreationTag: deriveWorkflowSessionCreationTag(serverId, runId, creationKey), agentTarget: input.agentTarget,
+          ...(deps.machineAdmissionTransport ? { machineAdmissionTransport: deps.machineAdmissionTransport } : {}),
+          ...(context.signal ? { signal: context.signal } : {}) },
+        onObservation: async ({ progress }) => { if (progress) context.operationOwnerUpdate?.update({ progress }); } });
+      return { ok: true, result: started ?? { sessionId } };
+    } catch (error) {
+      if (!(error instanceof WorkflowSessionCompositionError)) throw error;
+      return { ok: false, errorCode: error.code, error: error.message, ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
+    }
+  } } };
 }
 
 /**

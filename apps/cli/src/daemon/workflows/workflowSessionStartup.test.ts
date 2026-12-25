@@ -277,7 +277,7 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
       cleanupOnFailure: async () => {},
     });
 
-    expect(result).toEqual({ sessionId: 'session-created-1' });
+    expect(result).toMatchObject({ sessionId: 'session-created-1', started: { disposition: 'created', initialInput: { status: 'notRequested' } } });
     // Exactly 1 initial non-waiting read (before launch) + 1 terminal wait read;
     // 0 duplicate immediate read(false, false) RPCs.
     expect(observeCalls).toEqual([

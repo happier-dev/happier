@@ -171,6 +171,11 @@ describe('session creation target preparation transport failures', () => {
       code: 'SPAWN_FAILED',
     },
     {
+      label: 'missing sign-in',
+      error: () => Object.assign(new Error('private sign-in detail'), { code: 'not_authenticated' }),
+      code: 'not_authenticated',
+    },
+    {
       label: 'target refusal',
       error: () => Object.assign(new Error('private refusal detail'), { rpcErrorCode: 'target_unavailable' }),
       code: 'target_unavailable',
@@ -215,7 +220,7 @@ describe('session creation target preparation transport failures', () => {
         launchError: {
           kind: 'launch_error',
           code,
-          ...(code === 'target_unavailable' || code === 'SPAWN_FAILED' ? {} : { rpcErrorCode: code }),
+          ...(code === 'target_unavailable' || code === 'not_authenticated' || code === 'SPAWN_FAILED' ? {} : { rpcErrorCode: code }),
         },
       },
     });

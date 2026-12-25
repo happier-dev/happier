@@ -1,6 +1,6 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2, deriveWorkflowQuestionDataKeyV1, deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -20,6 +20,9 @@ import { openWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workf
 
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitResultV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema, OpenedActionTriggerV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol';
+import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -40,6 +43,11 @@ import { openServedSessionDataEncryptionKey } from '@/api/client/openSessionData
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
+import { createWithheldRequesterAccountSettings, rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { getResolvedContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/snapshot';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
@@ -51,6 +59,8 @@ import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedM
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
+import { createProductionDaemonWorkflowRuntime } from './daemonRuntime';
+import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
 import { prepareHeldWorkflowSessionStart } from './heldWorkflowSessionStart';
 import { isAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowInvocationRecoveryObserver, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
@@ -58,6 +68,7 @@ import { bindRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPl
 import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { enqueueWorkflowSessionInput } from './stepExecution';
+import type { WorkflowJsonValue } from './input';
 import { deriveWorkflowSessionCreationTag, runObservedWorkflowSessionStartup } from './workflowSessionStartup';
 
 type LaunchOptions = Parameters<typeof commitDaemonLaunchSession>[0]['options'];
@@ -194,21 +205,23 @@ async function createFixture(homeNames: keyof typeof secrets,
     api: { getOrCreateSession: async () => { throw new Error('The owner of the computer must not create this Session'); } },
     credentials: { token: token('alice'), encryption: null }, directory: '/repo', onCommitted: () => { order.push('receipt'); },
     options: options ?? { directory: '/repo', spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
-  return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, runDataKey, order, births, bearers, post, prepare, launch };
+  return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, births, bearers, post, prepare, launch };
 }
 
 /** The Workflow startup of this computer up to the Session launch, for one prepared step. */
-async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started: Awaited<ReturnType<typeof f.prepare>>, credentials = f.held) {
+async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started: Awaited<ReturnType<typeof f.prepare>>, credentials = f.held,
+  requested: Pick<Parameters<typeof runObservedWorkflowSessionStartup>[0], 'creationKey' | 'request' | 'onObservation'> = {
+    creationKey: `workflow:${runId}:step`, onObservation: async () => {},
+    request: { credentials, directory: process.cwd(), machineId, accountEncryptionCurrentness: null, workDepth: 1,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }) {
   const operations = createHostActionOperationRuntime({ serverId: configuration.activeServerId, machineId,
     resolveAccountId: async () => 'alice', generateOperationId: () => 'held-step-operation',
     custodyBinding: { serverId: configuration.activeServerId, installationId: f.installation.installationId } });
   const rpcContext = createRequesterAccountOperationContext({ machineId, custodianAccountId: 'alice', installationIdentity: f.installation })(
       // Only the Machine's own encryption mode is read from its Home connection here.
       { getMachineEncryptionMode: () => 'plain' } as Parameters<ReturnType<typeof createRequesterAccountOperationContext>>[0], { authorization: started.authorization, isCurrent: async () => true });
-  return await runWithServerHttpBaseUrl('http://home.test', () => runObservedWorkflowSessionStartup({ creationKey: `workflow:${runId}:step`,
-    request: { credentials, directory: process.cwd(), machineId, accountEncryptionCurrentness: null, workDepth: 1,
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-    actionAdmission: started.admission, onObservation: async () => {} }, { serverId: configuration.activeServerId, machineId,
+  return await runWithServerHttpBaseUrl('http://home.test', () => runObservedWorkflowSessionStartup({ ...requested,
+    actionAdmission: started.admission }, { serverId: configuration.activeServerId, machineId,
     rpcContext,
     observeExecution: operations.observeExecution, readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
     sessionCreationInstallation: f.installation,
@@ -230,6 +243,9 @@ async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started:
         const committed = await f.launch(started, { ...request,
           spawnActionContext: { ...options?.localActionContext, ...operation }, projectSetupOperation: operation });
         if (!committed.ok) return committed.result;
+        // The Session runs now, and the Home serves the guest's own sign-in its key.
+        Object.assign([...f.rows.values()].find(({ id }) => id === committed.session.sessionId)!, { active: true });
+        f.home.servesKeyCopy = true;
         return { type: 'success', sessionId: committed.session.sessionId, sessionCreationOutcome: committed.session.sessionCreationOutcome };
       },
       resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
@@ -294,7 +310,90 @@ const withWaitingRule = (f: Awaited<ReturnType<typeof createFixture>>, asker: ke
       trigger: { kind: 'action', phase: 'before', mode: 'wait', onFailure: 'ask', actionIds: ['session.spawn_new'] } })],
     ...(asker ? { questionKey: encodeBase64(deriveWorkflowRunQuestionKeyV1(deriveAccountContentRootV2(secrets[asker]), { homeId, runId })) } : {}) } });
 
+/** The guest's own Workflow of only Action steps, run here by the installed coordinator. */
+async function runActionSteps(f: Awaited<ReturnType<typeof createFixture>>, actions: readonly Readonly<{ id: string; actionId: string; input: Record<string, WorkflowJsonValue> }>[]) {
+  const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45)) };
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: actions.map(({ id, actionId, input }) => ({ kind: 'action', id, actionId,
+    input: Object.fromEntries(Object.entries(input).map(([field, value]) => [field, { kind: 'literal', value }])) })) };
+  const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'e2ee', runDataKey: f.runDataKey, randomBytes,
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'bob', runId }, acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
+      startedBy: 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null, frozenChildren: {}, inputs: {}, machineId,
+      materializedLeaves: actions.map(({ id, actionId, input }) => ({ sourceKey: '$root', blockId: id, kind: 'action', actionId, selection: {},
+        executionTarget: { kind: 'session' }, authoredWorkspace: { kind: 'inherit' }, actionInput: input,
+        actionContract: { inputSchema: { type: 'object' }, outputSchema: { type: 'object' } } })),
+      source: { kind: 'inline' }, executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId, directory: process.cwd(), checkoutRootPath: process.cwd() } },
+      origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'guest-start', requester: { accountId: 'bob', serverId: homeId } } },
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }) }));
+  const { dataEncryptionKey } = f.held.heldWorkflowRun!.birth;
+  const storage = createWorkflowRunStorageTestkit({ accountId: 'bob', machineId, runId, origin: { kind: 'direct' }, acceptedEnvelope,
+    keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId: 'bob' }), encryptionMode: 'e2ee', ownerAccountCurrentness: witness,
+      dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey } });
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (url, sent, config) => new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
+    ? { status: 200, data: await storage.execute(sent as WorkflowRunStorageTestkitOperation) } : post(url, sent, config));
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, config) => new URL(String(url)).pathname === '/v2/account/settings'
+    ? { status: 200, data: { content: null, version: 0 } } : get(url, config));
+  const messages: string[] = [];
+  await (await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () =>
+    resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistryForPlugin('happier.agent.claude') }) })).release();
+  const run = await runWithServerHttpBaseUrl('http://home.test', () => createProductionDaemonWorkflowRuntime({ credentials: f.held, accountId: 'bob',
+    serverId: configuration.activeServerId }).createCoordinatorForMachine({
+      machineId, serverIdentityId: homeId, installationIdentity: f.installation,
+      requesterWorkAttributionV1: { serverId: homeId, accountId: 'bob', machineId, installationId: f.installation.installationId },
+      // This computer can't read the guest's Settings, so their Run brings none.
+      savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: f.held, settingsWithheld: true, machineAdmission: f.admission,
+        snapshot: createWithheldRequesterAccountSettings(f.held, 0), serverHttpBaseUrl: 'http://home.test', isCurrent: async () => true }),
+      resolveActionRequesterContext: async () => ({ machineAdmission: f.admission, verifyMachineAdmissionCurrent: async () => true }),
+      machineAdmissionTransport: async request => { messages.push(request.sessionId); return { status: 'accepted', localId: request.localId }; },
+      machineActionDirectTargetTransport: { machineId, invoke: async method => { throw new Error(`Unexpected Machine boundary: ${method}`); } },
+      sessionStartup: async request => {
+        const started = await prepareHeldWorkflowSessionStart({ credentials: f.held, runId, creationKey: request.creationKey, workDepth: request.request.workDepth ?? 0,
+          admission: request.actionAdmission!, serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
+          installation: f.installation, isCurrent: async () => true, isAcceptedStep: request.isAcceptedStep ?? (() => false) });
+        return await runStartup(f, started, f.held, request);
+      },
+    })({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness: witness }));
+  const steps = storage.rows().map(({ index, contentEnvelope }) => openWorkflowProgressStoredEnvelopeV1({ mode: 'e2ee', runDataKey: f.runDataKey,
+    binding: { v: 1, purpose: 'invocation_progress', accountId: 'bob', runId, recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+      memberOrdinal: index.memberOrdinal, attempt: index.attempt }, envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope) }));
+  return { run, messages, steps };
+}
+
+const createSessionInput = (extra: Record<string, WorkflowJsonValue> = {}) => ({ executionTarget: { serverId: configuration.activeServerId, machineId },
+  directory: { kind: 'path', path: process.cwd() }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...extra });
+
+let sentVersion = 0;
+/** The guest's App keeps this computer up to date about what the guest switched off. */
+const sentChoices = (createSession: 'allowed' | 'off') => rememberRequesterActionChoices('bob', { settingsVersion: ++sentVersion, settings: normalizeActionsSettingsV1({ v: 1,
+  actions: createSession === 'off' ? { 'session.spawn_new': { disabledSurfaces: ['agent'] } } : {} }) });
+
 describe('prepareHeldWorkflowSessionStart', () => {
+  it('opens the Session of the Action step "Create Session" as the guest, with its first message', async () => {
+    await withGuestRun('guest', async f => {
+      sentChoices('allowed');
+      const opened = await runActionSteps(f, [{ id: 'open', actionId: 'session.spawn_new', input: createSessionInput({ initialInput: { text: 'Summarize the changes' } }) }]);
+      expect(opened.run, JSON.stringify([opened, f.order])).toMatchObject({ state: 'succeeded' });
+      expect(f.order.slice(0, 3)).toEqual(['mint', 'birth', 'key']);
+      expect(f.births).toHaveLength(1);
+      expect(f.births[0]).toMatchObject({ encryptionMode: 'e2ee', originKind: 'run_step', originRunId: runId, workDepth: 1 });
+      const sessionId = f.births[0]!.preparedFinalSessionId;
+      expect(opened.steps.at(-1)).toMatchObject({ content: { result: { type: 'success', sessionId, initialInput: { status: 'accepted' } } } });
+      expect(opened.messages).toEqual([sessionId]);
+    });
+  });
+
+  it('opens no Session for the Action step "Create Session" once the guest switched that Action off for Agents', async () => {
+    await withGuestRun('guest', async f => {
+      sentChoices('off');
+      onTestFinished(() => sentChoices('allowed'));
+      const refused = await runActionSteps(f, [{ id: 'open', actionId: 'session.spawn_new', input: createSessionInput() }]);
+      expect(refused.run, JSON.stringify(refused)).toMatchObject({ reason: 'action_disabled' });
+      expect(f.births).toHaveLength(0);
+    });
+  });
+
   it('starts a step of an encrypted guest Run as the guest, and finds the same Session when the step repeats', async () => {
     await withGuestRun('guest', async f => {
       const first = await f.launch(await f.prepare());
@@ -501,7 +600,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
     await withGuestRun('guest', async f => {
       const started = await f.prepare();
       const result = await runStartup(f, started);
-      expect(result).toEqual({ sessionId: f.births[0]?.preparedFinalSessionId });
+      expect(result).toMatchObject({ sessionId: f.births[0]?.preparedFinalSessionId });
       expect(f.births[0]).toMatchObject({ originKind: 'run_step', originRunId: runId });
       expect(f.order).toEqual(['mint', 'birth', 'key', 'receipt', 'attach']);
     });

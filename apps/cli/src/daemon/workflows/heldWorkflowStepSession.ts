@@ -1,4 +1,5 @@
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -18,17 +19,18 @@ export function deriveHeldWorkflowStepSessionId(runDataKey: Uint8Array, creation
 /**
  * Whether a start's name is a step of the definition this computer opened for the Run. The step loop recorded that step
  * itself before it asked for a Session; a name it never recorded, or a block the definition doesn't have, starts nothing.
+ * Agent steps start Sessions, and so does the Action step "Create Session".
  */
 export function isAcceptedWorkflowStep(input: Readonly<{
   runId: string;
   creationKey: string;
-  materializedLeaves: readonly Pick<WorkflowMaterializedLeafV1, 'kind' | 'blockId'>[];
+  materializedLeaves: readonly Pick<WorkflowMaterializedLeafV1, 'kind' | 'blockId' | 'actionId'>[];
   readRecordedStep: (recordId: string) => Readonly<{ progress: Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'invocationPath'> }> | undefined;
 }>): boolean {
   const prefix = `workflow:${input.runId}:`;
   const progress = input.creationKey.startsWith(prefix) ? input.readRecordedStep(input.creationKey.slice(prefix.length))?.progress : undefined;
-  return progress?.blockKind === 'step'
-    && input.materializedLeaves.some(leaf => leaf.kind === 'step' && leaf.blockId === progress.invocationPath.blockId);
+  return progress !== undefined && input.materializedLeaves.some(leaf => leaf.kind === progress.blockKind
+    && (leaf.kind === 'step' || leaf.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) && leaf.blockId === progress.invocationPath.blockId);
 }
 
 /** Whether this is the Session that exactly this step of the held Run started on this computer. */
