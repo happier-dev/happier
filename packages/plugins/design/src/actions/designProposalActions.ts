@@ -74,7 +74,9 @@ export const designProposalActions = {
                 // An edit that doesn't fit goes back to its author, not to the reviewer.
                 const { artifact, bytes } = await openDesignArtifactRef(context, input.target.ref, input.target.baseRevision);
                 applyCanvasEdit(input, artifact, bytes, { includeAssets: false });
-                return proposeCanvasEdit(input, context, { designName });
+                // Accepting compares the title's version too, and an author who only knows the design's version guesses it.
+                const target = { ...input.target, baseRevision: artifact.revision };
+                return proposeCanvasEdit({ ...input, target }, context, { designName });
             }, { invokingUi: true,
                 description: 'Propose a change to a Design for a person to accept or decline. Read the Design work first for its revision, frame and layer ids. '
                     + 'The words of a heading or button are their own text layer inside it: set_text needs that layer’s id, set_styles the id of the box around it and CSS names like font-size.' }),

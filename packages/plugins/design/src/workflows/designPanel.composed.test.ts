@@ -948,10 +948,13 @@ it.each([
                     const { anchorCanvasArtifactId: artifactId, cursor, producerRunId } = value as {
                         anchorCanvasArtifactId: string; cursor?: string; producerRunId?: string;
                     };
-                    if (!cursor) reads.push(artifactId);
-                    notePages.push(cursor ?? null);
-                    noteRunIds.push(producerRunId);
-                    if (failFirstNoteRead && !cursor && !interruptedNotes.has(artifactId)) {
+                    // Without a Run it is the card's own read of what people wrote; the rest are the judge's notes.
+                    if (producerRunId) {
+                        if (!cursor) reads.push(artifactId);
+                        notePages.push(cursor ?? null);
+                        noteRunIds.push(producerRunId);
+                    }
+                    if (producerRunId && failFirstNoteRead && !cursor && !interruptedNotes.has(artifactId)) {
                         interruptedNotes.add(artifactId);
                         throw new Error(`Temporary Home interruption for ${artifactId}`);
                     }

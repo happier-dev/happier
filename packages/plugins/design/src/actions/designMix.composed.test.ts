@@ -311,7 +311,7 @@ it.each([false, true])('returns the Design name, grouped changes, and pinned bas
             ...(reply ? { parentMessageRef } : {}) });
         expect(DesignProposalCreateResultSchema.safeParse(result)).toMatchObject({ success: true, data: {
             designName: 'Shown Design', changeCount: 2,
-            [reply ? 'message' : 'firstMessage']: { content: { proposal: { target: { ref, baseRevision: revision } } } },
+            [reply ? 'message' : 'firstMessage']: { content: { proposal: { target: { ref, baseRevision: { bodyVersion: revision.bodyVersion } } } } },
         } });
     } finally { await f.dispose(); }
 });
@@ -348,6 +348,20 @@ it('takes a proposal that names the viewport and mode it was looked at in, when 
             operations: [{ op: 'set_text', nodeId: 'copy', text: 'Choose a plan' }], localId: 'proposal-at-desktop',
         });
         expect(f.proposals).toHaveLength(1);
+    } finally { await f.dispose(); }
+});
+
+it('bases a proposal on the version it opened, so the review can accept it', async () => {
+    const f = await createDesignMixFixture({ team: true });
+    try {
+        const { ref, frameId, frameRevision } = selection.destination;
+        // The design was renamed since; an Agent told "version 1" can only guess the title's own version.
+        const renamed = { ...revision, headerVersion: revision.headerVersion + 2 };
+        f.revisions.set(ref.artifactId, renamed);
+        await expect(f.invoke(ids.proposalsCreate, {
+            target: { v: 1, ref, frameId, frameRevision, nodeId: 'copy', baseRevision: revision },
+            operations: [{ op: 'set_text', nodeId: 'copy', text: 'Choose a plan' }], localId: 'proposal-after-rename',
+        })).resolves.toMatchObject({ firstMessage: { content: { proposal: { target: { ref, baseRevision: renamed } } } } });
     } finally { await f.dispose(); }
 });
 
@@ -554,7 +568,7 @@ it.each([false, true])('returns the Design name, grouped changes, and pinned bas
             ...(reply ? { parentMessageRef } : {}) });
         expect(result).toMatchObject({
             designName: 'Shown Design', changeCount: 2,
-            [reply ? 'message' : 'firstMessage']: { content: { proposal: { target: { ref, baseRevision: revision } } } },
+            [reply ? 'message' : 'firstMessage']: { content: { proposal: { target: { ref, baseRevision: { bodyVersion: revision.bodyVersion } } } } },
         });
     } finally { await f.dispose(); }
 });

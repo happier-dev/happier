@@ -161,7 +161,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                         artifactId, ownerAccountId: team && artifactId === 'destination' ? 'installed-owner' : accountScope.accountId,
                         access: team && artifactId === 'destination' ? 'edit' : 'owner', publicAudience: 'none',
                         header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, ...(titles.has(artifactId) ? { title: titles.get(artifactId) } : {}) },
-                        revision: { headerVersion: selected?.headerVersion ?? current.headerVersion, bodyVersion },
+                        revision: { headerVersion: current.headerVersion, bodyVersion },
                         body: previous?.body ?? JSON.stringify(rows.get(artifactId)),
                         seq: 1, createdAt: 1, updatedAt: 1, storedSizeBytes: 1,
                     } });
