@@ -90,7 +90,7 @@ describe('WorkflowStepIoCodeTab', () => {
     it('lists the calls it found with what still guards them, or says there are none', async () => {
         const used = await renderTab('return await happier["workflows.run.list"]({});');
         expect(used.screen.getTextContent()).toContain('workflows.run.list');
-        expect(used.screen.getTextContent()).toContain('usual approval');
+        expect(used.screen.getTextContent()).toContain('still follows your approval settings');
         standardCleanup();
 
         const none = await renderTab('return {};');
