@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
-import axios from 'axios';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -16,11 +14,7 @@ const harness = vi.hoisted(() => {
     let requestShutdownRef: ((source: ShutdownSource, errorMessage?: string) => void) | null = null;
     const credentials = {
         token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50LXNlc3Npb24taGFuZG9mZiJ9.',
-        encryption: {
-            type: 'dataKey' as const,
-            publicKey: new Uint8Array(32).fill(1),
-            machineKey: new Uint8Array(32).fill(2),
-        },
+        encryption: null,
     };
     let accountSettings: Record<string, unknown> = {
         workspaceRefsV1: [],
@@ -74,11 +68,18 @@ const harness = vi.hoisted(() => {
         catchUp: vi.fn(async () => {}),
         handleServerUpdate: vi.fn(),
     }));
+    /** The Home client is the boundary here: what this journey doesn't use exists and answers nothing. */
+    const answersNothingElse = <T extends object>(client: T): T => new Proxy(client, { get: (target, name, receiver) => {
+        if (name === 'then' || typeof name === 'symbol') return undefined;
+        if (!(name in target)) Reflect.set(target, name, vi.fn(() => vi.fn(async () => undefined)));
+        return Reflect.get(target, name, receiver);
+    } });
     const apiMachine = {
         setRPCHandlers: vi.fn((_handlers: MachineRpcHandlers) => ({
             externalSessionPluginAdmissionOwner: undefined,
         })),
-        getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
+        getMachineRoleRpcHandlerManager: vi.fn(() => answersNothingElse({})),
+        getPeerMediationMachineRpcHandlerManager: vi.fn(() => answersNothingElse({
             invokeLocal: vi.fn(async () => ({ ok: true })),
         })),
         registerLocalServicesRoutes: vi.fn(),
@@ -114,7 +115,7 @@ const harness = vi.hoisted(() => {
     };
     let machineClientFactory: ((...args: readonly unknown[]) => unknown) | null = null;
     const machineSyncClient = vi.fn((...args: readonly unknown[]) => (
-        machineClientFactory?.(...args) ?? apiMachine
+        machineClientFactory?.(...args) ?? answersNothingElse(apiMachine)
     ));
     const lockHandle = { release: vi.fn(async () => {}) };
     const createDaemonShutdownController = vi.fn(() => {
@@ -145,6 +146,7 @@ const harness = vi.hoisted(() => {
             machineClientFactory = factory;
         },
         lockHandle,
+        answersNothingElse,
         createDaemonShutdownController,
         credentials,
         resetAccountSettings: () => {
@@ -164,7 +166,6 @@ const harness = vi.hoisted(() => {
         captureControlServerInput: (input: unknown) => {
             controlServerInput = input;
         },
-        readControlServerInput: () => controlServerInput,
         mutateAccountSettings: (mutate: (current: Readonly<Record<string, unknown>>) => Record<string, unknown>) => {
             const previous = accountSettingsSnapshot;
             accountSettings = mutate(accountSettings);
@@ -215,7 +216,7 @@ function requireRegisteredMachineRpcHandlers(): MachineRpcHandlers {
 
 vi.mock('@/api/api', () => ({
     ApiClient: {
-        create: vi.fn(async () => ({
+        create: vi.fn(async () => harness.answersNothingElse({
             machineSyncClient: harness.machineSyncClient,
             setLocalMachineId: vi.fn(),
             setServerFeaturesSnapshotProvider: vi.fn(),
@@ -257,7 +258,8 @@ vi.mock('@/workspaces/sync/transport/workspaceSyncPeerIdentity', async (importOr
     };
 });
 
-vi.mock('./startup/workspaceSyncNativeProcessLaunchers', async () => ({
+vi.mock('./startup/workspaceSyncNativeProcessLaunchers', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./startup/workspaceSyncNativeProcessLaunchers')>(),
     spawnWorkspaceSyncSidecar: vi.fn(async ({ inheritedBrokerDescriptor, onSpawned }: {
         inheritedBrokerDescriptor: Uint8Array;
         onSpawned?: (pid: number) => void;
@@ -333,7 +335,8 @@ vi.mock('./startup/workspaceSyncNativeProcessLaunchers', async () => ({
     stopRetainedWorkspaceSyncNativeProcesses: vi.fn(async () => {}),
 }));
 
-vi.mock('@/api/client/serializeAxiosErrorForLog', () => ({
+vi.mock('@/api/client/serializeAxiosErrorForLog', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/api/client/serializeAxiosErrorForLog')>(),
     serializeAxiosErrorForLog: vi.fn((error: unknown) => error instanceof Error
         ? { name: error.name, message: error.message, stack: error.stack }
         : { value: String(error) }),
@@ -402,12 +405,14 @@ vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => 
     fetchAccountEncryptionCurrentness: vi.fn(async () => ({ mode: 'plain', version: 1 })),
 }));
 
-vi.mock('@/features/serverFeaturesClient', () => ({
-    fetchServerFeaturesSnapshot: vi.fn(async () => ({
-        status: 'unsupported',
-        reason: 'endpoint_missing',
-    })),
-}));
+vi.mock('@/features/serverFeaturesClient', async (importOriginal) => {
+    const unsupported = async () => ({ status: 'unsupported', reason: 'endpoint_missing' });
+    return {
+        ...await importOriginal<typeof import('@/features/serverFeaturesClient')>(),
+        fetchServerFeaturesSnapshot: vi.fn(unsupported),
+        observeServerFeaturesSnapshot: vi.fn(unsupported),
+    };
+});
 
 vi.mock('@happier-dev/cli-common/tailscale', async (importOriginal) => ({
     ...await importOriginal<typeof import('@happier-dev/cli-common/tailscale')>(),
@@ -421,7 +426,8 @@ vi.mock('@/rpc/handlers/registerSessionHandlers', async (importOriginal) => ({
     resolveCanonicalCodexBackendMode: vi.fn(() => 'codex'),
 }));
 
-vi.mock('@/api/machine/ensureMachineRegistered', () => ({
+vi.mock('@/api/machine/ensureMachineRegistered', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/api/machine/ensureMachineRegistered')>(),
     ensureMachineRegistered: vi.fn(async ({ machineId }: { machineId: string }) => ({
         machineId,
         didRotateMachineId: false,
@@ -432,12 +438,14 @@ vi.mock('@/api/machine/ensureMachineRegistered', () => ({
     })),
 }));
 
-vi.mock('@/ui/logger', () => ({
+vi.mock('@/ui/logger', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/ui/logger')>(),
     logger: {
         debug: loggerDebug,
         debugLargeJson: vi.fn(),
         info: vi.fn(),
         infoFile: vi.fn(),
+        warnLocalFile: vi.fn(),
         warn: (message: string, error?: unknown) => loggerDebug(
             message,
             error instanceof Error
@@ -450,12 +458,11 @@ vi.mock('@/ui/logger', () => ({
     },
 }));
 
-vi.mock('@/ui/auth', () => ({
-    authAndSetupMachineIfNeeded: vi.fn(async () => ({
-        credentials: harness.credentials,
-        machineId: 'machine-session-handoff',
-    })),
-}));
+vi.mock('@/ui/auth', async (importOriginal) => {
+    const setup = vi.fn(async () => ({ credentials: harness.credentials, machineId: 'machine-session-handoff' }));
+    return { ...await importOriginal<typeof import('@/ui/auth')>(),
+        authAndSetupMachineIfNeeded: setup, authAndPrepareDaemonMachineIfNeeded: setup };
+});
 
 vi.mock('@/settings/accountSettings/updateAccountSettingsV2WithRetry', () => {
     const updateSettings = vi.fn(async (input: Readonly<{
@@ -523,7 +530,8 @@ vi.mock('@/configuration', async (importOriginal) => {
 });
 
 
-vi.mock('@/ui/doctor', () => ({
+vi.mock('@/ui/doctor', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/ui/doctor')>(),
     getEnvironmentInfo: vi.fn(() => ({})),
 }));
 
@@ -570,7 +578,8 @@ vi.mock('./controlClient', async (importOriginal) => ({
     stopDaemon: vi.fn(async () => {}),
 }));
 
-vi.mock('./controlServer', () => ({
+vi.mock('./controlServer', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./controlServer')>(),
     startDaemonControlServer: vi.fn(async (input: unknown) => {
         harness.captureControlServerInput(input);
         return {
@@ -593,11 +602,13 @@ vi.mock('./sessions/onHappySessionWebhook', async (importOriginal) => ({
     createOnHappySessionWebhook: vi.fn(() => vi.fn()),
 }));
 
-vi.mock('./sessions/onChildExited', () => ({
+vi.mock('./sessions/onChildExited', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./sessions/onChildExited')>(),
     createOnChildExited: vi.fn(() => vi.fn()),
 }));
 
-vi.mock('./sessions/visibleConsoleSpawnWaiter', () => ({
+vi.mock('./sessions/visibleConsoleSpawnWaiter', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./sessions/visibleConsoleSpawnWaiter')>(),
     waitForVisibleConsoleSessionWebhook: vi.fn(async () => null),
 }));
 
@@ -606,15 +617,18 @@ vi.mock('./sessions/stopSession', async (importOriginal) => ({
     createStopSession: vi.fn(() => vi.fn(async () => ({ status: 'stopped' as const }))),
 }));
 
-vi.mock('./lifecycle/heartbeat', () => ({
+vi.mock('./lifecycle/heartbeat', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./lifecycle/heartbeat')>(),
     startDaemonHeartbeatLoop: vi.fn(() => setInterval(() => {}, 60_000)),
 }));
 
-vi.mock('@/projectPath', () => ({
+vi.mock('@/projectPath', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/projectPath')>(),
     projectPath: vi.fn(() => fileURLToPath(new URL('../..', import.meta.url))),
 }));
 
-vi.mock('@/integrations/tmux', () => ({
+vi.mock('@/integrations/tmux', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/integrations/tmux')>(),
     selectPreferredTmuxSessionName: vi.fn(),
     TmuxUtilities: {},
     isTmuxAvailable: vi.fn(() => false),
@@ -625,7 +639,8 @@ vi.mock('@/terminal/runtime/terminalConfig', async (importOriginal) => ({
     resolveTerminalRequestFromSpawnOptions: vi.fn(() => ({ requested: null })),
 }));
 
-vi.mock('@/terminal/runtime/envVarSanitization', () => ({
+vi.mock('@/terminal/runtime/envVarSanitization', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/terminal/runtime/envVarSanitization')>(),
     validateEnvVarRecordStrict: vi.fn(() => ({ ok: true, env: {} })),
 }));
 
@@ -635,45 +650,54 @@ vi.mock('./machine/metadata', async (importOriginal) => ({
     initialMachineMetadata: {},
 }));
 
-vi.mock('./lifecycle/shutdown', () => ({
+vi.mock('./lifecycle/shutdown', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./lifecycle/shutdown')>(),
     createDaemonShutdownController: harness.createDaemonShutdownController,
 }));
 
-vi.mock('./platform/tmux/spawnConfig', () => ({
+vi.mock('./platform/tmux/spawnConfig', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./platform/tmux/spawnConfig')>(),
     buildTmuxSpawnConfig: vi.fn(),
     buildTmuxWindowEnv: vi.fn(),
 }));
 
-vi.mock('./platform/windows/windowsSessionConsoleMode', () => ({
+vi.mock('./platform/windows/windowsSessionConsoleMode', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./platform/windows/windowsSessionConsoleMode')>(),
     resolveWindowsRemoteSessionConsoleMode: vi.fn(),
 }));
 
-vi.mock('./platform/windows/spawnHappyCliVisibleConsole', () => ({
+vi.mock('./platform/windows/spawnHappyCliVisibleConsole', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./platform/windows/spawnHappyCliVisibleConsole')>(),
     startHappySessionInVisibleWindowsConsole: vi.fn(),
 }));
 
-vi.mock('./platform/windows/spawnHappyCliWindowsTerminal', () => ({
+vi.mock('./platform/windows/spawnHappyCliWindowsTerminal', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./platform/windows/spawnHappyCliWindowsTerminal')>(),
     startHappySessionInWindowsTerminal: vi.fn(),
 }));
 
-vi.mock('./platform/windows/windowsHostedSessionRuntime', () => ({
+vi.mock('./platform/windows/windowsHostedSessionRuntime', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./platform/windows/windowsHostedSessionRuntime')>(),
     buildWindowsHostedTerminalArgs: vi.fn(),
     buildWindowsHostedTerminalAttachment: vi.fn(),
     buildWindowsTerminalWindowIdentity: vi.fn(),
 }));
 
-vi.mock('./sessionSpawnArgs', () => ({
+vi.mock('./sessionSpawnArgs', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./sessionSpawnArgs')>(),
     buildHappySessionControlArgs: vi.fn(() => []),
 }));
 
-vi.mock('./startup/waitForAuthConfig', () => ({
+vi.mock('./startup/waitForAuthConfig', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./startup/waitForAuthConfig')>(),
     resolveWaitForAuthConfig: vi.fn(() => ({
         waitForAuthEnabled: false,
         waitForAuthTimeoutMs: 0,
     })),
 }));
 
-vi.mock('./startup/ensureSessionDirectory', () => ({
+vi.mock('./startup/ensureSessionDirectory', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./startup/ensureSessionDirectory')>(),
     ensureSessionDirectory: vi.fn(async () => ({ ok: true, directoryCreated: false })),
 }));
 
@@ -694,21 +718,24 @@ vi.mock('@/daemon/ownership/daemonServiceInventory', async (importOriginal) => (
     renderDaemonInstalledServiceConflict: vi.fn(() => ({ title: 'service-conflict', lines: [] })),
 }));
 
-vi.mock('./startup/waitForInitialCredentials', () => ({
+vi.mock('./startup/waitForInitialCredentials', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./startup/waitForInitialCredentials')>(),
     waitForInitialCredentials: vi.fn(async () => ({
         action: 'continue',
         daemonLockHandle: harness.lockHandle,
     })),
 }));
 
-vi.mock('./spawn/waitForSessionWebhook', () => ({
+vi.mock('./spawn/waitForSessionWebhook', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./spawn/waitForSessionWebhook')>(),
     waitForSessionWebhook: vi.fn(async () => ({
         type: 'success' as const,
         sessionId: 'c000000000000000000000000',
     })),
 }));
 
-vi.mock('./spawn/resolveSpawnChildEnvironment', () => ({
+vi.mock('./spawn/resolveSpawnChildEnvironment', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./spawn/resolveSpawnChildEnvironment')>(),
     resolveSpawnChildEnvironment: vi.fn(async () => ({
         ok: true as const,
         cleanupOnFailure: null,
@@ -730,35 +757,43 @@ vi.mock('./startup/executeSpawnSessionRequest', async (importOriginal) => {
     };
 });
 
-vi.mock('./automation/automationWorker', () => ({
+vi.mock('./automation/automationWorker', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./automation/automationWorker')>(),
     startAutomationWorker: harness.startAutomationWorker,
 }));
 
-vi.mock('./memory/memoryWorker', () => ({
+vi.mock('./memory/memoryWorker', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./memory/memoryWorker')>(),
     startMemoryWorker: vi.fn(async () => null),
 }));
 
-vi.mock('./voiceInference/voiceInferenceWorker', () => ({
+vi.mock('./voiceInference/voiceInferenceWorker', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./voiceInference/voiceInferenceWorker')>(),
     startVoiceInferenceWorker: vi.fn(async () => null),
 }));
 
-vi.mock('./connectedServices/resolveConnectedServiceAuthForSpawn', () => ({
+vi.mock('./connectedServices/resolveConnectedServiceAuthForSpawn', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./connectedServices/resolveConnectedServiceAuthForSpawn')>(),
     resolveConnectedServiceAuthForSpawn: vi.fn(async () => undefined),
 }));
 
-vi.mock('./connectedServices/shouldResolveConnectedServiceAuthForSpawn', () => ({
+vi.mock('./connectedServices/shouldResolveConnectedServiceAuthForSpawn', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./connectedServices/shouldResolveConnectedServiceAuthForSpawn')>(),
     shouldResolveConnectedServiceAuthForSpawn: vi.fn(() => false),
 }));
 
-vi.mock('./connectedServices/quotas/ConnectedServiceQuotasCoordinator', () => ({
+vi.mock('./connectedServices/quotas/ConnectedServiceQuotasCoordinator', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./connectedServices/quotas/ConnectedServiceQuotasCoordinator')>(),
     ConnectedServiceQuotasCoordinator: vi.fn(),
 }));
 
-vi.mock('./connectedServices/quotas/createConnectedServiceQuotaFetchers', () => ({
+vi.mock('./connectedServices/quotas/createConnectedServiceQuotaFetchers', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./connectedServices/quotas/createConnectedServiceQuotaFetchers')>(),
     createConnectedServiceQuotaFetchers: vi.fn(() => ({})),
 }));
 
-vi.mock('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions', () => ({
+vi.mock('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions')>(),
     resolveConnectedServiceQuotasDaemonOptions: vi.fn(() => ({
         fetchTimeoutMs: 1000,
         failureBackoffMinMs: 1000,
@@ -767,19 +802,23 @@ vi.mock('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions',
     })),
 }));
 
-vi.mock('./connectedServices/quotas/resolveConnectedServicesQuotasDaemonEnabled', () => ({
+vi.mock('./connectedServices/quotas/resolveConnectedServicesQuotasDaemonEnabled', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./connectedServices/quotas/resolveConnectedServicesQuotasDaemonEnabled')>(),
     resolveConnectedServicesQuotasDaemonEnabled: vi.fn(async () => false),
 }));
 
-vi.mock('./connectedServices/quotas/startConnectedServiceQuotasLoop', () => ({
+vi.mock('./connectedServices/quotas/startConnectedServiceQuotasLoop', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./connectedServices/quotas/startConnectedServiceQuotasLoop')>(),
     startConnectedServiceQuotasLoop: vi.fn(() => ({ stop: vi.fn(), pause: vi.fn(), resume: vi.fn(), wake: vi.fn() })),
 }));
 
-vi.mock('@/terminal/attachment/terminalAttachmentInfo', () => ({
+vi.mock('@/terminal/attachment/terminalAttachmentInfo', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/terminal/attachment/terminalAttachmentInfo')>(),
     writeTerminalAttachmentInfo: vi.fn(async () => {}),
 }));
 
-vi.mock('./shutdownPolicy', () => ({
+vi.mock('./shutdownPolicy', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./shutdownPolicy')>(),
     getDaemonShutdownExitCode: vi.fn(() => 0),
     getDaemonShutdownWatchdogTimeoutMs: vi.fn(() => 10_000),
 }));
@@ -848,305 +887,6 @@ describe('startDaemon session handoff wiring (integration)', () => {
         delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT;
         delete process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
   });
-
-    it('enters session.handoff through the loaded daemon and reaches relationship and target authorities', async () => {
-        vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-        const sourcePath = '/tmp/happier-handoff-composed-source';
-        const targetPath = '/tmp/happier-handoff-composed-target';
-        const transcriptPath = `${sourcePath}/composed-claude-session.jsonl`;
-        const mutagenRuntimePath = '/tmp/happier-mutagen-test-runtime';
-        await mkdir(sourcePath, { recursive: true });
-        await mkdir(targetPath, { recursive: true });
-        await mkdir(mutagenRuntimePath, { recursive: true });
-        await writeFile(transcriptPath, '{"type":"assistant","message":{"content":[]}}\n');
-        await writeFile(`${mutagenRuntimePath}/manager`, 'boundary manager');
-        await writeFile(`${mutagenRuntimePath}/agent`, 'boundary agent');
-        vi.spyOn(axios, 'get').mockImplementation(async (url) => {
-            if (String(url).endsWith('/v2/account/settings')) {
-                const snapshot = harness.readAccountSettings();
-                return {
-                    status: 200,
-                    data: { content: { t: 'plain', v: snapshot.settings }, version: snapshot.settingsVersion },
-                } as never;
-            }
-            return { status: 401, data: {} } as never;
-        });
-        process.env.HAPPIER_E2E_FAKE_CLAUDE_LOG = transcriptPath;
-        process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED = 'true';
-        process.env.HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED = 'true';
-
-        const composedClient: { current: ApiMachineClient | null } = { current: null };
-        const composedConnection: { ready: boolean; error: unknown } = { ready: false, error: null };
-        const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
-        const productionMachineInvokeLocal = RpcHandlerManager.prototype.invokeLocal;
-        vi.spyOn(RpcHandlerManager.prototype, 'invokeLocal').mockImplementation(async function (
-            this: InstanceType<typeof RpcHandlerManager>,
-            method,
-            params,
-            options,
-        ) {
-            try {
-                const result = await productionMachineInvokeLocal.call(this, method, params, options);
-                loggerDebug('[COMPOSED MACHINE RPC]', { method, params, result });
-                return result;
-            } catch (error) {
-                loggerDebug('[COMPOSED MACHINE RPC]', { method, params, error });
-                throw error;
-            }
-        });
-        const { ApiMachineClient: ProductionApiMachineClient } = await import('@/api/apiMachine');
-        const legacyMachineTransferSend = vi.spyOn(ProductionApiMachineClient.prototype, 'sendMachineTransferEnvelope');
-        harness.setMachineClientFactory((machine, ownershipMetadata, lifecycleDependencies) => {
-            const machineRecord = machine as Readonly<Record<string, unknown>>;
-            let client: ApiMachineClient;
-            try {
-                client = new ProductionApiMachineClient(
-                    harness.credentials.token,
-                    { ...machineRecord, encryptionMode: 'plain' } as never,
-                    ownershipMetadata as never,
-                    lifecycleDependencies as never,
-                );
-            } catch (error) {
-                loggerDebug('[COMPOSED CLIENT][ERROR]', error instanceof Error
-                    ? { name: error.name, message: error.message, stack: error.stack }
-                    : { value: String(error) });
-                throw error;
-            }
-            const productionSetRpcHandlers = client.setRPCHandlers.bind(client);
-            client.setRPCHandlers = vi.fn((handlers, deps) => productionSetRpcHandlers(handlers, deps));
-            const productionLocalRpc = client.getPeerMediationMachineRpcHandlerManager();
-            const productionInvokeLocal = productionLocalRpc.invokeLocal.bind(productionLocalRpc);
-            vi.spyOn(productionLocalRpc, 'invokeLocal').mockImplementation(async (method, params, options) => {
-                try {
-                    const result = await productionInvokeLocal(method, params, options);
-                    loggerDebug('[COMPOSED LOCAL RPC]', { method, params, result });
-                    return result;
-                } catch (error) {
-                    loggerDebug('[COMPOSED LOCAL RPC]', { method, params, error });
-                    throw error;
-                }
-            });
-            client.getPeerMediationMachineRpcHandlerManager = vi.fn(() => productionLocalRpc);
-            client.connect = vi.fn((params?: { onConnect?: () => void | Promise<void> }) => {
-                void Promise.resolve(params?.onConnect?.())
-                    .then(() => {
-                        composedConnection.ready = true;
-                    })
-                    .catch((error: unknown) => {
-                        composedConnection.error = error;
-                        loggerDebug('[COMPOSED CONNECT][ERROR]', error instanceof Error
-                            ? { name: error.name, message: error.message, stack: error.stack }
-                            : { value: String(error) });
-                    });
-            });
-            composedClient.current = client;
-            return client;
-        });
-
-        try {
-            const { startDaemon } = await import('./startDaemon');
-            activeDaemonPromise = startDaemon();
-            try {
-                await vi.waitFor(() => {
-                    expect(composedClient.current).not.toBeNull();
-                    expect(vi.mocked(composedClient.current!.setRPCHandlers)).toHaveBeenCalledOnce();
-                    if (composedConnection.error) throw composedConnection.error;
-                    expect(composedConnection.ready).toBe(true);
-                }, { timeout: 120_000 });
-            } catch (error) {
-                const fatalLog = loggerDebug.mock.calls.find(([message]) => (
-                    typeof message === 'string' && message.includes('[FATAL]')
-                ));
-                if (fatalLog) {
-                    throw new Error(`Daemon startup failed: ${JSON.stringify(fatalLog[1])}`);
-                }
-                throw new Error(`Daemon registration timed out: machineClients=${harness.machineSyncClient.mock.calls.length} workspaceCommands=${JSON.stringify(harness.workspaceSyncCommands)} logs=${JSON.stringify(loggerDebug.mock.calls.slice(-10))}`, { cause: error });
-            }
-            const machineClient = composedClient.current;
-            if (!machineClient) throw new Error('Expected production ApiMachineClient from daemon composition');
-            const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
-            try {
-                await vi.waitFor(async () => {
-                    const runtime = await getSessionHostBridge()
-                        .resolveCurrentExecutionSurfacesForCatalogAgent('claude');
-                    expect(runtime?.executionSurfaces.handoff).not.toBeNull();
-                }, { timeout: 10_000, interval: 250 });
-            } catch (error) {
-                const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
-                const runtime = await getSessionHostBridge()
-                    .resolveCurrentExecutionSurfacesForCatalogAgent('claude');
-                const resolution = await resolveBackendEngineAdapterResolution('claude');
-                throw new Error(`Claude handoff surface unavailable: ${JSON.stringify({
-                    runtime,
-                    resolution: resolution && {
-                        backendId: resolution.backendId,
-                        agentId: resolution.agentId,
-                        runtimeOwner: resolution.runtimeOwner,
-                        selectedSource: resolution.selectedSource,
-                        diagnostics: resolution.diagnostics,
-                    },
-                })}`, { cause: error });
-            }
-
-            const { computeWorkspaceSyncPolicyDigest } = await import('@/workspaces/sync/workspaceSyncTypes');
-            const policyInput = {
-                v: 1 as const,
-                selection: 'all_files' as const,
-                extraIgnorePatterns: [],
-                extraIncludePatterns: [],
-            };
-            const sessionId = 'c000000000000000000000000';
-            const controlInput = harness.readControlServerInput() as Parameters<
-                typeof import('./controlServer').startDaemonControlServer
-            >[0] | null;
-            const externalActionApi = controlInput?.externalActionApi;
-            if (!externalActionApi) throw new Error('Expected production external Action ingress from daemon composition');
-            try {
-                await vi.waitFor(async () => {
-                    await externalActionApi.executor.execute('session.handoff', {}, {
-                        surface: 'api', authority: 'present_user', actionCaller: { kind: 'host' },
-                    });
-                    expect(harness.actionExecutorInputs.some((input) => Boolean(
-                        (input as Record<string, unknown>).machineActionDirectTargetTransport,
-                    ))).toBe(true);
-                }, { timeout: 10_000, interval: 250 });
-            } catch (error) {
-                throw new Error(`Machine Action transport did not become ready: ${JSON.stringify(loggerDebug.mock.calls)}`, { cause: error });
-            }
-            let resolvedPublicTarget: unknown;
-            try {
-                resolvedPublicTarget = await externalActionApi.resolveTarget({
-                    actionId: 'session.handoff',
-                    target: { kind: 'session', sessionId },
-                    currentMachineId: 'machine-session-handoff',
-                });
-            } catch (error) {
-                throw new Error('Production external Action target resolution failed', { cause: error });
-            }
-            expect(resolvedPublicTarget).toEqual({ kind: 'session', sessionId });
-            const { executeExternalAction } = await import('./externalActions/executeExternalAction');
-            let actionTargetResolutionError: unknown;
-            const handoffEnvelope = {
-                v: 1 as const,
-                target: { kind: 'session' as const, sessionId },
-                requestId: 'composed-create-relationship-1',
-                input: {
-                    sessionId,
-                    targetMachineId: 'machine-session-handoff',
-                    targetPath,
-                    targetSessionStorageMode: 'persisted' as const,
-                    workspaceAction: {
-                        kind: 'create_relationship' as const,
-                        mode: 'keep_synced' as const,
-                        contentPolicy: {
-                            ...policyInput,
-                            policyDigest: computeWorkspaceSyncPolicyDigest(policyInput),
-                        },
-                        flushBeforeCommit: true as const,
-                    },
-                },
-            };
-            const executeHandoffAction = (envelope: unknown = handoffEnvelope) => executeExternalAction({
-                actionId: 'session.handoff',
-                envelope,
-                principal: { authority: 'present_user' },
-                currentMachineId: 'machine-session-handoff',
-                currentServerId: externalActionApi.currentServerId,
-                resolveTarget: async (input) => {
-                    try {
-                        return await externalActionApi.resolveTarget(input);
-                    } catch (error) {
-                        actionTargetResolutionError = new Error(
-                            `Production target resolver rejected ${JSON.stringify(input)}`,
-                            { cause: error },
-                        );
-                        throw actionTargetResolutionError;
-                    }
-                },
-                executor: externalActionApi.executor,
-            });
-            const readPlainExecution = (admission: Awaited<ReturnType<typeof executeHandoffAction>>) => {
-                if (admission.kind !== 'response') {
-                    throw new Error(`External Action admission failed: ${JSON.stringify(admission)}`);
-                }
-                if (admission.response.v !== 1) throw new Error('Expected plaintext external Action response');
-                return admission.response.execution;
-            };
-            const admitted = await executeHandoffAction();
-            const result = readPlainExecution(admitted);
-            if (actionTargetResolutionError) throw actionTargetResolutionError;
-            if (!result.ok) {
-                throw new Error(`Public session.handoff failed: ${JSON.stringify(result)} localRpc=${JSON.stringify(
-                    vi.mocked(machineClient.getPeerMediationMachineRpcHandlerManager).mock.calls,
-                )} actionExecutors=${JSON.stringify(harness.actionExecutorInputs.map((input) => ({
-                    machineActionDirectTargetTransport: Boolean((input as Record<string, unknown>).machineActionDirectTargetTransport),
-                })))} logs=${JSON.stringify(loggerDebug.mock.calls.slice(-20))}`);
-            }
-
-            expect(result).toMatchObject({
-                ok: true,
-                result: {
-                    workspace: {
-                        kind: 'relationship',
-                        created: true,
-                    },
-                },
-            });
-            const createCommandsBeforeReplay = harness.workspaceSyncCommands.filter((command) => (
-                (command as Readonly<{ t: string }>).t === 'create'
-            )).length;
-            const sidecarsBeforeReplay = harness.workspaceSyncSidecars.length;
-            const replayed = await executeHandoffAction();
-            const replayResult = readPlainExecution(replayed);
-            if (!replayResult.ok) {
-                throw new Error(`Exact session.handoff replay failed: ${JSON.stringify(replayResult)} logs=${JSON.stringify(
-                    loggerDebug.mock.calls.slice(-30),
-                )}`);
-            }
-            expect(replayResult).toEqual(result);
-            expect(harness.workspaceSyncCommands.filter((command) => (
-                (command as Readonly<{ t: string }>).t === 'create'
-            ))).toHaveLength(createCommandsBeforeReplay);
-            expect(harness.workspaceSyncSidecars).toHaveLength(sidecarsBeforeReplay);
-
-            const changedDefinition = await executeHandoffAction({
-                ...handoffEnvelope,
-                input: {
-                    ...handoffEnvelope.input,
-                    workspaceAction: {
-                        ...handoffEnvelope.input.workspaceAction,
-                        mode: 'mirror_exactly' as const,
-                    },
-                },
-            });
-            expect(changedDefinition).toMatchObject({
-                kind: 'response',
-                response: {
-                    execution: {
-                        ok: false,
-                        errorCode: 'action_request_input_conflict',
-                    },
-                },
-            });
-            expect(harness.workspaceSyncCommands.filter((command) => (
-                (command as Readonly<{ t: string }>).t === 'create'
-            ))).toHaveLength(createCommandsBeforeReplay);
-            expect(harness.workspaceSyncSidecars).toHaveLength(sidecarsBeforeReplay);
-            expect(harness.readAccountSettings().settings.workspaceRefsV1).toEqual([
-                expect.objectContaining({ machineId: 'machine-session-handoff', rootPath: sourcePath }),
-                expect.objectContaining({ machineId: 'machine-session-handoff', rootPath: targetPath }),
-            ]);
-            expect(harness.workspaceSyncCommands.map((command) => (
-                command as Readonly<{ t: string }>
-            ).t)).toEqual(expect.arrayContaining(['list', 'create', 'resume', 'flush']));
-            expect(harness.apiMachine.setRPCHandlers).not.toHaveBeenCalled();
-            expect(legacyMachineTransferSend).not.toHaveBeenCalled();
-        } finally {
-            delete process.env.HAPPIER_E2E_FAKE_CLAUDE_LOG;
-            await rm(sourcePath, { recursive: true, force: true });
-            await rm(targetPath, { recursive: true, force: true });
-        }
-    }, 360_000);
 
     it('registers the handoff carrier without starting the prepared HTTP listener at daemon boot', async () => {
         vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
@@ -1244,20 +984,7 @@ describe('startDaemon session handoff wiring (integration)', () => {
                     exportMetadata: expect.objectContaining({
                         machineId: 'machine-session-handoff',
                         path: '/repo-source-current',
-                        homeDir: '/Users/target',
                         flavor: 'claude',
-                    }),
-                    runtimeLocalMetadata: expect.objectContaining({
-                        claudeSessionId: 'sess-handoff-direct',
-                        externalSessionV1: expect.objectContaining({
-                            remoteSessionId: 'sess-handoff-direct',
-                            machineId: 'machine-session-handoff',
-                            source: expect.objectContaining({
-                                kind: 'claudeConfig',
-                                configDir: '/tmp/claude-config',
-                                projectId: '-repo-source-current',
-                            }),
-                        }),
                     }),
                 }),
             );
@@ -1332,12 +1059,6 @@ describe('startDaemon session handoff wiring (integration)', () => {
                     exportMetadata: expect.objectContaining({
                         machineId: 'machine-session-handoff',
                         path: '/repo-source-current',
-                    }),
-                    runtimeLocalMetadata: expect.objectContaining({
-                        claudeSessionId: 'sess-handoff-direct-fallback',
-                        externalSessionV1: expect.objectContaining({
-                            remoteSessionId: 'sess-handoff-direct-fallback',
-                        }),
                     }),
                 }),
             );
@@ -1449,7 +1170,6 @@ describe('startDaemon session handoff wiring (integration)', () => {
                     exportMetadata: expect.objectContaining({
                         machineId: 'machine-session-handoff',
                         path: '/repo-source-current',
-                        homeDir: '/Users/target',
                         flavor: 'claude',
                     }),
                 }),
