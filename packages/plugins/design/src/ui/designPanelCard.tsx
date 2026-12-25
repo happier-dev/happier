@@ -1100,7 +1100,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           <footer className="dpc-foot">{foot}</footer>
         </section>
         {explore && !mix && !selecting && !drawing ? (
-          <div className={`dce dpc-below${explore.active ? ' active' : ''}`}>
+          <div className={`dce dpc-below explore${explore.active ? ' active' : ''}`}>
             {props.variants.length > 1 ? <span>{say('plugins.design.ui.noneOfThese', 'None of these?')}</span> : null}
             <button type="button" className="dpc-link" aria-pressed={explore.active} onClick={explore.onOpen}>
               <DesignIcon name="compass" size={14} />
@@ -1317,6 +1317,7 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dce-btn.pressed{background:var(--dce-row-sel)}
 .dce.dpc-below{flex-direction:row;width:auto;align-items:center;gap:6px;height:auto;min-height:24px;overflow:visible;margin-top:6px;padding:0 6px;background:none;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3)}
 .dpc-below>svg{flex:none}
+.dpc-below.explore{flex-wrap:wrap}
 .dpc-below .done{color:var(--happier-plugin-color-success,#2F9E62)}
 .dpc-below:has(>svg){color:var(--dce-text2)}
 .dpc-below b{color:var(--dce-text);font-weight:var(--dce-medium)}
@@ -1386,6 +1387,11 @@ export const DESIGN_PANEL_CARD_CSS = `
 @container (width < 340px){
 .dpc-acts .dce-btn.ghost.parts{width:32px;padding:0;justify-content:center}
 .dpc-acts .dce-btn.parts .lb{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+/* A Board column beside Details (about 200 px): what doesn't fit goes to the next line instead of off the edge. */
+@container (width < 240px){
+.dpc-acts:not(.selecting,.mix,.stale){flex-wrap:wrap}
+.dpc-acts:not(.selecting,.mix,.stale) .primary{flex:1 0 auto;justify-content:center}
 }
 @media (prefers-reduced-motion:reduce){.dpc-arrive{animation:none}}
 `;
