@@ -27,6 +27,12 @@ installSettingsViewCommonModuleMocks({
     }),
 });
 
+const device = vi.hoisted(() => ({ phone: false }));
+vi.mock('@/utils/platform/responsive', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/platform/responsive')>();
+    return { ...actual, useDeviceType: () => device.phone ? 'phone' : actual.useDeviceType() };
+});
+
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -95,6 +101,7 @@ beforeEach(async () => {
 
 afterEach(() => {
     standardCleanup();
+    device.phone = false;
     vi.restoreAllMocks();
 });
 
@@ -158,6 +165,26 @@ describe('HomeAdministrationBillingScreen', () => {
         await screen.pressByTestIdAsync('home-billing-filter:all');
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:gia'));
         expect(ids(screen)).not.toContain('home-billing-row:rui');
+    });
+
+    it('shows on a phone that Resync all is still working', async () => {
+        device.phone = true;
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [], nextCursor: null } });
+        let finish = () => {};
+        const answered = new Promise<void>((resolve) => { finish = resolve; });
+        harness.answer(home, RESYNC_PATH, { respondAfter: answered, body: { attempted: 0, changed: 0, failed: 0, recoveryNeeded: 0 } });
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-empty-resync-all'));
+        const busy = () => screen.findByTestId('home-billing-empty-resync-all')?.props.accessibilityState?.busy === true;
+        expect(busy()).toBe(false);
+
+        await act(async () => { screen.pressByTestId('home-billing-empty-resync-all'); });
+        await waitForHomeGovernance(() => expect(harness.requestsFor(RESYNC_PATH)).toHaveLength(1));
+        const whileWorking = busy();
+        await act(async () => { finish(); });
+        await waitForHomeGovernance(() => expect(busy()).toBe(false));
+        expect(whileWorking).toBe(true);
     });
 
     it('puts each account in the section of its most urgent reason, most urgent section first', async () => {

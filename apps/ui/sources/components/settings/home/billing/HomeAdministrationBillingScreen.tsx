@@ -305,7 +305,7 @@ function BillingQueue(props: BillingQueueProps) {
                 label: resyncAllAction.title,
                 invitation: false,
                 onPress: () => { void resyncAllAction.onPress(); },
-                loading: resyncAllAction.loading,
+                busy: resyncAllAction.loading,
                 disabled: resyncAllAction.disabled,
                 testID: 'home-billing-empty-resync-all',
               } : undefined}
