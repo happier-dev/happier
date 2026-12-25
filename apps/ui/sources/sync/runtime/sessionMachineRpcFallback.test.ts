@@ -509,4 +509,220 @@ describe('sessionMachineRpcFallback', () => {
         // Policy evaluation must happen before the direct attempt on the first call.
         expect(getReadyServerFeaturesMock.mock.invocationCallOrder[0]).toBeLessThan(machineRPC.mock.invocationCallOrder[0]);
     });
+
+    it('falls back to session RPC for bulk transfer methods when machine target is unavailable and session RPC is active', async () => {
+        readMachineTargetForSessionMock.mockReturnValue(null);
+        canUseSessionRpcMock.mockReturnValue(true);
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        sessionRpcWithServerScopeMock.mockResolvedValue({ success: true, uploadId: 'upload-1' });
+
+        const caller = createSessionMachineRpcFallbackCaller({
+            sessionId: 'session-1',
+            resolveFallbackRoute: async () => ({
+                kind: 'selected',
+                route: {
+                    kind: 'server_routed_stream',
+                    serverId: 'server-owned',
+                },
+            }),
+            reuseResolvedRoute: true,
+        });
+
+        await expect(caller.call({
+            request: { t: 'session_attachment_upload_v1', fileName: 'photo.png', uploadLocation: 'workspace' },
+            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            toMachineRequest: ({ request, machineTarget }) => ({
+                ...request,
+                workspaceRootPath: machineTarget.basePath,
+            }),
+            timeoutMs: 2500,
+        })).resolves.toEqual({ success: true, uploadId: 'upload-1' });
+
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledWith({
+            sessionId: 'session-1',
+            serverId: 'server-owned',
+            method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            payload: { t: 'session_attachment_upload_v1', fileName: 'photo.png', uploadLocation: 'workspace' },
+            timeoutMs: 2500,
+        });
+
+        // Even if a machine target becomes available mid-transfer, reuseResolvedRoute stays pinned to session RPC.
+        readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
+        sessionRpcWithServerScopeMock.mockResolvedValueOnce({ success: true });
+
+        await expect(caller.call({
+            request: { uploadId: 'upload-1', index: 0, payloadBase64: 'Zm9v' },
+            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+        })).resolves.toEqual({ success: true });
+
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
+        expect(sessionRpcWithServerScopeMock).toHaveBeenNthCalledWith(2, {
+            sessionId: 'session-1',
+            serverId: 'server-owned',
+            method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+            payload: { uploadId: 'upload-1', index: 0, payloadBase64: 'Zm9v' },
+        });
+    });
+
+    it('returns SESSION_MACHINE_TARGET_UNAVAILABLE for bulk transfer methods when machine target is null and session RPC is unavailable', async () => {
+        readMachineTargetForSessionMock.mockReturnValue(null);
+        canUseSessionRpcMock.mockReturnValue(false);
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+
+        const caller = createSessionMachineRpcFallbackCaller({
+            sessionId: 'session-1',
+            resolveFallbackRoute: async () => ({
+                kind: 'selected',
+                route: {
+                    kind: 'server_routed_stream',
+                    serverId: 'server-owned',
+                },
+            }),
+            reuseResolvedRoute: false,
+        });
+
+        await expect(caller.call({
+            request: { t: 'session_attachment_upload_v1', fileName: 'photo.png' },
+            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+        })).resolves.toEqual({
+            success: false,
+            error: 'Machine target not available for session',
+            errorCode: 'SESSION_MACHINE_TARGET_UNAVAILABLE',
+        });
+
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('falls back from server-scoped machine RPC to session RPC for bulk transfer methods on METHOD_NOT_AVAILABLE and stays pinned when reuseResolvedRoute is true', async () => {
+        readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
+        canUseSessionRpcMock.mockReturnValue(true);
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures({
+            features: {
+                machines: {
+                    enabled: true,
+                    transfer: {
+                        enabled: false,
+                        serverRouted: {
+                            enabled: true,
+                        },
+                    },
+                },
+            },
+        }));
+        shouldFallbackToSessionRpcMock.mockImplementation(
+            (_sessionId: string, error: unknown) =>
+                (error as { rpcErrorCode?: string } | null)?.rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        );
+        machineRpcWithServerScopeMock.mockRejectedValueOnce(
+            Object.assign(new Error('Method not available'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }),
+        );
+        sessionRpcWithServerScopeMock
+            .mockResolvedValueOnce({ success: true, uploadId: 'upload-2' })
+            .mockResolvedValueOnce({ success: true });
+
+        const caller = createSessionMachineRpcFallbackCaller({
+            sessionId: 'session-1',
+            resolveFallbackRoute: async () => ({
+                kind: 'selected',
+                route: {
+                    kind: 'server_routed_stream',
+                    serverId: 'server-owned',
+                },
+            }),
+            reuseResolvedRoute: true,
+        });
+
+        await expect(caller.call({
+            request: { t: 'session_file_upload_v1', path: 'hello.txt', sizeBytes: 3 },
+            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            toMachineRequest: ({ request, machineTarget }) => ({
+                ...request,
+                path: `${machineTarget.basePath}/${request.path}`,
+            }),
+        })).resolves.toEqual({ success: true, uploadId: 'upload-2' });
+
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
+            machineId: 'machine-1',
+            serverId: 'server-owned',
+            method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            payload: { t: 'session_file_upload_v1', path: '/repo/hello.txt', sizeBytes: 3 },
+            preferScoped: true,
+        });
+        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledWith({
+            sessionId: 'session-1',
+            serverId: 'server-owned',
+            method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            payload: { t: 'session_file_upload_v1', path: 'hello.txt', sizeBytes: 3 },
+        });
+
+        await expect(caller.call({
+            request: { uploadId: 'upload-2', index: 0, payloadBase64: 'Zm9v' },
+            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+        })).resolves.toEqual({ success: true });
+
+        // Subsequent calls stay pinned to session RPC without retrying machineRpcWithServerScope.
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
+        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
+        expect(sessionRpcWithServerScopeMock).toHaveBeenNthCalledWith(2, {
+            sessionId: 'session-1',
+            serverId: 'server-owned',
+            method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+            payload: { uploadId: 'upload-2', index: 0, payloadBase64: 'Zm9v' },
+        });
+    });
+
+    it('routes inactive-session bulk transfers via server-scoped machine RPC when machine target is present and never falls back to session RPC', async () => {
+        readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
+        canUseSessionRpcMock.mockReturnValue(false);
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        getReadyServerFeaturesMock.mockResolvedValue(null);
+        machineRpcWithServerScopeMock.mockResolvedValue({ success: true, downloadId: 'download-inactive' });
+
+        const caller = createSessionMachineRpcFallbackCaller({
+            sessionId: 'session-1',
+            resolveFallbackRoute: async () => resolveDefaultSessionRpcFallbackRoute({
+                sessionId: 'session-1',
+                inactiveResponse: {
+                    success: false,
+                    error: INACTIVE_SESSION_RPC_UNAVAILABLE_ERROR,
+                    errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+                },
+            }),
+            reuseResolvedRoute: false,
+        });
+
+        await expect(caller.call({
+            request: { t: 'session_file_download_v1', path: 'photo.png', asZip: false, recipientPublicKeyBase64: 'pk' },
+            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
+            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
+            toMachineRequest: ({ request, machineTarget }) => ({
+                ...request,
+                path: `${machineTarget.basePath}/${request.path}`,
+            }),
+        })).resolves.toEqual({ success: true, downloadId: 'download-inactive' });
+
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
+            machineId: 'machine-1',
+            serverId: 'server-owned',
+            method: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
+            payload: { t: 'session_file_download_v1', path: '/repo/photo.png', asZip: false, recipientPublicKeyBase64: 'pk' },
+            preferScoped: true,
+        });
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
 });

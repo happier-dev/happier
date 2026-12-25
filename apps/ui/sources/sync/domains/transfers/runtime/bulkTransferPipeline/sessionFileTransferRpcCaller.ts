@@ -41,12 +41,16 @@ export type SessionFileTransferRpcCaller = Readonly<{
     call: <TResponse extends TransferRpcSuccess | TransferRpcFailure, TRequest>(
         params: SessionFileTransferRpcCallParams<TRequest>,
     ) => Promise<TResponse>;
+    isPinnedToSessionRpc?: () => boolean;
 }>;
 
 export function createSessionFileTransferRpcCaller(params: Readonly<{
     sessionId: string;
     sessionRpcTransferSizeBytes?: number | null;
+    preferSessionRpc?: boolean;
 }>): SessionFileTransferRpcCaller {
+    let pinnedSessionRpc = params.preferSessionRpc === true;
+
     function resolveSessionRouteFromSharedPolicy(input: Readonly<{
         serverId: string | undefined;
         sessionRpcAvailable: boolean;
@@ -61,6 +65,7 @@ export function createSessionFileTransferRpcCaller(params: Readonly<{
     }
 
     return {
+        isPinnedToSessionRpc: () => pinnedSessionRpc,
         call: async <TResponse extends TransferRpcSuccess | TransferRpcFailure, TRequest>(
             callParams: SessionFileTransferRpcCallParams<TRequest>,
         ): Promise<TResponse> => {
@@ -71,7 +76,7 @@ export function createSessionFileTransferRpcCaller(params: Readonly<{
 
             const preferredRoute = resolveSessionFileTransferRouteAvailability({
                 serverId,
-                machineTargetAvailable: machineTarget !== null,
+                machineTargetAvailable: !pinnedSessionRpc && machineTarget !== null,
                 sessionRpcAvailable,
                 sessionRpcTransferSizeBytes: params.sessionRpcTransferSizeBytes,
                 serverFeatures,
@@ -79,6 +84,10 @@ export function createSessionFileTransferRpcCaller(params: Readonly<{
 
             const caller = createSessionMachineRpcFallbackCaller<TransferRpcFailure>({
                 sessionId: params.sessionId,
+                preferSessionRpc: pinnedSessionRpc,
+                onServerRoutedSessionRpc: () => {
+                    pinnedSessionRpc = true;
+                },
                 resolveFallbackRoute: async (): Promise<
         | Readonly<{ kind: 'selected'; route: Readonly<{ kind: 'server_routed_stream'; serverId: string | undefined }> }>
         | Readonly<{ kind: 'unavailable'; response: TransferRpcFailure }>
