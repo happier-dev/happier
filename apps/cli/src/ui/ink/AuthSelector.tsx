@@ -28,7 +28,7 @@ const AUTH_OPTIONS: ReadonlyArray<Readonly<{
         description: 'Open one copyable link in any browser.',
     },
     { method: 'certificate', label: 'Client certificate', description: 'Sign in with the certificate approved for this Home.' },
-    { method: 'certificate-enroll', label: 'Client certificate and recovery key', description: 'Start encrypted account setup or recover an existing account.' },
+    { method: 'certificate-enroll', label: 'Client certificate and recovery key', description: 'Set up an encrypted account. If you already have one, you’ll see how to get back in.' },
 ];
 
 export const AuthSelector: React.FC<AuthSelectorProps> = ({ onSelect, onCancel, certificateMethods }) => {

@@ -418,7 +418,7 @@ export async function doAuth(options: Readonly<{
             if (result.kind === 'cancelled') return cancelAuthentication();
             if (result.kind !== 'declined') {
                 console.log(result.kind === 'restore'
-                    ? 'This account needs recovery. Use Happier on another device or a browser to restore access and approve this computer.'
+                    ? 'This certificate already has an encrypted account. Approve this computer from another device or a browser below, or stop here and use your recovery key with `happier auth recovery-key login`.'
                     : result.kind === 'destination_unavailable'
                         ? 'Certificate sign-in needs a verified HTTPS address for this Home.'
                         : 'This certificate can’t sign you in. Choose another way to continue.');

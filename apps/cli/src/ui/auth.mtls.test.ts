@@ -417,7 +417,7 @@ it.each([
         expect(requests).not.toContain('/v1/auth/mtls/claim');
         if (scenario === 'without a TTY') expect(requests).not.toContain('/v1/auth/mtls');
         else if (scenario === 'returning encrypted account' || restoreOnly) {
-          expect(log).toHaveBeenCalledWith(expect.stringMatching(/needs recovery/u));
+          expect(log).toHaveBeenCalledWith(expect.stringMatching(/happier auth recovery-key login/u));
           expect(requests).not.toContain('/v1/auth/challenge');
         }
         else if (scenario === 'untrusted gateway' || scenario === 'redirected gateway') {
