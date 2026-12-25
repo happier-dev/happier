@@ -36,6 +36,11 @@ describe('registry outage words', () => {
     expect(registrySourceFailureLine({ status }, 'Acme').message).toContain('Connect your GitHub account');
   });
 
+  it('says why a shared computer refuses a private registry instead of calling it unreachable', () => {
+    const status = readRegistryFailureStatus({ requirement: 'requester_account_settings' }, 'requester_account_material_unavailable');
+    expect(registrySourceFailureLine({ status }, 'Private Git').message).toContain('Try running it on your own computer');
+  });
+
   it('an outage line without a known source says the catalogs, and always has Details to reveal', () => {
     const line = registrySourceFailureLine(
       { status: { state: 'unreachable' } },

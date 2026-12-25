@@ -25,6 +25,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createUiRegistryHttpV1 } from './registryHttpV1';
+import { readRegistryFailureStatus } from './describeRegistrySourceStatus';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { projectPluginRegistrySources } from './pluginRegistrySources';
 import { registrySourceRevision } from './registrySourceRevision';
@@ -413,8 +414,9 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                         request.op === 'read' ? request.themeContent : undefined);
                     assertAccountStillCurrent(); readSignal?.throwIfAborted();
                     if (!result.ok) {
-                        if (result.errorCode === 'github_account_required') return { op: 'error', status: { state: result.errorCode } };
-                        throw Object.assign(new Error(result.error), result, { code: result.errorCode });
+                        const status = readRegistryFailureStatus(result.details, result.errorCode);
+                        if (status) return { op: 'error', status };
+                        throw createActionExecuteFailureError(result);
                     }
                     if (actionId === 'registries.items.list') {
                         const page = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result).pages.find(page => page.sourceId === request.sourceId);

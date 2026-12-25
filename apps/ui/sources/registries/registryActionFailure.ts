@@ -10,6 +10,6 @@ export class RegistryActionFailure extends Error {
         const presentation = presentActionExecutionFailure({ ...result, message: result.error });
         super(presentation.reason);
         this.presentation = presentation;
-        this.status = readRegistryFailureStatus(result.details);
+        this.status = readRegistryFailureStatus(result.details, result.errorCode);
     }
 }

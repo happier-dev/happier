@@ -1,5 +1,6 @@
 import { RegistrySourceStatusV1Schema, type RegistrySourceStatusV1 } from '@happier-dev/protocol/registries';
 import { t } from '@/text';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /** URL refusals and detected source failures retain the Action owner's typed reason. */
 export function describeRegistrySourceInputFailure(error: unknown): string {
@@ -83,8 +84,12 @@ export function registrySourceFailureLine(
     return { message, details: [...said, t('settingsPlugins.diagnosticsTechnicalCode', { code: status?.state === 'machine_update_required' ? status.rpcCode : status?.state ?? 'unreachable' })] };
 }
 /** The registry owner's typed failure (rate limited, token rejected, …) as it crosses an Action failure's details. */
-export function readRegistryFailureStatus(details: unknown): RegistryFailureStatus | null {
+export function readRegistryFailureStatus(details: unknown, errorCode?: string): RegistryFailureStatus | null {
     const status = details && typeof details === 'object'
         ? RegistrySourceStatusV1Schema.safeParse((details as { registryStatus?: unknown }).registryStatus) : null;
-    return status?.success && status.data.state !== 'ok' ? status.data : null;
+    if (status?.success && status.data.state !== 'ok') return status.data;
+    if (errorCode === 'github_account_required') return { state: errorCode };
+    // Another person's computer doesn't get an encrypted Account's settings, so it can't open a source that needs its token.
+    if (errorCode === 'requester_account_material_unavailable') return { state: 'restricted', reason: resolveActionExecutionErrorMessage({ code: errorCode }, errorCode) };
+    return null;
 }
