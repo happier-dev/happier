@@ -77,6 +77,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/account/settings/rolesV1': () => import('../../account/settings/rolesV1.js'),
     '@happier-dev/protocol/account/settings/rolesV1Migration': () => import('../../account/settings/rolesV1Migration.js'),
     '@happier-dev/protocol/account/settings/savedSecretCatalogV1': () => import('../../account/settings/savedSecretCatalogV1.js'),
+    '@happier-dev/protocol/account/settings/savedSecretComputerV1': () => import('../../account/settings/savedSecretComputerV1.js'),
     '@happier-dev/protocol/account/settings/savedSecretMutationOwner': () => import('../../account/settings/savedSecretMutationOwner.js'),
     '@happier-dev/protocol/account/settings/savedSecretPasskeyImportV1': () => import('../../account/settings/savedSecretPasskeyImportV1.js'),
     '@happier-dev/protocol/account/settings/savedSecretPasskeySourceV1': () => import('../../account/settings/savedSecretPasskeySourceV1.js'),

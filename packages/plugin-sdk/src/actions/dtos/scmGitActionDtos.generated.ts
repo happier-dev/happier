@@ -127,6 +127,7 @@ export type ScmGitActionInputById = {
         gitIdentityOfTurn?: ActionDtoShape_191c2f0f15b6a34c;
         backendPreference?: ActionDtoShape_35743730220635d7;
         outcomeVersion?: 1 | undefined;
+        unchangedSince?: number | undefined;
         entries?: ({
             path: string;
             kind: 'added' | 'conflicted' | 'copied' | 'deleted' | 'modified' | 'renamed' | 'untracked';

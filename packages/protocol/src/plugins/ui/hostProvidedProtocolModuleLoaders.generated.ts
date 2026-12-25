@@ -76,6 +76,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/account/settings/rolesV1': () => require('@happier-dev/protocol/account/settings/rolesV1'),
     '@happier-dev/protocol/account/settings/rolesV1Migration': () => require('@happier-dev/protocol/account/settings/rolesV1Migration'),
     '@happier-dev/protocol/account/settings/savedSecretCatalogV1': () => require('@happier-dev/protocol/account/settings/savedSecretCatalogV1'),
+    '@happier-dev/protocol/account/settings/savedSecretComputerV1': () => require('@happier-dev/protocol/account/settings/savedSecretComputerV1'),
     '@happier-dev/protocol/account/settings/savedSecretMutationOwner': () => require('@happier-dev/protocol/account/settings/savedSecretMutationOwner'),
     '@happier-dev/protocol/account/settings/savedSecretPasskeyImportV1': () => require('@happier-dev/protocol/account/settings/savedSecretPasskeyImportV1'),
     '@happier-dev/protocol/account/settings/savedSecretPasskeySourceV1': () => require('@happier-dev/protocol/account/settings/savedSecretPasskeySourceV1'),
