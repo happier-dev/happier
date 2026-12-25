@@ -8,7 +8,7 @@ import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol
 import { hostedMachineProvisionerTargets, readHostedMachineProvisionerSizes,
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import type { Tx } from '@/storage/inTx';
-import { readHomeComputeAccess, readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
+import { readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
 import { readHomeProviderUsageInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx } from './sandboxLedger';
 
 type Launch = NonNullable<ManagedMachinePresetContentV1['launch']>;
@@ -86,20 +86,11 @@ export function homeComputerContent(preset: ManagedMachinePresetContentV1, launc
         ...(setup ? { setup } : {}), ...(projectFiles ? { projectFiles } : {}), ...(credentialBroker === undefined ? {} : { credentialBroker }) } });
 }
 
-async function assertOneMoreForPersonInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv): Promise<void> {
-    const { machinesAtOncePerPerson } = readHomeComputeAccess(env);
-    if (machinesAtOncePerPerson !== undefined && await tx.hostedSandboxLease.count({
-        where: { accountId, status: { in: ['reserved', 'running'] } } }) >= machinesAtOncePerPerson) {
-        throw new SandboxCreditError('spend_limit_reached');
-    }
-}
-
-/** The person's own side of the same admission: their hours, and how many they may have on at once. */
+/** Holds time for a new computer after the Home chooses its provider. */
 export async function reserveHomeComputerInTx(tx: Tx, input: Readonly<{
     accountId: string; teamId?: string; managedMachineId: string; provider: string; size: HomeComputeSizeV1; now: Date; maxSeconds?: number;
 }>) {
     const env = await readHomeEffectiveEnv({ tx });
-    await assertOneMoreForPersonInTx(tx, input.accountId, env);
     const { size, ...lease } = input;
     return await reserveHostedSandboxLeaseInTx(tx, { ...lease, resourceTier: resolveSandboxResourceTier(size), env });
 }
@@ -114,7 +105,6 @@ export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId
     if (!withinLimits(entry, (await readHomeProviderUsageInTx(tx, [entry.id], input.now)).get(entry.id)!)) {
         throw new SandboxCreditError('spend_limit_reached');
     }
-    await assertOneMoreForPersonInTx(tx, input.accountId, env);
     return await reserveHostedSandboxLeaseInTx(tx, { ...input, provider: lease.provider,
         resourceTier: resolveSandboxResourceTier(lease.resourceTier), allowReopenHibernated: true, env });
 }

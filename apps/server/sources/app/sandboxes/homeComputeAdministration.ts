@@ -11,7 +11,7 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfigRaw } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from '@/app/account/profile/accountDisplayProfile';
-import { isServerFeatureEnabledForHome, isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
+import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { COMPUTE_ROUTED_SETTING_KEYS, HomeSettingsMutationAbortError, setHomeSettingsInTx } from '@/app/home/settings/homeSettings';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -23,7 +23,7 @@ import { createHostedMachineAccountContext, createHostedMachineMaterializer, hos
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 
 import { endHomeProviderKeyRefusalInTx, readHomeProviderRefusalInTx } from './homeComputeProviders';
-import { readHomeComputeAccess, readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
+import { readHomeComputeAccess, readHomeComputeProviderKeys, readHomeComputeProviders, resolveHomeComputerPlans } from './homeComputeSettings';
 import { hostedComputeSizeForTier, readHomeProviderUsageInTx } from './sandboxLedger';
 
 const ENTRIES = [SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS, SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS] as const;
@@ -93,7 +93,7 @@ export async function readHomeCompute(input: HomeComputeSettingsRead & Readonly<
                     at: (last.startedAt ?? last.createdAt).getTime() } } : {}) });
         }
         return { ok: true, result: { revision: input.revision, isDeploymentLocked: ENTRIES.some(entry => readServerConfigRaw(process.env, entry)),
-            providers, choices, access: readHomeComputeAccess(input.env), plansDecide: isServerFeatureEnabledForRequest('plans', input.env) } };
+            providers, choices, access: readHomeComputeAccess(input.env), plansDecide: resolveHomeComputerPlans(input.env, input.now).plansDecide } };
     });
 }
 

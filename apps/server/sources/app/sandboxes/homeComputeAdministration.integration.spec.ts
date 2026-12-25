@@ -93,6 +93,16 @@ async function openComputer(home: Awaited<ReturnType<typeof openHome>>) {
     return ordered;
 }
 
+it('shows Access when the Home only has base limits, and keeps its values when plans decide', async () => {
+    const home = await openHome();
+    process.env.HAPPIER_SESSION_PINS__MAX = '5';
+    process.env.HAPPIER_COMPUTE_ACCESS = JSON.stringify({ who: 'everyone', machinesAtOncePerPerson: 1 });
+    expect(await home.read()).toMatchObject({ plansDecide: false, access: { machinesAtOncePerPerson: 1 } });
+
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    expect(await home.read()).toMatchObject({ plansDecide: true, access: { machinesAtOncePerPerson: 1 } });
+}, 60_000);
+
 it('connects a provider with a key the provider accepts, and never shows the key again', async () => {
     const home = await openHome();
     expect((await home.read()).choices).toContainEqual({ provider: e2b, name: 'E2B', service: { pluginId: e2b.pluginId, localId: 'e2b-account' } });

@@ -2,6 +2,13 @@ import { HomeComputeAccessV1Schema, HomeComputeProviderKeysV1Schema, HomeCompute
     type HomeComputeAccessV1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { resolveLimitTable } from '@/app/plans/accountLimits';
+
+/** A configured plan catalog owns computer funding. Base account limits alone leave it to the operator. */
+export function resolveHomeComputerPlans(env: NodeJS.ProcessEnv, now: Date) {
+    const table = resolveLimitTable(env, now);
+    return { table, plansDecide: table.ok && table.plans.size > 0 };
+}
 
 /** The compute providers this Home makes computers with, in the order they are tried. */
 export function readHomeComputeProviders(env: NodeJS.ProcessEnv): readonly HomeComputeProviderV1[] {

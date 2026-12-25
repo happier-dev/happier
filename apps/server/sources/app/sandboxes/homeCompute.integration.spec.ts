@@ -382,6 +382,28 @@ it('counts a started computer towards what one person may have on at once', asyn
     expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused', 'running']);
 }, 90_000);
 
+it.each(['creating', 'restarting'] as const)('uses plan hours instead of the saved at-once limit when %s', async operation => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const { account, press, signedIn, power, lease } = await openHome([entry('first')], { who: 'everyone', machinesAtOncePerPerson: 1 });
+    await db.account.update({ where: { id: account.id }, data: { plan: 'pro', planSource: 'admin' } });
+    const first = await press();
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    const firstId = first.body.machine.id;
+    await signedIn(firstId);
+    if (operation === 'restarting') {
+        expect((await power(firstId, 'stop')).status).toBe(200);
+        await vi.waitFor(async () => { expect(await lease(firstId)).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
+    }
+    const second = await press();
+    expect(second.status, JSON.stringify(second.body)).toBe(200);
+    await signedIn(second.body.machine.id);
+    if (operation === 'restarting') {
+        expect((await power(firstId, 'start')).status).toBe(200);
+        await signedIn(firstId);
+    }
+    expect(await lease(firstId)).toMatchObject({ status: 'running' });
+}, 90_000);
+
 it('says no to an encrypted Account, for which nobody would finish the computer', async () => {
     const { account, web, press } = await openHome([entry('first')]);
     await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });

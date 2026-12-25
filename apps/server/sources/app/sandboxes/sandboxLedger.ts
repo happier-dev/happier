@@ -9,8 +9,8 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
 import { readAccountPlanLapseStateInTx, readCloudComputerSourcesInTx, type CloudComputerSource } from '@/app/plans/accountPlanEntitlement';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
-import { readHomeComputeAccess } from './homeComputeSettings';
-import { resolveLimitTable, type ResolvedAllowance } from '@/app/plans/accountLimits';
+import { readHomeComputeAccess, resolveHomeComputerPlans } from './homeComputeSettings';
+import type { ResolvedAllowance } from '@/app/plans/accountLimits';
 
 // Keep the stored names of the first two tiers readable.
 const resourceSizes = {
@@ -176,13 +176,13 @@ const HOLD_SECONDS = 3600;
 /** The part of an hour the person can still have, out of what the month includes first. */
 async function planHoldInTx(tx: Tx, input: Readonly<{
     accountId: string; teamId: string | null; resourceTier: SandboxResourceTier; now: Date; env: NodeJS.ProcessEnv; maxSeconds?: number;
-}>) {
+}>, plans = resolveHomeComputerPlans(input.env, input.now)) {
     const limit = Math.min(HOLD_SECONDS, input.maxSeconds ?? HOLD_SECONDS);
     if (input.teamId === null && (await readAccountPlanLapseStateInTx(tx, input.accountId, input.env, input.now)).lapsed) {
         throw new SandboxCreditError('plan_lapsed');
     }
     // A Team the person left pays for nothing more; their other hours don't take over.
-    const source = (await readHomeComputerSourcesInTx(tx, input.accountId, input.env, input.now)).find(({ team }) => (team?.id ?? null) === input.teamId);
+    const source = (await readHomeComputerSourcesInTx(tx, input.accountId, input.env, input.now, plans)).find(({ team }) => (team?.id ?? null) === input.teamId);
     if (!source) throw new SandboxCreditError('insufficient_credits');
     const wallet = await readSandboxWalletInTx(tx, input, source.allowance, input.now);
     const available = Math.max(wallet.availableIncluded, 0) + Math.max(wallet.availablePurchased, 0);
@@ -197,10 +197,10 @@ async function planHoldInTx(tx: Tx, input: Readonly<{
 }
 
 /** Where an Account's hours come from each month: its plan and its Teams, or on a Home without plans what the operator set. The person's own is always first. */
-export async function readHomeComputerSourcesInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now: Date): Promise<CloudComputerSource[]> {
-    const table = resolveLimitTable(env, now);
+export async function readHomeComputerSourcesInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now: Date,
+    { table, plansDecide } = resolveHomeComputerPlans(env, now)): Promise<CloudComputerSource[]> {
     if (!table.ok) return [{ team: null, allowance: { kind: 'disabled' } }];
-    if (table.plans.size > 0) return await readCloudComputerSourcesInTx(tx, accountId, table, now);
+    if (plansDecide) return await readCloudComputerSourcesInTx(tx, accountId, table, now);
     const access = readHomeComputeAccess(env);
     return [{ team: null, allowance: access.who === 'nobody' ? { kind: 'disabled' }
         : access.standardHoursPerPersonPerMonth === undefined ? { kind: 'unlimited' }
@@ -222,13 +222,20 @@ export async function reserveHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     env?: NodeJS.ProcessEnv;
 }>) {
     const env = input.env ?? await readHomeEffectiveEnv({ tx });
+    const plans = resolveHomeComputerPlans(env, input.now);
+    const capacity = plans.plansDecide ? undefined : readHomeComputeAccess(env).machinesAtOncePerPerson;
+    if (capacity !== undefined && await tx.hostedSandboxLease.count({
+        where: { accountId: input.accountId, status: { in: ['reserved', 'running'] } },
+    }) >= capacity) {
+        throw new SandboxCreditError('spend_limit_reached');
+    }
     const existing = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (existing && (!input.allowReopenHibernated || existing.status !== 'hibernated' || existing.accountId !== input.accountId)) {
         throw new SandboxCreditError('lease_unavailable');
     }
     const resourceTier = existing ? resolveSandboxResourceTier(existing.resourceTier) : input.resourceTier;
     const teamId = existing ? existing.teamId : input.teamId ?? null;
-    const { seconds, ...hold } = await planHoldInTx(tx, { ...input, teamId, resourceTier, env });
+    const { seconds, ...hold } = await planHoldInTx(tx, { ...input, teamId, resourceTier, env }, plans);
     const next = { ...hold, fenceToken: randomUUID(), status: 'reserved', createdAt: input.now,
         expiresAt: new Date(input.now.getTime() + seconds * 1000) };
     return existing
