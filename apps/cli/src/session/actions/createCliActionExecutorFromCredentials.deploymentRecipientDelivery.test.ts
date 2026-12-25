@@ -9,6 +9,8 @@ import {
 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -26,6 +28,8 @@ import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { readTelemetryCollectorKeyPinsV1 } from '@happier-dev/deployments/telemetry';
 import * as accountArtifactStoreModule from '@/api/artifacts/accountArtifactStore';
 import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
+import { editItemShares } from '@/api/client/readShareRecord';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -199,11 +203,14 @@ describe('createCliActionExecutorFromCredentials original CLI deployment recipie
           };
 
           const httpLog: string[] = [];
+          // The owner's own encrypted record, which names the people of the Project.
+          const records = createKeepingArtifactHome('owner', {});
           // HTTP storage is the only mocked boundary; real daemon rotation, E2EE sealing, census, and opening run.
           vi.spyOn(axios, 'get').mockImplementation(async (rawUrl, config) => {
             const path = new URL(String(rawUrl)).pathname;
             const actor = accountFrom(config);
             httpLog.push(`GET ${path} (${actor})`);
+            if (path.startsWith('/v1/kv') && actor === 'owner') return records.handleKv('GET', path, undefined);
             if (path === '/v1/account/encryption') {
               return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
             }
@@ -282,6 +289,7 @@ describe('createCliActionExecutorFromCredentials original CLI deployment recipie
             const path = new URL(String(rawUrl)).pathname;
             const actor = accountFrom(config);
             httpLog.push(`POST ${path} (${actor})`);
+            if (path.startsWith('/v1/kv') && actor === 'owner') return records.handleKv('POST', path, rawBody);
             if (path === '/v1/artifacts') {
               const body = rawBody as Record<string, unknown>;
               const id = String(body.id);
@@ -366,6 +374,9 @@ describe('createCliActionExecutorFromCredentials original CLI deployment recipie
             }
             return { status: 404, headers: {}, data: { error: 'not_found' } };
           });
+
+          await editItemShares({ credentials: owner.credentials, serverBaseUrl: 'https://home.test' }, 'artifact', document =>
+            shareArtifactWithV1(document, projectSourceShareIdV1(currentHeader().projectSourceId), { kind: 'account', accountId: 'member' }));
 
           // Route Machine dispatch into the real controller daemon executor so the Artifact rotation is genuinely produced and committed.
           const ownerIdentity = createFilesystemEffectAdmission({
