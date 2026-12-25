@@ -40,7 +40,9 @@ describe('capability refresh during real Run admission', () => {
           let creating: ReturnType<typeof start> | undefined;
           let restarting: ReturnType<typeof requestPlannedRunnerRestart> | undefined;
           let inFlightAtSignal: number | undefined;
-          const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+          const sendSignal = process.kill.bind(process);
+          const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+            if (pid !== tracked.pid || signal !== 'SIGTERM') return sendSignal(pid, signal);
             inFlightAtSignal = rpc.getInFlightRequestCount();
             return true;
           });

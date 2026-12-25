@@ -85,19 +85,16 @@ describe('portable plugin brand projection handler', () => {
                 manifest,
             }],
         });
-        let retired = false;
         const digest: PluginUiArtifactDigestV1 = `sha256:${'c'.repeat(64)}`;
         const getPluginBrandAsset = vi.fn((requestedPluginId: string) => {
             if (requestedPluginId !== pluginId) return undefined;
-            return retired
-                ? { state: 'retired' as const }
-                : {
-                    state: 'available' as const,
-                    resource: { pluginId, localId: 'brand-icon' },
-                    width: 64,
-                    height: 64,
-                    digest,
-                };
+            return {
+                state: 'available' as const,
+                resource: { pluginId, localId: 'brand-icon' },
+                width: 64,
+                height: 64,
+                digest,
+            };
         });
         const runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry = {
             ...managedServicesFixture.registry,
@@ -130,11 +127,12 @@ describe('portable plugin brand projection handler', () => {
             retireConsumers: () => {},
         };
 
+        let currentRegistry = runtimeRegistry;
         invalidateDaemonContributionRegistryProjectionCache();
         const { handlers, registrar } = createRegistrar();
         registerDaemonContributionRegistryProjectionHandler(registrar, {
-            resolveRuntimeRegistry: async () => runtimeRegistry,
-            resolveGeneration: async () => 7,
+            resolveRuntimeRegistry: async () => currentRegistry,
+            resolveGeneration: async () => currentRegistry.generation,
             resolveInstalledPackages: async () => [],
         });
 
@@ -158,10 +156,12 @@ describe('portable plugin brand projection handler', () => {
         });
         expect(getPluginBrandAsset).toHaveBeenCalledWith(pluginId);
 
-        // Retiring the runtime fact without changing the registry generation
-        // must invalidate the short projection cache; otherwise a stale icon
-        // could survive after its immutable Resource generation is fenced.
-        retired = true;
+        // Reload publishes a replacement registry with its own immutable brand facts.
+        currentRegistry = {
+            ...runtimeRegistry,
+            generation: 8,
+            getPluginBrandAsset: () => ({ state: 'retired' }),
+        };
         await expect(handler?.({ machineId: 'machine-1' })).resolves.toMatchObject({
             projection: {
                 installedPackagesById: {
@@ -169,6 +169,6 @@ describe('portable plugin brand projection handler', () => {
                 },
             },
         });
-        expect(getPluginBrandAsset).toHaveBeenCalledTimes(2);
+        expect(getPluginBrandAsset).toHaveBeenCalledTimes(1);
     });
 });

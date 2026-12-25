@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { configuration } from '@/configuration';
 import { readSettings } from '@/persistence';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
 
@@ -114,6 +114,7 @@ describe('handleDaemonCliCommand: daemon restart', () => {
     });
 
     const envScope = createEnvKeyScope([
+        'PATH',
         'HAPPIER_HOME_DIR',
         'HAPPIER_ACTIVE_SERVER_ID',
         'HAPPIER_PUBLIC_RELEASE_CHANNEL',
@@ -676,11 +677,15 @@ describe('handleDaemonCliCommand: daemon restart', () => {
 
     it('fails closed when a background service is already installed for the active relay', async () => {
         await withTempDir('happier-daemon-restart-service-installed-', async (homeDir) => {
+            const binDir = join(homeDir, 'bin');
+            mkdirSync(binDir);
+            writeFileSync(join(binDir, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
             envScope.patch({
+                PATH: [binDir, process.env.PATH].join(delimiter),
                 HAPPIER_HOME_DIR: homeDir,
                 HAPPIER_ACTIVE_SERVER_ID: 'cloud',
                 HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
-                HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart',
+                HAPPIER_DAEMON_STARTUP_SOURCE: undefined,
                 HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
                 HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
                 HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: join(homeDir, '.happier'),
@@ -720,12 +725,9 @@ describe('handleDaemonCliCommand: daemon restart', () => {
             }) as any);
 
             try {
-                expect(process.env.HAPPIER_DAEMON_STARTUP_SOURCE).toBe('self-restart');
-                await expect(
-                handleDaemonCliCommand({
+                await expect(handleDaemonCliCommand({
                     args: ['daemon', 'restart'],
-                } as any),
-                ).rejects.toThrow(/exit:1/);
+                } as any)).rejects.toThrow(/exit:1/);
             } finally {
                 output.restore();
             }
