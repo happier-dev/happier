@@ -39,7 +39,7 @@ const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
-export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
+export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'leftBehind', 'leftBehindTray', 'leftBehindWaiting', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
   'workflowReason', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonViewer',
   'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
   'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
@@ -111,7 +111,7 @@ const QUESTION_AGENT_STATE = AgentStateSchema.parse({ requests: { [QUESTION_ID]:
 const QUESTION_REQUESTS: readonly PendingPermissionRequest[] = [{ id: QUESTION_ID, ...QUESTION_REQUEST }];
 
 /** The waiting and failed Browser open an Agent asks for, and a request with a longer list of facts. */
-function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'delivery' | 'question' | 'inApp' | 'inAppNotRun'>, scope: ServerAccountScope): ApprovalRequest {
+function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'delivery' | 'leftBehind' | 'leftBehindTray' | 'leftBehindWaiting' | 'question' | 'inApp' | 'inAppNotRun'>, scope: ServerAccountScope): ApprovalRequest {
   // A current request, as an Agent's ask is stored today: it carries the origin it replays from.
   const origin = (actionId: string) => ({
     v: 1 as const,
@@ -313,6 +313,38 @@ function deliveryRequests(scope: ServerAccountScope): readonly OpenApprovalAtten
   ];
 }
 
+/**
+ * What the App that answered leaves undone when it is closed right after the press: approved and never started, still
+ * running there, and finished or declined without a word on whether the Session was told. `atCall` false: no tool call asked.
+ */
+function leftBehindRequests(scope: ServerAccountScope, atCall: boolean): readonly OpenApprovalAttentionArtifactForSession[] {
+  const serverIdentityId = getServerProfileById(scope.serverId)?.serverIdentityId;
+  const left = (id: string, state: Readonly<Record<string, unknown>>): OpenApprovalAttentionArtifactForSession => {
+    const actionId = 'artifact.folder.set';
+    const actionArgs = { artifactId: 'pricing-page-copy-notes', folderId: null, expectedRevision: 1 };
+    const approval = {
+      v: 2, createdAtMs: 1, updatedAtMs: 4, requestedSurface: 'agent', createdBy: { surface: 'agent', sessionId: SESSION_ID },
+      ...(atCall ? { origin: { kind: 'transcript_tool_call', sessionId: SESSION_ID, toolCallId: `dev-call-${id}` } } : {}),
+      approval: { flow: 'deferred', result: 'optional' },
+      actionId, actionArgs, summary: buildApprovalPreviewSummary(getActionSpec(actionId), actionArgs),
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+        caller: { kind: 'session', sessionId: SESSION_ID, starterDepth: 0, turnDepth: 0 },
+        accountId: scope.accountId, serverId: scope.serverId, ...(serverIdentityId ? { serverIdentityId } : {}), sessionId: SESSION_ID,
+        actionId, requestId: `dev-approval-card-left-${id}` },
+      decision: { kind: 'approve', decidedAtMs: 2 }, ...state,
+    } as unknown as ApprovalRequest;
+    return { artifact: { ...createInboxApprovalArtifactFixture({ id: `dev-approval-card-left-${id}`,
+      serverId: scope.serverId, actionId: approval.actionId, title: approval.summary }),
+      header: buildApprovalRequestArtifactHeaderV1(approval) }, approval };
+  };
+  return [
+    left('not-started', { status: 'approved' }),
+    ...(atCall ? [left('running', { status: 'executing' })] : []),
+    left('finished', { status: 'executed', execution: { executedAtMs: 3, ok: true, result: {} } }),
+    left('declined', { status: 'rejected', decision: { kind: 'reject', decidedAtMs: 2 } }),
+  ];
+}
+
 /** The tray's requests: one per scene, for `earlierFailures` two settled failures above a waiting one, for `several` four waiting. */
 function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): readonly OpenApprovalAttentionArtifactForSession[] {
   const entry = (id: string, approval: ApprovalRequest): OpenApprovalAttentionArtifactForSession => ({
@@ -340,6 +372,9 @@ function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): rea
       approval }];
   }
   if (scene === 'delivery') return deliveryRequests(scope);
+  if (scene === 'leftBehind') return leftBehindRequests(scope, true);
+  if (scene === 'leftBehindTray') return leftBehindRequests(scope, false);
+  if (scene === 'leftBehindWaiting') return [...leftBehindRequests(scope, false), entry('open', sceneApproval('open', scope))];
   if (scene === 'several') return (['projectCommand', 'open', 'choices', 'profile'] as const).map(name => entry(name, sceneApproval(name, scope)));
   if (scene !== 'earlierFailures') return [entry(scene, sceneApproval(scene, scope))];
   const notRun = {
@@ -380,6 +415,7 @@ function useSpecimenTranscriptSource(agentState: AgentState | null): SessionTran
  * Dev-only: the composer's approval tray at the foot of the page, as a phone shows it, drawn by the real tray and the
  * real approval card. `scene=open` a waiting Browser open, `facts` a request with a longer list of facts, `failed` an
  * approved Browser open whose effect was refused, `earlierFailures` two settled failures folded above a waiting request, `several` four waiting requests,
+ * `leftBehind…` answered requests whose App was closed right after the press: at their call, in the tray, and beside a waiting one,
  * `workflowReason…` a Workflow's request and where its approval profile came from (`Viewer` is not the Run's owner). `room` is the height the composer leaves the tray.
  */
 export function ApprovalCardSpecimen(
@@ -430,7 +466,7 @@ export function ApprovalCardSpecimen(
       <View style={styles.tray}>
         <SharePrincipalNamesContext.Provider value={principalNames}>
         <SessionTranscriptSourceProvider source={source}>
-          {props.scene === 'delivery' || props.scene === 'inAppNotRun' || props.scene.endsWith('Settled') ? (
+          {props.scene === 'delivery' || props.scene === 'leftBehind' || props.scene === 'inAppNotRun' || props.scene.endsWith('Settled') ? (
             // Settled requests live at their call in the transcript, not in the tray: the row's own inline card.
             <View style={styles.transcriptCards}>
               {requests.map((request) => (

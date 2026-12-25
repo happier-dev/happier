@@ -6,15 +6,17 @@ import { useRouter, type Href } from 'expo-router';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { approvalArtifactBodyMatchesHeaderV1, readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { actionAutomationTriggerKeyV1, isApprovedTargetActionUnclaimed, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
+import { actionAutomationTriggerKeyV1, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
-import { ApprovalRequesterConfirmationV1Schema, resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequesterConfirmationV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readDiscussionDraftApproval } from './discussionDraftApproval';
 import { readAccountSettingsHistoryRestoreApprovalConflict } from '@/components/settings/account/accountSettingsHistoryRestorePresentation';
 import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictResolutionV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
 import { useApprovalResultResend } from './useApprovalResultResend';
+import { canStartApprovedRequest, runsInApprovingApp } from './approvalLeftBehind';
+import { useApprovalsDecidingHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ApprovalAutomaticChecks, readApprovalAutomaticChecksCarryRefusal, readApprovalAutomaticChecksForRequest, readApprovalAutomaticChecksShown, useApprovalAutomaticChecksControls } from './ApprovalAutomaticChecks';
 import { readApprovalQuestionKey } from './approvalAutomaticChecksDecision';
@@ -345,11 +347,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         parsed.request.executionOriginV1.serverId.trim(),
       )
     : approvalServerId;
-  // A computer that still holds the call takes the saved answer again, as one that runs the stored request does.
-  const approvedExecutor = parsed?.kind === 'target' && isApprovedTargetActionUnclaimed(parsed.request)
-    ? resolveApprovalExecutor(parsed.request) : null;
-  const approvedRun = approvedExecutor?.kind === 'daemon'
-    || approvedExecutor?.kind === 'live_invocation' && approvedExecutor.daemonMachineId !== undefined;
+  const decidingHere = useApprovalsDecidingHere().has(artifact?.id ?? props.artifactId);
+  const approvedRun = (parsed?.kind === 'built_in' || parsed?.kind === 'target') && canStartApprovedRequest(parsed.request);
   const approvalRouteUnavailable = Boolean(parsed && (approvedRun || parsed.request.status === 'open') && (homeUnavailable
     || ((parsed.kind === 'built_in' || parsed.kind === 'target') && isApprovalReplayRouteUnavailable(parsed.request))));
   const approvalHomeBlock = React.useMemo(() => ({ cause: `home_${homeUnavailableReason ?? 'unknown'}` as const }), [homeUnavailableReason]);
@@ -538,7 +537,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         if (triggerConsent) {
           // The request stays open while its checks settle; the refreshed Artifact says what happens next.
           if (!await decideActionApproval('approve', { triggerConsent })) throw new Error('approval_decision_failed');
-        } else if (parsed.kind === 'target') {
+        } else if (parsed.kind === 'target' || runningApproved) {
           // The Action owner carries the deciding Account's signed authority to
           // the exact executor, including on another Account's Machine.
           if (!await decideActionApproval(decision, runningApproved ? undefined : { onExecution: recordAnswer })) return;
@@ -661,7 +660,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const statusLabel = pendingDecisionStatus ?? formatApprovalStatusLabel(displayStatus);
   // The result's delivery is the receipt's own fact, said in the Session ask-record words; a delivered result stays quiet.
   // A person who sent it again reads that it arrived.
-  const deliveryReceipt = presentApprovalResultDelivery(resultResend.delivery, { computerGone: resultResend.computerGone,
+  const deliveryReceipt = presentApprovalResultDelivery(resultResend.delivery, { computerGone: resultResend.computerGone, unrecorded: resultResend.unrecorded,
     sayDelivered: resultResend.resent || parsed.request.status === 'failed' || parsed.request.status === 'outcome_unknown' });
   const deliveryFailure = deliveryReceipt?.failure ?? null;
   const executionFailureResult = builtInExecutionFailure ?? (parsed.kind === 'target'
@@ -696,6 +695,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const settledStatement = parsed.kind === 'built_in' && parsed.request.actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit
     && parsed.request.execution?.ok === true && isResetCreditNotUsed(parsed.request.execution.result)
     ? t('session.usageLimitRecovery.resetCreditNotUsed') : undefined;
+  // True while it runs and after the App that runs it was closed: this page cannot tell the two apart.
+  const runningStatement = !decidingHere && runsInApprovingApp(parsed.request) ? t('approvals.runsInApprovingApp') : undefined;
   // One Technical details disclosure per page: the failure's code joins the arguments' own lines when
   // the Details card is shown, and otherwise sits with the failure.
   const failureCodeInDetails = Boolean((executionFailure?.code || deliveryFailure) && shownActionFields && shownActionFields.rows.length > 0
@@ -716,7 +717,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     && parsed.request.status === 'open';
   const open = parsed.request.status === 'open' && !answeredWhileOpen;
   const settingsRestoreConflict = parsed.kind === 'built_in' ? readAccountSettingsHistoryRestoreApprovalConflict(parsed.request) : undefined;
-  const requestNotice = Boolean(settledStatement || fillOutcome || deliveryFailure || executionFailure || settingsRestoreConflict
+  const requestNotice = Boolean(settledStatement || runningStatement || fillOutcome || deliveryFailure || executionFailure || settingsRestoreConflict
     || (cannotRun && parsed.request.status === 'open') || approvalRouteUnavailable);
   const previewShown = parsed.kind === 'built_in' && Boolean(previewSummary) && !deploymentDecision && !computerAction;
   // A request with nothing else to say reads its status as one header fact, not a section of one row, while it waits and
@@ -758,7 +759,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         // One failure statement: why it failed (or, for an unknown outcome, what to do) is the Status row's own line,
         // before where its result went. A before check's refusal says its reason in the checks block, once
         // (lab wait-v-arefused); the page title already names what failed, so no "Couldn't finish" row repeats it.
-        subtitle={failureStatement ?? settingsRestoreConflict ?? settledStatement}
+        subtitle={failureStatement ?? settingsRestoreConflict ?? settledStatement ?? runningStatement}
         subtitleLines={0}
         // A failed request reads in the failure role; every other status stays quiet.
         detailStyle={displayStatus === 'failed' ? { color: theme.colors.state.danger.textForeground } : undefined}
@@ -830,11 +831,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const cancellation = viewerDecision.decision === 'cancel' ? viewerDecision : null;
   const withdrawal = !consent && !checking && (override || !projectCommand) ? cancellation : null;
   // The first attempt of an answer given here says nothing about a retry until it comes back.
-  const decisionBar = approvedRun && viewerMayDecide && (!isDeciding || isRetrying) ? (
+  const decisionBar = approvedRun && viewerMayDecide && (!(isDeciding || decidingHere) || isRetrying) ? (
     <ApprovalDecisionBar testID="approvals.actions" busy={isDeciding}
       destructive={targetPresentation.decision?.destructive === true}
       irreversible={targetPresentation.irreversible}
-      note={approveWithheldReason ?? t('approvals.transientFailure')} noteTestID="approvals.not-run"
+      note={approveWithheldReason ?? t('approvals.approvedNotStarted')} noteTestID="approvals.not-run"
       approve={{ testID: 'approvals.retry', label: t('common.retry'), disabled: approveDisabled,
         accessibilityHint: approveWithheldReason ?? undefined, onPress: () => decide('approve') }} />
   ) : parsed.request.status === 'open' && !answeredWhileOpen && !confidentialApproval && !confidentialInputs && !commandSecretRequest

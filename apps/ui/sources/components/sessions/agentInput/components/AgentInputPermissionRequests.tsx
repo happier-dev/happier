@@ -28,6 +28,8 @@ import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/art
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { isLeftBehindWithoutCall } from '@/components/approvals/approvalLeftBehind';
+import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { useSessionRunningExecutionRuns } from '@/hooks/session/useSessionRunningExecutionRuns';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
@@ -195,7 +197,10 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         if (pending.length === 0 || pending.length === attentionRequests.length) {
             return { pendingRequests: attentionRequests, foldedFailures: NO_ATTENTION_REQUESTS };
         }
-        return { pendingRequests: pending, foldedFailures: attentionRequests.filter((item) => !isPendingAttentionRequest(item)) };
+        return { pendingRequests: pending, foldedFailures: attentionRequests.filter((item) => !isPendingAttentionRequest(item)
+            // An answered request that only needs one more press is no failure; it comes back once nothing waits.
+            && !(item.kind === 'approval' && !('kind' in item.request.approval) && isLeftBehindWithoutCall(item.request.approval)
+                && readApprovalExecutionFailure(item.request.approval) === null)) };
     }, [attentionRequests]);
     // The calls' transcript rows say "Answering below" only while this tray holds their exact request.
     const heldRequestIds = React.useMemo(() => pendingRequests.flatMap((item) => item.kind === 'permission' ? [item.request.id]

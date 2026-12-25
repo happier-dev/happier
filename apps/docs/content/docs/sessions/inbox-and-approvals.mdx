@@ -80,6 +80,14 @@ Push notifications are the fast re-entry path when you are away from the app; In
   The sections below describe unreleased 0.3 development behavior, not released-client availability.
 </Callout>
 
+### If you close the app right after answering
+
+Your answer is saved as soon as you give it, but the agent may not have been told yet. Open the request again, in the Session or on its page:
+
+- **Not sure the agent got the answer**: check the conversation, then choose **Send again**. This sends the answer you already gave. It never runs the Action a second time.
+- **It was approved but hasn't started yet**: choose **Retry** to start it.
+- **This runs in the app that approved it**: the Action may still be running there. If you closed that app, no result appears here, but the Action may have taken effect.
+
 ### Send a secret to Session commands
 
 When an agent requests a secret for commands in its Session, open the request in the composer or in **Inbox**. Review the purpose and the variable name. Choose **Type once** or select a **Saved secret**, then confirm that commands in the Session may read the value and choose **Send privately**. You can also choose **Deny**, which tells the agent it won't get the secret. If secure entry isn't available, the request says why, for example that the Machine is offline. Choose **Retry** once that is fixed, or **Deny** so the agent stops waiting. When typing a new value, **Save for next time** saves it after the private delivery succeeds.

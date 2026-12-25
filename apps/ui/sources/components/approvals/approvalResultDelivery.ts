@@ -49,6 +49,8 @@ export function presentApprovalResultDelivery(
     sayDelivered?: boolean;
     /** The asking computer was removed or replaced: that is why it can't arrive, whatever the last attempt said. */
     computerGone?: string | null;
+    /** Nothing says whether the finished request's answer was sent. */
+    unrecorded?: boolean;
   }>,
 ): ApprovalResultDeliveryReceipt | null {
   if (options?.sayDelivered && (delivery?.status === 'accepted' || delivery?.status === 'alreadyAccepted')) {
@@ -99,11 +101,11 @@ export function presentApprovalResultDelivery(
       failure,
     };
   }
-  if (delivery?.status === 'outcomeUnknown') {
+  if (delivery?.status === 'outcomeUnknown' || !delivery && options?.unrecorded) {
     return {
       kind: 'unsure',
-      detail: t('session.askRecord.unsure'),
-      subtitle: options?.computerGone ?? t('session.askRecord.unsureHint'),
+      detail: t('approvals.answerUnsure'),
+      subtitle: options?.computerGone ?? t('approvals.answerUnsureHint'),
       failure,
     };
   }

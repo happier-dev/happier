@@ -29,6 +29,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { deriveTranscriptInteraction, deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/transcript/forkContext/deriveReadOnlyTranscriptInteraction';
+import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from './transcriptSettledApprovalPresentations';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
@@ -720,7 +721,7 @@ describe('ApprovalPromptCard', () => {
         it.each([
             ['held', 'session.askRecord.waitsForResume', 'errors.sessionHeldByPerson'],
             ['rejected', 'session.askRecord.notSent', null],
-            ['outcomeUnknown', 'session.askRecord.unsure', 'session.askRecord.unsureHint'],
+            ['outcomeUnknown', 'approvals.answerUnsure', 'approvals.answerUnsureHint'],
         ] as const)('keeps a %s result\'s receipt on the card at its call, saying where it went', async (status, detail, reason) => {
             const approval = await producerSettledApproval(status);
             expect(TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS.some(presents => presents(approval))).toBe(true);
@@ -788,6 +789,114 @@ describe('ApprovalPromptCard', () => {
             await screen.unmount();
         });
 
+        /** What the App that answered leaves in the record when it is closed right after the press. */
+        async function leftBehind(state: 'executed' | 'rejected' | 'approved' | 'executing', options: Readonly<{ inApp?: boolean; withoutCall?: boolean; unsure?: boolean }> = {}) {
+            const { delivery: _delivery, execution, ...settled } = await producerSettledApproval('accepted');
+            const { origin, ...request } = settled;
+            return ApprovalRequestV2Schema.parse({ ...request, ...(options.withoutCall ? {} : { origin }), status: state,
+                ...(state === 'executed' ? { execution } : {}),
+                ...(options.unsure ? { delivery: { status: 'outcomeUnknown', localId: 'approval-result:approval-1', code: 'session_input_settlement_outcome_unknown' } } : {}),
+                ...(state === 'rejected' ? { decision: { kind: 'reject', decidedAtMs: 2 } } : {}),
+                ...(state === 'approved' || state === 'executing' ? { actionId: 'session.stop', actionArgs: { sessionId: 'session-1' },
+                    executionOriginV1: { ...request.executionOriginV1, actionId: 'session.stop' } } : {}),
+                ...(options.inApp ? { actionId: 'account.name.set', actionArgs: { name: 'Captain' }, summary: 'Set my name',
+                    executionOriginV1: { ...request.executionOriginV1, actionId: 'account.name.set', target: undefined } } : {}) });
+        }
+
+        it.each([['executed', false, false], ['executed', true, false], ['rejected', false, false], ['rejected', true, false],
+            // Closed while it was sending: the record keeps the doubt.
+            ['executed', true, true], ['rejected', false, true], ['rejected', true, true]] as const)(
+            'offers Send again for a request that ended as %s, its answer in doubt (outside a tool call: %s, doubt recorded: %s)', async (state, withoutCall, unsure) => {
+                const approval = await leftBehind(state, { withoutCall, unsure });
+                const list = withoutCall ? COMPOSER_SETTLED_APPROVAL_PRESENTATIONS : TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS;
+                expect(list.some(presents => presents(approval))).toBe(true);
+                // The App that is still answering it says nothing yet.
+                expect(COMPOSER_SETTLED_APPROVAL_PRESENTATIONS.some(presents => presents(approval, true))).toBe(false);
+                daemonRpc.mockResolvedValue({ ok: true, result: { ok: true, status: state, ...(approval.execution ? { execution: approval.execution } : {}),
+                    delivery: { status: 'accepted', localId: 'approval-result:approval-1' } } });
+                const screen = await renderCard(approval, { chrome: 'inline' });
+                expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('approvals.answerUnsure'));
+                // What became of the request itself is said once, before the doubt about its answer.
+                const text = screen.getTextContent();
+                const outcome = formatApprovalStatusLabel(state);
+                expect(text.split(outcome)).toHaveLength(2);
+                expect(text.indexOf(outcome)).toBeLessThan(text.indexOf(t('approvals.answerUnsureHint')));
+                await screen.pressByTestIdAsync('approval-prompt-send-again');
+                await vi.waitFor(() => expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.sent')));
+                expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([expect.objectContaining({ method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED })]);
+                expect(readApproval()).toMatchObject({ status: state, decision: { kind: state === 'rejected' ? 'reject' : 'approve' } });
+                await screen.unmount();
+            });
+
+        it('asks nothing about a withdrawn request or one no Session waits for', async () => {
+            const rejected = await leftBehind('rejected', { withoutCall: true });
+            const canceled = ApprovalRequestV2Schema.parse({ ...rejected, status: 'canceled', decision: undefined });
+            const direct = ApprovalRequestV2Schema.parse({ ...rejected, approval: { flow: 'blocking', result: 'required' } });
+            for (const approval of [canceled, direct]) {
+                expect(COMPOSER_SETTLED_APPROVAL_PRESENTATIONS.some(presents => presents(approval))).toBe(false);
+            }
+        });
+
+        it.each([[false, false], [true, false], [true, true]] as const)(
+            'starts an approval that never ran with Retry, once (in the App: %s, outside a tool call: %s)', async (inApp, withoutCall) => {
+                const approval = await leftBehind('approved', { inApp, withoutCall });
+                const list = withoutCall ? COMPOSER_SETTLED_APPROVAL_PRESENTATIONS : TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS;
+                expect(list.some(presents => presents(approval))).toBe(true);
+                // The computer claims, runs and records it before it answers.
+                const done = ApprovalRequestV2Schema.parse({ ...approval, status: 'executed', updatedAtMs: 3, actionArgs: null,
+                    execution: { executedAtMs: 3, ok: true, result: {} } });
+                home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => {
+                    const row = home.artifacts(homeId).read('approval-1')!;
+                    return { respondAfter: Promise.resolve(home.artifacts(homeId).handle('/v1/artifacts/approval-1', { method: 'POST', body: JSON.stringify({
+                        expectedHeaderVersion: row.headerVersion, expectedBodyVersion: row.bodyVersion,
+                        header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(done)),
+                        body: encodePlainArtifactStoredContent({ body: JSON.stringify(done) }) }) })).then(() => {}),
+                    body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
+                        requestId: ExternalActionRequestEnvelopeV1Schema.parse(body).requestId,
+                        execution: { ok: true, result: { status: 'executed', execution: done.execution } } }) };
+                } });
+                home.answer(homeId, '/v1/account/profile', { body: { name: 'Captain', firstName: 'Captain', lastName: null, timestamp: 10 } });
+                const screen = await renderCard(approval, { chrome: 'inline' });
+                expect(screen.getTextContent()).toContain(t('approvals.approvedNotStarted'));
+                expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
+                expect(screen.findByTestId('approval-prompt-reject')).toBeNull();
+                const retry = screen.findByTestId('approval-prompt-retry')!;
+                await act(async () => { retry.props.onPress(); retry.props.onPress(); });
+                if (inApp) {
+                    await vi.waitFor(() => expect(readApproval().status).toBe('executed'));
+                    expect(home.requestsFor('/v1/account/profile').filter(request => request.input !== null)).toHaveLength(1);
+                } else await vi.waitFor(() => expect(home.requestsFor('/v1/actions/approval.request.decide').map(({ input }) => input))
+                    .toEqual([expect.objectContaining({ input: expect.objectContaining({ artifactId: 'approval-1', decision: 'approve' }) })]));
+                await screen.unmount();
+            });
+
+        it('starts an approved public link without asking its network question again', async () => {
+            const { Modal } = await import('@/modal');
+            vi.mocked(Modal.show).mockClear();
+            const approval = await leftBehind('approved');
+            const actionId = 'session.public_link.create';
+            const screen = await renderCard({ ...approval, actionId, actionArgs: { sessionId: 'session-1', isConsentRequired: true },
+                executionOriginV1: { ...approval.executionOriginV1, actionId } }, { chrome: 'inline' });
+            await screen.pressByTestIdAsync('approval-prompt-retry');
+            await vi.waitFor(() => expect(readApproval().status).not.toBe('approved'));
+            expect(Modal.show).not.toHaveBeenCalled();
+            await screen.unmount();
+        });
+
+        it('says where an Action the App started runs, without a failure or a button', async () => {
+            const approval = await leftBehind('executing', { inApp: true });
+            expect(TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS.some(presents => presents(approval))).toBe(true);
+            expect(TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS.some(presents => presents(approval, true))).toBe(false);
+            // A computer that runs it reports back itself.
+            const onComputer = await leftBehind('executing');
+            expect(TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS.some(presents => presents(onComputer))).toBe(false);
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-running')?.props.children).toBe(t('approvals.runsInApprovingApp'));
+            expect(screen.findByTestId('approval-prompt-retry')).toBeNull();
+            expect(screen.findByTestId('approval-prompt-delivery')).toBeNull();
+            await screen.unmount();
+        });
+
         it('says Not sent, not unsure, when the Home refused an offline computer', async () => {
             const screen = await renderCard(await producerSettledApproval('rejected', true), { chrome: 'inline' });
             expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.notSent'));
@@ -811,7 +920,7 @@ describe('ApprovalPromptCard', () => {
             listAskingComputer(computer);
             const screen = await renderCard(await producerSettledApproval(status), { chrome: 'inline' });
             expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel)
-                .toBe(t(status === 'rejected' ? 'session.askRecord.notSent' : 'session.askRecord.unsure'));
+                .toBe(t(status === 'rejected' ? 'session.askRecord.notSent' : 'approvals.answerUnsure'));
             expect(screen.findByTestId('approval-prompt-send-again') === null).toBe(gone !== null);
             const reason = screen.findByTestId('approval-prompt-delivery-reason')?.props.children;
             if (gone) expect(reason).toBe(t(gone));

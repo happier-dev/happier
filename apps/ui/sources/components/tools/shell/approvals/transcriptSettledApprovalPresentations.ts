@@ -8,6 +8,7 @@ import { presentsApprovalVisualTranscriptOccurrence } from '@/components/approva
 import { readApprovedSavedSkillResult } from '@/components/tools/renderers/system/savedSkillResultModel';
 import { readDeclinedApprovalCheckRunId } from '@/components/approvals/ApprovalAutomaticChecks';
 import { presentsSettledBrowserToolApproval } from '@/components/sessions/transcript/references/browserActionPhrase';
+import { isLeftBehindAtItsCall, isLeftBehindWithoutCall } from '@/components/approvals/approvalLeftBehind';
 import { isApprovalResultUndelivered, readApprovalResultDelivery } from '@/components/approvals/approvalResultDelivery';
 
 export const presentsSettledPetImportApproval: ApprovalSettledPresentation =
@@ -37,9 +38,12 @@ export const TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS: readonly ApprovalSettled
         && approval.origin?.kind === 'transcript_tool_call',
     // An app-approved call whose result did not reach its Session keeps its receipt at the call: held, not sent, or unsure.
     (approval) => approval.origin?.kind === 'transcript_tool_call' && isApprovalResultUndelivered(readApprovalResultDelivery(approval)),
+    // What the App that answered left undone keeps its next step at the call.
+    isLeftBehindAtItsCall,
 ];
 
 /** Settled requests that remain actionable attention above the composer instead of moving rows. */
 export const COMPOSER_SETTLED_APPROVAL_PRESENTATIONS: readonly ApprovalSettledPresentation[] = [
     (approval) => readApprovalExecutionFailure(approval) !== null,
+    isLeftBehindWithoutCall,
 ];

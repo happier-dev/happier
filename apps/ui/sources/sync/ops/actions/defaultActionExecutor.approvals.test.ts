@@ -1,7 +1,7 @@
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import {
     API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -406,6 +406,35 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(persistedApproval(artifactId).status).toBe('executed');
         expect(homes.requestsFor('/v1/account/profile').filter(request => request.input !== null)).toHaveLength(1);
         expect(outgoing).toEqual([]);
+    });
+
+    it.each(['open', 'approved'] as const)('runs an Account Action once when two Apps approve its %s request at the same instant', async status => {
+        const artifactId = `same-instant-${status}`;
+        const { v: _v, ...request } = ApprovalRequestV2Schema.parse(approvalRequest());
+        await seedApproval(artifactId, ApprovalRequestSchema.parse({ v: 2, ...request, status,
+            ...(status === 'approved' ? { decision: { kind: 'approve', decidedAtMs: 1 } } : {}),
+            approval: { flow: 'deferred', result: 'required' },
+            executionOriginV1: { ...request.executionOriginV1, accountId: 'account-a', serverIdentityId: 'srv_approval_home', target: undefined,
+                actionId: 'account.name.set', requestId: artifactId },
+            actionId: 'account.name.set', actionArgs: { name: 'Captain' }, summary: 'Set my name' }));
+        let finish!: () => void;
+        const running = new Promise<void>(resolve => { finish = resolve; });
+        homes.answer(homeId, '/v1/account/profile', { respondAfter: running,
+            body: { name: 'Captain', firstName: 'Captain', lastName: null, timestamp: 10 } });
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const otherApp = createDefaultActionExecutor({ resolveServerIdForSessionId: () => homeId });
+        // Even the same millisecond must not make one App take the other's start for its own.
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+        onTestFinished(() => { clock.mockRestore(); });
+        const presses = [executor, otherApp].map(app =>
+            app.execute('approval.request.decide', { artifactId, decision: 'approve' }, context()));
+        // The App that came second answers while the Action still runs, and leaves the record to the App that runs it.
+        expect(await Promise.race(presses)).toMatchObject({ ok: false, errorCode: 'approval_execution_outcome_unknown' });
+        expect(persistedApproval(artifactId)).toMatchObject({ status: 'executing' });
+        finish();
+        expect((await Promise.all(presses)).filter(result => result.ok)).toHaveLength(1);
+        expect(homes.requestsFor('/v1/account/profile').filter(entry => entry.input !== null)).toHaveLength(1);
+        expect(persistedApproval(artifactId)).toMatchObject({ status: 'executed', execution: { ok: true } });
     });
 
     it('delivers signed live CLI consent to its original daemon instead of an unpublished terminal relay', async () => {

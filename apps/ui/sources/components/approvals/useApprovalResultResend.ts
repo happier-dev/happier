@@ -5,10 +5,12 @@ import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approv
 import { canSendApprovalResultAgainV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
+import { useApprovalsDecidingHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
 import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
 import { useServerScopedMachineRecords } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { isApprovalAnswerUnrecorded } from './approvalLeftBehind';
 import { alertApprovalFailure, type useApprovalDecisionHandler } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 
 function readRecordedDecision(request: ApprovalRequest | TargetActionApprovalRequestV1): 'approve' | 'reject' | 'cancel' {
@@ -41,7 +43,9 @@ export function useApprovalResultResend(params: Readonly<{
   allowed: boolean;
   decide: ReturnType<typeof useApprovalDecisionHandler>;
 }>): Readonly<{
-  delivery: SessionInputAdmissionResultV1 | undefined; resent: boolean; sending: boolean; sendAgain: (() => void) | null;
+  delivery: SessionInputAdmissionResultV1 | undefined;
+  /** Finished, and nothing says whether the waiting Session was told: the App that answered may have been closed first. */
+  unrecorded: boolean; resent: boolean; sending: boolean; sendAgain: (() => void) | null;
   /** Why no later send can arrive: the asking computer was removed or replaced. Offline and unknown ones stay sendable. */
   computerGone: string | null;
 }> {
@@ -50,8 +54,12 @@ export function useApprovalResultResend(params: Readonly<{
   const [receipt, setReceipt] = React.useState<Readonly<{ artifactId: string; delivery: SessionInputAdmissionResultV1 }> | null>(null);
   const inFlight = React.useRef(false);
   const resent = receipt?.artifactId === artifactId ? receipt.delivery : undefined;
-  const delivery = resent ?? params.delivery;
-  const undelivered = canSendApprovalResultAgainV1(delivery);
+  // A recorded arrival stands, whatever a later copy of the same answer was told.
+  const arrived = params.delivery !== undefined && !canSendApprovalResultAgainV1(params.delivery);
+  const delivery = arrived ? params.delivery : resent ?? params.delivery;
+  const decidingHere = useApprovalsDecidingHere().has(artifactId);
+  const unrecorded = delivery === undefined && !decidingHere && request !== null && isApprovalAnswerUnrecorded(request);
+  const undelivered = unrecorded || canSendApprovalResultAgainV1(delivery);
   const machineId = undelivered ? readOnlyDestinationMachineId(request) : undefined;
   const [machine] = useServerScopedMachineRecords(React.useMemo(
     () => machineId ? [{ serverId, machineId }] : [], [machineId, serverId]));
@@ -72,6 +80,6 @@ export function useApprovalResultResend(params: Readonly<{
       setSending(false);
     }
   }, [artifactId, decide, request]);
-  return { delivery, resent: resent !== undefined, sending, computerGone,
+  return { delivery, unrecorded, resent: resent !== undefined, sending, computerGone,
     sendAgain: request && params.allowed && undelivered && !computerGone ? () => { void send(); } : null };
 }

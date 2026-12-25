@@ -101,6 +101,7 @@ import {
   type OpenApprovalArtifactForSession,
   type OpenApprovalSessionReference,
 } from '../domains/artifacts/approvalArtifacts';
+import { useApprovalsDecidingHere } from '../domains/artifacts/approvalsDecidingHere';
 import { countEnabledAutomationDefinitionsLinkedToSession } from '../domains/automations/automationSessionLink';
 import type { LocalSettings } from '../domains/settings/localSettings';
 import type { SessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -4866,6 +4867,7 @@ function useSessionApprovalArtifacts(
   const ready = useStorage(state => state.isDataReady);
   const membership = useStorage(state => targetSessionId ? state.ordinarySessionListMembershipByServerId : null);
   const sessionServerId = useStorage(state => targetSessionId ? state.sessions[targetSessionId]?.serverId : undefined, sessionScope);
+  const decidingHere = useApprovalsDecidingHere();
   return React.useMemo(() => {
     if (!targetServerId || !targetSessionId || !ready) return emptyOpenApprovalArtifactsForSession;
     const normalizedTarget = { serverId: targetServerId, sessionId: targetSessionId };
@@ -4874,7 +4876,7 @@ function useSessionApprovalArtifacts(
       && actionIds.includes(artifact.header.actionId)) : visible;
     const options = {
       knownSessionAddresses: listSessionAddressesForSessionIdFromLocalState(getStorage().getState(), targetSessionId),
-      ...(settledPresentations ? { settledPresentations } : {}),
+      ...(settledPresentations ? { settledPresentations, decidingHere } : {}),
     };
     const approvals = projection === 'open'
       ? listOpenApprovalArtifactsForSession(artifacts, normalizedTarget, options)
@@ -4883,7 +4885,7 @@ function useSessionApprovalArtifacts(
         : listTranscriptApprovalArtifactsForSession(artifacts, normalizedTarget, options);
     return approvals.length === 0 ? emptyOpenApprovalArtifactsForSession : approvals;
   }, [rows, ready, membership, sessionServerId, targetServerId, targetSessionId, projection,
-    settledPresentations, profilesGeneration, actionIds]);
+    settledPresentations, profilesGeneration, actionIds, decidingHere]);
 }
 
 export function useAllArtifacts(): DecryptedArtifact[] {

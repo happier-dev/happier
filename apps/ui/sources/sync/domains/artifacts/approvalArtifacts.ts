@@ -202,7 +202,7 @@ export function listApprovalArtifactIdsNeedingHydrationForSession(
  * decided (its receipt, or its declined line). Contributed by the body owner; the projection never
  * reads Action ids.
  */
-export type ApprovalSettledPresentation = (approval: ApprovalRequest) => boolean;
+export type ApprovalSettledPresentation = (approval: ApprovalRequest, decidingHere?: boolean) => boolean;
 
 export function listOpenApprovalArtifactsForSession(
     artifacts: readonly DecryptedArtifact[],
@@ -234,6 +234,8 @@ export function listComposerApprovalArtifactsForSession(
     options?: Readonly<{
         knownSessionAddresses?: readonly SessionAddress[];
         settledPresentations?: readonly ApprovalSettledPresentation[];
+        /** Requests this App is still answering. */
+        decidingHere?: ReadonlySet<string>;
     }>,
 ): OpenApprovalAttentionArtifactForSession[] {
     const presentations = options?.settledPresentations ?? [];
@@ -241,7 +243,7 @@ export function listComposerApprovalArtifactsForSession(
     if (presentations.length === 0) return listSessionApprovalArtifacts(artifacts, target, knownSessionAddresses, null);
     const matchesTarget = createTargetReferenceMatcher(target, knownSessionAddresses);
     const latestSuccessByOperand = new Map<string, number>();
-    const visible = listSessionApprovalArtifacts(artifacts, target, knownSessionAddresses, approval => {
+    const visible = listSessionApprovalArtifacts(artifacts, target, knownSessionAddresses, (approval, artifactId) => {
         // The person approved a contributed Action here, so its settled failure is said here too. When its window was
         // gone or it was canceled, the press itself already said so.
         if ('kind' in approval) return approval.execution?.ok === false
@@ -256,7 +258,7 @@ export function listComposerApprovalArtifactsForSession(
                 }
             }
         }
-        return presentations.some(presents => presents(approval));
+        return presentations.some(presents => presents(approval, options?.decidingHere?.has(artifactId)));
     });
     if (latestSuccessByOperand.size === 0) return visible;
     return visible.filter(({ approval }) => {
@@ -279,11 +281,14 @@ export function listTranscriptApprovalArtifactsForSession(
     options?: Readonly<{
         knownSessionAddresses?: readonly SessionAddress[];
         settledPresentations?: readonly ApprovalSettledPresentation[];
+        /** Requests this App is still answering. */
+        decidingHere?: ReadonlySet<string>;
     }>,
 ): OpenApprovalArtifactForSession[] {
     const presentations = options?.settledPresentations ?? [];
     return listSessionApprovalArtifacts(artifacts, target, options?.knownSessionAddresses ?? [],
-        presentations.length > 0 ? (approval) => !('kind' in approval) && presentations.some((presents) => presents(approval)) : null)
+        presentations.length > 0 ? (approval, artifactId) => !('kind' in approval)
+            && presentations.some((presents) => presents(approval, options?.decidingHere?.has(artifactId))) : null)
         .filter(isBuiltInOpenApprovalArtifactForSession);
 }
 
@@ -291,7 +296,7 @@ function listSessionApprovalArtifacts(
     artifacts: readonly DecryptedArtifact[],
     target: SessionAddress | string,
     knownSessionAddresses: readonly SessionAddress[],
-    keepsSettled: ((approval: OpenApprovalAttentionArtifactForSession['approval']) => boolean) | null,
+    keepsSettled: ((approval: OpenApprovalAttentionArtifactForSession['approval'], artifactId: string) => boolean) | null,
 ): OpenApprovalAttentionArtifactForSession[] {
     if (typeof target === 'string' && !target.trim()) return [];
     const matchesTarget = createTargetReferenceMatcher(target, knownSessionAddresses);
@@ -311,7 +316,7 @@ function listSessionApprovalArtifacts(
         if (!admitted?.sessionEntry) return [];
         const entry = admitted.sessionEntry;
         const { approval } = entry;
-        if (approval.status === 'open' ? open === null : !keepsSettled?.(approval)) return [];
+        if (approval.status === 'open' ? open === null : !keepsSettled?.(approval, artifact.id)) return [];
         return [entry];
     });
 }

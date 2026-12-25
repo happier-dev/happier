@@ -553,6 +553,19 @@ describe('AgentInputPermissionRequests', () => {
             expect(cards.map((node) => node.props.settledPresentation ?? 'full')).toEqual(['full', 'line']);
         });
 
+        it('brings an approval that never started back once nothing waits, and never counts it as a failure', async () => {
+            const notStarted = approval('not-started', 'open');
+            const left = { ...notStarted, approval: { ...notStarted.approval, v: 2, status: 'approved', actionId: 'account.name.set', actionArgs: { name: 'Captain' },
+                decision: { kind: 'approve', decidedAtMs: 2 }, approval: { flow: 'deferred', result: 'required' },
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home', actionId: 'account.name.set',
+                    requestId: 'request', caller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 } } } } as unknown as typeof notStarted;
+            const waiting = await renderScreen(React.createElement(AgentInputPermissionRequests, props([left, approval('pending', 'open')])));
+            expect(waiting.findAll((node) => String(node.type) === 'ApprovalPromptCard').map((node) => node.props.artifact.id)).toEqual(['pending']);
+            expect(waiting.findByTestId(FOLD_TEST_ID)).toBeNull();
+            const answered = await renderScreen(React.createElement(AgentInputPermissionRequests, props([left])));
+            expect(answered.findAll((node) => String(node.type) === 'ApprovalPromptCard').map((node) => node.props.artifact.id)).toEqual(['not-started']);
+        });
+
         it('lists shown earlier failures after the first as lines too, and never folds a pending request', async () => {
             const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, props([
                 approval('failed-1', 'executed'), approval('failed-2', 'executed'), approval('pending', 'open'),

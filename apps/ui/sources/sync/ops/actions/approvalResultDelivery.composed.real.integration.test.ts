@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import nacl from 'tweetnacl';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -17,7 +18,6 @@ import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteH
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { sessionPendingRoutes } from '../../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
-import { registerSessionMessageRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
 import { machinesRoutes } from '../../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { featuresRoutes } from '../../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { registerAccountEncryptionRoutes } from '../../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -31,21 +31,27 @@ import { qualifyCurrentAccountStoredContentSocket } from '../../../../../server/
 import { createSessionPublisherPresence } from '../../../../../server/sources/app/presence/sessionPublisherPresence';
 import { materializeNextPendingMessage } from '../../../../../server/sources/app/session/pending/materializeNextPendingMessage';
 import { settlePendingInputAdmission } from '../../../../../server/sources/app/session/pending/pendingMessageService';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '../../../../../server/sources/testkit/accountEncryption';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { db } from '../../../../../server/sources/storage/db';
 import { ApiMachineClient } from '../../../../../cli/src/api/apiMachine';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { sendSessionMessage } from '../../../../../cli/src/session/services/sendSessionMessage';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createTestMetadata } from '../../../../../cli/src/testkit/backends/sessionMetadata';
+import { isLeftBehindWithoutCall } from '@/components/approvals/approvalLeftBehind';
 import { presentApprovalResultDelivery, readApprovalResultDelivery } from '@/components/approvals/approvalResultDelivery';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { buildSettledSignedSessionApprovalOrigin } from '@/dev/testkit/fixtures/signedSessionApprovalOrigin';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { Encryption } from '@/sync/encryption/encryption';
+import { encodeBase64 } from '@/encryption/base64';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -67,30 +73,41 @@ type HomeOptions = Readonly<{
     revoked?: boolean;
     /** The Session has no publisher-committed target yet. */
     uncommitted?: boolean;
-    /** The request names its asking computer without a signature, so only that computer can deliver the answer. */
+    /** The request names its asking computer without a signature and an Action only that computer runs, so it delivers the answer. */
     ordinaryRequest?: boolean;
     /** The asking computer belongs to another person, who had shared it. */
     sharedComputer?: boolean;
+    /** An end-to-end encrypted Account, whose Home stores only what its Apps sealed. */
+    encrypted?: boolean;
+    /** The person said no. */
+    declined?: boolean;
 }>;
 
 /**
- * One Account, its computer and a finished request at a real Home on SQLite. Stand-ins: Artifact storage, the app's
- * Session read and its cached computer row. Approval replay, both senders, admission and Pending stay real.
+ * One Account, its computer and a finished request at a real Home on SQLite. Stand-ins: Artifact storage and the app's
+ * cached computer row. Approval replay, both senders, admission and Pending stay real.
  */
 async function openFinishedRequest(options: HomeOptions = {}) {
-    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const secret = nacl.randomBytes(32);
+    const mode = options.encrypted ? 'e2ee' : 'plain';
+    const account = await db.account.create({ data: { encryptionMode: mode, ...(options.encrypted ? createSignedAccountContentBinding(
+        nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey, nacl.sign.keyPair.fromSeed(secret)) : {}) } });
+    if (options.encrypted) await enrollE2eeFixtureAccount(account.id, secret);
     const custodian = options.sharedComputer ? await db.account.create({ data: { encryptionMode: 'plain' } }) : account;
+    const codec = options.encrypted ? await createEncryptedArtifactCodec(secret) : null;
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id, active: options.computerOnline === true,
-        lastActiveAt: new Date(), installationId: randomUUID(), metadata: encodePlainMachineStoredContent({ host: 'resumed-host', platform: 'linux',
-            happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
-        dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')), operationProtocolCapabilitiesRevision: 1,
+        lastActiveAt: new Date(), installationId: randomUUID(), metadata: codec ? encodeBase64(nacl.randomBytes(48), 'base64')
+            : encodePlainMachineStoredContent({ host: 'resumed-host', platform: 'linux',
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+        dataEncryptionKey: new Uint8Array(Buffer.from(codec?.dataEncryptionKey ?? MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')), operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: options.capable === false ? {} : { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
         ...(options.revoked ? { revokedAt: new Date() } : {}) } });
     const installationId = machine.installationId!;
-    const stored = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
-        credentials: { token: 'unused', encryption: null }, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const stored = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+        credentials: { token: 'unused', encryption: options.encrypted ? { type: 'legacy', secret } : null }, accountEncryptionMode: mode,
+        ...(options.encrypted ? { storedContentMode: 'e2ee' as const, encryptionKey: secret, encryptionVariant: 'legacy' as const } : { storedContentMode: 'plain' as const }),
         metadata: createTestMetadata({ machineId: machine.id }), agentState: null });
-    const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', active: true,
+    const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: mode, active: true,
         lastActiveAt: new Date(), metadataLayoutVersion: stored.metadataLayoutVersion, metadata: stored.sharedMetadata.ciphertext,
         ownerMetadata: JSON.stringify(stored.ownerMetadata), agentState: stored.agentState } });
     await db.accessKey.create({ data: { accountId: account.id, sessionId: session.id, machineId: machine.id, data: 'test-key' } });
@@ -105,14 +122,22 @@ async function openFinishedRequest(options: HomeOptions = {}) {
                 organization: { folderId: null, tagIds: [] },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
         }) };
-    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => account.id, encryptionMode: 'plain' });
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => account.id, encryptionMode: mode });
+    const artifactId = randomUUID();
     const app = createAuthenticatedTestApp();
     sessionPendingRoutes(app);
-    registerSessionMessageRoutes(app);
     machinesRoutes(app);
+    sessionRoutes(app);
     await app.ready();
+    // The App's page can close while it sends: from then on nothing it asks gets through until it is opened again.
+    let closing: Readonly<{ sendArrives: boolean; recordArrives: boolean }> | null = null;
+    let closed = false;
     const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: `https://${account.id}.approval-delivery.test`,
-        serverIdentityId: homeIdentity, accountId: account.id, currentAccount: true }], route: async request => {
+        serverIdentityId: homeIdentity, accountId: account.id, currentAccount: true, ...(options.encrypted ? { accountMode: mode,
+            credentials: { token: createServedHomeAccountToken(account.id, true), secret: encodeBase64(secret, 'base64url') },
+            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) } : {}) }], route: async request => {
+        const writesRecord = request.method === 'POST' && request.url.pathname === `/v1/artifacts/${artifactId}`;
+        if (closed && !(closing?.recordArrives && writesRecord)) throw new TypeError('Failed to fetch');
         const artifact = artifacts.handle(request.url.pathname + request.url.search, {
             method: request.method, headers: request.headers, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
         });
@@ -122,30 +147,32 @@ async function openFinishedRequest(options: HomeOptions = {}) {
             features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
             return Response.json(features);
         }
-        if (request.url.pathname === `/v2/sessions/${session.id}`) return Response.json({ session:
-            createPlainSessionWithDisplayRecordFixture({ id: session.id, active: true, metadata }) });
+        closed = closing !== null && request.method === 'POST' && request.url.pathname === `/v2/sessions/${session.id}/pending`;
+        if (closed && !closing?.sendArrives) throw new TypeError('Failed to fetch');
         const response = await app.inject({ method: request.method, url: request.url.pathname + request.url.search,
             headers: { 'x-test-user-id': request.accountId ?? '', 'x-happier-account-stored-content-protocol': '4' },
             ...(request.body === undefined ? {} : { payload: request.body }) });
+        if (closed) throw new TypeError('Failed to fetch');
         return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
     } });
     const home = homes.homes.home!;
-    const artifactId = randomUUID();
     const localId = `approval-result:${artifactId}`;
     const attribution = { requestRef: 'original-input', requester: { serverId: homeIdentity, accountId: account.id },
         persona: { serverId: homeIdentity, sessionId: session.id }, origin: null };
-    const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 2,
+    const actionId = options.ordinaryRequest ? 'session.stop' : 'session.status.set_reason';
+    const approval = ApprovalRequestV2Schema.parse({ v: 2, status: options.declined ? 'rejected' : 'executed', createdAtMs: 1, updatedAtMs: 2,
         createdBy: { surface: 'agent', sessionId: session.id }, requestedSurface: 'agent',
         approval: { flow: 'deferred', result: 'optional' },
         executionOriginV1: options.ordinaryRequest ? { v: 1, authority: 'account_automation', surface: 'agent',
             caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
             serverId: home.id, serverIdentityId: homeIdentity, accountId: account.id, actionRequestAttributionV1: attribution,
-            machineId: machine.id, requesterSessionMachineId: machine.id, actionId: 'session.status.set_reason', requestId: randomUUID() }
+            machineId: machine.id, requesterSessionMachineId: machine.id, actionId, requestId: randomUUID() }
             : buildSettledSignedSessionApprovalOrigin({ serverId: home.id, serverIdentityId: homeIdentity, accountId: account.id,
                 sessionId: session.id, machineId: 'retired-birth-machine', installationId: 'retired-installation', reason: 'Completed' }),
-        actionId: 'session.status.set_reason', actionArgs: options.ordinaryRequest ? { reason: 'Completed' } : null, summary: 'Set status',
-        decision: { kind: 'approve', decidedAtMs: 1, authority: 'present_user' },
-        execution: { executedAtMs: 2, ok: true, result: { ok: true, sessionId: session.id, reason: 'Completed', version: 2 } },
+        actionId, actionArgs: options.ordinaryRequest ? { sessionId: session.id } : null, summary: 'Set status',
+        decision: { kind: options.declined ? 'reject' : 'approve', decidedAtMs: 1, authority: 'present_user' },
+        ...(options.declined ? {} : { execution: { executedAtMs: 2, ok: true,
+            result: { ok: true, sessionId: session.id, reason: 'Completed', version: 2 } } }),
     });
     const observed = buildApprovalDecisionResult(approval);
     if (!observed.ok || !observed.result || typeof observed.result !== 'object' || Array.isArray(observed.result)) {
@@ -153,24 +180,42 @@ async function openFinishedRequest(options: HomeOptions = {}) {
     }
     const message = JSON.stringify({ artifactId, actionId: approval.actionId, ...observed.result });
     const seeded = await artifacts.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: artifactId,
-        header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(approval)),
-        body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+        header: await (codec?.artifact.encryptHeader ?? encodePlainArtifactStoredContent)(buildApprovalRequestArtifactHeaderV1(approval)),
+        body: await (codec?.artifact.encryptBody ?? encodePlainArtifactStoredContent)({ body: JSON.stringify(approval) }),
+        dataEncryptionKey: codec?.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
     expect(seeded?.ok).toBe(true);
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     storage.getState().applySessions([createSessionFixture({ id: session.id, serverId: home.id, active: true,
-        encryptionMode: 'plain', metadata })]);
+        encryptionMode: mode, metadata })]);
     storage.getState().applyMachines([createMachineFixture({ id: machine.id, active: options.computerOnline === true, activeAt: Date.now(),
         presenceProtocolVersion: 1, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, managedMachineRef: null })],
         true, { sourceServerId: home.id });
     const executor = createDefaultActionExecutor({ resolveServerIdForSessionId: () => home.id });
     return { account, custodian, machine: { ...machine, installationId }, session, target, app, home, artifactId, localId, attribution, approval, message,
-        send: (callerAuthority: 'present_user' | 'account_automation' = 'present_user') => executor.replayApprovedApprovalRequest({ artifactId,
-            callerAuthority, currentAccount: { accountId: account.id, serverId: home.id, serverIdentityId: homeIdentity } }),
+        /** A person's Send again repeats the stored decision; a host's own retry only replays the record. */
+        send: (callerAuthority: 'present_user' | 'account_automation' = 'present_user') => callerAuthority === 'present_user'
+            ? executor.execute('approval.request.decide', { artifactId, decision: options.declined ? 'reject' : 'approve' }, { surface: 'ui', authority: 'present_user',
+                actionCaller: { kind: 'host' }, serverId: home.id })
+            : executor.replayApprovedApprovalRequest({ artifactId, callerAuthority,
+                currentAccount: { accountId: account.id, serverId: home.id, serverIdentityId: homeIdentity } }),
+        closeWhileSending: (next: NonNullable<typeof closing>) => { closing = next; },
+        openAgain: () => { closing = null; closed = false; },
         readStored: () => ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!)),
+        openStored: async () => ApprovalRequestV2Schema.parse(JSON.parse((await codec!.artifact.decryptBody(artifacts.read(artifactId)!.body!))!.body!)),
         readWaiting: () => db.sessionPendingMessage.findMany({ where: { sessionId: session.id } }),
         readMessages: () => db.sessionMessage.findMany({ where: { sessionId: session.id } }),
         close: async () => { await homes.dispose(); await app.close(); } };
 }
+/** The key an App seals a new request with, itself sealed to the Account. */
+async function createEncryptedArtifactCodec(secret: Uint8Array) {
+    const dataKey = ArtifactEncryption.generateDataEncryptionKey();
+    const artifact = new ArtifactEncryption(dataKey);
+    const encryption = await Encryption.create(secret);
+    return { artifact: { encryptHeader: artifact.encryptHeader.bind(artifact), encryptBody: artifact.encryptBody.bind(artifact),
+        decryptBody: artifact.decryptBody.bind(artifact) },
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64') };
+}
+
 type FinishedRequest = Awaited<ReturnType<typeof openFinishedRequest>>;
 
 /**
@@ -269,7 +314,7 @@ it.each(['available', 'update-required', 'unavailable', 'uncommitted'] as const)
             await replay();
             // The run record answers; the refused delivery is its receipt beside it.
             expect(delivery).toMatchObject({ status: 'rejected', code: state === 'update-required'
-                ? 'session_input_target_update_required' : 'session_input_target_unavailable' });
+                ? 'session_input_target_update_required' : 'session_input_machine_binding_unavailable' });
             expect(await request.readWaiting()).toEqual([]);
         }
         if (state === 'update-required') {
@@ -307,7 +352,9 @@ it.each([
         if (copy !== 'waiting') expect(await deliverNext(request)).toBe(true);
         const before = { waiting: await request.readWaiting(), messages: await request.readMessages() };
         expect({ waiting: before.waiting.length, messages: before.messages.length })
-            .toEqual(copy === 'waiting' ? { waiting: 1, messages: 0 } : { waiting: 0, messages: 1 });
+            // The Home keeps the row of an arrived message until the Agent has taken it.
+            .toEqual({ waiting: 1, messages: copy === 'waiting' ? 0 : 1 });
+        expect(before.waiting[0]!.deliveryState).toBe(copy === 'waiting' ? null : 'delivering');
 
         const result = await request.send();
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed', delivery } });
@@ -315,6 +362,54 @@ it.each([
         expect({ waiting: await request.readWaiting(), messages: await request.readMessages() }).toEqual(before);
     } finally {
         await computer.close();
+        await request.close();
+    }
+});
+
+it('leaves one encrypted message when two Apps send the same answer at the same time, and after another press', async () => {
+    const request = await openFinishedRequest({ encrypted: true });
+    try {
+        // Each App seals the answer itself, so the Home cannot see that both copies say the same.
+        const [first, second] = await Promise.all([request.send(), request.send()]);
+        for (const result of [first, second]) expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed' } });
+        const waiting = await request.readWaiting();
+        expect(waiting).toHaveLength(1);
+        expect(waiting[0]).toMatchObject({ localId: request.localId, content: { t: 'encrypted' } });
+        // One App knows it was sent; the other never says it was not.
+        const said = [first, second].map(result => (result as { result: { delivery?: { status: string } } }).result.delivery?.status);
+        expect(said, JSON.stringify(said)).toContain('accepted');
+        expect(said).not.toContain('rejected');
+        const stored = await request.openStored();
+        expect(stored).toMatchObject({ status: 'executed', delivery: { status: 'accepted' } });
+
+        expect(await request.send()).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status: 'accepted' } } });
+        expect(await request.readWaiting()).toEqual(waiting);
+    } finally {
+        await request.close();
+    }
+});
+
+it.each([
+    ['before the Home had the "no"', { sendArrives: false, recordArrives: false }],
+    ['after the Home had the "no"', { sendArrives: true, recordArrives: false }],
+    ['before the Home had the "no", with its doubt recorded', { sendArrives: false, recordArrives: true }],
+    ['after the Home had the "no", with its doubt recorded', { sendArrives: true, recordArrives: true }],
+] as const)('lets a person send the answer again, once, when the page closed %s', async (_name, closing) => {
+    const request = await openFinishedRequest({ declined: true });
+    try {
+        request.closeWhileSending(closing);
+        await request.send();
+        request.openAgain();
+        expect(await request.readWaiting()).toHaveLength(closing.sendArrives ? 1 : 0);
+        const left = request.readStored();
+        expect(left.delivery?.status).toBe(closing.recordArrives ? 'outcomeUnknown' : undefined);
+        // Either way the request keeps its place above the composer, where the card offers Send again.
+        expect(isLeftBehindWithoutCall(left)).toBe(true);
+
+        expect(await request.send()).toMatchObject({ ok: true, result: { status: 'rejected', delivery: { status: 'accepted' } } });
+        expect(await request.readWaiting()).toMatchObject([{ localId: request.localId }]);
+        expect(isLeftBehindWithoutCall(request.readStored())).toBe(false);
+    } finally {
         await request.close();
     }
 });
@@ -346,6 +441,9 @@ it('delivers the answer once when the app\'s copy waits at the Home and the comp
     }
 });
 
+/** The app's connection outlives one test, so it asks the test that runs now. */
+let answerComputerCall: (call: SocketRpcRequestPayload) => Promise<unknown>;
+
 /** Routes the app's computer calls through the Home's real admission; only the Socket.IO connections are replaced. */
 async function routeComputerCalls(request: FinishedRequest, hooks: Readonly<{
     beforeHome?: () => Promise<void>;
@@ -363,7 +461,7 @@ async function routeComputerCalls(request: FinishedRequest, hooks: Readonly<{
     } }) };
     const io = createSocketRoomDiscoveryHarness(async room =>
         room === computer.id || room === `rpc:${request.custodian.id}:${replay}` ? [computer] : []);
-    installSessionActionRpcBoundary(async (call: SocketRpcRequestPayload) => {
+    answerComputerCall = async call => {
         const caller = Object.assign(createAuthenticatedFakeSocket({ id: `app-${randomUUID()}`, data: { clientType: 'user-scoped' } }),
             { handshake: { auth: { token } } });
         qualifyCurrentAccountStoredContentSocket(caller);
@@ -374,7 +472,8 @@ async function routeComputerCalls(request: FinishedRequest, hooks: Readonly<{
         await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, call, (value: unknown) => { answer = value; });
         if (call.method === replay) answers.push(answer);
         return answer;
-    }, { transformAcknowledgement: acknowledgement => acknowledgement.result });
+    };
+    installSessionActionRpcBoundary(call => answerComputerCall(call), { transformAcknowledgement: acknowledgement => acknowledgement.result });
     return answers;
 }
 
@@ -418,15 +517,17 @@ it('says Not sent when the computer drops off before the Home forwards the call,
 it('queues nothing when the access to a shared computer was withdrawn', async () => {
     const request = await openFinishedRequest({ computerOnline: true, ordinaryRequest: true, sharedComputer: true });
     const grant = await db.machineGrant.create({ data: { principalKind: 'account', machineId: request.machine.id, accountId: request.account.id,
-        accessLevel: 'edit', createdByAccountId: request.custodian.id } });
+        accessLevel: 'view', createdByAccountId: request.custodian.id } });
+    let forwarded = 0;
     const answers = await routeComputerCalls(request, { beforeHome: async () => {
         await db.machineGrant.deleteMany({ where: { id: grant.id } });
-    } });
+    }, answerOnComputer: async () => { forwarded += 1; throw new Error('The computer never answered'); } });
     try {
         const result = await request.send();
         expect(answers, JSON.stringify(result)).toHaveLength(1);
-        expect(answers[0]).toMatchObject({ ok: false });
-        expect(JSON.stringify(answers[0])).not.toContain('machine_unavailable');
+        // The Home itself refuses it, for the missing access, and the computer never hears of it.
+        expect(answers[0]).toMatchObject({ ok: false, failureCause: { phase: 'rpc.admission.machine', errorCode: 'access_denied' } });
+        expect(forwarded).toBe(0);
         // Not the offline answer, so the receipt claims nothing about whether it arrived.
         expect(request.readStored()).toMatchObject({ status: 'executed', delivery: { status: 'outcomeUnknown' } });
         expect(await request.readWaiting()).toEqual([]);

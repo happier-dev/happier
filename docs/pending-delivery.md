@@ -93,6 +93,15 @@ receipt is refused or its outcome is unknown. That sends the recorded answer aga
 under the same identity and never runs the approved Action again; a copy that had
 already arrived counts as delivered only when its text is the same.
 
+An App can be closed right after an answer is saved. A finished request whose Session
+waits for the answer and which holds no delivery receipt therefore offers the same
+**Send again**; nothing is sent by itself. An approval that never started offers
+**Retry**, which starts the saved approval through its execution claim, so it runs
+once however many Apps press it. A request an App is running says only that: its
+record can't tell a slow Action from an App that was closed. Two Apps that send the
+same answer leave one message, also in an encrypted Session, where the Home cannot
+compare the two copies.
+
 ## Composer send choices (0.3 development)
 
 The existing-session composer's send button offers per-message choices on long

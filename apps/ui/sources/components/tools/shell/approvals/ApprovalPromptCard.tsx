@@ -87,6 +87,8 @@ import { useApprovalReview } from '@/components/approvals/useApprovalReview';
 import { ConfidentialEntryNotice, useConfidentialHomeSignIn } from '@/components/approvals/ConfidentialEntryNotice';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import { useApprovalResultResend } from '@/components/approvals/useApprovalResultResend';
+import { canStartApprovedRequest, isLeftBehindWithoutCall, runsInApprovingApp } from '@/components/approvals/approvalLeftBehind';
+import { useApprovalsDecidingHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
 
 
 type ApprovalPromptCardArtifact = Pick<DecryptedArtifact, 'id' | 'header' | 'sourceServerId'>;
@@ -469,16 +471,34 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const sourceInteraction = transcriptSource.useInteraction();
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
     const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision.viewerIsRequester);
-    const approvalRouteUnavailable = props.approval.status === 'open' && isApprovalReplayRouteUnavailable(props.approval);
+    const decidingHere = useApprovalsDecidingHere().has(props.artifact.id);
+    const approvedNotStarted = !decidingHere && canStartApprovedRequest(props.approval);
+    const approvalRouteUnavailable = (props.approval.status === 'open' || approvedNotStarted) && isApprovalReplayRouteUnavailable(props.approval);
     const accessDisabled = !canApprove || Boolean(approvalDisabledReason);
     const decisionDisabled = accessDisabled || approvalRouteUnavailable || requesterDecision.withheld;
     // Where a settled result went, from the record's own receipt (the approval page's Delivery row); delivered stays
     // quiet unless the person just sent it again here.
     const resultResend = useApprovalResultResend({ artifactId: props.artifact.id, request: props.approval, serverId: approvalHome.serverId,
         delivery: readApprovalResultDelivery(props.approval), allowed: !decisionDisabled, decide });
-    const deliveryReceipt = React.useMemo(() => props.approval.status === 'open' || declined ? null
-        : presentApprovalResultDelivery(resultResend.delivery, { sayDelivered: resultResend.resent, computerGone: resultResend.computerGone }),
-    [declined, props.approval.status, resultResend.computerGone, resultResend.delivery, resultResend.resent]);
+    const deliveryReceipt = React.useMemo(() => props.approval.status === 'open' ? null
+        : presentApprovalResultDelivery(resultResend.delivery, { sayDelivered: resultResend.resent, computerGone: resultResend.computerGone,
+            unrecorded: resultResend.unrecorded }),
+    [props.approval.status, resultResend.computerGone, resultResend.delivery, resultResend.resent, resultResend.unrecorded]);
+    // The saved approval starts its Action: the choices made with it are recorded, so nothing is asked again.
+    const starting = React.useRef(false);
+    const startApproved = React.useCallback(async () => {
+        if (starting.current) return;
+        starting.current = true;
+        setIsDeciding(true);
+        try {
+            if (!await decide('approve')) Modal.alert(t('common.error'), t('approvals.decisionError'));
+        } catch (error) {
+            alertApprovalFailure(error);
+        } finally {
+            starting.current = false;
+            setIsDeciding(false);
+        }
+    }, [decide]);
     const canOpenToolRoute = transcriptSource.navigate !== null && canOpenPermissionToolCallRoute(props.location ?? null);
     // Before checks hold this Action (05 S6/S8/S9): the footer answers a shared check's consent, cancels a running
     // check, or approves anyway after a failed one; the body says which check and why.
@@ -627,7 +647,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             // The page's description line: what the stored request says beyond its title.
             : presentedTitle.detail;
     const waiting = props.approval.status === 'open' && !failureOutcome;
-    const failureHeaderAccessory = failureOutcome && props.approval.status !== 'open'
+    const failureHeaderAccessory = (failureOutcome || isLeftBehindWithoutCall(props.approval)) && props.approval.status !== 'open'
         ? <ApprovalDecisionFooter isDeciding={false} onDismiss={onDismissFailure} /> : null;
     if (settledFailure && props.settledPresentation === 'line' && viewToolButton) {
         return (
@@ -643,6 +663,11 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             {...automaticChecksPresentation} failureReason={failureOutcome?.reason ?? null}
             onOpenRoute={openChecksRoute} testID="approval-prompt-automatic-checks" />
     ) : null;
+    // An instructions edit's body already says what its decline kept, so the generic line would say it twice.
+    const settledStatus = declined && !promptDocUpdate || deliveryReceipt && props.approval.status === 'executed' && !failureOutcome ? (
+        <ToolOutcomeStatus testID={declined ? 'approval-prompt-declined' : 'approval-prompt-done'} label={formatApprovalStatusLabel(props.approval.status)}
+            glyph={declined ? 'minus-circle' : 'check'} tone="quiet" />
+    ) : null;
     return (
         <ApprovalPromptChrome
             testID="approval-prompt-card"
@@ -655,17 +680,22 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             subtitle={cardSubtitle}
             subtitleNumberOfLines={waiting ? undefined : 2}
             // A failed card closes from its head, so several of them in the tray stay a line or two each.
-            headerAccessory={canOpenToolRoute || failureOutcome || (proposal && proposalMode && props.approval.status === 'open') ? (
+            headerAccessory={canOpenToolRoute || failureHeaderAccessory || (proposal && proposalMode && props.approval.status === 'open') ? (
                 <View style={styles.headerAccessories}>
                     {proposal && proposalMode && props.approval.status === 'open' ? <ResourceProposalModeChip mode={proposalMode} /> : null}
                     {viewToolButton}
                     {failureHeaderAccessory}
                 </View>
             ) : null}
-            // An instructions edit's body already says what its decline kept, so the generic line would say it twice.
-            footer={props.approval.status !== 'open' ? (declined && !promptDocUpdate ? (
-                <ToolOutcomeStatus testID="approval-prompt-declined" label={formatApprovalStatusLabel(props.approval.status)}
-                    glyph="minus-circle" tone="quiet" />
+            footer={props.approval.status !== 'open' ? (settledStatus ? deliveryReceipt ? undefined : settledStatus
+            : approvedNotStarted ? (
+                <ApprovalDecisionBar layout="inline" size="small" quiet busy={isDeciding}
+                    note={approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : t('approvals.approvedNotStarted')}
+                    noteTestID="approval-prompt-not-started"
+                    approve={decisionDisabled && !approvalRouteUnavailable ? undefined : { label: t('common.retry'), testID: 'approval-prompt-retry',
+                        disabled: isDeciding || decisionDisabled, onPress: () => { void startApproved(); } }} />
+            ) : !decidingHere && runsInApprovingApp(props.approval) ? (
+                <Text testID="approval-prompt-running" style={styles.previewText}>{t('approvals.runsInApprovingApp')}</Text>
             ) : undefined) : decisionRecorded ? undefined : requesterDecision.withheld ? (
                 <Text testID="approval-prompt-requester-waiting" style={styles.previewText}>
                     {requesterDecision.waitingText}
@@ -726,8 +756,9 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     onNavigate={transcriptSource.navigate ? onOpenReason : undefined} />
             ) : null}
             {deliveryReceipt ? (
-                // The receipt is this settled card's news: where the result went, then why, under the title.
+                // The receipt is this settled card's news: what became of the request, where its result went, then why.
                 <View style={styles.deliveryReceipt}>
+                    {settledStatus}
                     <ToolOutcomeStatus testID="approval-prompt-delivery" label={deliveryReceipt.detail}
                         glyph={deliveryReceipt.kind === 'sent' ? 'check' : deliveryReceipt.kind === 'held' ? 'clock' : deliveryReceipt.kind === 'not_sent' ? 'minus-circle' : 'warning-circle'}
                         tone="quiet" />

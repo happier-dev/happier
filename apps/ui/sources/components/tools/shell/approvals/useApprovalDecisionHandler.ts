@@ -13,6 +13,7 @@ import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals
 import { TeamInvitationCreateResultV1Schema, TeamInvitationReissueResultV1Schema } from '@happier-dev/protocol/teams';
 import { MachinePairingCreateOutputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 
+import { decideApprovalHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import {
@@ -236,7 +237,8 @@ export function useApprovalDecisionHandler(
                 || revealsPairingLink);
         const publicLinkActionId = builtInApproval?.actionId === 'session.public_link.create' || builtInApproval?.actionId === 'artifact.public_link.create'
             ? builtInApproval.actionId : null;
-        const publicLink = decision === 'approve' && publicLinkActionId !== null;
+        // A saved approval already holds the network choice made with it.
+        const publicLink = decision === 'approve' && approval.status === 'open' && publicLinkActionId !== null;
         const preparation = publicLink ? new AbortController() : null;
         if (preparation) publicPreparation.current = preparation;
         let narrowedInput = options?.narrowedInput;
@@ -279,11 +281,9 @@ export function useApprovalDecisionHandler(
                     ? ApprovalRequestPublicReadSchema.safeParse(observed.result.request) : null;
                 return receipt?.success ? receipt.data : null;
             };
-            let result = await executor.execute(
-                'approval.request.decide' as ActionId,
-                decisionInput,
-                decisionContext,
-            );
+            const execute = () => executor.execute('approval.request.decide' as ActionId, decisionInput, decisionContext);
+            // Repeating an earlier decision keeps its own button and progress in view.
+            let result = await (approval.status === 'open' ? decideApprovalHere(artifact.id, execute) : execute());
             if (!result.ok && result.errorCode === 'approval_context_unavailable'
                 && decision === 'approve' && builtInApproval?.v === 2 && narrowedInput === undefined
                 && mounted.current && !preparation?.signal.aborted) {

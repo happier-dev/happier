@@ -284,7 +284,7 @@ it.each(['home unavailable', 'held by its computer', 'executing'] as const)('off
     if (scenario === 'executing') return;
     await screen.pressByTestIdAsync('approvals.approve');
     expect(screen.findByTestId('approvals.approve')).toBeNull();
-    expect(screen.getTextContent()).toContain('approvals.transientFailure');
+    expect(screen.getTextContent()).toContain('approvals.approvedNotStarted');
     await screen.unmount();
 
     const reopened = await renderScreen(<ApprovalDetailScreen artifactId={artifactId} />);

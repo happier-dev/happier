@@ -2393,7 +2393,7 @@ describe('ApprovalDetailScreen', () => {
   it.each([
     ['held', t('session.askRecord.waitsForResume'), t('errors.sessionHeldByPerson')],
     ['rejected', t('session.askRecord.notSent'), undefined],
-    ['outcomeUnknown', t('session.askRecord.unsure'), t('session.askRecord.unsureHint')],
+    ['outcomeUnknown', t('approvals.answerUnsure'), t('approvals.answerUnsureHint')],
     ['accepted', undefined, undefined],
   ] as const)('reads persisted %s delivery on a fresh review without a button response', async (status, detail, subtitle) => {
     const request = await produceSettledAgentApproval(status);
@@ -2430,6 +2430,47 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findByTestId('approvals.result-send-again')).toBeNull();
     expect(approvalStatus(screen)).toBe(t('approvals.status.executed'));
     await screen.unmount();
+  });
+
+  it.each(['executed', 'rejected'] as const)('offers Send again for a request that ended as %s when nothing says its answer was sent', async status => {
+    const { delivery: _delivery, execution, ...request } = await produceSettledAgentApproval('accepted');
+    const settled = ApprovalRequestV2Schema.parse({ ...request, status,
+      ...(status === 'executed' ? { execution } : { decision: { kind: 'reject', decidedAtMs: 2 } }) });
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
+    resultReplayReply = { ok: true, result: { ok: true, status, ...(status === 'executed' ? { execution } : {}),
+      delivery: { status: 'accepted', localId: 'approval-result:artifact-1' } } };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    expect(approvalItem(screen, 'approvals.result-delivery')?.props).toMatchObject({
+      detail: t('approvals.answerUnsure'), subtitle: t('approvals.answerUnsureHint') });
+    await screen.pressByTestIdAsync('approvals.result-send-again');
+    await vi.waitFor(() => expect(approvalItem(screen, 'approvals.result-delivery')?.props.detail).toBe(t('session.askRecord.sent')));
+    expect(rpcRequests.filter(entry => entry.method.endsWith(`:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`))).toHaveLength(1);
+    expect(daemonDecisions()).toEqual([]);
+    await screen.unmount();
+  });
+
+  it('offers Retry for a built-in request that was approved and never started, and none while its App runs it', async () => {
+    const { delivery: _delivery, execution: _execution, ...request } = await produceSettledAgentApproval('accepted');
+    const show = async (fields: Record<string, unknown>) => {
+      const approval = ApprovalRequestV2Schema.parse({ ...request, ...fields });
+      currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval) };
+      const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+      return await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    };
+    const waiting = await show({ status: 'approved', actionId: 'session.stop', actionArgs: { sessionId: 'session-1' },
+      executionOriginV1: { ...request.executionOriginV1, actionId: 'session.stop' } });
+    expect(waiting.getTextContent()).toContain(t('approvals.approvedNotStarted'));
+    await waiting.pressByTestIdAsync('approvals.retry');
+    await vi.waitFor(() => expect(homes.requestsFor('/v1/actions/approval.request.decide').map(({ input }) => input)).toEqual([
+      expect.objectContaining({ input: expect.objectContaining({ artifactId: 'artifact-1', decision: 'approve' }) })]));
+    await waiting.unmount();
+
+    const running = await show({ status: 'executing', actionId: 'account.name.set', actionArgs: { name: 'Captain' },
+      executionOriginV1: { ...request.executionOriginV1, actionId: 'account.name.set', target: undefined } });
+    expect(running.getTextContent()).toContain(t('approvals.runsInApprovingApp'));
+    expect(running.findByTestId('approvals.retry')).toBeNull();
+    await running.unmount();
   });
 
   it.each([
@@ -2501,7 +2542,7 @@ describe('ApprovalDetailScreen', () => {
       failureCause: { phase: 'session.input.admission', errorClass: 'Error', errorCode: 'held_by_manager', httpStatus: null } },
     t('session.askRecord.waitsForResume'), t('errors.sessionHeldByManager')],
     ['of unknown outcome', { status: 'outcomeUnknown', localId: 'approval-result:original', code: 'session_input_outcome_unknown' },
-      t('session.askRecord.unsure'), t('session.askRecord.unsureHint')],
+      t('approvals.answerUnsure'), t('approvals.answerUnsureHint')],
   ] as const)('says a result delivery %s beside the executed Action, from its receipt', async (_name, delivery, detail, subtitle) => {
     const artifact = await createDaemonRoutedApprovalArtifact('session.stop');
     const request = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
