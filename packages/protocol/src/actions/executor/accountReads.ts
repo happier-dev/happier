@@ -99,6 +99,8 @@ export function readsOnlyCatalogV1(actionId: ActionId): boolean {
  * Which computers it may name is decided with every other Action's, by `readActionNamedMachinesV1`.
  */
 export function readsAccountContentV1(actionId: ActionId, input: unknown, context: ReadContext): boolean {
+  // Saving a document as a file shows it; the portable form brings its own content.
+  if (actionId === 'artifact.export') return readRecord(input).artifactId !== undefined && readsAccountContentV1('artifact.get', input, context);
   if (!isReadOutsideAppActionV1(actionId)) return false;
   const fields = readRecord(input);
   // An Environment's Project is known only to the Home.

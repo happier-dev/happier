@@ -3897,7 +3897,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
       }
       // A read an admitted Action makes itself was decided with that Action.
-      const accountReadRefusal = options?.hostInternal ? null : readActionAccountReadRefusalV1(actionId, input, ctx);
+      const accountReadRefusal = options?.hostInternal ? null
+        : readActionAccountReadRefusalV1(requestedEffect ?? actionId, asks && requestedEffect ? readRecord(input).actionArgs : input, ctx);
       if (accountReadRefusal) return accountReadRefusal;
       const otherSessionFailure = await resolveOtherPersonSessionScopeFailure(requestedEffect ?? actionId,
         asks ? readRecord(input).actionArgs : input, ctx, deps);

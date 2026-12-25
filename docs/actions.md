@@ -6587,7 +6587,7 @@ mode- and integrity-checked `readBinary` owner and writes its exact bytes into t
 Session's workspace through the existing confined upload target and transfer finalizer.
 It preserves existing files unless `overwrite` is explicitly approved, refuses escaping
 destinations and internal document kinds, and returns only an Artifact id, workspace-relative
-path and byte count. It does not expose raw bytes in the transcript or replace Account blob
+path and byte count. A document that a turn may not open with `artifact.get` can't be exported in it either. It does not expose raw bytes in the transcript or replace Account blob
 access with workspace-path-only filesystem download. These are development-source contracts; Plain/E2EE
 composed live export remains part of the next owner-authorized QA pass.
 

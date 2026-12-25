@@ -57,6 +57,9 @@ const reads: readonly (readonly [ActionId, readonly object[], readonly object[]]
     'plugins.settings.list', 'policy.templates', 'secrets.sources.verify', 'paths.list_recent', 'providers.models.projection',
   ] as const).map(id => [id, [{}], []] as const),
   ['projects.sessionDefaults.get', [{}, { projectRef: { serverId: 'home', projectKey: 'other' } }], [{ projectRef: { serverId: 'home', projectKey: 'project' } }]],
+  // Saving a document as a file shows it, so it follows `artifact.get`.
+  ['artifact.export', [{ artifactId: 'doc', path: 'copy.png' }], [{ portable: { kind: 'role', document: {} } }]],
+  ['approval.request.create', [{ actionId: 'artifact.export', actionArgs: { artifactId: 'doc', path: 'copy.png' }, summary: 'Save a copy', createdBy: { surface: 'agent' } }], []],
   ['projects.inspect', [{ workspace: { workspaceId: 'other' } }], [{ workspace: { workspaceId: 'checkout', machineId: 'machine' } }]],
   ['usage.query', [{ queries: [{ query: {} }] }], []],
   ['reviews.list', [{}], [{ sourceSessionId: 'session' }]],

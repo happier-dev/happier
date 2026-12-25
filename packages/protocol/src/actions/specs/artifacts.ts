@@ -171,7 +171,7 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     title: ARTIFACT_ACTION_COPY[id][0], ...ARTIFACT_ACTION_COPY[id][2], description: ARTIFACT_ACTION_COPY[id][1],
     safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',
-    // Every document lies in the executing Account. A copy saved to the Session's files or to the App changes none.
+    // Every document lies in the executing Account. A copy saved to the Session's files or to the App changes none; it is refused where `artifact.get` is.
     changesAccount: !read && id !== 'artifact.public_link.list' && id !== 'artifact.export',
     // Agent issuance uses the answering App; a person at the CLI uses Account placement.
     requiredAuthority: 'account_automation', executionPlacement:
