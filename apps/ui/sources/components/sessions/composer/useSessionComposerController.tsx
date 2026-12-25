@@ -5094,11 +5094,11 @@ export function useSessionComposerController({
     const takeoverSourceCheckout = typeof ownerMetadata?.path === 'string' ? ownerMetadata.path : null;
     // Only a run of ours records where the Agent keeps the conversation, so its folder is the Session's own on
     // this Machine. A conversation begun elsewhere may name a remote folder: there the home directory seeds the picker.
-    const takeoverDirectorySuggestion = React.useMemo(() => (
+    const takeoverOwnRunDirectory = React.useMemo(() => (
         externalSessionRuntime.externalSessionLink && ownerMetadata
             && deriveLinkFromHostedMetadata(ownerMetadata, { requireExactSource: true })
-            ? takeoverSourceCheckout : targetMachineHomeDir
-    ), [externalSessionRuntime.externalSessionLink, ownerMetadata, takeoverSourceCheckout, targetMachineHomeDir]);
+            ? takeoverSourceCheckout : null
+    ), [externalSessionRuntime.externalSessionLink, ownerMetadata, takeoverSourceCheckout]);
     const takeoverSourceIdentity = React.useMemo(() => ({
         sessionTitle: takeoverSourceSessionTitle,
         agentLabel: takeoverSourceAgentLabel,
@@ -5112,7 +5112,7 @@ export function useSessionComposerController({
         externalSessionRuntime,
         sourceIdentity: takeoverSourceIdentity,
         targetMachineHomeDir,
-        targetDirectorySuggestion: takeoverDirectorySuggestion,
+        ownRunDirectory: takeoverOwnRunDirectory,
         targetMachinePlatform,
     });
     const externalControlFooter = useSessionViewExternalControlFooter({

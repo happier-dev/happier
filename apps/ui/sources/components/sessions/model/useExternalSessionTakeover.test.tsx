@@ -72,7 +72,6 @@ async function renderHarness(
         hasWriteAccess: true,
         externalSessionRuntime: { takeoverRequired: true, ...runtime },
         targetMachineHomeDir: TARGET_HOME_DIRECTORY,
-        targetDirectorySuggestion: TARGET_DIRECTORY,
         targetMachinePlatform: 'darwin',
       }),
     {
@@ -227,7 +226,7 @@ describe('useExternalSessionTakeover', () => {
           target: {
             machineId: 'machine-1',
             machineHomeDir: TARGET_HOME_DIRECTORY,
-            initialDirectory: TARGET_DIRECTORY,
+            initialDirectory: TARGET_HOME_DIRECTORY,
             machinePlatform: 'darwin',
             serverId: 'server-owned',
           },
@@ -333,7 +332,7 @@ describe('useExternalSessionTakeover', () => {
           target: {
             machineId: 'machine-1',
             machineHomeDir: TARGET_HOME_DIRECTORY,
-            initialDirectory: TARGET_DIRECTORY,
+            initialDirectory: TARGET_HOME_DIRECTORY,
             machinePlatform: 'darwin',
             serverId: 'server-owned',
           },

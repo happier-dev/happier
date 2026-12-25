@@ -38,7 +38,8 @@ type UseExternalSessionTakeoverParams = Readonly<{
         Pick<UseExternalSessionRuntimeResult, 'externalSessionLink' | 'takeoverRequired' | 'sessionServerId' | 'status' | 'refreshNow'>;
     sourceIdentity?: ExternalSessionTakeoverSourceIdentity;
     targetMachineHomeDir?: string | null;
-    targetDirectorySuggestion?: string | null;
+    /** The folder on this Machine when the conversation is a run of ours. One begun elsewhere may name a remote folder. */
+    ownRunDirectory?: string | null;
     targetMachinePlatform?: string | null;
 }>;
 
@@ -90,8 +91,8 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             machineId: link.machineId,
             machineHomeDir,
             initialDirectory:
-                params.targetDirectorySuggestion?.trim()
-                    ? params.targetDirectorySuggestion
+                params.ownRunDirectory?.trim()
+                    ? params.ownRunDirectory
                     : machineHomeDir,
             ...(params.targetMachinePlatform
                 ? { machinePlatform: params.targetMachinePlatform }
@@ -103,7 +104,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
     }, [
         params.externalSessionRuntime.externalSessionLink,
         params.externalSessionRuntime.sessionServerId,
-        params.targetDirectorySuggestion,
+        params.ownRunDirectory,
         params.targetMachineHomeDir,
         params.targetMachinePlatform,
     ]);
@@ -419,6 +420,11 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     Modal.alert(t('common.error'), t('chatFooter.externalSessionTakeoverBlocked'));
                     return false;
                 }
+                // One way to go on with a run of ours in its own folder leaves nothing to ask.
+                if (canTakeOverDirect !== canTakeOverPersist && !options?.importOnly && !offersNativeImport
+                    && params.ownRunDirectory?.trim()) {
+                    return requestConfirmedTakeover(canTakeOverDirect ? 'direct' : 'persisted', params.ownRunDirectory);
+                }
                 const directUnavailableReason = canTakeOverDirect || !offersNativeImport ? undefined
                     : statusUnavailableReason ?? (latestStatus?.runnerActive
                         ? t('chatFooter.externalSessionProcessRunning')
@@ -465,7 +471,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
 
         preflightPromiseRef.current = preflightPromise;
         return preflightPromise;
-    }, [readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
+    }, [params.ownRunDirectory, readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
 
     return React.useMemo(() => ({
         takeoverInFlight,
