@@ -708,7 +708,8 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         const { SectionActionButton } = await import('@/components/ui/lists/SectionActionButton');
         const base = createModel();
         const target = base.sessionPresentation.markAllReadTargets[0]!;
-        const model = { ...base, readUnavailableReasonBySessionAddress: new Map([[target.key, 'Home offline']]),
+        const model = { ...base, items: base.items.map(item => item.source.kind === 'session' ? item : { ...item, read: true }),
+            readUnavailableReasonBySessionAddress: new Map([[target.key, 'Home offline']]),
             markAllReadUnavailableReason: 'Home offline' };
         const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
         const row = screen.tree.findByType(InboxReadySessionRow);
@@ -1189,6 +1190,16 @@ it('marks every unread update read, notices too, and keeps no room for recovery 
     const notices = await renderScreen(<InboxContent model={only} view="updates" />, { wrapper: PagePresentation });
     await notices.pressByTestIdAsync('inbox.ready.mark_all_read');
     expect(opened).toEqual(['notice:new', 'notice:new']);
+
+    // Every finished Session is at a Home that does not answer: the notice is marked and the reason said.
+    const { Modal } = await import('@/modal');
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    try {
+        const blocked = await renderScreen(<InboxContent model={{ ...shared, markAllReadUnavailableReason: 'Home offline' }} view="updates" />, { wrapper: PagePresentation });
+        await blocked.pressByTestIdAsync('inbox.ready.mark_all_read');
+        expect(opened).toHaveLength(3);
+        expect(alert).toHaveBeenCalledWith('inbox.markAllRead', 'Home offline');
+    } finally { alert.mockRestore(); }
 });
 
 it('dismisses the selected notices at once and leaves approval requests selected and unanswered', async () => {

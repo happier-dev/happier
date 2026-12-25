@@ -36,9 +36,6 @@ export function useInboxSessionReadMarking(
     ReadonlySet<string>
   >(() => new Set());
   const pendingReadKeysRef = React.useRef<ReadonlySet<string>>(pendingReadKeys);
-  const markAllPending =
-    targets.length > 0 &&
-    targets.every((target) => pendingReadKeys.has(target.key));
   const readUnavailableReasonBySessionAddress = React.useMemo(() => {
     const reasons = new Map<string, string>();
     const homeReasons = new Map<string, string | null>();
@@ -71,10 +68,17 @@ export function useInboxSessionReadMarking(
     source.sessionListHomeObservationByServerId,
     source.personalSessionListQueryStatesByServerId,
   ]);
-  // Bulk acknowledgement is one intent: explain the blocked source rather than partially
-  // consuming the other Homes while presenting the whole operation as available.
+  // One unavailable Home does not hold back the others; bulk is unavailable only when no target can be marked.
+  const markable = targets.filter(
+    (target) => !readUnavailableReasonBySessionAddress.has(target.key),
+  );
   const markAllReadUnavailableReason =
-    readUnavailableReasonBySessionAddress.values().next().value ?? null;
+    markable.length === 0
+      ? (readUnavailableReasonBySessionAddress.values().next().value ?? null)
+      : null;
+  const markAllPending =
+    markable.length > 0 &&
+    markable.every((target) => pendingReadKeys.has(target.key));
 
   const applyPendingReadKeys = React.useCallback(
     (next: ReadonlySet<string>) => {
@@ -86,16 +90,15 @@ export function useInboxSessionReadMarking(
 
   const markRead = React.useCallback(
     async (requested: readonly SessionBulkActionTarget[]) => {
-      if (
-        requested.some((target) =>
-          readUnavailableReasonBySessionAddress.has(target.key),
-        )
-      )
-        return;
+      const skippedReasons = requested.flatMap(
+        (target) => readUnavailableReasonBySessionAddress.get(target.key) ?? [],
+      );
       // A row acknowledgement may still be settling when mark-all is pressed.
       // Filter against the shared ledger so an exact Home address is submitted once.
       const pending = requested.filter(
-        (target) => !pendingReadKeysRef.current.has(target.key),
+        (target) =>
+          !readUnavailableReasonBySessionAddress.has(target.key) &&
+          !pendingReadKeysRef.current.has(target.key),
       );
       if (pending.length === 0) return;
       const requestedKeys = new Set(pending.map((target) => target.key));
@@ -120,7 +123,23 @@ export function useInboxSessionReadMarking(
         const result = AppShellActionOutputSchemas['inbox.mark_all_read'].parse(
           outcome.result,
         );
-        if (result.results.some(({ status }) => status === 'failed')) {
+        const failed = result.results.filter(
+          ({ status }) => status === 'failed',
+        ).length;
+        if (skippedReasons.length > 0) {
+          Modal.alert(
+            t('sessionsList.selectionResult', {
+              action: t('inbox.bulk.read'),
+              succeeded: result.results.filter(
+                ({ status }) => status === 'succeeded',
+              ).length,
+              failed,
+              skipped: skippedReasons.length,
+              cancelled: 0,
+            }),
+            [...new Set(skippedReasons)].join('\n'),
+          );
+        } else if (failed > 0) {
           Modal.alert(
             t('common.error'),
             t('sessionInfo.failedToMarkSessionRead'),

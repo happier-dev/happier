@@ -84,7 +84,8 @@ export function InboxSelectionBar({ store, model, placement }: { store: HappierL
         } finally { setBusy(false); }
     };
     const readReason = targets.readTargets.length === 0 ? t('inbox.bulk.readUnavailable')
-        : targets.readTargets.map(target => model.readUnavailableReasonBySessionAddress.get(target.key)).find(Boolean);
+        : targets.readTargets.every(target => model.readUnavailableReasonBySessionAddress.has(target.key))
+            ? model.readUnavailableReasonBySessionAddress.get(targets.readTargets[0]!.key) : undefined;
     // A verb that applies to some rows runs on those. Keep a disabled read verb when none applies, so the
     // selection still explains what it can do rather than leaving an empty action bar.
     return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.inbox} testID="inbox.selection" placement={placement} visible={count > 0} label={label} count={count}

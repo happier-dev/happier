@@ -42,6 +42,7 @@ import { Typography } from '@/constants/Typography';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { type InboxItemFocus } from './inboxItemFocus';
 import { InboxPluginAvailability } from './InboxPluginAvailability';
+import { Modal } from '@/modal';
 import { t } from '@/text';
 import { trackFriendsProfileView } from '@/track';
 import { buildServerScopedSessionKey } from '@/sync/domains/session/navigation/sessionNavigationOrder';
@@ -474,12 +475,15 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
 
     // A notice or another update is read by its own source; Sessions are read together.
     const otherUnread = React.useMemo(() => view === 'updates' ? viewItems.filter(item => !item.read && item.source.kind !== 'session') : [], [view, viewItems]);
-    const markAllReadDisabled = model.markAllPending || Boolean(model.markAllReadUnavailableReason);
+    const markAllReadReason = otherUnread.length === 0 ? model.markAllReadUnavailableReason : null;
+    const markAllReadDisabled = model.markAllPending || Boolean(markAllReadReason);
     const markAllRead = React.useCallback(() => {
         if (markAllReadDisabled) return;
         if (model.sessionPresentation.markAllReadTargets.length > 0) void model.markRead(model.sessionPresentation.markAllReadTargets);
         for (const item of otherUnread) void model.markItemOpened(item);
-    }, [markAllReadDisabled, model.markRead, model.markItemOpened, model.sessionPresentation.markAllReadTargets, otherUnread]);
+        // Every Session was left out, though the other rows are marked.
+        if (model.markAllReadUnavailableReason) Modal.alert(t('inbox.markAllRead'), model.markAllReadUnavailableReason);
+    }, [markAllReadDisabled, model.markAllReadUnavailableReason, model.markRead, model.markItemOpened, model.sessionPresentation.markAllReadTargets, otherUnread]);
     const markAllReadAction = React.useMemo(() => {
         const markAllReadControl = page ? (
             <SectionActionButton
@@ -487,7 +491,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 title={t('inbox.markAllRead')}
                 icon="checks"
                 disabled={markAllReadDisabled}
-                accessibilityHint={model.markAllReadUnavailableReason ?? undefined}
+                accessibilityHint={markAllReadReason ?? undefined}
                 onPress={markAllRead}
             />
         ) : (
@@ -496,7 +500,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 accessibilityRole="button"
                 accessibilityLabel={t('inbox.markAllRead')}
                 disabled={markAllReadDisabled}
-                accessibilityHint={model.markAllReadUnavailableReason ?? undefined}
+                accessibilityHint={markAllReadReason ?? undefined}
                 onPress={markAllRead}
                 style={({ pressed }) => [
                     styles.sectionAction,
@@ -508,11 +512,11 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             </HappierPressable>
         );
         return (
-            <Tooltip label={model.markAllReadUnavailableReason ?? t('inbox.markAllRead')}>
+            <Tooltip label={markAllReadReason ?? t('inbox.markAllRead')}>
                 {markAllReadControl}
             </Tooltip>
         );
-    }, [markAllRead, markAllReadDisabled, model.markAllReadUnavailableReason, page]);
+    }, [markAllRead, markAllReadDisabled, markAllReadReason, page]);
 
     const renderEmpty = (title: string, subtitle: string, scene: HappierSceneId) => (page ? (
         // A sheetless page section, so the state sits in the page's content column.

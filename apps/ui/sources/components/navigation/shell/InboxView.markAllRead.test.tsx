@@ -280,7 +280,7 @@ describe('InboxView mark as read', () => {
         expect(tree.root.findAllByType(WebAlertModal)).toHaveLength(0);
     }, SLOW_RENDER_TIMEOUT_MS);
 
-    it('keeps the same-id online Home readable while an offline Home blocks bulk acknowledgement', async () => {
+    it('refuses a row of an offline Home, and bulk only once no other Home is left', async () => {
         storage.setState({ concurrentSessionListCacheByServerId: {
             [homeA]: { serverName: 'Personal Home', listObservation: { phase: 'ready', lastSuccessAt: 1_000 } },
             [homeB]: { serverName: 'Work Home', listObservation: { phase: 'offline', lastSuccessAt: 1_000 } },
@@ -293,10 +293,6 @@ describe('InboxView mark as read', () => {
         expect(rowControl(homeA).props.disabled).toBe(false);
         expect(rowControl(homeB).props.disabled).toBe(true);
         expect(rowControl(homeB).props.disabledReason).toBe('session.homeFreshness.offline');
-        const [bulk] = nodesByTestId(tree, 'inbox.ready.mark_all_read');
-        expect(bulk.props.accessibilityState.disabled).toBe(true);
-        expect(bulk.props.accessibilityHint).toBe('session.homeFreshness.offline');
-        await press(bulk);
         await press(rowControl(homeB));
         expect(readRequests()).toHaveLength(0);
         await press(rowControl(homeA));
@@ -304,7 +300,30 @@ describe('InboxView mark as read', () => {
             { serverId: homeA, input: { state: 'read' } },
         ]));
         expect(nodesByTestId(tree, `inbox.ready_session.${homeB}.session-x`)).toHaveLength(1);
+        await waitForHomeGovernance(() => expect(nodesByTestId(tree, 'inbox.ready.mark_all_read')[0].props.accessibilityState.disabled).toBe(true));
+        const [bulk] = nodesByTestId(tree, 'inbox.ready.mark_all_read');
+        expect(bulk.props.accessibilityHint).toBe('session.homeFreshness.offline');
+        await press(bulk);
+        expect(readRequests()).toHaveLength(1);
         expect(tree.root.findAllByType(WebAlertModal)).toHaveLength(0);
+    }, SLOW_RENDER_TIMEOUT_MS);
+
+    it('marks all read at the two Homes that answer and says which one was skipped', async () => {
+        const offline = 'retained-offline-home';
+        storage.setState(state => ({
+            sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [offline]: { 'session-x': unreadSession(offline) } },
+            ordinarySessionListMembershipByServerId: { ...state.ordinarySessionListMembershipByServerId, [offline]: ['session-x'] },
+            concurrentSessionListCacheByServerId: { [offline]: { serverName: 'Work Home', listObservation: { phase: 'offline', lastSuccessAt: 1_000 } } },
+        }));
+        const { InboxView } = await import('./InboxView');
+        const tree = await renderUpdates(InboxView);
+        await press(nodesByTestId(tree, 'inbox.ready.mark_all_read')[0]);
+        await waitForHomeGovernance(() => expect(readRequests().map(({ serverId }) => serverId).sort()).toEqual([homeA, homeB].sort()));
+        await waitForHomeGovernance(() => expect(tree.root.findAllByType(WebAlertModal).map(node => node.props.config))
+            .toEqual([expect.objectContaining({ title: 'sessionsList.selectionResult', message: 'session.homeFreshness.offline' })]));
+        expect(nodesByTestId(tree, `inbox.ready_session.${homeA}.session-x`)).toHaveLength(0);
+        expect(nodesByTestId(tree, `inbox.ready_session.${homeB}.session-x`)).toHaveLength(0);
+        expect(nodesByTestId(tree, `inbox.ready_session.${offline}.session-x`)).toHaveLength(1);
     }, SLOW_RENDER_TIMEOUT_MS);
 
     it('keeps mark-all truthful and non-duplicating while one row is still settling', async () => {
