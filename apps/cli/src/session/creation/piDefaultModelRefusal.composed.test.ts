@@ -74,18 +74,20 @@ describe('Connected Account default refusal', () => {
       : { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     // The Connected Account and OS adapters are genuine host boundaries. Keep the
     // Agent preparation, refusal, host classifiers and persistence writer real.
+    const services = {
+      connectedAccounts: {
+        materialize: vi.fn(async () => { throw new Error('Default model must not acquire credentials'); }),
+        watch(_purpose: string, callback: () => void) { callback(); return { dispose() {} }; },
+        async getBinding(requested: string) { return requested === purpose
+          ? { purpose, service, account: { service, accountId: 'primary' }, target: { kind: 'account', displayName: 'Primary' } }
+          : null; },
+      },
+      exec: { clients: { spawn: vi.fn(() => { throw new Error('Default model must not start the native Agent'); }) } },
+    };
     const context = {
       signal: new AbortController().signal,
-      services: {
-        connectedAccounts: {
-          materialize: vi.fn(async () => { throw new Error('Default model must not acquire credentials'); }),
-          watch(_purpose: string, callback: () => void) { callback(); return { dispose() {} }; },
-          async getBinding(requested: string) { return requested === purpose
-            ? { purpose, service, account: { service, accountId: 'primary' }, target: { kind: 'account', displayName: 'Primary' } }
-            : null; },
-        },
-        exec: { clients: { spawn: vi.fn(() => { throw new Error('Default model must not start the native Agent'); }) } },
-      },
+      services,
+      session: { id: `${agentId}-default-refusal`, services },
       protocols: { acp: { open: vi.fn(async () => { throw new Error('Default model must not open native ACP'); }) } },
     } as unknown as AgentSessionRuntimeContext;
     const runtime = await factories[agentId]({ plugin: { id: `happier.agent.${agentId}`, version: '0.0.0' },

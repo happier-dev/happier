@@ -66,6 +66,7 @@ describe('fresh native Session directory preflight', () => {
   it('uses the selected native home again when the actual local Session Action prepares its target', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-native-spawn-target-'));
     const daemonHome = join(root, 'daemon-home');
+    await fs.mkdir(daemonHome);
     const access = fs.access.bind(fs);
     const checkedPaths: string[] = [];
     const nativeAccess = vi.spyOn(fs, 'access').mockImplementation(async (path, mode) => {
@@ -115,17 +116,20 @@ describe('fresh native Session directory preflight', () => {
     throw new Error(`Unexpected Home Action read: ${path}`);
   });
     const settings = accountSettingsParse({ memoryUpkeepInNewBots: false });
-    const params = { token, credentials: { token, encryption: null },
+    // The person's own stored sign-in, as the terminal reads it from disk.
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const params = { token, credentials,
       sessionId: 'fresh-session', serverId: 'fresh-home', mode: 'plain', ctx: null,
       serverIdentityId: 'fresh-home', serverHttpBaseUrl: 'https://home.test',
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
-      savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null },
+      savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials,
       serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
       snapshot: { settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
         scopeKey: resolveAccountSettingsScopeKeyForToken(token), whenRefreshed: null,
         connectedPurposeCatalog: { status: 'ready', revision: 1, record: { key: 'purposes',
           value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }) } } } }),
       sessionSpawnDirectTargetTransport: createMachineSessionDirectTargetTransport({ machineId: 'fresh-guest',
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
         spawnLifecycleHandler: async request => {
           if (request && typeof request === 'object' && 'directory' in request && typeof request.directory === 'string')
             launched.push(request.directory);
@@ -159,8 +163,8 @@ describe('fresh native Session directory preflight', () => {
       const denied = await executor.execute('session.spawn_new', projectSessionSpawnNewActionInputV2({
         ...request, creationKey: 'explicit-daemon-home', directory: { kind: 'path', path: daemonHome },
       }), { surface: 'cli', authority: 'present_user' });
-      expect(denied).toMatchObject({ ok: true, result: { type: 'error', code: 'spawn_failed', retryable: false,
-        launchError: { code: 'invalid_directory' } } });
+      expect(denied).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { type: 'error', code: 'spawn_failed', retryable: false,
+        launchError: { code: 'workspace_access_denied' } } });
       expect(launched).toEqual([root, root]);
 
       // Approval Artifact persistence and Home currentness are the boundaries;
