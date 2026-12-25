@@ -1122,6 +1122,15 @@ function shouldReportReadyProjectionAdvance(
     return normalizedReadySeq;
 }
 
+/** A turn the person stopped is `cancelled`, so it is no failure. */
+function isNewTurnFailure(
+    previous: Pick<Session, 'latestTurnId' | 'latestTurnStatus'>,
+    next: Pick<Session, 'latestTurnId' | 'latestTurnStatus'>,
+): boolean {
+    return next.latestTurnStatus === 'failed'
+        && (previous.latestTurnStatus !== 'failed' || (previous.latestTurnId ?? null) !== (next.latestTurnId ?? null));
+}
+
 function shouldHydrateAgentStateForHiddenSession(params: Readonly<{
     session: Session;
     updateBody: any;
@@ -1177,6 +1186,7 @@ export async function handleSocketUpdate(params: {
     markSessionTranscriptStale?: (sessionId: string, marker: DeferredTranscriptMarker) => void;
     markSessionStateHydrationDeferred?: (sessionId: string) => void;
     onReadyProjectionAdvance?: (sessionId: string, seq: number, localId?: string) => void;
+    onTurnFailed?: (sessionId: string, cause: string | null) => void;
     onMessageGapDetected: (sessionId: string, info: { prevMaterializedMaxSeq: number; messageSeq: number | null }) => void;
     assumeUsers: (userIds: string[]) => Promise<void>;
     applyTodoSocketUpdates: (changes: any[]) => Promise<void>;
@@ -1219,6 +1229,7 @@ export async function handleSocketUpdate(params: {
         markSessionTranscriptStale,
         markSessionStateHydrationDeferred,
         onReadyProjectionAdvance,
+        onTurnFailed,
         onMessageGapDetected,
         assumeUsers,
         applyTodoSocketUpdates,
@@ -1269,6 +1280,7 @@ export async function handleSocketUpdate(params: {
         markSessionTranscriptStale,
         markSessionStateHydrationDeferred,
         onReadyProjectionAdvance,
+        onTurnFailed,
         onMessageGapDetected,
         assumeUsers,
         applyTodoSocketUpdates,
@@ -1318,6 +1330,7 @@ export async function handleUpdateContainer(params: {
     markSessionTranscriptStale?: (sessionId: string, marker: DeferredTranscriptMarker) => void;
     markSessionStateHydrationDeferred?: (sessionId: string) => void;
     onReadyProjectionAdvance?: (sessionId: string, seq: number, localId?: string) => void;
+    onTurnFailed?: (sessionId: string, cause: string | null) => void;
     onMessageGapDetected: (sessionId: string, info: { prevMaterializedMaxSeq: number; messageSeq: number | null }) => void;
     assumeUsers: (userIds: string[]) => Promise<void>;
     applyTodoSocketUpdates: (changes: any[]) => Promise<void>;
@@ -1361,6 +1374,7 @@ export async function handleUpdateContainer(params: {
         markSessionTranscriptStale,
         markSessionStateHydrationDeferred,
         onReadyProjectionAdvance,
+        onTurnFailed,
         onMessageGapDetected,
         assumeUsers,
         applyTodoSocketUpdates,
@@ -1862,6 +1876,10 @@ export async function handleUpdateContainer(params: {
             if (readySeq !== null) {
                 onReadyProjectionAdvance?.(updateData.body.id, readySeq, updateData.body.latestReadyEventLocalId);
             }
+            const nextRenderable = { ...cachedRenderable, ...renderablePatch };
+            if (isNewTurnFailure(cachedRenderable, nextRenderable)) {
+                onTurnFailed?.(updateData.body.id, nextRenderable.lastRuntimeIssue?.code ?? null);
+            }
             return;
         }
 
@@ -2036,6 +2054,9 @@ export async function handleUpdateContainer(params: {
         }
         if (readySeq !== null) {
             onReadyProjectionAdvance?.(updateData.body.id, readySeq, updateData.body.latestReadyEventLocalId);
+        }
+        if (isNewTurnFailure(currentSession, nextSession)) {
+            onTurnFailed?.(updateData.body.id, nextSession.lastRuntimeIssue?.code ?? null);
         }
 
         // Agent state updates can be very frequent and are not a reliable proxy for SCM changes.

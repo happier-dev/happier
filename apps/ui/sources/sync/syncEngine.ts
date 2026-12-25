@@ -16376,6 +16376,10 @@ class Sync {
               markSessionTranscriptStale: (sessionId, marker) => { if (hasCurrentCarrier(sessionId)) this.markSessionTranscriptStale(sessionId, marker); },
               markSessionStateHydrationDeferred: (sessionId) => { if (hasCurrentCarrier(sessionId)) this.markSessionStateHydrationDeferred(sessionId); },
               onReadyProjectionAdvance: (sessionId, seq) => this.notifyReadyProjectionAdvance(sessionId, seq, sourceServerId),
+              onTurnFailed: (sessionId, cause) => {
+                  const address = normalizeSessionAddress(sourceServerId, sessionId);
+                  if (address) voiceHooks.onTurnFailed(address, cause);
+              },
               onMessageGapDetected: (sessionId, info) => { if (hasCurrentCarrier(sessionId)) this.recoverSessionMessageGap(sessionId, info); },
               assumeUsers: (userIds) => this.assumeUsers(userIds),
               applyTodoSocketUpdates: (changes) => this.applyTodoSocketUpdates(changes),

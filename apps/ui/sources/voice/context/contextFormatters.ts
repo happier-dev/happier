@@ -558,6 +558,10 @@ export function formatWatchReport(message: string): string {
     return `${message} Report this to the human immediately. The watch has ended. Start another one only when they ask for it.`;
 }
 
+export function formatFailedTurn(message: string, cause: string | null): string {
+    return `${message} ${cause ? `Cause: ${cause}.` : "You don't have the cause."}\nTell the human now that it failed${cause ? ' and why, in plain words' : ''}. Don't guess more. It says nothing about any other request.`;
+}
+
 export function formatReadyEvent(
     sessionId: SessionAddress | string,
     messages?: ReadonlyArray<Message>,

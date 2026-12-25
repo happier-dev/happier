@@ -487,6 +487,45 @@ describe('a Session watched by speaking', () => {
         });
     });
 
+    it('says once by itself that a turn failed there, and why, when nobody watches it', async () => {
+        await withCall(async call => {
+            const { sync } = await import('@/sync/syncEngine');
+            const { handleUpdate } = sync as unknown as { handleUpdate(update: unknown): Promise<void> };
+            let pushes = 0;
+            /** The Home pushes the state of the turn to the App's own Sync. */
+            const pushTurn = async (latestTurnStatus: string, facts: Readonly<Record<string, unknown>> = {}) => {
+                pushes += 1;
+                await handleUpdate({ id: `turn-${pushes}`, seq: 1 + pushes, createdAt: 1 + pushes,
+                    body: { t: 'update-session', id: sessionId, latestTurnStatus, ...facts } });
+                await settled();
+            };
+            await call.askFor('Which Sessions are there?', 'listSessions', {});
+            call.beginReply('listed');
+            call.endReply('listed');
+            const failed = { lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 2 } };
+            // A turn the person stopped is no failure.
+            await pushTurn('cancelled');
+            expect(call.spokenTexts()).toEqual([]);
+
+            await pushTurn('in_progress');
+            await pushTurn('failed', failed);
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringMatching(/usage_limit/)]));
+            expect(call.spokenTexts()[0]).toContain(t('voicePresence.sessionWatch.failed', { name: 'Blue notes' }));
+            call.beginReply('report');
+            call.endReply('report');
+            // The Home says the same again, for instance with a later change of the Session.
+            await pushTurn('failed', failed);
+            expect(call.spokenTexts()).toHaveLength(1);
+
+            const { settings } = storage.getState();
+            storage.setState({ settings: { ...settings, voice: { ...settings.voice, ui: { ...settings.voice.ui,
+                updates: { ...settings.voice.ui.updates, activeSession: 'none', otherSessions: 'none' } } } } });
+            await pushTurn('in_progress');
+            await pushTurn('failed', failed);
+            expect(call.spokenTexts()).toHaveLength(1);
+        });
+    });
+
     it('sends no message and starts no Session or Run in a reply nobody asked for, also after a look-up', async () => {
         await withCall(async call => {
             const message = { sessionId: SESSION_ID, message: 'Check the list' };

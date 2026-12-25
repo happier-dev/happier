@@ -1,5 +1,6 @@
 import {
   formatNewMessages,
+  formatFailedTurn,
   formatUserActionRequest,
   formatPermissionRequest,
   formatReadyEvent,
@@ -300,6 +301,25 @@ function canInterruptForAssistantReply(
   return true;
 }
 
+/** Where the end of a turn is said by itself; null when a watch covers it or the person's settings keep it back. */
+function admitTurnEnd(address: SessionAddress, messages?: readonly Message[]) {
+  const toldByWatch = isToldByWatch(address, []);
+  // Without an open transcript nobody sees the next input that ends `told`, so it covers this one turn.
+  if (toldByWatch && !messages?.length && voiceAttemptSessionWatches.get(sessionAddressKey(address)) === 'told') {
+    voiceAttemptSessionWatches.delete(sessionAddressKey(address));
+  }
+  if (VOICE_CONFIG.DISABLE_READY_EVENTS || toldByWatch) return null;
+  const sink = getVoiceContextSinkForSession(address.sessionId, 'automatic_session_update');
+  if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return null;
+
+  const policy = resolvePolicy(address);
+  if (policy.level === 'none') return null;
+
+  reportSession(sink, address);
+  const speaksReply = canInterruptForAssistantReply(address, policy, readVoicePrivacySettings(storage.getState().settings).shareRecentMessages);
+  return sink.announceAssistantText && !speaksReply ? null : { sink, speaksReply };
+}
+
 export const voiceHooks = {
   onCurrentUiContextChanged(
     sessionId: string,
@@ -514,27 +534,15 @@ export const voiceHooks = {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     const sessionId = address.sessionId;
-    const toldByWatch = isToldByWatch(address, []);
-    // Without an open transcript nobody sees the next input that ends `told`, so it covers this one turn.
-    if (toldByWatch && !messages?.length && voiceAttemptSessionWatches.get(sessionAddressKey(address)) === 'told') {
-      voiceAttemptSessionWatches.delete(sessionAddressKey(address));
-    }
-    if (VOICE_CONFIG.DISABLE_READY_EVENTS || toldByWatch) return;
-    const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
-    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
-
-    const policy = resolvePolicy(address);
-    if (policy.level === 'none') return;
-
-    reportSession(sink, address);
+    const admitted = admitTurnEnd(address, messages);
+    if (!admitted) return;
+    const { sink, speaksReply } = admitted;
     const storedMessages = readStoredSessionMessagesForAddress(storage.getState(), address, {
       activeServerId: address.serverId,
     });
     const recentMessages = Array.isArray(messages) && messages.length > 0 ? messages : storedMessages;
     const formatterPrefs = getVoiceContextPrefs(address);
-    const speaksReply = canInterruptForAssistantReply(address, policy, readVoicePrivacySettings(storage.getState().settings).shareRecentMessages);
     if (sink.announceAssistantText) {
-      if (!speaksReply) return;
       // Ready may carry only its event, with the completed response already
       // materialized by an earlier Messages batch. Speak that known response;
       // never ask the target to execute a confirmation check.
@@ -548,6 +556,16 @@ export const voiceHooks = {
       // The Session the person works with may speak its reply from Summaries on; any other keeps its update level.
       voiceShareRecentMessages: speaksReply || formatterPrefs.voiceShareRecentMessages,
     }));
+  },
+
+  /** A failed turn sends no Ready. It is said where a finished one would be. */
+  onTurnFailed(addressInput: SessionAddress, cause: string | null) {
+    const address = normalizeLifecycleAddress(addressInput);
+    const sink = address && admitTurnEnd(address)?.sink;
+    if (!sink) return;
+    const message = t('voicePresence.sessionWatch.failed', { name: voiceHooks.readSessionName(address) });
+    announceAssistantText(sink, address.sessionId, message);
+    reportAnnouncedSessionUpdate(sink, address.sessionId, formatFailedTurn(message, cause));
   },
 
   onVoiceStopped() {

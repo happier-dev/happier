@@ -583,6 +583,30 @@ describe('socket update handling: plaintext update-session', () => {
         expect(storage.getState().sessionListRowsByServerId[serverId][session.id]).toMatchObject({ latestTurnStatus: 'completed', latestReadyEventSeq: 2, latestReadyEventAt: 200 });
     });
 
+    it.each(['retained', 'cache-only'] as const)('reports each failed turn of a %s session once, and no stopped one', async (mode) => {
+        const serverId = String(getActiveServerSnapshot().serverId ?? '').trim();
+        const session = { ...buildSession(`s_failed_turn_${mode}`), serverId, updatedAt: 100, activeAt: 100,
+            latestTurnId: 'turn-1', latestTurnStatus: 'in_progress' as const, latestTurnStatusObservedAt: 100 };
+        if (mode === 'retained') storage.getState().applySessions([session]);
+        else replaceActiveSessionListRows([{ ...session, archivedAt: null }]);
+        const onTurnFailed = vi.fn();
+        const push = async (seq: number, turn: Readonly<Record<string, unknown>>) => {
+            await handleUpdateContainer({ ...buildBaseParams(), onTurnFailed, sourceServerId: serverId,
+                applySessions: (rows) => storage.getState().applySessions(rows),
+                updateData: { id: `turn-${seq}`, seq, createdAt: seq * 100,
+                    body: { t: 'update-session', id: session.id, latestTurnStatusObservedAt: seq * 100, ...turn } } });
+            socketApplyFrame.flushNow();
+        };
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 200 };
+        await push(2, { latestTurnId: 'turn-1', latestTurnStatus: 'failed', lastRuntimeIssue: issue });
+        await push(3, { latestTurnId: 'turn-1', latestTurnStatus: 'failed', lastRuntimeIssue: issue });
+        expect(onTurnFailed.mock.calls).toEqual([[session.id, 'usage_limit']]);
+        await push(4, { latestTurnId: 'turn-2', latestTurnStatus: 'cancelled', lastRuntimeIssue: null });
+        expect(onTurnFailed).toHaveBeenCalledTimes(1);
+        await push(5, { latestTurnId: 'turn-3', latestTurnStatus: 'failed', lastRuntimeIssue: null });
+        expect(onTurnFailed.mock.calls[1]).toEqual([session.id, null]);
+    });
+
     it('publishes a terminal-only cached transition without waiting for the activity window', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(10_000);
