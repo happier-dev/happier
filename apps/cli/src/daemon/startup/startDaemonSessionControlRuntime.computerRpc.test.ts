@@ -52,11 +52,13 @@ it.each([true, false])('serves Computer RPC when the machine arrives after start
     if (!(manager instanceof RpcHandlerManager)) throw new Error('Missing machine RPC owner');
     const result = DaemonComputerActionExecuteResponseV1Schema.parse(await manager.invokeLocal(
       RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE,
-      { sessionId: 'session-computer', actionId: 'computer.target.get', input: { machineId: 'machine-computer' } },
+      // The computer owner's own work outside a Session; a Session's desktop also needs its person from the Home.
+      { sessionId: 'cli-global', actionId: 'computer.target.get', input: { machineId: 'machine-computer' } },
       { verifiedPeerAuthority: 'present_user' },
     )).result;
     expect(result).toEqual(withRegistry
-      ? { consentGranted: false, approvalDisplay: { machineDisplayName: 'machine-computer', requiresTargetSelection: true } }
+      ? { consentGranted: false, provider: 'cua',
+          approvalDisplay: { machineDisplayName: 'machine-computer', requiresTargetSelection: true } }
       : { ok: false, errorCode: 'computer_unavailable', error: 'computer_unavailable' });
     // The devices role stops with the daemon and withdraws its RPC set.
     await fixture.runtime.stopControlServer();
@@ -130,7 +132,7 @@ it('loads nothing for Computer, Browser or simulator while the devices role is o
     store.register({ profileId: 'guest-profile', storageMode: 'session', owner: { kind: 'session', id: 'session-guest' } });
     const endAgentProcess = async (happySessionId: string, pid: number, guest?: RequesterSessionRuntimeContext) => {
       const trackingKey = mintSessionTrackingKey();
-      const runner = { trackingKey, pid, processStartTimeMs: 1, happySessionId, startedBy: 'daemon' };
+      const runner = { trackingKey, pid, processStartTimeMs: 1, happySessionId, startedBy: 'daemon' as const };
       trackedSessions.set(trackingKey, { ...runner, ...(guest ? { requesterSessionRuntimeContext: guest } : {}) });
       await writeSessionMarker(runner);
       await fixture.runtime.onChildExited(pid, { reason: 'process-exited', code: 0, signal: null });

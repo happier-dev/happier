@@ -9,7 +9,7 @@ import { subscribeManagedSessionDirectoryRemoval } from './subscribeManagedSessi
 
 // Configuration and logger are environment/filesystem boundaries. Allocation,
 // protection, persisted ownership and removal run against real temp directories.
-vi.mock('@/configuration', () => ({ configuration: { activeServerDir: '/unused' } }));
+vi.mock('@/configuration', () => ({ configuration: { activeServerDir: '/unused', happyHomeDir: '/unused' } }));
 vi.mock('@/ui/logger', () => ({ logger: { warn: vi.fn() } }));
 
 const roots: string[] = [];

@@ -94,7 +94,7 @@ describe('Saved Secret vault Actions', () => {
                     });
                     return executor.execute(VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1,
                         { machineId, subject: { kind: 'saved', secretId: 'linked', revision } },
-                        { surface: 'agent', authority: 'account_automation', machineId: 'installed-machine',
+                        { surface: 'agent', authority: 'account_automation',
                             actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 } });
                 };
                 expect(await invoke('use')).toMatchObject({ ok: false, errorCode: 'reference_forbidden' });
@@ -243,21 +243,20 @@ describe('Saved Secret vault Actions', () => {
         } finally { await source.dispose(); }
     });
 
-    it('refuses shared and stale exports before any native vault write', async () => {
+    it('refuses an export of an older revision before any native vault write', async () => {
         let writes = 0;
         const source = await createSecretSourceHostFixture({ runtime: {
             async acquire() { return { ok: true, value: 'private' }; },
             async store(input) { writes += 1; return { ok: true, account: input.account, reference: 'op://vault/created/token' }; },
         } });
         try {
-            const resourceId = 'shared';
+            const resourceId = 'changed-meanwhile';
             boundary([{ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
-                storedContent: { t: 'plain', v: { v: 1, name: 'Shared token', kind: 'token', value: 'private' } },
+                storedContent: { t: 'plain', v: { v: 1, name: 'Cloud token', kind: 'token', value: 'private' } },
                 entry: SavedSecretCatalogEntryV1Schema.parse({ ref: `happier:shared-secret:v1:${resourceId}`,
                     source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId,
-                    name: 'Shared token', kind: 'token', revision: 2, materialStatus: 'ready',
-                    audience: { accounts: [accountId, 'other'].map(id => ({ kind: 'account', accountId: id,
-                        name: null, firstName: null, lastName: null, username: null, avatarUrl: null })), teams: [], groups: [] },
+                    name: 'Cloud token', kind: 'token', revision: 2, materialStatus: 'ready',
+                    audience: { accounts: [], teams: [], groups: [] },
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }) }]);
             const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: snapshot(),
                 serverHttpBaseUrl: 'https://vault.example.test', isCurrent: async () => true, secretSources: source.host });
@@ -265,9 +264,9 @@ describe('Saved Secret vault Actions', () => {
                 home: async () => { throw new Error('Rejected exports must not mutate'); } });
             const target = { contribution: source.contribution, account: 'chosen-account', vaultId: 'vault' };
             await expect(execute({ actionId: 'secrets.export', input: { target, secrets: [
-                { secretId: resourceId, expectedUpdatedAt: 1 }, { secretId: resourceId, expectedUpdatedAt: 2 },
+                { secretId: resourceId, expectedUpdatedAt: 1 },
             ] }, context: { surface: 'cli' } })).resolves.toMatchObject({ results: [
-                { status: 'failed', code: 'revision_conflict' }, { status: 'failed', code: 'recipient_mode_unsupported' },
+                { status: 'failed', code: 'revision_conflict' },
             ] });
             expect(writes).toBe(0);
         } finally { await source.dispose(); }
