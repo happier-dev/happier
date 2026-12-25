@@ -199,21 +199,23 @@ describe('resolveSpawnLaunchProfileDefaults', () => {
     expect(result).toMatchObject({ ok: true, environment: { TEAM_FLAG: 'profile' } });
   });
   it('fills absent spawn fields from the canonical V2 profile', async () => {
-    expect(await resolveSpawnLaunchProfileDefaults({
+    const result = await resolveSpawnLaunchProfileDefaults({
       options: baseOptions,
       effectiveBackendTarget: baseOptions.backendTarget!,
       rawSettings: { profiles: [profile] },
-    })).toMatchObject({
+    });
+    expect(result).toMatchObject({
       ok: true,
       environment: { TEAM_FLAG: 'profile' },
       options: {
         ...baseOptions,
         permissionMode: 'safe-yolo',
         permissionModeUpdatedAt: 20,
-        transcriptStorage: 'direct',
         modelSelection: profile.preferredModelSelection,
       },
     });
+    // Where an existing Session keeps its messages was decided when it started, not by its Preset today.
+    expect(result.ok && result.options.transcriptStorage).toBeUndefined();
   });
 
   it('restores the selected Role of a released Session and refuses a background Role', async () => {
