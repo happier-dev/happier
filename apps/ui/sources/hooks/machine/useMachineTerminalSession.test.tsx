@@ -1304,6 +1304,29 @@ describe('useMachineTerminalSession', () => {
         await hook.unmount();
     });
 
+    it.each([
+        { answer: { ok: true, terminalId: 'woken', reused: false }, shows: { status: 'connected', terminalId: 'woken', error: null } },
+        { answer: { ok: false, error: 'terminal_disabled', errorCode: 'terminal_disabled' }, shows: { status: 'error', error: 'terminal_disabled' } },
+    ])('keeps what Open brought ($shows.status) while its Machine is still reported asleep', async ({ answer, shows }) => {
+        terminalOps.ensure.mockResolvedValue(answer);
+        terminalOps.streamReadBytes.mockResolvedValue({ ok: true, terminalId: 'woken', frames: [], nextByteOffset: 0,
+            availableByteOffset: 0, droppedBeforeByteOffset: 0, done: false });
+        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
+        const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } satisfies EmbeddedTerminalRendererHandle };
+        const hook = await renderHook(() => useMachineTerminalSession({
+            machineId: 'machine', serverId: homeIds.primary, cwd: '/repo', terminalKey: `still-asleep-${shows.status}`, terminalRef,
+            machineReachable: false, machineAsleep: true,
+        }));
+        await act(async () => hook.getCurrent().onReady(80, 24));
+        await act(async () => hook.getCurrent().retryConnect());
+        await flushHookEffects({ cycles: 4, turns: 2 });
+        await hook.rerender();
+        await flushHookEffects({ cycles: 4, turns: 2 });
+        expect(terminalOps.ensure).toHaveBeenCalledTimes(1);
+        expect(hook.getCurrent()).toMatchObject(shows);
+        await hook.unmount();
+    });
+
     it('keeps an open terminal and its output when its Machine falls asleep', async () => {
         terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'kept', reused: false });
         terminalOps.streamReadBytes.mockResolvedValue({ ok: true, terminalId: 'kept', frames: [], nextByteOffset: 0,

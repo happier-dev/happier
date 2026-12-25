@@ -98,8 +98,9 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
         case 'not-open': return { kind: 'not-open' };
         case 'idle':
         case 'connecting': return {
-            kind: 'line', reason: t('terminalWorkspace.states.connecting'), busy: true,
-            ...(controller.connectionRetryAvailable !== false
+            kind: 'line', reason: controller.startingMachine ? t('managedWake.starting', { machine: props.machineName ?? t('common.machine') })
+                : t('terminalWorkspace.states.connecting'), busy: true,
+            ...(!controller.startingMachine && controller.connectionRetryAvailable !== false
                 ? { action: { label: t('common.retry'), onPress: controller.retryConnect } } : {}),
         };
         case 'exited': {

@@ -399,17 +399,17 @@ describe('Project terminal admission through canonical Machine Actions', () => {
                 return { ok: true, terminalId: 'woken', reused: false };
             });
             const hook = await renderHook(() => useMachineTerminalActionAdmission({ terminalKey, machineId: 'machine', serverId, scopeId, memberId: member.id }));
-            const admit = (explicitOpen: boolean) => hook.getCurrent().admit({ terminalKey, cwd: '/tmp', sessionId: 'asleep-session' }, false,
-                new AbortController().signal, undefined, undefined, explicitOpen);
+            const admit = (intent: 'passive' | 'explicit') => hook.getCurrent().admit({ terminalKey, cwd: '/tmp', sessionId: 'asleep-session' }, false,
+                new AbortController().signal, undefined, undefined, intent);
             const opened = () => rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE).length;
             try {
-                await act(async () => expect(await admit(false)).toMatchObject({ ok: false, errorCode: 'target_unavailable' }));
+                await act(async () => expect(await admit('passive')).toMatchObject({ ok: false, errorCode: 'target_unavailable' }));
                 expect(opened()).toBe(0);
-                await act(async () => expect(await admit(true)).toMatchObject({ ok: true, terminalId: 'woken' }));
+                await act(async () => expect(await admit('explicit')).toMatchObject({ ok: true, terminalId: 'woken' }));
                 expect(opened()).toBe(1);
                 // A computer that is offline can't be woken: what it runs stays unknown, so no second shell is started.
                 reason = 'machine_offline';
-                await act(async () => expect(await admit(true)).toMatchObject({ ok: false, errorCode: 'target_unavailable' }));
+                await act(async () => expect(await admit('explicit')).toMatchObject({ ok: false, errorCode: 'target_unavailable' }));
                 expect(opened()).toBe(1);
             } finally { await hook.unmount(); }
         } finally { await host.unmount(); await home.dispose(); }

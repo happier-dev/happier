@@ -97,7 +97,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
     const admit = React.useCallback(async (request: DaemonTerminalEnsureRequest, restart: boolean, signal: AbortSignal,
         context?: ActionExecutorContext,
         onIssuedReceipt?: (receipt: Extract<DaemonTerminalEnsureResponse, { ok: true }>, scope: ServerAccountScope) => void | Promise<void>,
-        explicitOpen = false,
+        openIntent: 'passive' | 'explicit' | 'wake' = 'passive',
     ): Promise<MachineTerminalAdmissionResult> => {
         if (workspace && (!lifetime?.isCurrent()
             || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, workspace.serverId))) {
@@ -138,8 +138,8 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
         // A new mounted leaf is not a new open intent. Keep the person's decline
         // with the existing member, rather than a renderer cache or local status.
         // A script's tab first looks for the run it already started; only Open starts another.
-        if (member?.openCancelled && (explicitOpen || !script)) {
-            if (!explicitOpen && !restart) return fail('approval_canceled');
+        if (member?.openCancelled && (openIntent !== 'passive' || !script)) {
+            if (openIntent === 'passive' && !restart) return fail('approval_canceled');
             dispatchSessionTerminalWorkspaceCommand(input.scopeId!, { type: 'openCancelled', terminalId: member.id, cancelled: false });
             member = readMember();
         }
@@ -173,7 +173,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                 if (!capturedAuthority.accountLifetime.isCurrent() || signal.aborted) return fail('terminal_access_denied');
                 if (!census.ok) {
                     // Reading never wakes a sleeping computer. Nothing runs there, so the person's own Open goes on and wakes it.
-                    const reason = explicitOpen ? MachineAvailabilityDiagnosticV1Schema.safeParse(census.details).data?.reason : null;
+                    const reason = openIntent === 'explicit' ? MachineAvailabilityDiagnosticV1Schema.safeParse(census.details).data?.reason : null;
                     if (reason === 'machine_stopped' || reason === 'machine_suspended') return null;
                     return fail(census.errorCode ?? census.error, census);
                 }
@@ -211,8 +211,9 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                 if (input.scopeId && input.memberId && !member) return fail('terminal_not_found');
                 if (member?.openCancelled && !restart && !script) return fail('approval_canceled');
                 const retained = member?.pendingActionApproval;
-                // Pending Artifact custody and explicit restart take their own path.
-                if (member && !retained && !restart) {
+                // A sleeping host cannot answer a census. The Wake Action owns
+                // readiness and the daemon's terminal key handles process reuse.
+                if (member && !retained && !restart && openIntent !== 'wake') {
                     const existing = await readExistingTerminal();
                     if (existing) return opened(existing);
                     if (member.openCancelled) return fail('approval_canceled');

@@ -1,7 +1,7 @@
 import type { AppPaneAction, AppPaneState } from '@/components/appShell/panes/model/appPaneReducer';
 import { EMPTY_TERMINAL_WORKSPACE, readSessionTerminalWorkspace, selectVisibleSessionTerminalTabs, type SessionTerminalWorkspaceCommand } from './sessionTerminalWorkspace';
 import { openSessionTerminalInDetails } from './embeddedTerminalDocking';
-import type { SessionTerminalPendingActionApprovalV1, SessionTerminalTabV1 } from '@happier-dev/protocol/terminal/workspace';
+import type { SessionTerminalMemberV1, SessionTerminalPendingActionApprovalV1, SessionTerminalTabV1 } from '@happier-dev/protocol/terminal/workspace';
 import { readResourcePaneScopeId } from '@/components/appShell/panes/paneScopeIdentity';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { parseProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
@@ -15,6 +15,18 @@ import { isTerminalDetailsTab } from '@/components/terminal/terminalDetailsTabMo
 type Owner = Readonly<{ getState: () => AppPaneState; getReadState?: () => AppPaneState; dispatch: (action: AppPaneAction) => void }>;
 let mountedOwner: Owner | null = null;
 const listeners = new Set<() => void>();
+// Presses belong to the live member object. Saved layouts have no process intent.
+const memberOpenPresses = new WeakSet<SessionTerminalMemberV1>();
+
+export function markSessionTerminalOpenPressed(member: SessionTerminalMemberV1): void {
+    memberOpenPresses.add(member);
+}
+
+export function takeSessionTerminalOpenPress(scopeId: string, memberId: string): boolean {
+    const member = readSessionTerminalWorkspaceForScope(scopeId)?.tabs
+        .flatMap(tab => tab.terminals).find(candidate => candidate.id === memberId);
+    return member !== undefined && memberOpenPresses.delete(member);
+}
 export function registerSessionTerminalWorkspaceOwner(owner: Owner): () => void {
     mountedOwner = owner;
     notifySessionTerminalWorkspaceChanged();

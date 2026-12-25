@@ -2,9 +2,9 @@ import * as React from 'react';
 import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installRealActionExecutorModuleLoader, serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
@@ -34,14 +34,20 @@ import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } f
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { EMPTY_TERMINAL_WORKSPACE } from '@/components/sessions/terminal/sessionTerminalWorkspace';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { EMPTY_TERMINAL_WORKSPACE, reduceSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
+import type { SessionTerminalWorkspaceV1 } from '@happier-dev/protocol/terminal/workspace';
 import { SessionTerminalWorkspaceView } from '@/components/sessions/terminal/strip/SessionTerminalWorkspaceView';
-import { SessionTerminalPageView } from '@/components/sessions/panes/terminal/SessionTerminalPage';
+import { SessionTerminalPage, SessionTerminalPageView } from '@/components/sessions/panes/terminal/SessionTerminalPage';
+import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useProjectRouteSurfaceSync } from '../useProjectRouteSurfaceSync';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useSessionEmbeddedTerminalPty } from '@/components/sessions/terminal/useSessionEmbeddedTerminalPty';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedControlAdmissionInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 // Machine RPC is the external boundary; operation validation, Actions, pane admission and rendering stay real.
 const outputRpc = vi.hoisted(() => vi.fn());
@@ -94,7 +100,7 @@ function ActiveProjectPane(props: React.PropsWithChildren<{ scopeId: string }>) 
     return <>{props.children}</>;
 }
 
-async function serveCensusHome(serverId: string, refs: readonly WorkspaceRefV1[], machine?: ReturnType<typeof createMachineFixture>, additionalMachines: readonly ReturnType<typeof createMachineFixture>[] = [], terminalApprovalWaived = false) {
+async function serveCensusHome(serverId: string, refs: readonly WorkspaceRefV1[], machine?: ReturnType<typeof createMachineFixture>, additionalMachines: readonly ReturnType<typeof createMachineFixture>[] = [], terminalApprovalWaived = false, route?: (request: ServedHomeRequest) => Response | undefined) {
     const serverUrl = `https://${serverId}.test`;
     const accountId = 'bob';
     const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
@@ -106,9 +112,11 @@ async function serveCensusHome(serverId: string, refs: readonly WorkspaceRefV1[]
         settings: {
             featureToggles: { 'terminal.embeddedPty': true },
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'session.terminals.open': ['ui'],
-                ...(terminalApprovalWaived ? { 'machines.terminal.open': ['ui'] } : {}) } },
+                ...(terminalApprovalWaived ? { 'machines.terminal.open': ['ui'], 'machines.terminal.restart': ['ui'] } : {}) } },
         } }],
         route: async request => {
+            const response = route?.(request);
+            if (response) return response;
             const relayed = await relay?.handle(request);
             if (relayed) return relayed;
             if (request.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
@@ -134,17 +142,28 @@ async function serveCensusHome(serverId: string, refs: readonly WorkspaceRefV1[]
     return home;
 }
 
-function RoutedProjectTerminal(props: Readonly<{ scopeId: string; workspace: WorkspaceAddressV2; workspaceRef: WorkspaceRefV1; phone: boolean }>) {
+function RoutedProjectTerminal(props: Readonly<{ scopeId: string; workspace: WorkspaceAddressV2; workspaceRef: WorkspaceRefV1; phone: boolean;
+    restoredWorkspace?: SessionTerminalWorkspaceV1 }>) {
     const { dispatch } = useAppPaneContext();
     useProjectRouteSurfaceSync({ scopeId: props.scopeId, workspaceRef: props.workspaceRef, activeRootPath: props.workspace.rootPath,
         isFocused: true, surface: props.phone ? 'terminal' : 'overview' });
     React.useLayoutEffect(() => {
         if (!props.phone) dispatch({ type: 'openRight', scopeId: props.scopeId, tabId: 'terminal' });
-    }, [dispatch, props.phone, props.scopeId]);
+        if (props.restoredWorkspace) dispatch({ type: 'setBottomTabState', scopeId: props.scopeId, tabId: 'terminal', nextState: props.restoredWorkspace });
+    }, [dispatch, props.phone, props.restoredWorkspace, props.scopeId]);
     return <ProjectTerminalSurface scopeId={props.scopeId} workspaceRefId={props.workspaceRef.id} workspace={props.workspace}
         machineId={isManagedWorkspaceRefV2(props.workspace) ? props.workspace.controller.machineId : props.workspace.machineId}
         serverId={props.workspace.serverId} rootPath={props.workspace.rootPath}
         presentation={props.phone ? 'page' : 'right'} />;
+}
+
+function RoutedSessionTerminal({ sessionId, scopeId }: Readonly<{ sessionId: string; scopeId: string }>) {
+    const { dispatch } = useAppPaneContext();
+    React.useLayoutEffect(() => {
+        dispatch({ type: 'openRight', scopeId, tabId: 'terminal' });
+        dispatch({ type: 'setBottomTabState', scopeId, tabId: 'terminal', nextState: EMPTY_TERMINAL_WORKSPACE });
+    }, [dispatch, scopeId]);
+    return <SessionTerminalPage scopeId={scopeId} sessionId={sessionId} testIdPrefix="session-terminal" />;
 }
 
 describe('Project terminal through the incumbent pane workspace', () => {
@@ -469,16 +488,37 @@ describe('Project terminal through the incumbent pane workspace', () => {
         } finally { await home.dispose(); }
     });
 
-    it.each([
-        { whose: 'their own', isShared: false },
-        { whose: 'somebody else\'s', isShared: true },
-    ])('offers Open on a sleeping computer only to its owner, and one press goes on to the terminal ($whose)', async ({ isShared }) => {
-        const serverId = `srv_asleep_${isShared ? 'shared' : 'own'}`;
+    it.each(['Open', 'embedded Open', 'new tab', 'split', 'Restart', 'shared', 'Session new tab'] as const)(
+        'starts a sleeping computer only on its owner’s terminal press (%s)', async (gesture) => {
+        const isShared = gesture === 'shared';
+        const isSession = gesture === 'Session new tab';
+        const serverId = `srv_asleep_${gesture.toLowerCase().replaceAll(' ', '_')}`;
         const workspace = { serverId, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
         const refs = [{ id: workspace.workspaceId, serverId, machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1 }];
-        const machine = createMachineFixture({ id: workspace.machineId, active: false, activeAt: 1, isShared,
+        const managedId = 'managed-guest';
+        const machine = createMachineFixture({ id: workspace.machineId, active: false, activeAt: 1, isShared, presenceProtocolVersion: 1,
+            managedMachineRef: { homeId: serverId, managedId },
             managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep', asleepWake: 'onSend', newSessionWake: { kind: 'available' } } });
-        const home = await serveCensusHome(serverId, refs, machine, [], true);
+        let managed = ManagedMachineV1Schema.parse({ id: managedId, homeId: serverId, custodianAccountId: 'bob',
+            enrolledMachineId: machine.id, allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, homePower: true,
+            observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: 1 },
+        });
+        const starts: unknown[] = [];
+        const home = await serveCensusHome(serverId, refs, machine, [], true, request => {
+            if (request.path === '/v1/machines/managed/actions/get') {
+                return Response.json(request.body && typeof request.body === 'object' && 'managedIds' in request.body
+                    ? { items: [{ managedId, read: managed }] } : managed);
+            }
+            if (request.path === '/v1/machines/managed/actions/list') return Response.json({ machines: [managed] });
+            if (!request.path.endsWith('/admit-control')) return;
+            const admission = ManagedControlAdmissionInputV1Schema.parse(request.body);
+            starts.push(admission.input);
+            managed = { ...managed, intentRevision: 5 };
+            return Response.json({ machine: managed, replayed: false });
+        });
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
@@ -486,39 +526,107 @@ describe('Project terminal through the incumbent pane workspace', () => {
             storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
             publishMachineActivityForTest([machine]);
             const terminalId = 'woken-shell';
-            const opened = () => outputRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE).length;
-            // Reading what runs never wakes a computer, so its Home refuses the list; opening does wake it.
+            const processRequests = () => outputRpc.mock.calls.filter(([request]) =>
+                request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE || request.method === RPC_METHODS.DAEMON_TERMINAL_RESTART);
             outputRpc.mockImplementation(async ({ method }) => {
-                if (method === RPC_METHODS.DAEMON_TERMINAL_LIST) throw Object.assign(new Error('target_unavailable'), { rpcErrorCode: 'target_unavailable',
-                    details: { reason: 'machine_stopped', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
-                if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE) return { ok: true, terminalId, reused: false };
+                if (method === RPC_METHODS.DAEMON_TERMINAL_LIST) throw Object.assign(new Error('target_unavailable'), { rpcErrorCode: 'target_unavailable' });
+                if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE || method === RPC_METHODS.DAEMON_TERMINAL_RESTART) {
+                    return { ok: true, terminalId, reused: false };
+                }
                 return { ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true };
             });
-            const scopeId = buildProjectPaneScopeId(workspace.workspaceId, serverId);
-            screen = await renderScreen(<AppPaneProvider><RoutedProjectTerminal scopeId={scopeId} workspace={workspace}
-                workspaceRef={refs[0]!} phone={false} /></AppPaneProvider>);
+            const sessionId = 'asleep-session';
+            const scopeId = isSession ? createSessionPaneScopeId(sessionId, serverId) : buildProjectPaneScopeId(workspace.workspaceId, serverId);
+            if (isSession) storage.getState().applySessions([createSessionFixture({
+                id: sessionId, serverId, metadata: { machineId: machine.id, path: workspace.rootPath, host: machine.metadata?.host ?? 'guest' },
+            })]);
+            const tree = (restoredWorkspace?: SessionTerminalWorkspaceV1) => <AppPaneProvider>
+                {isSession ? <RoutedSessionTerminal sessionId={sessionId} scopeId={scopeId} />
+                    : <RoutedProjectTerminal scopeId={scopeId} workspace={workspace} workspaceRef={refs[0]!}
+                        phone={false} restoredWorkspace={restoredWorkspace} />}
+            </AppPaneProvider>;
+            const savedShell = gesture !== 'Open' && !isShared && !isSession ? reduceSessionTerminalWorkspace({
+                ...EMPTY_TERMINAL_WORKSPACE, ownerScope: { serverId, accountId: 'bob' },
+            },
+                { type: 'open', terminal: { id: 'saved-shell', target: { kind: 'workspace_shell', workspace } } }) : undefined;
+            screen = await renderScreen(tree(savedShell));
             if (isShared) {
                 await vi.waitFor(() => expect(screen!.findByTestId('project-terminal-unreachable-text')?.props.children)
                     .toContain(t('terminalWorkspace.states.offlineEmpty')));
                 expect(screen.findAllByType(SurfaceStateCard)).toHaveLength(0);
                 return;
             }
-            await vi.waitFor(() => expect(screen!.findAllByType(SurfaceStateCard)[0]?.props).toMatchObject({
-                kind: 'empty', title: t('terminalWorkspace.states.notOpen'), action: { label: t('common.open') } }));
-            expect(opened()).toBe(0);
-            await act(async () => screen!.findByType(SurfaceStateCard).props.action.onPress());
-            await vi.waitFor(() => expect(screen!.findAllByType('XtermBoundary')).toHaveLength(1));
-            await act(async () => screen!.findByType('XtermBoundary').props.onReady(80, 24));
-            await vi.waitFor(() => expect(opened()).toBe(1));
-            // Drawing the pane again is not a press: it never starts the computer a second time.
+            const activePane = () => screen!.findAllByType(EmbeddedTerminalPane).find(node => node.props.focused);
+            const ready = async () => {
+                await vi.waitFor(() => expect(activePane()).toBeDefined());
+                await act(async () => activePane()!.findByType('XtermBoundary').props.onReady(80, 24));
+            };
+            const requireIdle = async () => {
+                await ready();
+                await vi.waitFor(() => expect(activePane()!.props.controller.status).toBe('not-open'));
+            };
+            if (savedShell) await requireIdle();
+            expect(starts).toHaveLength(0);
+            if (gesture === 'Open') {
+                await vi.waitFor(() => expect(screen!.findByType(SurfaceStateCard).props).toMatchObject({
+                    kind: 'empty', title: t('terminalWorkspace.states.notOpen'), action: { label: t('common.open') },
+                }));
+                await act(async () => screen!.findByType(SurfaceStateCard).props.action.onPress());
+            } else if (gesture === 'embedded Open') {
+                await screen.pressByTestIdAsync('workspace-embedded-terminal-retry');
+            } else if (isSession) {
+                await screen.pressByTestIdAsync('session-terminal-empty-new-shell');
+            } else if (gesture === 'new tab' || gesture === 'split') {
+                const retire = gesture === 'split' ? registerSessionTerminalSplitMeasurements(scopeId,
+                    () => ({ availableWidthPx: 1000, minimumTerminalWidthPx: 320 })) : undefined;
+                try {
+                    await screen.pressByTestIdAsync(`project-terminal-workspace-strip-${gesture === 'split' ? 'split' : 'new'}`);
+                    await vi.waitFor(() => expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs
+                        .flatMap(tab => tab.terminals)).toHaveLength(2));
+                } finally { retire?.(); }
+            } else {
+                const workspaceView = screen.findByType(SessionTerminalWorkspaceView);
+                expect(workspaceView.props.tabMenuItems('saved-shell')).toContainEqual(
+                    expect.objectContaining({ id: 'restart', disabled: false }));
+                await act(async () => workspaceView.props.onTabMenuSelect('saved-shell', 'restart'));
+            }
+            await ready();
+            await vi.waitFor(() => expect(starts).toEqual([expect.objectContaining({ managedId, intent: 'start' })]));
+            expect(processRequests()).toHaveLength(0);
+            await vi.waitFor(() => {
+                const machineName = activePane()!.props.machineName ?? t('common.machine');
+                expect(activePane()!.findAllByType(SurfaceFreshnessLine).map(node => node.props.reason))
+                    .toContain(t('managedWake.starting', { machine: machineName }));
+            });
+            await act(async () => {
+                managed = { ...managed, intentRevision: 5, observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 2 } };
+                const awake = { ...machine, active: true, activeAt: Date.now(), managedInputRuntime: undefined };
+                await publishMachineInventoryForTest({ serverId, accountId: 'bob' }, [awake]);
+                publishHomeAccountChange(serverId, [managedId], { source: 'socket', machineResourcesAffect: true });
+            });
+            await vi.waitFor(() => {
+                expect(processRequests()).toHaveLength(1);
+                expect(processRequests()[0]?.[0].method).toBe(gesture === 'Restart'
+                    ? RPC_METHODS.DAEMON_TERMINAL_RESTART : RPC_METHODS.DAEMON_TERMINAL_ENSURE);
+                expect(activePane()!.props.controller.status).toBe('connected');
+            });
+            if (gesture !== 'Open') return;
+            const restored = JSON.parse(JSON.stringify(readSessionTerminalWorkspaceForScope(scopeId))) as SessionTerminalWorkspaceV1;
             await screen.unmount();
-            replaceTerminalSurfaceState(buildProjectTerminalKey({ serverId, accountId: 'bob' }, workspace,
-                readSessionTerminalWorkspaceForScope(scopeId)?.tabs[0]?.terminals[0]?.id ?? ''), createEmptyTerminalSurfaceState());
-            screen = await renderScreen(<AppPaneProvider><RoutedProjectTerminal scopeId={scopeId} workspace={workspace}
-                workspaceRef={refs[0]!} phone={false} /></AppPaneProvider>);
-            const again = screen.findAllByType('XtermBoundary')[0];
-            if (again) await act(async () => again.props.onReady(80, 24));
-            expect(opened()).toBe(1);
+            await act(async () => {
+                managed = { ...managed, observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: 3 } };
+                const asleep = { ...machine, activeAt: Date.now() + 1 };
+                await publishMachineInventoryForTest({ serverId, accountId: 'bob' }, [asleep]);
+                publishHomeAccountChange(serverId, [managedId], { source: 'socket', machineResourcesAffect: true });
+                publishMachineActivityForTest([asleep]);
+            });
+            screen = await renderScreen(tree(restored));
+            await ready();
+            await vi.waitFor(() => expect(activePane()!.props.controller).toMatchObject({
+                machineAsleep: true, error: 'terminal_machine_unreachable',
+            }));
+            expect(processRequests()).toHaveLength(1);
+            expect(starts).toHaveLength(1);
         } finally { await screen?.unmount(); await home.dispose(); }
     });
 

@@ -28,7 +28,6 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useDeviceType } from '@/utils/platform/responsive';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { presentTerminalActionFailure } from '@/components/sessions/terminal/terminalActionFailure';
-import { SESSION_TERMINAL_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/sessionTerminalActionFamily';
 import { t } from '@/text';
 import { buildProjectMemberTerminalKey, buildProjectTerminalKey, resolveProjectTerminalScope, useProjectTerminalScope } from '../projectTerminalScope';
 import { SessionTerminalTrustNotice } from '@/components/sessions/terminal/strip/SessionTerminalTrustNotice';
@@ -90,8 +89,6 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
             machine?.managedInputRuntime?.state === 'asleep'] as const));
     // Opening a terminal starts the person's own sleeping computer. Somebody else's is started by its owner.
     const openStartsComputer = asleep && !shared;
-    const [pressedTerminalId, setPressedTerminalId] = React.useState<string | null>(null);
-    const clearPressedTerminal = React.useCallback(() => setPressedTerminalId(null), []);
     const privateKeys = React.useRef<readonly string[]>([]);
     const clearPrivatePresentation = React.useCallback(() => {
         for (const key of privateKeys.current) {
@@ -143,12 +140,8 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
             ? { ...input, target: { ...target, workspace: authority.workspace } } : input;
         const result = await execute(actionId, selectedInput);
         if (!result.ok) presentTerminalActionFailure(result);
-        else if (openStartsComputer && actionId === 'session.terminals.open') {
-            const opened = SESSION_TERMINAL_ACTION_OUTPUT_SCHEMAS[actionId].safeParse(result.result);
-            if (opened.success && opened.data.ok) setPressedTerminalId(opened.data.terminalId ?? null);
-        }
         return result;
-    }, [authority, dispatch, execute, openStartsComputer, props.scopeId, recovering, retired, running]);
+    }, [authority, dispatch, execute, props.scopeId, recovering, retired, running]);
     const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace, tabs, run });
     const openShell = React.useCallback(() => { void run('session.terminals.open', { target: { kind: 'workspace_shell' } }); }, [run]);
     const focus = React.useCallback((terminalId: string) => { void run('session.terminals.focus', { terminalId }); }, [run]);
@@ -176,9 +169,8 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
             workspace={captured} terminalInstanceId={member.id} terminalKey={buildProjectTerminalKey(authority.scope, captured, member.id)}
             {...(member.target.kind === 'terminal_view' ? { attachedTerminalId: member.target.terminalId,
                 readOnly: isTerminalTargetReadOnly(member.target) } : {})}
-            openPressed={member.id === pressedTerminalId} onOpenPressTaken={clearPressedTerminal}
             title={state.descriptor?.title} focused={state.focused} chrome="none" />;
-    }, [authority, clearPressedTerminal, pressedTerminalId, props.scopeId, tabMenu.presentationId]);
+    }, [authority, props.scopeId, tabMenu.presentationId]);
     const terminalMachine = context.sessionMachineName ?? props.machineId;
     const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(props.serverId, authority?.machineId);
     // Only the Machine's own shell needs Manage. A guest opens one in the folder of their own Project, as in their Session.

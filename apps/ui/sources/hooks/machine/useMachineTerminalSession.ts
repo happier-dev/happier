@@ -7,6 +7,9 @@ import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/dom
 import type { EmbeddedTerminalPaneStatus } from '@/components/terminal/embedded/types';
 
 import { createEmptyTerminalSurfaceState, readTerminalSurfaceState, type TerminalSurfaceState } from '@/components/sessions/terminal/terminalSurfaceStateCache';
+import { takeSessionTerminalOpenPress } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storage';
 import { resolveTerminalAdmissionErrorCode, resolveTerminalFailureMessage } from '@/components/sessions/terminal/terminalErrorCopy';
 import {
     isRecoverableTerminalRpcError,
@@ -161,22 +164,29 @@ export function useMachineTerminalSession(params: Readonly<{
         return () => { mountedRef.current = false; };
     }, []);
 
+    type ConnectionIntent = 'passive' | 'explicit' | 'wake';
     const [connectionAttempt, beginConnectionAttempt] = React.useReducer(
-        (previous: Readonly<{ nonce: number; explicitRetry: boolean }>, explicitRetry: boolean) => ({
+        (previous: Readonly<{ nonce: number; intent: ConnectionIntent }>, intent: ConnectionIntent) => ({
             nonce: previous.nonce + 1,
-            explicitRetry,
+            intent,
         }),
-        { nonce: 0, explicitRetry: false },
+        { nonce: 0, intent: 'passive' },
     );
     const connectionNonce = connectionAttempt.nonce;
-    const bumpConnectionNonce = React.useCallback(() => beginConnectionAttempt(false), []);
+    const bumpConnectionNonce = React.useCallback(() => beginConnectionAttempt('passive'), []);
+    const requestedAdmissionRef = React.useRef<'open' | 'restart' | null>(null);
     // A user Retry must reach the transport that can heal a failed observation.
     // Its in-flight request also survives that observation becoming reachable.
-    const attemptMachineReachable = connectionAttempt.explicitRetry ? undefined : params.machineReachable;
-    const attemptRpcTargetAvailable = connectionAttempt.explicitRetry ? undefined : params.machineRpcTargetAvailable;
-    // Process intent is consumed once; the transport's reachability override
-    // may remain active after that attempt has delivered its receipt.
-    const requestedAdmissionRef = React.useRef<'open' | 'restart' | null>(null);
+    const explicitRetry = connectionAttempt.intent !== 'passive';
+    const attemptMachineReachable = explicitRetry ? undefined : params.machineReachable;
+    const attemptRpcTargetAvailable = explicitRetry ? undefined : params.machineRpcTargetAvailable;
+    // The record may still say asleep after the person's own Open: it doesn't take back what that Open brought.
+    const attemptMachineAsleep = params.machineAsleep === true && !explicitRetry;
+    const opensSleepingMachine = React.useCallback(() => {
+        if (!params.machineAsleep || !params.machineId || params.readOnly || params.attachedTerminalId !== undefined) return false;
+        const machine = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
+        return machine !== null && machine.isShared !== true;
+    }, [params.attachedTerminalId, params.machineAsleep, params.machineId, params.readOnly, params.serverId]);
     const restartContextRef = React.useRef<ActionExecutorContext | undefined>(undefined);
     const autoRetryAttemptRef = React.useRef(0);
     const autoRetryTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -424,15 +434,24 @@ export function useMachineTerminalSession(params: Readonly<{
         cursorModeRef.current = 'byte-offset';
         clearTerminalOutput();
         syncDetectedUrl(null);
-        bumpConnectionNonce();
-    }, [bumpConnectionNonce, clearActiveTerminalStream, clearTerminalOutput, params.readOnly, params.terminalKey, resetAutoRetryState, status, syncDetectedUrl]);
+        const presentUser = !context || context.surface === 'ui' && context.authority === 'present_user' && context.actionCaller?.kind === 'host';
+        beginConnectionAttempt(presentUser && opensSleepingMachine() ? 'wake' : 'passive');
+    }, [clearActiveTerminalStream, clearTerminalOutput, opensSleepingMachine, params.readOnly, params.terminalKey, resetAutoRetryState, status, syncDetectedUrl]);
 
-    const retryConnect = React.useCallback(() => {
+    const beginExplicitOpen = React.useCallback((intent: 'explicit' | 'wake') => {
         resetAutoRetryState();
         requestedAdmissionRef.current = 'open';
         restartContextRef.current = undefined;
-        beginConnectionAttempt(true);
+        beginConnectionAttempt(intent);
     }, [resetAutoRetryState]);
+    const retryConnect = React.useCallback(() => {
+        beginExplicitOpen(opensSleepingMachine() ? 'wake' : 'explicit');
+    }, [beginExplicitOpen, opensSleepingMachine]);
+
+    React.useEffect(() => {
+        if (!params.scopeId || !params.memberId || !params.machineId) return;
+        if (takeSessionTerminalOpenPress(params.scopeId, params.memberId) && opensSleepingMachine()) beginExplicitOpen('wake');
+    }, [beginExplicitOpen, opensSleepingMachine, params.machineId, params.memberId, params.scopeId]);
 
     const discardInputRecovery = React.useCallback(() => {
         if (params.readOnly) return;
@@ -589,7 +608,7 @@ export function useMachineTerminalSession(params: Readonly<{
                 setError('terminal_missing_machine_target');
                 return;
             }
-            if (attemptMachineReachable === false && params.machineAsleep && !waitingForConnection) {
+            if (attemptMachineAsleep && !waitingForConnection) {
                 setStatus('not-open');
                 return;
             }
@@ -611,9 +630,9 @@ export function useMachineTerminalSession(params: Readonly<{
                 await hydrateCachedPreview(authority.scope);
                 return authority;
             };
-            if (attemptMachineReachable === false || attemptRpcTargetAvailable === false) {
+            if (attemptMachineAsleep || attemptMachineReachable === false || attemptRpcTargetAvailable === false) {
                 setStatus('error');
-                setError(attemptMachineReachable === false ? 'terminal_machine_unreachable' : 'terminal_rpc_target_unavailable');
+                setError(attemptMachineAsleep || attemptMachineReachable === false ? 'terminal_machine_unreachable' : 'terminal_rpc_target_unavailable');
                 // A view drawn again while its Machine is away still shows the output this Account had there.
                 if (cachedSurfaceState.terminalId) {
                     await captureCachedOutput().catch((e) => {
@@ -671,7 +690,8 @@ export function useMachineTerminalSession(params: Readonly<{
                                     serverId: scope.serverId, accountId: scope.accountId,
                                 });
                             }
-                        } : undefined, requestedAdmissionRef.current === 'open');
+                        } : undefined, requestedAdmissionRef.current && connectionAttempt.intent === 'wake' ? 'wake'
+                            : requestedAdmissionRef.current === 'open' ? 'explicit' : 'passive');
             // Coming back to another process than the one this view showed: that one ended while nobody could see it, for
             // example with its Machine's Happier. A session attachment only opens its living host again, and a script's
             // tab is told that its run is no longer there.
@@ -1065,8 +1085,9 @@ export function useMachineTerminalSession(params: Readonly<{
         handleMissingTerminal,
         connectionNonce,
         attemptMachineReachable,
-        params.machineAsleep,
+        attemptMachineAsleep,
         attemptRpcTargetAvailable,
+        connectionAttempt.intent,
         byteStreamEnabled,
         embeddedTerminalRendererId,
         clearActiveTerminalStream,
@@ -1299,7 +1320,8 @@ export function useMachineTerminalSession(params: Readonly<{
             && outputRetention?.terminalId === terminalIdRef.current ? outputRetention : null,
         connectionLost: status === 'error' && hasEstablishedTerminalRef.current,
         machineAsleep: params.machineAsleep === true,
-        connectionRetryAvailable: hasEstablishedTerminalRef.current || autoRetryAttemptRef.current > 0 || connectionAttempt.explicitRetry,
+        startingMachine: connectionAttempt.intent === 'wake' && requestedAdmissionRef.current !== null,
+        connectionRetryAvailable: hasEstablishedTerminalRef.current || autoRetryAttemptRef.current > 0 || explicitRetry,
         inputRecoveryAvailable,
         copyInputRecovery,
         discardInputRecovery,

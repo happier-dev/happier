@@ -6,7 +6,7 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { resolveProjectTerminalScope } from '@/components/projects/detail/projectTerminalScope';
-import { dispatchSessionTerminalWorkspaceCommand, getSplitMeasurementsForScope, initializeSessionTerminalWorkspaceForScope, openSessionTerminalInDetailsForScope, readSessionTerminalWorkspaceForScope, resizeSessionTerminalSplitForScope, resolveViewedSessionTerminalScopeId } from './sessionTerminalWorkspaceRuntime';
+import { dispatchSessionTerminalWorkspaceCommand, getSplitMeasurementsForScope, initializeSessionTerminalWorkspaceForScope, markSessionTerminalOpenPressed, openSessionTerminalInDetailsForScope, readSessionTerminalWorkspaceForScope, resizeSessionTerminalSplitForScope, resolveViewedSessionTerminalScopeId } from './sessionTerminalWorkspaceRuntime';
 import { EMPTY_TERMINAL_WORKSPACE, findSessionTerminalViewMember, reduceSessionTerminalWorkspace, type SessionTerminalWorkspaceCommand } from './sessionTerminalWorkspace';
 import { closeOwnedSessionTerminals } from './closeOwnedSessionTerminals';
 import { createSessionTerminalLeafHandles } from './strip/sessionTerminalLeafHandles';
@@ -145,13 +145,16 @@ export async function invokeSessionTerminalAction(request: Readonly<{
             // A mounted present user's intent is admitted by its existing lazy
             // controller. Other verified callers must reach the Machine gate
             // with their ORIGINAL provenance before a mount can invent UI context.
-            if (target.kind !== 'terminal_view' && request.context
-                && !(request.context.surface === 'ui' && request.context.authority === 'present_user'
-                    && request.context.actionCaller?.kind === 'host')) {
-                const admitted = await admitOriginalTerminalCreation(scopeId, terminal, request.context, request.signal);
-                if (!admitted.ok) return admitted;
-                terminal = admitted.terminal;
-                command = { ...command, terminal };
+            if (target.kind !== 'terminal_view' && request.context) {
+                if (request.context.surface === 'ui' && request.context.authority === 'present_user'
+                    && request.context.actionCaller?.kind === 'host') {
+                    if (request.actionId !== 'session.terminals.run_script') markSessionTerminalOpenPressed(terminal);
+                } else {
+                    const admitted = await admitOriginalTerminalCreation(scopeId, terminal, request.context, request.signal);
+                    if (!admitted.ok) return admitted;
+                    terminal = admitted.terminal;
+                    command = { ...command, terminal };
+                }
             }
             break;
         }

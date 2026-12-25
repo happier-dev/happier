@@ -33,9 +33,6 @@ export type WorkspaceEmbeddedTerminalPaneProps = Readonly<{
     /** Replaces a borrowed terminal after its byte stream finishes without emitting output. */
     emptyOutput?: React.ReactNode;
     sizing?: 'fill' | 'content';
-    /** The person pressed Open for this terminal before its pane was there: the pane goes on with it once. */
-    openPressed?: boolean;
-    onOpenPressTaken?: () => void;
 }>;
 
 export const WorkspaceEmbeddedTerminalPane = React.memo(function WorkspaceEmbeddedTerminalPane(props: WorkspaceEmbeddedTerminalPaneProps) {
@@ -66,13 +63,6 @@ const WorkspaceEmbeddedTerminalPaneContent = React.memo(function WorkspaceEmbedd
         scopeId: props.scopeId,
         memberId: props.terminalInstanceId,
     });
-    const { openPressed, onOpenPressTaken } = props;
-    const { retryConnect } = controller;
-    React.useEffect(() => {
-        if (!openPressed) return;
-        onOpenPressTaken?.();
-        retryConnect();
-    }, [onOpenPressTaken, openPressed, retryConnect]);
     const presentation = useEmbeddedTerminalPresentation({ scopeId: props.scopeId, terminalKey,
         presentationId: props.presentationId,
         terminalId: props.terminalInstanceId ?? null, available: true, focused: props.focused,
