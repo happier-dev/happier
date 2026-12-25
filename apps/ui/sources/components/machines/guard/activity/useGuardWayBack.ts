@@ -11,9 +11,11 @@ import { t } from '@/text';
 import { isGuardRestoration } from './guardActivityPresentation';
 
 /**
- * A receipt's way back. Resume, Start again, Reopen and Undo go through the receipt's own Undo on the
- * machine (it re-runs the captured original Action under that Action's approval); Empty now, Raise
- * ceiling and Review processes run their own Action. Either way the next Guard answer says what changed.
+ * A receipt's way back. Start again, Reopen and Undo go through the receipt's own Undo on the machine
+ * (it re-runs the captured original Action under that Action's approval). Resume opens the person's
+ * Session as Resume does everywhere, so it also works on a machine they only use; the machine marks the
+ * receipt undone when the Session runs again. Empty now, Raise ceiling and Review processes run their
+ * own Action. Either way the next Guard answer says what changed.
  */
 export function useGuardWayBack(input: Readonly<{ serverId: string; machineId: string }>): Readonly<{
     pendingId: string | null;
@@ -24,7 +26,7 @@ export function useGuardWayBack(input: Readonly<{ serverId: string; machineId: s
     const run = React.useCallback((entry: MachineGuardActivityRowV1, item: MachineGuardActivityWayBackV1) => {
         setPendingId(`${entry.id}:${item.label}`);
         void (async () => {
-            const execution = isGuardRestoration(item)
+            const execution = isGuardRestoration(item) && item.label !== 'resume'
                 ? undoMachineGuardActivityViaAction({ ...key, entryId: entry.id })
                 : import('@/sync/ops/actions/frontDoorRuntimeActionExecutor').then(({ createFrontDoorActionExecute }) =>
                     createFrontDoorActionExecute()(item.actionId, item.input, {

@@ -84,6 +84,11 @@ function entry(
     ...overrides,
   } as MachineGuardActivityRowV1;
 }
+/** A receipt whose way back runs on the computer that stopped it. */
+const stoppedService = (overrides: Partial<MachineGuardActivityRowV1>) => entry({
+  kind: 'stopped_service', rule: 'memory_guard', subject: { kind: 'service', label: 'docs server' },
+  wayBack: [{ label: 'start_again', actionId: 'localServices.launcher.start', input: {} }], ...overrides,
+});
 const list = (entries: MachineGuardActivityRowV1[]) => ({
   entries,
   counts: { stopped: entries.length, cleanedUp: 0, needsLook: 0, others: 0 },
@@ -263,28 +268,28 @@ describe('MachineActivityWidget', () => {
     expect(screen.findByTestId('machine-activity-e1-resume')).toBeNull();
   });
 
-  it('explains a refused Resume and keeps the original Activity receipt', async () => {
+  it('explains a refused Start again and keeps the original Activity receipt', async () => {
     const { screen } = await mount({
       bound: true,
       machines: [machine('m1', 'leeroy-mbp')],
       undoOff: true,
-      rpc: method => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? list([entry({})]) : undefined,
+      rpc: method => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? list([stoppedService({})]) : undefined,
     });
     vi.mocked(Modal.alert).mockClear();
     try {
-      await vi.waitFor(() => expect(screen.findByTestId('machine-activity-e1-resume')).not.toBeNull());
-      await screen.pressByTestIdAsync('machine-activity-e1-resume');
+      await vi.waitFor(() => expect(screen.findByTestId('machine-activity-e1-start_again')).not.toBeNull());
+      await screen.pressByTestIdAsync('machine-activity-e1-start_again');
       await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
         t('machineGuard.activity.title'), t('actionConfirmations.turnedOffUnnamedMessage'),
       ));
       expect(transport.rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO)).toBe(false);
-      expect(screen.findByTestId('machine-activity-e1-resume')).not.toBeNull();
+      expect(screen.findByTestId('machine-activity-e1-start_again')).not.toBeNull();
     } finally { await screen.unmount(); }
   });
 
-  it.each([false, true])('resumes a stopped session for a manager (shared: %s) and then shows what happened', async (isShared) => {
+  it.each([false, true])('starts a stopped service again for a manager (shared: %s) and then shows what happened', async (isShared) => {
     const undone: unknown[] = [];
-    let entries = [entry({})];
+    let entries = [stoppedService({})];
     const { screen } = await mount({
       bound: true,
       machines: [{ ...machine('m1', 'leeroy-mbp'), isShared }],
@@ -302,7 +307,7 @@ describe('MachineActivityWidget', () => {
               wayBack: undefined,
               freedBytes: undefined,
             }),
-            entry({ undoneAt: Date.now() }),
+            stoppedService({ undoneAt: Date.now() }),
           ];
           return { ok: true };
         }
@@ -312,16 +317,16 @@ describe('MachineActivityWidget', () => {
     await act(async () => {
       await vi.waitFor(() =>
         expect(
-          screen.findByTestId('machine-activity-e1-resume'),
+          screen.findByTestId('machine-activity-e1-start_again'),
         ).not.toBeNull(),
       );
     });
-    expect(screen.getTextContent()).toContain('Stopped “Docs link sweep”');
+    expect(screen.getTextContent()).toContain('docs server');
     expect(screen.getTextContent()).toContain(
       '1 automatic action this week · 1 can be undone',
     );
     await act(async () => {
-      screen.pressByTestId('machine-activity-e1-resume');
+      screen.pressByTestId('machine-activity-e1-start_again');
     });
     await act(async () => {
       await vi.waitFor(() => expect(undone).toEqual(['e1']));
@@ -332,7 +337,7 @@ describe('MachineActivityWidget', () => {
         expect(screen.getTextContent()).toContain('Undid an earlier stop'),
       );
     });
-    expect(screen.findByTestId('machine-activity-e1-resume')).toBeNull();
+    expect(screen.findByTestId('machine-activity-e1-start_again')).toBeNull();
   });
 
   it('lists answered receipts newest first and qualifies missing fleet answers', async () => {

@@ -411,12 +411,21 @@ describe('always-on Machine resource attention', () => {
                 lastAutomaticAction: { at: 8, kind: 'stopped_session', entryId: 'entry', undoable: true,
                     facts: { rule: 'memory_guard', freedBytes: 20 } },
             } } }),
+            // The computer publishes one latest action for everybody; on a borrowed one it can be another person's.
+            resourceMachine('borrowed', 'calm', {
+                access: { role: 'use', custodian: { accountId: 'other-person', displayName: 'Other' }, resourceMode: 'plain', accessState: 'ready' },
+                daemonState: { resources: {
+                    ...resourceMachine('borrowed', 'calm').daemonState.resources,
+                    lastAutomaticAction: { at: 9, kind: 'stopped_session', entryId: 'theirs', undoable: true,
+                        facts: { rule: 'memory_guard', freedBytes: 20 } },
+                } },
+            }),
         ]);
         storage.setState(state => ({ machineListByServerId: { ...state.machineListByServerId, other: [resourceMachine('other', 'needs_you')] } }));
         const hook = await renderHook(() => useMachineResourceFleetAttention());
         await vi.waitFor(() => expect(hook.getCurrent().needsYou).toEqual([{ serverId, machineId: 'needs' }]));
         expect(hook.getCurrent().look).toMatchObject([{ machineKey: JSON.stringify([serverId, 'look']), reasonKey: 'memory', target: { serverId, machineId: 'look' } }]);
-        expect(hook.getCurrent()).toMatchObject({ reportingMachineKeys: ['acted', 'look', 'needs'].map(id => JSON.stringify([serverId, id])) });
+        expect(hook.getCurrent()).toMatchObject({ reportingMachineKeys: ['acted', 'borrowed', 'look', 'needs'].map(id => JSON.stringify([serverId, id])) });
         expect(hook.getCurrent().lastAutomaticAction).toMatchObject({ machineKey: { serverId, machineId: 'acted' }, action: { at: 8 } });
         expect(hook.getCurrent().headline?.machineKey).toEqual({ serverId, machineId: 'needs' });
         expect(transport.rpc).not.toHaveBeenCalled();

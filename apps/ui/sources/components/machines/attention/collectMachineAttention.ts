@@ -3,6 +3,7 @@ import type { MachineResourceAutomaticActionV1 } from '@happier-dev/protocol/mac
 import { readMachinePublishedResources, type MachineAttentionSubject } from '@/components/machines/summary/machineResourceSentences';
 import type { ActiveSelectionMachineGroup } from '@/components/settings/machines/hooks/useActiveSelectionMachineGroups';
 import { isMachineDisplayHydrating, type getMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -41,6 +42,11 @@ function inputObject(value: unknown): Readonly<Record<string, unknown>> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 }
 
+/** The machine publishes one latest action for everybody, so on a borrowed one it can be about another person. */
+function showsLastAutomaticAction(machine: Machine): boolean {
+    return !machine.access || canManageMachine(machine);
+}
+
 export function readMachineAttentionRowInputs(
     machine: Machine, scope: ActiveSelectionMachineGroup['accountScope'], nowMs: number,
 ): readonly [online: boolean, ...facts: unknown[]] {
@@ -65,7 +71,7 @@ export function readMachineAttentionRowInputs(
     }
     // The row's Work cell shows this count; the fleet sentence reads the same fact (TH D-H).
     inputs.push(inputObject(daemon?.managedServices)?.failing);
-    const action = inputObject(resources?.lastAutomaticAction);
+    const action = showsLastAutomaticAction(machine) ? inputObject(resources?.lastAutomaticAction) : null;
     const facts = inputObject(action?.facts);
     inputs.push(action !== null, action?.at, action?.kind, action?.entryId, action?.undoable,
         facts?.rule, facts?.freedBytes, facts?.inTrashBytes, facts?.count);
@@ -87,7 +93,7 @@ export function collectMachineAttention(serverId: string, machines: readonly Mac
                 attention: published.attention,
                 failingServices: readMachineFailingServices(machine.daemonState),
                 platform: machine.metadata?.platform ?? null,
-                lastAutomaticAction: published.lastAutomaticAction ?? null,
+                lastAutomaticAction: showsLastAutomaticAction(machine) ? published.lastAutomaticAction ?? null : null,
             },
             reporting: published.vitals.state === 'reporting',
         });

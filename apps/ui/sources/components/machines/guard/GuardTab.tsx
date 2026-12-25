@@ -137,7 +137,7 @@ function GuardRules(props: Readonly<{ serverId: string; machineId: string; machi
                 action={recent.length > 0 ? <TextLinkButton testID="machine-guard-all-activity" label={t('machineGuard.activity.all')} onPress={props.onOpenActivity} /> : undefined}>
                 {recent.length > 0 ? recent.map((entry, index) => (
                     <MachineActivityRow key={entry.id} entry={entry} machineName={props.machineName} pendingId={wayBack.pendingId} onWayBack={wayBack.run}
-                        readOnly={activity.offline} showDivider={index < recent.length - 1} />
+                        readOnly={activity.offline} recipient={facts.recipient} showDivider={index < recent.length - 1} />
                 )) : (
                     <SurfaceStateCard testID={`machine-guard-activity-${activityLine.id}`} kind={activityLine.kind} size="line"
                         {...(activityLine.iconName ? { iconName: activityLine.iconName } : {})} title={activityLine.title} />

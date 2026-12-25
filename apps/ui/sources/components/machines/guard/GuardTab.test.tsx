@@ -104,6 +104,12 @@ async function mount(options: Readonly<{ params?: React.ComponentProps<typeof Gu
     return { screen, setParams, serverId };
 }
 
+function startAgainReceipt(id: string): MachineGuardActivityRowV1 {
+    return { v: 1, id, at: Date.now() - 120_000, kind: 'stopped_service', rule: 'memory_guard', outcome: 'done',
+        subject: { kind: 'service', label: 'vite' }, attribution: { kind: 'unknown' },
+        wayBack: [{ label: 'start_again', actionId: 'localServices.launcher.start', input: {} }] } as MachineGuardActivityRowV1;
+}
+
 /** What the machine's Guard read answers by default; a test may change it before reading again. */
 const guardAnswer: { current: typeof VIEW } = { current: VIEW };
 const before = storage.getState();
@@ -602,10 +608,10 @@ describe('GuardTab', () => {
         const entry = (overrides: Partial<MachineGuardActivityRowV1>): MachineGuardActivityRowV1 => ({
             v: 1, id: 'e1', at: Date.now() - 60_000, kind: 'stopped_session', rule: 'idle_sessions',
             subject: { kind: 'session', sessionId: 's-1', title: 'Review #2481' }, freedBytes: 540 * 1024 ** 2, outcome: 'done',
-            wayBack: [{ label: 'resume', actionId: 'session.open', input: { sessionId: 's-1' } }], attribution: { kind: 'unknown' }, ...overrides,
+            wayBack: [{ label: 'resume', actionId: 'session.open', input: { sessionId: 's-1', intent: 'resume' } }], attribution: { kind: 'unknown' }, ...overrides,
         } as MachineGuardActivityRowV1);
-        const list = { entries: [entry({}), entry({ id: 'e2', undoneAt: Date.now() })],
-            counts: { stopped: 2, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
+        const list = { entries: [entry({}), entry({ id: 'e2', undoneAt: Date.now() }), startAgainReceipt('e3')],
+            counts: { stopped: 3, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
         const undo: unknown[] = [];
         const { screen } = await mount({ params: { id: 'guard', page: 'activity' }, rpc: (method, payload) => {
             if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) return list;
@@ -619,7 +625,38 @@ describe('GuardTab', () => {
         expect(text).toContain('It wakes on your next message');
         expect(screen.findByTestId('machine-activity-e1-resume')).not.toBeNull();
         expect(screen.findByTestId('machine-activity-e2-resume')).toBeNull();
+        await act(async () => { screen.pressByTestId('machine-activity-e3-start_again'); });
+        await act(async () => { await vi.waitFor(() => expect(undo).toEqual(['e3'])); });
+    });
+
+    it('lets somebody who only uses the computer resume their own Session, and offers nothing the computer would refuse', async () => {
+        const resume = { v: 1, id: 'e1', at: Date.now() - 60_000, kind: 'stopped_session', rule: 'idle_sessions',
+            subject: { kind: 'session', sessionId: 's-1', title: 'Review #2481' }, outcome: 'done',
+            wayBack: [{ label: 'resume', actionId: 'session.open', input: { sessionId: 's-1', intent: 'resume' } }],
+            attribution: { kind: 'unknown' } } as MachineGuardActivityRowV1;
+        const undo: unknown[] = [];
+        const sessionReads: string[] = [];
+        network.setHttpResponder(async input => {
+            const { pathname } = new URL(String(input));
+            if (pathname.includes('/s-1')) sessionReads.push(pathname);
+            return null;
+        });
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const { screen } = await mount({ params: { id: 'guard', page: 'activity' },
+            overrides: { access: { role: 'use', custodian: { accountId: 'other-person', displayName: 'Other' }, resourceMode: 'plain', accessState: 'ready' } },
+            rpc: (method, payload) => {
+                if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) return { entries: [resume, startAgainReceipt('e3')],
+                    counts: { stopped: 2, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
+                if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO) { undo.push(payload.entryId); return { ok: true }; }
+                return undefined;
+            } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-e1-resume')).not.toBeNull()); });
+        expect(screen.findByTestId('machine-activity-e3')).not.toBeNull();
+        expect(screen.findByTestId('machine-activity-e3-start_again')).toBeNull();
         await act(async () => { screen.pressByTestId('machine-activity-e1-resume'); });
-        await act(async () => { await vi.waitFor(() => expect(undo).toEqual(['e1'])); });
+        // Their own Session goes through its own Home, not through the computer's Undo, which only its manager may use.
+        await act(async () => { await vi.waitFor(() => expect(sessionReads.length).toBeGreaterThan(0)); });
+        await act(async () => { await vi.waitFor(() => expect(alert).toHaveBeenCalled()); });
+        expect(undo).toEqual([]);
     });
 });

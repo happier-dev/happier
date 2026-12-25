@@ -28,6 +28,8 @@ export const MachineActivityRow = React.memo(function MachineActivityRow(props: 
     onWayBack?: (entry: MachineGuardActivityRowV1, item: MachineGuardActivityWayBackV1) => void;
     /** Read-only (offline, or not the person's to change): the ways back are not offered. */
     readOnly?: boolean;
+    /** The person only uses this machine: of its ways back they can resume their own Session and review processes. */
+    recipient?: boolean;
     showDivider?: boolean;
     /** Which machine it happened on, for a list across machines (plan 60's Activity widget). */
     place?: string;
@@ -42,7 +44,8 @@ export const MachineActivityRow = React.memo(function MachineActivityRow(props: 
     const tint = model.tone === 'danger' ? theme.colors.state.danger.textForeground
         : model.tone === 'attention' ? theme.colors.state.attention.textForeground : theme.colors.text.secondary;
     const { onWayBack, entry } = props;
-    const actions = props.readOnly || !onWayBack ? [] : model.wayBack;
+    const actions = props.readOnly || !onWayBack ? []
+        : props.recipient ? model.wayBack.filter(item => item.label === 'resume' || item.label === 'review_processes') : model.wayBack;
     // A failed start says why in plain words and what to try; the daemon's diagnostic stays out of sight.
     const failure = model.undone ? null : model.startFailure;
     // The cause is one sentence and the next step its own line, so a phone never splits them mid-line.

@@ -6,6 +6,7 @@ import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { matchesMachineGuardActivityFilterV1, type MachineGuardActivityListV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 
+import { useMachineTabFacts } from '@/components/machines/page/useMachineTabFacts';
 import { useMachineTabCompactLayout } from '@/components/machines/page/useMachineTabCompactLayout';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { formatMachineBytes, machineBytesParts } from '@/components/machines/vitals/machineVitalsPresentation';
@@ -56,6 +57,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
     // The admitted range supplies the receipts, summary and filter counts.
     const activity = useMachineGuardActivity({ machineId: props.machineId, serverId: props.serverId, range, filter: 'all' });
     const wayBack = useGuardWayBack({ serverId: props.serverId, machineId: props.machineId });
+    const { recipient } = useMachineTabFacts(props.serverId, props.machineId);
     const { list, status, offline, retry } = activity;
     const freshness = useGuardActivityFreshness(activity, props);
     const groups = React.useMemo(() => {
@@ -133,7 +135,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                     ].join(' · ')}</Text>}>
                     {group.entries.map((entry, index) => (
                         <MachineActivityRow key={entry.id} entry={entry} machineName={props.machineName} pendingId={wayBack.pendingId} onWayBack={wayBack.run}
-                            readOnly={offline} showDivider={index < group.entries.length - 1} />
+                            readOnly={offline} recipient={recipient} showDivider={index < group.entries.length - 1} />
                     ))}
                 </ItemGroup>
             ))}
