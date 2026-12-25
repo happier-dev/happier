@@ -1373,7 +1373,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingCreateNewSessionCommand": "Allow /new",
   "plugins.channels.surface.bindingCreateNewSessionCommandDescription": "Senders can start a fresh session by sending /new. You choose its Agent, model and folder.",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "Off",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "Create a new Session",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "A new session can’t be created here.",
   "plugins.channels.surface.bindingCreateNewSessionUnavailableDescription": "The conversation keeps using the Session you chose.",
   "plugins.channels.surface.bindingCreateNoConnection": "Connect an app first, then link a conversation.",

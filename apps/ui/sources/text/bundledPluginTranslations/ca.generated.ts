@@ -1373,7 +1373,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingCreateNewSessionCommand": "Permet /new",
   "plugins.channels.surface.bindingCreateNewSessionCommandDescription": "Els remitents poden iniciar una sessió nova enviant /new. Tu en tries l’Agent, el model i la carpeta.",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "Desactivat",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "Crea una nova sessió",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "Aquí no es pot crear una sessió nova.",
   "plugins.channels.surface.bindingCreateNewSessionUnavailableDescription": "La conversa continua fent servir la sessió que has triat.",
   "plugins.channels.surface.bindingCreateNoConnection": "Primer connecta una app i després vincula una conversa.",

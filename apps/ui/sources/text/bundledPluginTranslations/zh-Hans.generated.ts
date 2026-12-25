@@ -1373,7 +1373,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingCreateNewSessionCommand": "允许 /new",
   "plugins.channels.surface.bindingCreateNewSessionCommandDescription": "发件人发送 /new 即可开始新会话。智能体、模型和文件夹由你选择。",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "关闭",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "创建一个新会话",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "此处无法创建新会话。",
   "plugins.channels.surface.bindingCreateNewSessionUnavailableDescription": "对话会继续使用你选择的会话。",
   "plugins.channels.surface.bindingCreateNoConnection": "请先连接一个应用，再关联对话。",
