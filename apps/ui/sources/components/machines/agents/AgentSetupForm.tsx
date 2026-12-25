@@ -152,10 +152,15 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
             })(), { tag: 'AgentSetupForm.selectNativeCredential', onError: credentialFailure });
         },
         onShowTerminal: openTerminal,
-        onCancelSignIn: () => { fireAndForget(signIn.cancel(), { tag: 'AgentSetupForm.cancelSignIn' }); },
+        onCancelSignIn: () => {
+            fireAndForget((async () => {
+                const result = await signIn.cancel();
+                if (!result || result.ok) terminalHost?.close({ serverId: props.serverId, machineId: props.machineId, agentId: props.agentId, definitionId: props.definitionId });
+            })(), { tag: 'AgentSetupForm.cancelSignIn' });
+        },
         ...(props.onStartSession ? { onStartSession: () => { if (agentRef.current) props.onStartSession?.(agentRef.current); } } : {}),
         ...(props.onSetUpAnother ? { onSetUpAnother: props.onSetUpAnother } : {}),
-    }), [canManage, credentialFailure, execution.binding, install, installJob, openTerminal, props.machineId, props.onConnectService, props.onInstallationChecked, props.onLeave, props.onSetUpAnother, props.onStartSession, props.serverId, refreshMachine, router, selectCredential, signIn]);
+    }), [canManage, credentialFailure, execution.binding, install, installJob, openTerminal, props.agentId, props.definitionId, props.machineId, props.onConnectService, props.onInstallationChecked, props.onLeave, props.onSetUpAnother, props.onStartSession, props.serverId, refreshMachine, router, selectCredential, signIn, terminalHost]);
 
     if (!agent) return null;
     return (

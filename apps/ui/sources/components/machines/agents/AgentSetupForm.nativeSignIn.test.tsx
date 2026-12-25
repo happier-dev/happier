@@ -51,6 +51,7 @@ const { machineAgentInventoryStore } =
   await import('@/agents/machineAgents/machineAgentInventoryStore');
 const { getAcpCatalogSnapshot } = await import('@/sync/store/settings/acpCatalogSnapshot');
 const { AgentSetupForm } = await import('./AgentSetupForm');
+const { AgentSignInTerminalHostProvider } = await import('./signInTerminalHost');
 const { t } = await import('@/text');
 
 const installed: MachineAgentInventoryItem = {
@@ -81,7 +82,7 @@ afterEach(() => standardCleanup());
 
 /** Agent Setup on one Machine whose daemon Prepare places the Codex login in `signInScope`. */
 async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'member', machineId = `${signInScope}-devbox`, definitionId?: string,
-  onAverys?: Readonly<{ role: 'use' | 'manage'; ownUser?: boolean }>) {
+  onAverys?: Readonly<{ role: 'use' | 'manage'; ownUser?: boolean }>, terminalHost?: React.ComponentProps<typeof AgentSignInTerminalHostProvider>['host']) {
   const agentId = definitionId ? buildConfiguredAcpAgentSelectionV1(definitionId).agentId : 'codex';
   const item: MachineAgentInventoryItem = definitionId ? {
     ...installed, agentId, definitionId, title: 'Private ACP',
@@ -168,7 +169,7 @@ async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'm
   await vi.waitFor(() =>
     expect(binding.getCurrent().binding?.scope).toEqual(scope),
   );
-  const screen = await renderScreen(
+  const form = (
     <AgentSetupForm
       serverId={serverId}
       machineId={machineId}
@@ -177,8 +178,10 @@ async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'm
       {...(definitionId ? { definitionId } : {})}
       layout="full"
       testID="agent-setup"
-    />,
+    />
   );
+  const screen = await renderScreen(terminalHost
+    ? <AgentSignInTerminalHostProvider host={terminalHost}>{form}</AgentSignInTerminalHostProvider> : form);
   if (definitionId) {
     await waitForHomeGovernance(() => expect(getAcpCatalogSnapshot(scope)?.data?.definitions)
       .toEqual([expect.objectContaining({ id: definitionId })]));
@@ -326,6 +329,32 @@ describe('Agent Setup native sign-in into a shared OS user', () => {
       await waitForHomeGovernance(() => expect(boundary.rpc.mock.calls.map(([request]) => (request as { method: string }).method))
         .toContain('daemon.agents.signIn.status'));
       expect(closed).toEqual([]);
+    } finally {
+      await screen.unmount();
+      await binding.unmount();
+    }
+  });
+
+  it.each([['cancelled', true], ['still running', false]] as const)('closes the page terminal with Cancel once the login is %s', async (_name, closes) => {
+    const terminalHost = { open: vi.fn(), close: vi.fn() };
+    const { screen, binding, methods } = await renderAgentSetup('member', `cancel-${closes}-devbox`, undefined, undefined, terminalHost);
+    const answer = boundary.rpc.getMockImplementation()!;
+    boundary.rpc.mockImplementation(async (request: { method: string }) => request.method === 'daemon.terminal.list'
+      ? { ok: true, terminals: [{ terminalId: 'codex-login', terminalKey: `provider-login:cancel-${closes}-devbox:codex`, cwd: '/fixture', ended: false, exit: null }] }
+      : request.method === 'daemon.terminal.close' ? closes ? { ok: true } : { ok: false, errorCode: 'terminal_close_failed', error: 'terminal_close_failed' } : await answer(request));
+    try {
+      await screen.pressByTestIdAsync('agent-setup.openTerminal');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('agent-setup.cancelSignIn'), screen.getTextContent()).not.toBeNull());
+      await waitForHomeGovernance(() => expect(methods()).toContain('daemon.agents.signIn.status'));
+      expect(terminalHost.open).toHaveBeenCalledOnce();
+      await screen.pressByTestIdAsync('agent-setup.cancelSignIn');
+      await waitForHomeGovernance(() => expect(methods()).toContain('daemon.terminal.close'));
+      if (closes) await waitForHomeGovernance(() => expect(terminalHost.close)
+        .toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineId: 'cancel-true-devbox', agentId: 'codex' })));
+      else {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('agent-setup.cancelSignIn')).toBeNull());
+        expect(terminalHost.close).not.toHaveBeenCalled();
+      }
     } finally {
       await screen.unmount();
       await binding.unmount();

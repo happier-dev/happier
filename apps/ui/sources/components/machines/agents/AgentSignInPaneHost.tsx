@@ -5,8 +5,8 @@ import { AppPaneScopeHost } from '@/components/appShell/panes/AppPaneScopeHost';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { AgentSignInTerminal } from './AgentSignInTerminal';
-import { AgentSignInTerminalHostProvider, type AgentSignInTerminalTarget } from './signInTerminalHost';
+import { AgentSignInTerminal, agentSignInTerminalKey } from './AgentSignInTerminal';
+import { AgentSignInTerminalHostProvider, type AgentSignInTerminalHost, type AgentSignInTerminalTarget } from './signInTerminalHost';
 
 const AGENT_SIGN_IN_TERMINAL_TAB_ID = 'agent-auth-terminal';
 const SELECT_NO_PANE_STATE = () => null;
@@ -25,16 +25,25 @@ export function AgentSignInPaneHost(props: Readonly<{
     const [target, setTarget] = React.useState<AgentSignInTerminalTarget | null>(null);
     const openBottom = pane.openBottom;
     const closeBottom = pane.closeBottom;
-    const host = React.useMemo(() => ({
-        open: (next: AgentSignInTerminalTarget) => {
-            setTarget(next);
-            openBottom({ tabId: AGENT_SIGN_IN_TERMINAL_TAB_ID });
-        },
-    }), [openBottom]);
     const close = React.useCallback(() => {
         closeBottom();
         setTarget(null);
     }, [closeBottom]);
+    const targetRef = React.useRef(target);
+    targetRef.current = target;
+    const host = React.useMemo((): AgentSignInTerminalHost => ({
+        open: (next) => {
+            setTarget(next);
+            openBottom({ tabId: AGENT_SIGN_IN_TERMINAL_TAB_ID });
+        },
+        close: (ended) => {
+            const shown = targetRef.current;
+            if (shown && shown.serverId === ended.serverId && agentSignInTerminalKey(shown.machineId, shown.agentId, shown.definitionId)
+                === agentSignInTerminalKey(ended.machineId, ended.agentId, ended.definitionId)) close();
+        },
+    }), [close, openBottom]);
+    // The pane remembers it was open across leaving the page; which agent it showed does not. The form shows it again.
+    React.useLayoutEffect(() => { close(); }, [close]);
     const adapter = React.useMemo(() => ({
         destinationIds: [AGENT_SIGN_IN_TERMINAL_TAB_ID],
         render: () => (target ? <AgentSignInTerminal {...target} layout="pane" onClose={close} /> : null),

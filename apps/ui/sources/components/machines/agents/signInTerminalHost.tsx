@@ -13,6 +13,8 @@ export type AgentSignInTerminalTarget = Readonly<{
 export type AgentSignInTerminalHost = Readonly<{
     /** Shows the sign-in terminal for this agent (the page's bottom pane, or the modal sheet). */
     open: (target: AgentSignInTerminalTarget) => void;
+    /** The sign-in was cancelled beside its terminal: that terminal goes too. Another agent's stays. */
+    close: (target: Pick<AgentSignInTerminalTarget, 'serverId' | 'machineId' | 'agentId' | 'definitionId'>) => void;
 }>;
 
 const HostContext = React.createContext<AgentSignInTerminalHost | null>(null);

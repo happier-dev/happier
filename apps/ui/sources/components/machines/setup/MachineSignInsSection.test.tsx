@@ -115,7 +115,7 @@ describe('Machine sign-ins (E U4)', () => {
     const starts = () => boundary.rpc.mock.calls.map(([request]) => request)
       .filter(request => request.method === 'daemon.agents.signIn.prepare');
     const launches = () => boundary.rpc.mock.calls.filter(([request]) => request.method === 'daemon.terminal.ensure');
-    const terminalHost = { open: vi.fn() };
+    const terminalHost = { open: vi.fn(), close: vi.fn() };
     const screen = await renderScreen(
       <AgentSignInTerminalHostProvider host={terminalHost}>
         <MachineSignInsSection serverId={serverId} machineId={machineId} machineName="Devbox" presented editable />
@@ -150,7 +150,7 @@ describe('Machine sign-ins (E U4)', () => {
       installed: true, status: 'signedOut', checkedAt: Date.now(), nativeLogin: 'login_terminal',
       signInScope: 'machineOwner', connectedServices: [],
     }), {}, 'member', 'own-user-sign-in');
-    const terminalHost = { open: vi.fn() };
+    const terminalHost = { open: vi.fn(), close: vi.fn() };
     const screen = await renderScreen(
       <AgentSignInTerminalHostProvider host={terminalHost}>
         <MachineSignInsSection serverId={serverId} machineId={machineId} machineName="Devbox" presented editable />
