@@ -42,6 +42,30 @@ describe('sessionCustomMcpClientPool lazy connections (CM-B1)', () => {
 });
 
 
+it('fails the call that was working when its server ended, and asks for the current way with the next one', async () => {
+  // Each start says which it is. The tool of the first one works until its process ends.
+  const serve = (start: number) => ({ command: process.execPath, args: ['-e', `
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method, params } = JSON.parse(line);
+      if (id === undefined) return;
+      if (method === 'tools/call' && ${start} === 1) return process.exit(1);
+      const result = method === 'initialize' ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'own', version: '1' } }
+        : { content: [{ type: 'text', text: 'start ${start}' }] };
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+    });`] });
+  const ended = { command: process.execPath, args: ['-e', ''] };
+  const pool = createSessionCustomMcpClientPool({ processEnv: process.env });
+  let way = serve(1);
+  const connection = { kind: 'lazy' as const, resolve: async () => ({ kind: 'stdio' as const, config: way, renew: async () => serve(2) }) };
+  const call = async () => (await pool.get('own', connection)).client.callTool({ name: 'work', arguments: {} });
+  try {
+    await pool.get('own', connection);
+    way = ended;
+    await expect(call()).rejects.toThrow();
+    await expect(call()).resolves.toMatchObject({ content: [{ text: 'start 2' }] });
+  } finally { await pool.dispose(); }
+});
+
 it.each(['stdio', 'http'] as const)('retains all selected native tools across more than 64 %s pages', async kind => {
   // Exercise each pool constructor through its real full-inventory consumer.
   // 65 pages deliberately cross the SDK default, rather than imposing a product catalog budget.

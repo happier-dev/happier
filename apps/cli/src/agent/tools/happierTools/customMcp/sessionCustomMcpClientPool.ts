@@ -12,7 +12,9 @@ import type { z } from 'zod/mini';
 import { logger } from '@/ui/logger';
 
 export type ResolvedSessionCustomMcpConnection =
-  | Readonly<{ kind: 'stdio'; config: McpServerConfig; dispose?: () => void | Promise<void> }>
+  | Readonly<{ kind: 'stdio'; config: McpServerConfig; dispose?: () => void | Promise<void>;
+      /** The process is a way to a server held elsewhere. When it can't connect any more, this answers with the current way. */
+      renew?: (ended: McpServerConfig, signal: AbortSignal) => Promise<McpServerConfig> }>
   | Readonly<{ kind: 'remote'; config: RemoteBridgeConfig; dispose?: () => void | Promise<void> }>;
 
 export type SessionCustomMcpConnection =
@@ -178,27 +180,39 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
 
     // The native launch owner already handles requester custody and supervises
     // the child's real stdio. The pool changes only the connection lifetime.
-    let transport: Transport | undefined;
-    const [{ Client }, { createCustomMcpClientTransport }] = await Promise.all([
+    const [{ Client, ProtocolError }, { createCustomMcpClientTransport }] = await Promise.all([
       import('@/mcp/sdk/client'),
       import('./createCustomMcpClientTransport'),
     ]);
     const clientInfo = { name: 'happier-session-tools', version: '1.0.0' };
-    const client = new Client(clientInfo, { capabilities, listMaxPages: 0 });
-    try {
-      transport = await createCustomMcpClientTransport(resolved.config, input.processEnv,
-        { clientInfo, capabilities, signal, prepareTransport: input.prepareTransport });
-      await client.connect(transport, { signal });
-    } catch (error) {
-      await Promise.allSettled([client.close(), transport?.close(), disposeResolved()]);
+    const connect = async (config: McpServerConfig) => {
+      let transport: Transport | undefined;
+      const client = new Client(clientInfo, { capabilities, listMaxPages: 0 });
+      try {
+        transport = await createCustomMcpClientTransport(config, input.processEnv,
+          { clientInfo, capabilities, signal, prepareTransport: input.prepareTransport });
+        await client.connect(transport, { signal });
+        return { client, transport };
+      } catch (error) {
+        await Promise.allSettled([client.close(), transport?.close()]);
+        throw error;
+      }
+    };
+    const connected = await connect(resolved.config).catch(async error => {
+      // An answer, also a refusal, came from the server itself.
+      if (!resolved.renew || signal.aborted || error instanceof ProtocolError) throw error;
+      return await connect(await resolved.renew(resolved.config, signal));
+    }).catch(async error => {
+      await disposeResolved();
       throw error;
-    }
+    });
+    const { client, transport } = connected;
     return {
       client,
       close: async () => {
         try { await client.close(); }
         finally {
-          try { await transport?.close(); }
+          try { await transport.close(); }
           finally { await disposeResolved(); }
         }
       },

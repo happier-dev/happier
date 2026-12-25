@@ -259,6 +259,8 @@ type RunnerMcpServersParams = Readonly<{
   resolvedMcpServers?: Record<string, McpServerConfig>;
   /** Private relay upstreams prepared under the daemon's exact Session/Run custody. */
   admittedManagedMcp?: Extract<RunnerAdmittedFacts, { kind: 'selected_mcp' }>;
+  /** Prepares them again. They end with the daemon that held them, and the Session goes on under the next one. */
+  readAdmittedManagedMcp?: (signal: AbortSignal) => Promise<Extract<RunnerAdmittedFacts, { kind: 'selected_mcp' }>>;
   publishAdmittedCapabilityNotice?: (notice: SessionCapabilityNoticeV1) => Promise<void>;
   /** Private daemon endpoint. The runner's relay already owns the approval. */
   authorizePreparedRelay?: Parameters<typeof createSessionMcpCustomToolsBridge>[0]['authorize'];
@@ -1292,9 +1294,28 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
 
   if (admittedManagedMcp) {
     customIdentities = admittedManagedMcp.mcpServerIdentities;
+    const { readAdmittedManagedMcp } = params;
+    let current = Promise.resolve(admittedManagedMcp);
+    const readConfig = async (source: string) => {
+      const config = (await current).mcpServers[source];
+      if (!config) throw new Error(`"${source}" didn't start again after Happier restarted on this computer. Stop this Session and send a message to start it again.`);
+      return config;
+    };
+    const renew = readAdmittedManagedMcp && (async (source: string, ended: McpServerConfig, signal: AbortSignal) => {
+      // One new preparation serves every server of the Session, also one that notices later.
+      const held = current;
+      if ((await held).mcpServers[source] === ended && current === held) {
+        const next = readAdmittedManagedMcp(signal);
+        current = next;
+        next.catch(() => { if (current === next) current = held; });
+      }
+      return await readConfig(source);
+    });
     for (const [source, config] of Object.entries(admittedManagedMcp.mcpServers)) {
       const identity = customIdentities[source];
-      if (identity) customServers.set(source, { id: identity.serverId, source, connection: { kind: 'stdio', config } });
+      if (identity) customServers.set(source, { id: identity.serverId, source, connection: renew
+        ? { kind: 'lazy', resolve: async () => ({ kind: 'stdio', config: await readConfig(source), renew: (ended, signal) => renew(source, ended, signal) }) }
+        : { kind: 'stdio', config } });
     }
     updateCodeMode();
     try {

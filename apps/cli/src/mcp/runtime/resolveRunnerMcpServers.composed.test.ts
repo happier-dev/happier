@@ -47,6 +47,7 @@ import { requireSessionHolderExecutablePath } from '@/subprocess/supervision/ses
 import { resolveAgentSessionMcpLaunchConfigs } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { buildCodexAppServerConfigOverrides } from '@happier-dev/plugins-codex/agent/runtime/appServer/config/overrides';
 import { SESSION_MCP_BEARER_ENV } from './sessionMcpLocalContext';
+import { SelectedMcpFactsSchema } from '@/agent/runtime/session/process/selectedSessionMcpFacts';
 
 const packageDownloadNetwork = vi.hoisted(() => ({ origin: '', requests: [] as string[] }));
 const endpointRetirementFailure = vi.hoisted(() => ({ path: undefined as string | undefined, armed: false }));
@@ -1377,6 +1378,58 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       expect(received[0]?.get('X-Happier-Session')).toBe('session-1');
     } finally { await resolved.happierMcpServer.stop(); await rm(dir, { recursive: true, force: true }); }
   });
+
+  it('goes on with the servers a daemon prepared after that daemon was replaced', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-prepared-servers-'));
+    // The way to a prepared server ends with the daemon that holds it, and a new process on that way ends at once.
+    const way = join(dir, 'way.cjs');
+    await writeFile(way, String.raw`#!${process.execPath}
+      const { existsSync, watch } = require('node:fs');
+      const daemon = process.env.HAPPIER_SESSION_MCP_CONTEXT_FILE;
+      if (!existsSync(daemon)) process.exit(1);
+      watch(daemon, () => process.exit(1));
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) return;
+        const result = method === 'initialize' ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'own', version: '1' } }
+          : method === 'tools/list' ? { tools: [{ name: require('node:path').basename(daemon), inputSchema: { type: 'object' } }] } : {};
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+      });`, { mode: 0o755 });
+    let daemons = 0;
+    const startDaemon = async () => { await writeFile(join(dir, `daemon_${++daemons}`), ''); };
+    const stopDaemon = async () => { await rm(join(dir, `daemon_${daemons}`)); };
+    let names = ['clock', 'notes'];
+    let preparations = 0;
+    const prepare = async () => {
+      preparations += 1;
+      return SelectedMcpFactsSchema.parse({ kind: 'selected_mcp', mcpToolApprovalSettings: {}, mcpServersStrictMode: false,
+        mcpServers: Object.fromEntries(names.map(name => [name, { command: way, args: ['mcp-relay'],
+          env: { HAPPIER_SESSION_MCP_CONTEXT_FILE: join(dir, `daemon_${daemons}`), [SESSION_MCP_BEARER_ENV]: 'b'.repeat(43) } }])),
+        mcpServerIdentities: Object.fromEntries(names.map(name => [name, { serverId: name, serverTitle: name }])) });
+    };
+    await startDaemon();
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    const resolved = await resolveRunnerMcpServers({ session: session(), credentials, accountCredentials: null,
+      accountSettings: null, accountSettingsSnapshot: null, machineId: 'machine-1', directory: '/tmp/repo', env: {}, tmpDir: null,
+      admittedManagedMcp: await prepare(), readAdmittedManagedMcp: prepare });
+    const toolsOf = async (name: string) => (await listNativeMcpTools(resolved.mcpServers[name]!)).tools.map(tool => tool.name);
+    try {
+      expect(await Promise.all([toolsOf('clock'), toolsOf('notes')])).toEqual([['daemon_1'], ['daemon_1']]);
+      for (const next of ['daemon_2', 'daemon_3']) {
+        await stopDaemon();
+        await startDaemon();
+        await vi.waitFor(async () => expect(await Promise.all([toolsOf('clock'), toolsOf('notes')])).toEqual([[next], [next]]), { timeout: 20_000 });
+      }
+      // Each new daemon prepared them once, for both.
+      expect(preparations).toBe(3);
+
+      await stopDaemon();
+      names = ['clock'];
+      await startDaemon();
+      await vi.waitFor(async () => expect(await toolsOf('clock')).toEqual(['daemon_4']), { timeout: 20_000 });
+      await expect(toolsOf('notes')).rejects.toThrow(/Stop this Session and send a message/);
+    } finally { await resolved.happierMcpServer.stop(); await rm(dir, { recursive: true, force: true }); }
+  }, 90_000);
 
   it('returns identities from the actual selected and materialized catalog entries', async () => {
     const captured = snapshot([{ ...server('docs'), updatedAt: 10 }]);

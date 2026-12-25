@@ -3237,12 +3237,12 @@ async function runHostedSessionRuntime(
   const mcpPreparation = traceCapabilityPreparation('mcp_preparation', async () => {
     const readAdmittedMcp = protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
       && receivesUserMcpServers && !managedMcpExplicitlyEmpty && !config.resolvedMcpServers;
-    const admittedManagedMcp = readAdmittedMcp
-      ? await daemonTurnContributionsBridge?.readAdmittedFacts?.({ kind: 'selected_mcp' }, startupRegistrationLifetime.signal)
-      : undefined;
-    if (readAdmittedMcp && admittedManagedMcp?.kind !== 'selected_mcp') {
-      throw new Error('requester_admitted_facts_unavailable');
-    }
+    const readAdmittedManagedMcp = async (signal: AbortSignal) => {
+      const facts = await daemonTurnContributionsBridge?.readAdmittedFacts?.({ kind: 'selected_mcp' }, signal);
+      if (facts?.kind !== 'selected_mcp') throw new Error('requester_admitted_facts_unavailable');
+      return facts;
+    };
+    const admittedManagedMcp = readAdmittedMcp ? await readAdmittedManagedMcp(startupRegistrationLifetime.signal) : undefined;
     const activeRunnerMcpAccountSnapshot = !readAdmittedMcp && receivesUserMcpServers && !managedMcpExplicitlyEmpty
       ? await resolveSessionAccountSettingsSnapshot({ mcpServerCatalog: true }) : null;
     const runnerMcpSavedSecretResources = activeRunnerMcpAccountSnapshot?.savedSecretResources;
@@ -3350,10 +3350,10 @@ async function runHostedSessionRuntime(
     ? await runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, () => resolveRunnerMcpServersFn({
       session: runnerMcpSession,
       credentials: runtimeAuthority.sessionCredentials,
-      accountCredentials: admittedManagedMcp?.kind === 'selected_mcp' ? null : runtimeAuthority.accountCredentials,
+      accountCredentials: admittedManagedMcp ? null : runtimeAuthority.accountCredentials,
       accountSettings: effectiveRunnerMcpAccountSettings,
       accountSettingsSnapshot: activeRunnerMcpAccountSnapshot,
-      ...(admittedManagedMcp?.kind === 'selected_mcp' ? { admittedManagedMcp } : {}),
+      ...(admittedManagedMcp ? { admittedManagedMcp, readAdmittedManagedMcp } : {}),
       operationContext: readSessionOpenAccountOperation(),
       ...(runtimeOpts.accountSettingsContext?.sessionHostLaunchOnly
         ? { persistCapabilityNoticeInOwnerMetadata: false } : {}),
