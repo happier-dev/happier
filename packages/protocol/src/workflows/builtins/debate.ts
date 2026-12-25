@@ -2,7 +2,7 @@ import type { WorkflowDefinitionV1, WorkflowStep } from '../workflowV1.js';
 import { document, input, literal, result } from './definitionParts.js';
 
 const digest: WorkflowStep = { kind: 'step', id: 'default-digest', name: 'Sum up the round',
-  document: document('Summarize this completed round as a digest for the next round. Retain dissent, pass, failures and missing coverage. Do not select speakers or infer consensus. Write for the people in the Discussion: leave out field names, ids and message numbers.'),
+  document: document('Summarize this completed round as a digest for the next round. Retain dissent, pass, failures and missing coverage. Do not select speakers or infer consensus. Write for the people in the Discussion: leave out field names, ids and message numbers. A pass means that a speaker chose to add nothing; it is no verdict.'),
   execution: { participant: { kind: 'input', name: 'participants', path: [0] } },
   input: [input('question'), result('context', [], { kind: 'outer', levels: 2 }), result('outcomes', [], { kind: 'outer', levels: 2 })],
   result: { kind: 'text' } };
