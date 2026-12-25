@@ -15413,7 +15413,11 @@ bound to the selected listing, Account, and Machine. For npm listings the input
 includes the exact version. The daemon applies the evaluated
 candidate through the installation CAS and records its approved manifest and
 trust in the installation state. With confirmation enabled, installed updates
-present new or changed granted scopes for review. Other callers that require approval use
+present new or changed granted scopes for review. An install or update that the
+person types at their own command line runs without that question
+(`typedCommandActionIds.ts`): `settleApprovedInstallReview` settles the retained
+candidate, and the result carries `summary` and, for an update, `additions` for
+the CLI to print. Other callers that require approval use
 the ordinary `ApprovalRequestV2` Artifact and Inbox presentation. The public
 `approval.request.decide` Action accepts the approval Artifact ID and the daemon
 retains candidate custody through the decision.
@@ -15427,8 +15431,9 @@ daemon development-root owner before retaining a review. If a cold source SDK
 build cannot obtain workspace admission immediately, the install returns the
 typed admission refusal. The explicit development registration command can wait
 for capacity. Observer-created development reviews publish through this same owner. In 0.3 development source,
-`plugins dev` hands a review-required registration to the ordinary install Action
-and returns its approval Artifact ID. An explicit
+`plugins dev` hands a review-required registration to the ordinary install Action,
+which installs it for the person's own command and otherwise returns its approval
+Artifact ID. An explicit
 `plugins install <exact-source> --dev --json` remains an alternative way to rejoin
 the retained candidate and same Artifact while its registered source observation
 is current. Unregistering clears the development source's installation consent.

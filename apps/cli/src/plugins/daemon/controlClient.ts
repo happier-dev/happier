@@ -86,7 +86,7 @@ export async function previewDaemonPluginInstall(
   const review = PluginInstallationReviewSchema.safeParse(result.review);
   return review.success
     ? { kind: 'preview', alreadyInstalled: result.alreadyInstalled === true, review: review.data,
-      ...(Array.isArray(result.managedDependencies) ? { managedDependencies: result.managedDependencies.map(String) } : {}) }
+      ...(result.summary ? { summary: result.summary } : {}) }
     : { kind: 'unavailable', code: 'daemon_invalid_response' };
 }
 

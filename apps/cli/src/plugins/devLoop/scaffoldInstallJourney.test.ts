@@ -166,7 +166,10 @@ describe('scaffold → install authoring journey', () => {
     try {
       await mkdir(join(targetDir, 'src'), { recursive: true });
       await writeFile(join(targetDir, 'package.json'), '{"name":"fresh-plugin","type":"module"}');
-      const manifest = createPluginManifestV2Fixture({ id: 'acme.fresh-dryrun', displayName: 'Fresh Dry Run', contributes: { managedDependencies: [
+      const manifest = createPluginManifestV2Fixture({ id: 'acme.fresh-dryrun', displayName: 'Fresh Dry Run', contributes: {
+        agents: [{ id: 'fresh', title: 'Fresh', runtime: { kind: 'custom' }, primary: 'sessions', connectedAccounts: [{ purpose: 'upstream', service: { pluginId: 'acme.accounts', localId: 'account' } }],
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
+        managedDependencies: [
         { id: 'engine', title: 'Notes engine', executable: 'notes', sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.notes', packageName: 'notes-engine', version: '1.0.0' }] },
         { id: 'git', title: 'Git', executable: 'git', sources: [{ kind: 'system', executableNames: ['git'] }] },
       ] } });
@@ -182,7 +185,8 @@ describe('scaffold → install authoring journey', () => {
         ok: true, kind: 'plugins_install', dryRun: true, alreadyInstalled: false,
         plugin: { pluginId: 'acme.fresh-dryrun', title: 'Fresh Dry Run' },
         preview: { pluginId: 'acme.fresh-dryrun', source: { kind: 'path' } },
-        summary: { contributions: [{ family: 'managedDependencies', count: 2 }], managedDependencies: ['Notes engine'] },
+        summary: { contributions: expect.arrayContaining([{ family: 'managedDependencies', count: 2 }]), managedDependencies: ['Notes engine'],
+          requiredHostAccess: [expect.objectContaining({ capability: 'connectedAccounts', reason: expect.stringContaining('account') })] },
       });
       expect(daemonBoundary.previewInstall).toHaveBeenCalledWith({
         kind: 'development', sourceRootPath: targetDir, sdkRegistryOrigin: 'http://127.0.0.1:4873',

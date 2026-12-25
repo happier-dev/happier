@@ -19,6 +19,7 @@ import { describeUserPluginChangeFailure, requestUserPluginChange, type UserPlug
 import { previewDaemonPluginInstall } from '@/daemon/controlClient';
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
 import type { PluginChangeRequest } from '@/plugins/daemon/changeContract';
+import type { PluginInstallSummary } from '@/plugins/daemon/installationReview';
 import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace/internal';
 import { resolveInstalledPluginSource } from '@/plugins/discovery/sources/resolve';
 import type { ResolvedPluginSource } from '@/plugins/discovery/sources/resolve';
@@ -71,7 +72,7 @@ export type InstallPluginFromLocatorResult =
       change?: UserPluginChangeResult;
     }>
   /** The daemon evaluated a code-defined source and dropped it again. */
-  | Readonly<{ ok: true; alreadyInstalled: boolean; preview: PluginInstallationReview; managedDependencies?: readonly string[] }>
+  | Readonly<{ ok: true; alreadyInstalled: boolean; preview: PluginInstallationReview; summary?: PluginInstallSummary }>
   | Readonly<{
       ok: false;
       diagnostics: readonly PluginCatalogChangeDiagnostic[];
@@ -483,7 +484,7 @@ async function previewCodeDefinedPluginInstall(
   const path = resolveAbsolutePathFromWorkingDirectory(locator) ?? locator;
   const result = await previewDaemonPluginInstall(dev
     ? { kind: 'development', sourceRootPath: path, ...(sdkRegistryOrigin ? { sdkRegistryOrigin } : {}) } : { kind: 'installPath', locator: path });
-  if (result.kind === 'preview') return { ok: true, alreadyInstalled: result.alreadyInstalled, preview: result.review, managedDependencies: result.managedDependencies };
+  if (result.kind === 'preview') return { ok: true, alreadyInstalled: result.alreadyInstalled, preview: result.review, summary: result.summary };
   return result.kind === 'daemonNotRunning'
     ? unavailable("This plugin is written in code, so only Happier's background service can preview it, and it isn't running. Start it with `happier daemon start`, then run this command again.")
     : { ok: false, diagnostics: [describeUserPluginChangeFailure(result)] };

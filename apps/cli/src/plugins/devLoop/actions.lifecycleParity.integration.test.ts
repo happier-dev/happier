@@ -16,6 +16,7 @@ import { createPluginRegistryStateStore } from '@/plugins/store/registry/current
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createPluginCliActionHost } from '@/plugins/testkit/pluginCliActionHost';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
+import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { executePluginDevLoopAction } from './actions';
@@ -75,6 +76,62 @@ it('routes installed-channel updates through Action approval and exact daemon cu
     expect(await host.executeInstall(input, {}, 'machine-1')).toMatchObject({ ok: false });
     expect(daemon.request).toHaveBeenCalledTimes(2);
   } finally { await host.dispose(); }
+});
+
+it('installs and updates at once when the person types the command, and says first what an update newly asks for', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-typed-plugin-install-'));
+  const happyHomeDir = join(directory, 'home');
+  const pluginRoot = join(directory, 'plugin');
+  const pluginId = 'acme.typed';
+  const access = (id: string, capability: string, reason: string, scope: unknown) => ({ id, capability, reason, scope });
+  const api = access('api', 'network', 'Reads your notes', { targets: [{ kind: 'fixedOrigin', origin: 'https://notes.example.test' }] });
+  const files = access('mail', 'network', 'Sends your notes by mail', { targets: [{ kind: 'fixedOrigin', origin: 'https://mail.example.test' }] });
+  const sessions = (levels: string[]) => access('sessions', 'sessions', 'Reads chosen Sessions', { access: levels });
+  const writeVersion = async (version: string, required: unknown[], levels: string[]) => {
+    await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
+    await writeFile(join(pluginRoot, '.happier-plugin/plugin.json'), JSON.stringify(createPluginManifestV2Fixture({
+      id: pluginId, displayName: 'Typed Notes', version, entrypoints: undefined,
+      hostAccess: { required, optional: [sessions(levels)] } })));
+  };
+  const service = createDaemonPluginChangeService({ prepare: createDaemonPathPluginChangePreparer({ happyHomeDir,
+    runtimeLifecycle: { prepare: async candidate => ({ abort: async () => undefined,
+      adopt: async () => Object.fromEntries(candidate.changedPluginIds.map(id => [id, candidate.pluginOccurrenceIds[id]?.immutableGenerationId ?? null])) }) },
+  }) });
+  daemon.request.mockImplementation(request => service.requestPluginChange(request));
+  daemon.status.mockImplementation(request => service.statusPluginChange(request));
+  daemon.decide.mockImplementation(decision => service.decidePluginChange(decision));
+  const run = async (args: readonly string[], settings: unknown = { v: 1 }) => {
+    // Each run reads its own settings of the same version.
+    resetActiveAccountSettingsSnapshotForTests();
+    const host = await createPluginCliActionHost({ happyHomeDir, actionsSettings: ActionsSettingsV1Schema.parse(settings) });
+    const output = captureConsoleText();
+    // The host's computers keep their plugins in this folder.
+    try { await host.run([...args, '--machine', 'machine-2']); return output.text(); } finally { output.restore(); process.exitCode = undefined; await host.dispose(); }
+  };
+  const installed = async () => (await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins[pluginId];
+  try {
+    await writeVersion('1.0.0', [api], ['read']);
+    const first = await run(['install', pluginRoot]);
+    expect(first).toContain('Reads your notes');
+    expect(first).toMatch(/Programs it may install/);
+    expect(first).not.toMatch(/New:/);
+    expect(first).toMatch(/Installed acme\.typed\.\s*$/);
+    expect((await installed())?.install.manifestVersion).toBe('1.0.0');
+
+    await writeVersion('1.1.0', [api, files], ['read', 'write']);
+    const second = await run(['install', pluginRoot, '--force']);
+    expect(second).toMatch(/New: .*Sends your notes by mail/);
+    expect(second).toMatch(/New: .*Reads chosen Sessions/);
+    expect(second).not.toMatch(/New: .*Reads your notes/);
+    expect(second.indexOf('New:')).toBeLessThan(second.indexOf('Reads your notes'));
+    expect((await installed())?.install.manifestVersion).toBe('1.1.0');
+
+    // The person's own Ask stays above the typed command.
+    await writeVersion('1.2.0', [api, files], ['read', 'write']);
+    await run(['install', pluginRoot, '--force'], { v: 1, actions: { 'plugins.install': { approvalRequiredSurfaces: ['cli'] } } });
+    expect((await installed())?.install.manifestVersion).toBe('1.1.0');
+    expect(daemon.decide).toHaveBeenCalledTimes(2);
+  } finally { await service.shutdown(); await rm(directory, { recursive: true, force: true }); }
 });
 
 it('discovers semantic lifecycle tools through MCP and changes actual daemon-owned installation state', async () => {

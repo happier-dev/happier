@@ -7,12 +7,27 @@ import type { ActionCliPresentation } from './commandPresentation';
 import { terminalText } from './createCliActionApprovalPresenter';
 
 type InstallPreviewPayload = Readonly<{
-  alreadyInstalled?: boolean;
   plugin: Readonly<{ pluginId: string; title: string; version: string }>;
-  summary: Omit<ReturnType<typeof projectPluginInstallSummary>, 'managedDependencies'> & Readonly<{ managedDependencies?: readonly string[] }>;
+  summary: Pick<PluginSummary, 'contributions'> & PluginRequests;
 }>;
 
-function renderInstallPreview({ alreadyInstalled, plugin, summary }: InstallPreviewPayload): string {
+type PluginSummary = ReturnType<typeof projectPluginInstallSummary>;
+type PluginRequests = Omit<PluginSummary, 'contributions' | 'managedDependencies' | 'requestInterceptors' | 'rawCredentialAccess'>
+  // A computer on an earlier version sends fewer of these.
+  & Partial<Pick<PluginSummary, 'managedDependencies' | 'requestInterceptors' | 'rawCredentialAccess'>>;
+
+type AppliedInstallPayload = Readonly<{ plugin: InstallPreviewPayload['plugin']; summary: InstallPreviewPayload['summary']; additions?: PluginRequests }>;
+
+function describeAccess(requests: PluginRequests): readonly string[] {
+  return [
+    ...requests.requiredHostAccess.map(entry => `${entry.capability}: ${entry.reason}`),
+    ...requests.optionalHostAccess.map(entry => `${entry.capability}: ${entry.reason} (optional, off at first)`),
+    ...(requests.requestInterceptors ?? []).map(entry => `changes web requests to ${entry.origins.join(', ')}`),
+    ...(requests.rawCredentialAccess ?? []).map(entry => `receives a credential itself: ${entry.credentialSlot.title}`),
+  ];
+}
+
+function renderInstallSummary(heading: readonly string[], { plugin, summary }: AppliedInstallPayload): string {
   const output = createOutputBuilder();
   // `managedDependencies` has its own lines, by name.
   const adds = summary.contributions.filter(({ family }) => family !== 'managedDependencies')
@@ -22,15 +37,19 @@ function renderInstallPreview({ alreadyInstalled, plugin, summary }: InstallPrev
     output.section(title, body => body.bullets(items.map(terminalText)));
   };
   output.line(terminalText(`${plugin.title} ${plugin.version} (${plugin.pluginId})`));
-  output.line(`Preview only: nothing was installed.${alreadyInstalled ? ' This plugin is already on this computer.' : ''}`);
+  for (const line of heading) output.line(terminalText(line));
   section('Adds', [adds.join(', ') || 'Nothing']);
-  const access = [...summary.requiredHostAccess, ...summary.optionalHostAccess.map(entry => ({ ...entry, optional: true }))];
-  section('Asks Happier for', access.length === 0 ? ['Nothing']
-    : access.map(entry => `${entry.capability}: ${entry.reason}${'optional' in entry ? ' (optional, off at first)' : ''}`));
+  const access = describeAccess(summary);
+  section('Asks Happier for', access.length === 0 ? ['Nothing'] : access);
   if (summary.managedDependencies) section('Programs it may install', summary.managedDependencies.length > 0 ? summary.managedDependencies : ['None']);
   output.blank();
   output.line('A plugin runs code with your own rights on this computer.');
   return output.render();
+}
+
+function describeAdditions(additions: PluginRequests | undefined): readonly string[] {
+  return additions ? [...describeAccess(additions), ...(additions.managedDependencies ?? []).map(title => `may install ${title}`)]
+    .map(line => `New: ${line}`) : [];
 }
 
 /** Undefined for a result this version doesn't know; it then keeps the canonical output. */
@@ -57,19 +76,28 @@ export const PLUGIN_DEV_LOOP_CLI_PRESENTATION: ActionCliPresentation = {
     const result = readRecord(payload);
     if (json) return false;
     if (result.dryRun === true) {
-      // An npm or archive install is only fetched for the approval, which shows what it adds.
+      // An npm or archive package is only fetched when it is installed.
       const request = readRecord(result.request);
       if (request.kind) {
         console.log(terminalText(`Preview only: nothing was installed. This would download ${String(request.packageName ?? request.locator)}`
-          + `${request.selector ? ` (${String(request.selector)})` : ''} and show what it adds before you approve it.`));
+          + `${request.selector ? ` (${String(request.selector)})` : ''} and list what it adds.`));
         return true;
       }
       if (!result.plugin || !result.summary) return false;
-      console.log(renderInstallPreview(result as unknown as InstallPreviewPayload));
+      console.log(renderInstallSummary([`Preview only: nothing was installed.${result.alreadyInstalled ? ' This plugin is already on this computer.' : ''}`],
+        result as unknown as InstallPreviewPayload));
       return true;
     }
     const applied = describeAppliedChange(command.actionId, result, input);
-    if (!applied) return false;
+    if (!applied) {
+      if (command.actionId !== 'plugins.install' || result.alreadyInstalled !== true || result.change) return false;
+      console.log(terminalText(`${String(readRecord(result.plugin).pluginId)} is already on this computer. Add --force to install it again.`));
+      return true;
+    }
+    if (command.actionId === 'plugins.install' && result.plugin && result.summary) {
+      const install = result as unknown as AppliedInstallPayload;
+      console.log(`${renderInstallSummary(describeAdditions(install.additions), install)}\n`);
+    }
     console.log(terminalText(`${applied}.`));
     const pending = readRecord(result.change).pendingSurfaces;
     if (Array.isArray(pending) && pending.length > 0) console.log('Happier finishes the rest in the background.');

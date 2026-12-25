@@ -8,10 +8,16 @@ Settings to authorize the listed plugin on the selected machines. On Browse
 cards and rows, **+** installs on the Machine named by the **Install on** control.
 That press authorizes the installation.
 The daemon validates the package and manifest before executing plugin code and
-records the approved manifest at installation. Callers that require approval
-use the ordinary `plugins.install` approval in the Happier Inbox. It names the
-code, Machine, executable realms, and authority or credential access being
-granted.
+records the approved manifest at installation.
+
+A command you type in your own terminal is your yes too: `plugins install`,
+`plugins update` and `plugins marketplace install` go ahead without a second
+question. They list what the plugin adds, what it asks Happier for and which
+programs it may install. Add `--dry-run` to `plugins install` to read about a
+local plugin first. An Agent's request, a command in an Agent's shell, or a rule
+that asks for approval creates the ordinary `plugins.install` approval in the
+Happier Inbox. To be asked for your own commands as well, set that Action to Ask
+in Settings.
 
 ```bash
 hdev plugins install <path-or-archive>
@@ -155,8 +161,7 @@ That intent is scoped to the exact resolved path:
 - Cancels the pending change with `plugin_explicit_trust_target_mismatch` when
   the daemon's prepared review names any other source, so a substituted source
   is refused instead of trusted.
-- Selects no optional host resources, and does not extend to consequential
-  authority or credential grants. Those remain with their existing host owners.
+- Selects no optional host resources. Turn those on in the plugin's settings.
 
 Once the source root is trusted, later requests for that root skip source-root
 review until the reviewed source identity changes.
@@ -177,11 +182,10 @@ hdev plugins install ./my-plugin-0.1.0.tgz --kind archive
 In the current Developer Preview source, archive URLs keep all query parameters
 for later updates. Happier saves the full URL in the selected machine's local
 plugin state, including any credentials or signed access parameters it contains.
-The install review warns about this retention. Use a URL you are comfortable
+Use a URL you are comfortable
 storing there; an expired or revoked URL can make a later update fail.
 Parameters removed by an earlier build cannot be recovered from the saved
-record. Reinstall with the original full URL and review it again to restore
-that update source.
+record. Reinstall with the original full URL to restore that update source.
 
 Install an exact npm version:
 
@@ -200,9 +204,11 @@ Every installed plugin has one update-eligibility setting under **Settings ->
 Plugins**:
 
 - **Pinned** — the update is refused until you choose another policy.
-- **Updates allowed** — an authority-neutral update applies without another
-  prompt. Happier asks only when the canonical comparison finds new or widened
-  declared authority, and shows that delta. Identity, integrity, compatibility,
+- **Updates allowed** — an update that asks for nothing new applies without a
+  question. One that asks for more shows what is new and asks, unless you typed
+  `plugins update` yourself: then it applies and prints those points first, each
+  as `New: …`. An optional access you had turned on is off again when the new
+  version widens it. Identity, integrity, compatibility,
   and trusted-channel checks still reject a candidate that cannot be admitted.
 
 No setting polls
@@ -212,7 +218,7 @@ update in **Settings -> Plugins**.
 
 To replace an archive or select an exact npm version yourself, use
 `plugins install`. The daemon recognizes the existing plugin identity,
-reviews the candidate under the applicable update policy, and preserves the
+checks the candidate, and preserves the
 last applied generation if the candidate fails validation:
 
 ```bash
@@ -220,8 +226,7 @@ hdev plugins pack . --out ../my-plugin-0.2.0.tgz
 hdev plugins install ../my-plugin-0.2.0.tgz --kind archive
 ```
 
-A newly supplied archive requires review, as does an exact npm version you
-select yourself. Update requests carry no source of their own:
+Update requests carry no source of their own:
 `plugins update` rebuilds the artifact request from the plugin's trust record
 — the same saved archive path or URL, or the same npm registry origin, package,
 and registry profile it was trusted from — so it cannot be pointed at a different

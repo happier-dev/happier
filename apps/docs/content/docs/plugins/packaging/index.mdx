@@ -52,9 +52,8 @@ daemon home, verifies currentness across daemon restart, and invokes a safe
 empty-input CLI action when available. It never reads or mutates the user's
 installed plugin state. `plugins pack` creates an npm-compatible selected-file
 archive and digest sidecar. `plugins install` starts or reaches the active
-daemon, prepares the candidate without executing it, and presents one concise
-trusted-code and authority decision when approval is required. An
-authority-neutral update does not repeat that decision.
+daemon, installs the plugin and lists what it adds, asks for and may install.
+Typing the command is the approval; an Agent's request asks you first.
 
 The SDK remains on a prepublication hold in this checkout. Use the exact SDK
 version selected by the scaffold or the release artifact supplied for a

@@ -597,8 +597,9 @@ describe('plugin install approval Artifact rejoin', () => {
     expect(rows.size).toBe(0);
   });
 
-  it.each(['archive', 'cold-dev'] as const)('installs %s from a saved Home through daemon review and one approval without a Machine flag', async (entry) => {
-    accountMode = entry === 'cold-dev' ? 'e2ee' : 'plain';
+  it.each(['archive', 'cold-dev', 'typed-dev'] as const)('installs %s from a saved Home through daemon review and one approval without a Machine flag', async (entry) => {
+    const development = entry !== 'archive';
+    accountMode = development ? 'e2ee' : 'plain';
     const root = await mkdtemp(join(tmpdir(), 'happier-saved-home-install-'));
     const happyHomeDir = join(root, 'home');
     const source = join(root, entry === 'archive' ? 'plugin.tgz' : 'plugin.mjs');
@@ -616,15 +617,15 @@ describe('plugin install approval Artifact rejoin', () => {
         id: pluginId, version: '1.0.0', entrypoints: undefined, engines: undefined,
       })) },
     ]));
-    if (entry === 'cold-dev') {
+    if (development) {
       const manifest = createPluginManifestV2Fixture({ id: pluginId, version: '1.0.0', engines: undefined,
         entrypoints: undefined,
-        hostAccess: { required: [{ id: 'ledger-api', capability: 'connectedAccounts', reason: 'Read reviewed ledger',
+        ...(entry === 'typed-dev' ? {} : { hostAccess: { required: [{ id: 'ledger-api', capability: 'connectedAccounts', reason: 'Read reviewed ledger',
           scope: { serviceRefs: ['ledger-account'], operations: ['use'] } }], optional: [] },
         contributes: { connectedAccountDescriptors: [{ id: 'ledger-account', title: 'Ledger fixture', authentication: {
           defaultModeId: 'fixture', modes: [{ id: 'fixture', kind: 'manual', title: 'Fixture', outcomeReconciliation: 'none',
             fields: [{ id: 'key', title: 'Fixture key', schema: { type: 'string' }, secret: true }] }],
-        } }] },
+        } }] } }),
       });
       await writeFile(source, `export const manifest = ${JSON.stringify(manifest)};\nexport function activate() {}\n`);
     }
@@ -667,7 +668,7 @@ describe('plugin install approval Artifact rejoin', () => {
       ...origin, accountId: 'account-1', accountEncryptionMode: accountMode,
       // This command includes the person's --yes decision. The real issuer,
       // rather than a schema-shaped terminal grant, supplies that authority.
-      ...(entry === 'archive' ? { authentication: 'present_user' as const } : {}),
+      ...(entry === 'cold-dev' ? {} : { authentication: 'present_user' as const }),
       installationId: installation.installationId, installationPublicKey, machineStoredContent: machineContent,
       dispatch: async (packet, { signal }) => {
         const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
@@ -705,7 +706,7 @@ describe('plugin install approval Artifact rejoin', () => {
       managedResourcePreflight: { credentials: storedCredentials, serverUrl: 'http://plugin-approval.invalid',
         homeId: origin.serverIdentityId, controller: { machineId: origin.machineId, installationId: installation.installationId } },
       resolveCurrentMachineExecutionOriginContext: async () => origin,
-      ...(entry === 'cold-dev' ? { publishDevelopmentReview: async (input: Parameters<ReturnType<typeof createDaemonPluginDevelopmentReviewApprovalPublisher>>[0]) => {
+      ...(development ? { publishDevelopmentReview: async (input: Parameters<ReturnType<typeof createDaemonPluginDevelopmentReviewApprovalPublisher>>[0]) => {
         try {
           await createDaemonPluginDevelopmentReviewApprovalPublisher({ credentials: storedCredentials, happyHomeDir, serverId: 'home-1',
             resolveCurrentMachineExecutionOriginContext: async () => origin })(input);
@@ -796,7 +797,9 @@ describe('plugin install approval Artifact rejoin', () => {
     const accountPost = http.post.getMockImplementation()!;
     const settingsContent = sealAccountSettingsV2RawContent({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      credentials: storedCredentials, raw: {}, envelopeKind: encryption ? 'encrypted' : 'plain',
+      credentials: storedCredentials, raw: entry === 'archive'
+        // The person wants to be asked for their own installs too.
+        ? { actionsSettingsV1: { v: 1, actions: { 'plugins.install': { approvalRequiredSurfaces: ['cli'] } } } } : {}, envelopeKind: encryption ? 'encrypted' : 'plain',
       randomBytes: length => new Uint8Array(length).fill(9),
     });
     http.get.mockImplementation(async (url: string, ...args: unknown[]) => {
@@ -847,7 +850,7 @@ describe('plugin install approval Artifact rejoin', () => {
     try {
       const output = captureConsoleJsonOutput<unknown>();
       try {
-        if (entry === 'cold-dev') {
+        if (development) {
           await handlePluginsCommand(['dev', source, '--json'], {
             actionExecutionDeps: { readCredentialsFn: async () => storedCredentials,
               readCredentialsForServerIdFn: async () => storedCredentials, getServerProfileFn: getServerProfile },
@@ -860,6 +863,12 @@ describe('plugin install approval Artifact rejoin', () => {
           expect(rows.size).toBe(1);
           const artifactId = [...rows.keys()][0]!;
           const approval = await store.approvalsGet({ artifactId, serverId: 'home-1' });
+          if (entry === 'typed-dev') {
+            // The typed command installed it, so the request the daemon had published asks for nothing any more.
+            expect(result).toMatchObject({ data: { outcome: 'applied', change: { kind: 'committed', pluginId } } });
+            expect(approval).toMatchObject({ status: 'canceled' });
+            return;
+          }
           expect(result).toMatchObject({ data: { kind: 'approval_request_created', artifactId } });
           expect(approval).toMatchObject({ status: 'open',
             executionOriginV1: { ...origin, accountId: 'account-1' },

@@ -8,7 +8,7 @@ import { updateSelectedPluginOptionalAccess } from './optionalAccessSelections';
 
 const pluginId = 'acme.optional-delta';
 
-function manifest() {
+function manifest(sessionAccess: readonly string[] = ['read']) {
   const parsed = readCanonicalPluginManifest(createPluginManifestV2Fixture({
     id: pluginId,
     hostAccess: {
@@ -17,7 +17,7 @@ function manifest() {
         id: 'sessions',
         capability: 'sessions',
         reason: 'Read selected sessions',
-        scope: { access: ['read'] },
+        scope: { access: sessionAccess },
       }, {
         id: 'session-history',
         capability: 'sessions',
@@ -47,6 +47,14 @@ describe('updateSelectedPluginOptionalAccess', () => {
       decisions: [],
       selectedAtMs: 11,
     })).toEqual([existing]);
+  });
+
+  it('turns off a choice whose access the new version widens, and keeps the others', () => {
+    const registry = createDefaultPluginAccessScopeRegistry();
+    const choice = (accessId: string, access: string[]) => registry.createSelection({ pluginId, accessId, capability: 'sessions', scope: { access }, selectedAtMs: 7 });
+    const kept = choice('session-history', ['read']);
+    expect(updateSelectedPluginOptionalAccess({ pluginId, manifest: manifest(['read', 'write']),
+      existing: [choice('sessions', ['read']), kept], decisions: [], selectedAtMs: 11 })).toEqual([kept]);
   });
 
   it('applies an explicit deselection without disturbing unrelated authority state', () => {

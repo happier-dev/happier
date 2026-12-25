@@ -185,7 +185,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     signal?: AbortSignal,
   ) => Promise<CurrentMachineExecutionOriginContext | null>;
   /** Private approval lifecycle reader for this daemon's Account. Packed author hosts have none. */
-  approvalStore?: Pick<ReturnType<typeof createCliApprovalsArtifactStore>, 'findOpenPluginDevelopmentApproval' | 'readPluginChangeApprovalRetirement'>;
+  approvalStore?: Pick<ReturnType<typeof createCliApprovalsArtifactStore>, 'findOpenPluginDevelopmentApproval' | 'withdrawOpenPluginDevelopmentApproval' | 'readPluginChangeApprovalRetirement'>;
   /** Canonical Account-change exact Session-access proof for Resource admission. */
   resolveSessionResourceAccess?: ResolveSessionResourceAccess;
   /** The Machine connection's server-verified Account id; the one identity owner. */
@@ -476,6 +476,10 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       findOpenDevelopmentApproval: async (review) => {
         const origin = await resolveApprovalOrigin();
         return origin ? await approvalStore.findOpenPluginDevelopmentApproval({ review, ...origin }) : null;
+      },
+      withdrawOpenDevelopmentApproval: async (review) => {
+        const origin = await resolveApprovalOrigin();
+        if (origin) await approvalStore.withdrawOpenPluginDevelopmentApproval({ review, ...origin });
       },
       readApprovalRetirement: async (pendingReview: Extract<PluginPendingChangeEntry, { kind: 'reviewRequired' }>) => {
         const origin = await resolveApprovalOrigin();

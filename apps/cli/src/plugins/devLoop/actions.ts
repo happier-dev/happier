@@ -32,6 +32,8 @@ import type { createMarketplaceIndexService } from '@/plugins/store/marketplace/
 import { resolveArchiveExpectedIntegrity } from '@/plugins/distribution/archive/integrity';
 import type { PluginChangeRequest } from '@/plugins/daemon/changeContract';
 import { projectPluginInstallSummary } from '@/plugins/daemon/installationReview';
+import { projectPluginInstallAdditions } from '@/plugins/daemon/updateReviewPolicy';
+import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
 import { ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { PluginUpdatePolicyV1Schema } from '@happier-dev/protocol/marketplace/pluginUpdatePolicyV1';
 import { setCurrentAccountPluginEnabled } from '@/plugins/runtime/accountPluginActivationSource';
@@ -170,6 +172,37 @@ function projectInstallChangeFailure(
   };
 }
 
+async function readInstalledPlugin(pluginId: string, happyHomeDir: string | undefined) {
+  // Only the description needs it: an unreadable entry never stops or fails the change.
+  try {
+    return await readInstalledPluginCatalogEntry({ pluginId, happyHomeDir });
+  } catch (error) {
+    logger.debug('[plugins] Could not read an installed plugin to describe its change', error);
+    return null;
+  }
+}
+
+/** The one applied result of an install or update: what the plugin adds and asks for, and what its previous version did not. */
+async function projectAppliedInstall(
+  change: Extract<Awaited<ReturnType<typeof requestUserPluginChange>>, Readonly<{ kind: 'committed' }>>,
+  params: ExecutePluginDevLoopActionParams,
+  previous: PluginCatalogEntry | null = null,
+) {
+  const entry = await readInstalledPlugin(change.pluginId, params.happyHomeDir);
+  const manifest = entry?.manifest;
+  return {
+    ok: true,
+    kind: 'plugins_install' as const,
+    outcome: 'applied' as const,
+    change,
+    ...(entry && manifest ? {
+      plugin: { pluginId: entry.pluginId, title: entry.title, version: entry.version },
+      summary: projectPluginInstallSummary(manifest),
+      ...(previous?.manifest ? { additions: projectPluginInstallAdditions(previous.manifest, manifest) } : {}),
+    } : {}),
+  };
+}
+
 async function settleApprovedInstallReview(
   pendingReview: PluginPendingReview,
   params: ExecutePluginDevLoopActionParams,
@@ -179,6 +212,8 @@ async function settleApprovedInstallReview(
   if (proof?.actionId !== 'plugins.install' && services.installEffectAdmitted !== true) {
     return projectPendingReview('plugins_install', pendingReview);
   }
+  const previous = pendingReview.reviewKind === 'installation'
+    ? await readInstalledPlugin(pendingReview.review.pluginId, params.happyHomeDir) : null;
   const outcome = await (services.decideUserPluginChange ?? decideUserPluginChange)({
     pendingChangeId: pendingReview.pendingChangeId,
     decision: 'approve',
@@ -186,7 +221,7 @@ async function settleApprovedInstallReview(
   });
   const settled = outcome.kind === 'terminal' ? outcome.result : outcome;
   if (settled.kind === 'committed') {
-    return { ok: true, kind: 'plugins_install', outcome: 'applied', change: settled };
+    return await projectAppliedInstall(settled, params, previous);
   }
   if (settled.kind === 'failed' || settled.kind === 'outcomeUnknown') {
     return projectInstallChangeFailure(settled, 'The daemon did not apply the plugin install.');
@@ -510,17 +545,18 @@ export async function executePluginDevLoopAction(
       });
       if (isPluginPendingReview(change)) return await settleApprovedInstallReview(change, params, services);
       return change.kind === 'committed'
-        ? { ok: true, kind: 'plugins_install', outcome: 'applied', change }
+        ? await projectAppliedInstall(change, params)
         : projectInstallChangeFailure(change, 'The daemon did not apply the Git plugin install.');
     }
     if (readString(source, 'kind') === 'installed') {
+      const previous = await readInstalledPlugin(readString(source, 'pluginId'), params.happyHomeDir);
       const change = await (services.requestUserPluginChange ?? requestUserPluginChange)({
         request: { kind: 'update', pluginId: readString(source, 'pluginId') }, approval: 'none',
         ...(params.context?.signal ? { signal: params.context.signal } : {}),
       });
       if (isPluginPendingReview(change)) return await settleApprovedInstallReview(change, params, services);
       return change.kind === 'committed'
-        ? { ok: true, kind: 'plugins_install', outcome: 'applied', change }
+        ? await projectAppliedInstall(change, params, previous)
         : projectInstallChangeFailure(change, 'The daemon did not apply the plugin update.');
     }
     if (readString(source, 'kind') === 'marketplace') {
@@ -542,7 +578,7 @@ export async function executePluginDevLoopAction(
       });
       if (isPluginPendingReview(change)) return await settleApprovedInstallReview(change, params, services);
       return change.kind === 'committed'
-        ? { ok: true, kind: 'plugins_install', outcome: 'applied', change }
+        ? await projectAppliedInstall(change, params)
         : projectInstallChangeFailure(change, 'The daemon did not apply the plugin install.');
     }
     const locator = readString(input, 'path');
@@ -571,7 +607,7 @@ export async function executePluginDevLoopAction(
       });
       if (isPluginPendingReview(change)) return await settleApprovedInstallReview(change, params, services);
       return change.kind === 'committed'
-        ? { ok: true, kind: 'plugins_install', outcome: 'applied', change }
+        ? await projectAppliedInstall(change, params)
         : projectInstallChangeFailure(change, 'The daemon did not apply the plugin install.');
     }
     if (isRemotePluginInstallLocator(locator)) {
@@ -601,7 +637,7 @@ export async function executePluginDevLoopAction(
       });
       if (isPluginPendingReview(change)) return await settleApprovedInstallReview(change, params, services);
       return change.kind === 'committed'
-        ? { ok: true, kind: 'plugins_install', outcome: 'applied', change }
+        ? await projectAppliedInstall(change, params)
         : projectInstallChangeFailure(change, 'The daemon did not apply the development plugin install.');
     }
     const result = await installPluginFromLocator({
@@ -628,15 +664,16 @@ export async function executePluginDevLoopAction(
       };
     }
     if ('preview' in result) {
-      const { pluginId, displayName, version, contributions, requiredHostAccess, optionalHostAccess } = result.preview;
+      const { pluginId, displayName, version, contributions, requiredHostAccess, optionalHostAccess, requestInterceptors, rawCredentialAccess } = result.preview;
       return { ok: true, kind: 'plugins_install', dryRun: true, alreadyInstalled: result.alreadyInstalled,
         plugin: { pluginId, title: displayName, version }, preview: result.preview,
-        summary: { contributions, requiredHostAccess, optionalHostAccess, managedDependencies: result.managedDependencies } };
+        summary: result.summary ?? { contributions, requiredHostAccess, optionalHostAccess, requestInterceptors, rawCredentialAccess } };
     }
     return {
       ok: true,
       kind: 'plugins_install',
-      ...(readBoolean(input, 'dryRun') ? { dryRun: true, ...(result.entry.manifest ? { summary: projectPluginInstallSummary(result.entry.manifest) } : {}) } : { outcome: 'applied' }),
+      ...(readBoolean(input, 'dryRun') ? { dryRun: true } : { outcome: 'applied' }),
+      ...(result.entry.manifest ? { summary: projectPluginInstallSummary(result.entry.manifest) } : {}),
       alreadyInstalled: result.alreadyInstalled,
       plugin: summarizeCatalogEntry(result.entry),
       change: result.change,

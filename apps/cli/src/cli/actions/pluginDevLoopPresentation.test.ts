@@ -61,6 +61,28 @@ describe('plugin command presentation', () => {
     expect(await print(['plugins', 'install'], { kind: 'plugins_install', change: { kind: 'later' } })).toEqual({ presented: false, text: '' });
   });
 
+  it('says what an update newly asks for before the whole list, and what it did last', async () => {
+    const summary = { contributions: [{ family: 'actions', count: 2 }], requiredHostAccess: [access('api', 'Reads your notes'), access('mail', 'Sends mail')],
+      optionalHostAccess: [], managedDependencies: ['Notes engine'],
+      requestInterceptors: [{ id: 'sign', origins: ['https://notes.example.test'], priority: 0 }], rawCredentialAccess: [] };
+    const { text } = await print(['plugins', 'update'], { kind: 'plugins_install', outcome: 'applied',
+      change: { kind: 'committed', pluginId: 'acme.notes', desiredGeneration: 'g', appliedGeneration: 'g', pendingSurfaces: [] },
+      plugin: { pluginId: 'acme.notes', title: 'Acme Notes', version: '1.3.0' }, summary,
+      additions: { requiredHostAccess: [access('mail', 'Sends mail')], optionalHostAccess: [], managedDependencies: ['Notes engine'],
+        requestInterceptors: summary.requestInterceptors, rawCredentialAccess: [] } }, { source: { kind: 'installed', pluginId: 'acme.notes' } });
+    const news = text.split('\n').filter(line => line.startsWith('New: '));
+    expect(news).toHaveLength(3);
+    expect(news.join()).toMatch(/Sends mail.*notes\.example\.test.*Notes engine/);
+    expect(text.lastIndexOf('New: ')).toBeLessThan(text.indexOf('Reads your notes'));
+    expect(text).not.toMatch(/nothing was installed/i);
+    expect(text.trimEnd()).toMatch(/acme\.notes is up to date\.$/);
+  });
+
+  it('says how to install again what is already there', async () => {
+    const { text } = await print(['plugins', 'install'], { kind: 'plugins_install', outcome: 'applied', alreadyInstalled: true, plugin: { pluginId: 'acme.notes' } }, { path: './notes' });
+    expect(text).toMatch(/acme\.notes is already on this computer.*--force/);
+  });
+
   it('lists marketplace plugins and sources, with the reason when a source cannot be read', async () => {
     const item = { sourceId: 'marketplace:team', kind: 'plugin', itemId: 'acme.notes', title: 'Acme Notes', version: '1.2.0', description: 'Notes for a team' };
     const list = await print(['plugins', 'marketplace', 'list'], { pages: [

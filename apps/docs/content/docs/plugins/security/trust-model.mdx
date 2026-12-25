@@ -26,15 +26,16 @@ names the exact source:
 hdev plugins install <archive-path> --kind archive
 ```
 
-The CLI does not add a second trust ceremony. When a change needs a separate
-authority or credential decision, interactive mode presents it and JSON mode
-returns a typed pending decision. A manifest contribution, action, command, or
+The command is your decision: the CLI installs and lists what the plugin adds,
+asks for and may install. An Agent's request, or a rule that asks for approval,
+waits in the Inbox instead. A manifest contribution, action, command, or
 runtime registration cannot approve or widen that authority.
 
 Trust the package only after reviewing its source, build inputs, dependencies,
 declared host access, executable entrypoints, and UI artifacts. An
 authority-neutral update does not prompt merely because bytes changed. New or
-widened declared authority is shown as a delta and requires a decision.
+widened declared authority is shown as a delta and requires a decision, unless
+you typed `plugins update` yourself; the command then prints what is new.
 
 ## Development sources
 

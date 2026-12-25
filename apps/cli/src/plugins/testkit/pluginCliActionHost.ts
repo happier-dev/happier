@@ -1,6 +1,7 @@
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import type { ActionExecutorContext, PluginDevLoopActionIdV1 } from '@happier-dev/protocol';
+import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
@@ -31,7 +32,9 @@ import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadAction
   PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 
 /** Real CLI parser, Action admission and plugin owners beneath Account HTTP/daemon boundaries. */
-export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir?: string }> = {}) {
+export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir?: string;
+  /** Instead of the waiver for installs that most suites use. */
+  actionsSettings?: ActionsSettingsV1 }> = {}) {
   const origin = 'http://plugin-command-home.test';
   const credentials = {
     token: `e30.${Buffer.from(JSON.stringify({ sub: 'plugin-command-account', tokenEpoch: 0,
@@ -41,7 +44,7 @@ export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir
     encryption: null,
   };
   const previous = getActiveAccountSettingsSnapshot();
-  const policy = { v: 1 as const, approvalWaivedSurfaces: {
+  const policy = options.actionsSettings ?? { v: 1 as const, approvalWaivedSurfaces: {
     'plugins.install': ['cli' as const, 'agent' as const], 'plugins.uninstall': ['cli' as const],
     'plugins.enable': ['cli' as const],
   } };

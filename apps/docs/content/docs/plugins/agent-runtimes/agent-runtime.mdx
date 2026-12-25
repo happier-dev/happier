@@ -79,7 +79,6 @@ hdev plugins dev build .
 hdev plugins test .
 hdev plugins pack . --out ../session-agent.tgz
 hdev plugins install ../session-agent.tgz --kind archive --json
-hdev actions invoke approval.request.decide --input-json '{"artifactId":"<approvalArtifactId>","decision":"approve"}' --json
 ```
 
 It demonstrates create and resume with exact provider identity, strict

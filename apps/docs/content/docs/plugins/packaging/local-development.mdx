@@ -163,12 +163,12 @@ The explicit install or development command is the code-trust action for its
 exact canonical local source; it does not add a second prompt. Daemon and React
 Native plugin code is trusted arbitrary code, not sandboxed code. Ordinary
 edits under the same approved development identity take effect without another
-prompt. New declared authority or credential access remains a separate user
-decision.
+prompt. An edit that asks for new authority or credential access waits: approve
+it in the Inbox, or type `hdev plugins dev` for the same source again.
 
 In 0.3 development builds, run `hdev plugins dev` again from the same source
-after unregistering it. Approve the new installation review to make the plugin
-active again.
+after unregistering it. The command installs the plugin and makes it active
+again.
 
 ## Edit loop
 

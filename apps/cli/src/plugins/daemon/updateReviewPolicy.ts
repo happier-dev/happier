@@ -7,7 +7,6 @@ import type {
 
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { projectConnectedAccountPurposeDeclarationsToHostAccess } from '@/plugins/runtime/hostAccess/projectConnectedAccountPurpose';
 import {
   haveMatchingPluginHostAccessScopes,
   pluginAccessSelectionMatchesRequest,
@@ -16,7 +15,11 @@ import {
   projectPluginInstallationReviewRequestInterceptor,
 } from './changeContract';
 import {
+  connectedAccountPurposeRequestsByKey,
+  projectConnectedAccountPurposeAccess,
+  projectManagedDependencyTitles,
   projectPluginInstallationReviewRawCredentialAccess,
+  projectPluginInstallSummary,
 } from './installationReview';
 
 import {
@@ -40,15 +43,16 @@ function readValidSelectionsByAccessId(
   return byAccessId;
 }
 
-function hasRequiredHostAccessExpansion(
+function listExpandedHostAccessIds(
+  kind: 'required' | 'optional',
   previous: CanonicalPluginManifest,
   candidate: CanonicalPluginManifest,
-): boolean {
-  const granted = new Map(previous.hostAccess.required.map((request) => [request.id, request]));
-  return candidate.hostAccess.required.some((rawRequest) => {
+): readonly string[] {
+  const granted = new Map(previous.hostAccess[kind].map((request) => [request.id, request]));
+  return candidate.hostAccess[kind].filter((rawRequest) => {
     const rawPrior = granted.get(rawRequest.id);
     return !rawPrior || !haveMatchingPluginHostAccessScopes(candidate.id, rawRequest, previous.id, rawPrior);
-  });
+  }).map(({ id }) => id);
 }
 
 /** Optional HostAccess contributes authority only while it has a persisted selection. */
@@ -64,49 +68,26 @@ function hasSelectedOptionalHostAccessExpansion(
   });
 }
 
-/**
- * Agent Connected Account purposes are projected into required host access by
- * the canonical purpose projection, so they are compared through the same
- * scope registry, keyed by the Agent and purpose the user approved.
- */
-function connectedAccountPurposeRequestsByKey(
-  manifest: CanonicalPluginManifest,
-): ReadonlyMap<string, PluginHostAccessRequestV2> {
-  const byKey = new Map<string, PluginHostAccessRequestV2>();
-  for (const agent of manifest.contributes.agents) {
-    for (const { request } of projectConnectedAccountPurposeDeclarationsToHostAccess(
-      agent.connectedAccounts ?? [],
-    )) {
-      byKey.set(
-        JSON.stringify([agent.id, request.id]),
-        request,
-      );
-    }
-  }
-  return byKey;
-}
-
-function hasConnectedAccountPurposeAccessExpansion(
+function listExpandedConnectedAccountPurposes(
   previous: CanonicalPluginManifest,
   candidate: CanonicalPluginManifest,
-): boolean {
+): readonly PluginHostAccessRequestV2[] {
   const granted = connectedAccountPurposeRequestsByKey(previous);
-  for (const [key, request] of connectedAccountPurposeRequestsByKey(candidate)) {
+  return [...connectedAccountPurposeRequestsByKey(candidate)].filter(([key, request]) => {
     const prior = granted.get(key);
-    if (!prior || !haveMatchingPluginHostAccessScopes(candidate.id, request, previous.id, prior)) return true;
-  }
-  return false;
+    return !prior || !haveMatchingPluginHostAccessScopes(candidate.id, request, previous.id, prior);
+  }).map(([, request]) => request);
 }
 
-function hasRequestInterceptorExpansion(
+function listExpandedRequestInterceptors(
   previous: CanonicalPluginManifest,
   candidate: CanonicalPluginManifest,
-): boolean {
+): CanonicalPluginManifest['contributes']['requestInterceptors'] {
   const granted = new Map(previous.contributes.requestInterceptors.map((contribution) => [
     contribution.id,
     projectPluginInstallationReviewRequestInterceptor(contribution),
   ]));
-  return candidate.contributes.requestInterceptors.some((contribution) => {
+  return candidate.contributes.requestInterceptors.filter((contribution) => {
     const prior = granted.get(contribution.id);
     if (!prior) return true;
     const next = projectPluginInstallationReviewRequestInterceptor(contribution);
@@ -139,12 +120,12 @@ function rawCredentialAccessKey(fact: RawCredentialAccessFact): string {
   ]);
 }
 
-function hasRawCredentialAccessExpansion(
+function listExpandedRawCredentialAccess(
   previous: CanonicalPluginManifest,
   candidate: CanonicalPluginManifest,
-): boolean {
+): readonly RawCredentialAccessFact[] {
   const granted = new Set(projectPluginInstallationReviewRawCredentialAccess(previous).map(rawCredentialAccessKey));
-  return projectPluginInstallationReviewRawCredentialAccess(candidate).some((fact) => !granted.has(rawCredentialAccessKey(fact)));
+  return projectPluginInstallationReviewRawCredentialAccess(candidate).filter((fact) => !granted.has(rawCredentialAccessKey(fact)));
 }
 
 /**
@@ -186,12 +167,34 @@ export function listPluginAuthorityExpansions(
   selectedOptionalAccess: readonly PluginAccessSelection[],
 ): readonly PluginAuthorityExpansionCategory[] {
   return Object.freeze([
-    ...(hasRequiredHostAccessExpansion(previous, candidate) ? ['requiredHostAccess' as const] : []),
+    ...(listExpandedHostAccessIds('required', previous, candidate).length > 0 ? ['requiredHostAccess' as const] : []),
     ...(hasSelectedOptionalHostAccessExpansion(candidate, selectedOptionalAccess) ? ['selectedOptionalHostAccess' as const] : []),
-    ...(hasConnectedAccountPurposeAccessExpansion(previous, candidate) ? ['connectedAccountPurpose' as const] : []),
-    ...(hasRequestInterceptorExpansion(previous, candidate) ? ['requestInterceptor' as const] : []),
-    ...(hasRawCredentialAccessExpansion(previous, candidate) ? ['rawCredentialAccess' as const] : []),
+    ...(listExpandedConnectedAccountPurposes(previous, candidate).length > 0 ? ['connectedAccountPurpose' as const] : []),
+    ...(listExpandedRequestInterceptors(previous, candidate).length > 0 ? ['requestInterceptor' as const] : []),
+    ...(listExpandedRawCredentialAccess(previous, candidate).length > 0 ? ['rawCredentialAccess' as const] : []),
   ]);
+}
+
+/** What a version asks for beyond the one before it, in the shape of the install summary. */
+export function projectPluginInstallAdditions(
+  previous: CanonicalPluginManifest,
+  candidate: CanonicalPluginManifest,
+): Omit<ReturnType<typeof projectPluginInstallSummary>, 'contributions'> {
+  const summary = projectPluginInstallSummary(candidate);
+  const declared = new Set(candidate.hostAccess.required.map(({ id }) => id));
+  const required = new Set(listExpandedHostAccessIds('required', previous, candidate));
+  // A choice that the new version widens is off again, so it is named like a new one.
+  const optional = new Set(listExpandedHostAccessIds('optional', previous, candidate));
+  const programs = new Set(projectManagedDependencyTitles(previous));
+  const interceptors = new Set(listExpandedRequestInterceptors(previous, candidate).map(({ id }) => id));
+  return {
+    requiredHostAccess: [...summary.requiredHostAccess.slice(0, declared.size).filter(({ id }) => required.has(id)),
+      ...projectConnectedAccountPurposeAccess(candidate.id, listExpandedConnectedAccountPurposes(previous, candidate))],
+    optionalHostAccess: summary.optionalHostAccess.filter(({ id }) => optional.has(id)),
+    managedDependencies: summary.managedDependencies.filter((title) => !programs.has(title)),
+    requestInterceptors: summary.requestInterceptors.filter(({ id }) => interceptors.has(id)),
+    rawCredentialAccess: listExpandedRawCredentialAccess(previous, candidate),
+  };
 }
 
 export function hasPluginAuthorityExpansion(
@@ -266,7 +269,7 @@ function readPluginUpdateReviewMode(
 }
 
 /** Keeps each selection individually carried forward; drops ones that cannot be. */
-function retainMatchingPluginOptionalSelections(
+export function retainMatchingPluginOptionalSelections(
   candidate: CanonicalPluginManifest,
   selections: readonly PluginAccessSelection[],
 ): readonly PluginAccessSelection[] {

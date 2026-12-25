@@ -113,12 +113,11 @@ not already exist (including its `.sha256` sidecar).
 
 `hdev plugins install <path|archive|package> [--kind path|archive|npm]
 [--selector <version>] [--integrity <sha256-SRI>] [--dev] [--dry-run]`
-submits one reviewed install to the active daemon. The install store owns trust,
+installs at once through the active daemon and lists what the plugin adds and asks for. The install store owns trust,
 source, enablement, and selected-version intent. The daemon, rather than the
 CLI, owns runtime admission, the current process-local occurrence, and its
 in-process fallback. Use `--dev` only for an intentional watcher-free
-package-root development source. Naming a local path explicitly is its
-code-trust action. `--dry-run` shows the result at once, without an approval,
+package-root development source. The command you type is the approval. `--dry-run` shows the result at once, without an approval,
 and installs nothing: what the plugin adds, what it asks Happier for and which
 programs it may install, as text or as JSON with `--json`. A plugin written in code describes itself by running, so
 `--dev --dry-run` asks the running daemon to evaluate it, and prepares the
@@ -268,18 +267,15 @@ hdev plugins reload --json
 ```
 
 The explicit command authorizes code from that exact local development source,
-so the first install completes without a redundant terminal prompt. This works
-for a CI job, script, or Agent Session driving the loop.
+so the first install completes without a prompt. This works for a script you run
+too. In an Agent Session the same command asks you first.
 
 The decision is deliberately narrow:
 
 - It decides source-root trust and package trust for that one resolved path. If
   the daemon's prepared review names a different source, the pending change is
   cancelled with `plugin_explicit_trust_target_mismatch` rather than approved.
-- It selects no optional host resources; those remain available only through the
-  reviewed prompt.
-- It does not extend to new authority or credential grants, which stay with
-  their canonical host owners.
+- It selects no optional host resources; turn those on in the plugin's settings.
 
 This install route plus `hdev plugins reload` is the headless edit loop. Once the source root is
 trusted, later requests for that root skip source-root review, so no further
@@ -294,17 +290,18 @@ permissions, and host access there. A review still awaiting daemon evaluation
 cannot be approved.
 
 When development registration needs review, `plugins dev` hands the retained
-candidate to this same install owner and returns the ordinary approval Artifact
-ID. Decide it, then run `plugins dev` again to continue watching.
+candidate to this same install owner. Typed by you, that installs it; from an
+Agent it returns the approval Artifact ID to decide. Then run `plugins dev`
+again to continue watching.
 
-To reconnect to a retained development review, rerun `plugins dev` with the exact
-source, or use the explicit install alternative to rejoin the same Artifact:
+To answer a retained development review from your terminal, install the exact
+source yourself:
 
 ```bash
 hdev plugins install <exact-source> --dev --json
 ```
 
-Decide in the Inbox, or use the public `approval.request.decide` Action with
+Or decide in the Inbox, or use the public `approval.request.decide` Action with
 the ordinary approval Artifact ID returned by the proposal:
 
 ```bash

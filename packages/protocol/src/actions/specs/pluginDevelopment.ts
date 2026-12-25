@@ -344,7 +344,7 @@ const PLUGIN_DEV_LOOP_ACTION_PRESENTATION: Readonly<Record<PluginDevLoopActionId
 
 export const PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS: Readonly<Record<PluginDevLoopActionIdV1, string>> = Object.freeze({
   'plugins.scaffold': 'Create a local plugin scaffold from the first-party template.',
-  'plugins.install': 'Request approval to install and trust an exact marketplace or local plugin; the daemon retains custody of the install effect.',
+  'plugins.install': 'Install or update an exact marketplace or local plugin and report what it adds, asks for and may install.',
   'plugins.git.preview': 'Read the resolved Git revision and plugin content on the selected Machine before install review.',
   'plugins.uninstall': 'Remove a plugin installed from a local folder on a machine.',
   'plugins.enable': 'Enable a plugin for the Account or this Machine. Machine scope is the default.',
@@ -507,8 +507,8 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(actionId === 'plugins.uninstall' || actionId === 'plugins.trust.forget' ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
     ...(actionId === 'plugins.install' ? {
-      // Install & Trust defaults to one ordinary approval Artifact on every
-      // caller surface; users can change that policy through Action settings.
+      // Installing asks once, except when the person types the command (`typedCommandActionIds`);
+      // people can change that through Action settings.
       // A preview installs nothing, so there is nothing to agree to. It reads the manifest; a plugin written
       // in code is evaluated only when a person asked (`installPluginFromLocator`).
       safetyForInput: (input: unknown) => isPluginInstallPreview(input) ? 'safe' as const : 'danger' as const,

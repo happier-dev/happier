@@ -44,7 +44,7 @@ const TAKEN_FROM_APP_ONLY: readonly ActionId[] = [
 const SHOWS_WHAT_THE_HOST_FOUND: readonly ActionId[] = [
   'deployments.rollback', 'scm.change.discard', // data that is replaced or dropped
   'teams.members.suspend', 'home.accounts.disable', // Team items that nobody can open afterwards
-  'plugins.install', 'plugins.dev.install', // what the plugin may do
+  'plugins.dev.install', // the packages it fetches
   'projects.prepare', // the repository's setup commands, also when a typed Run or Session start meets them
   'localServices.launcher.start', // the command and the Project's setup; this yes also allows a setup nobody allowed yet
 ];

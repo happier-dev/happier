@@ -181,7 +181,8 @@ function readDiscussionReplyApprovalSubject(request: ApprovalRequest) {
 export type CliApprovalCreation = Readonly<{
   approvalsCreate: NonNullable<ActionExecutorDeps['approvalsCreate']>;
   approvalsReadContinuation: NonNullable<ActionExecutorDeps['approvalsReadContinuation']>;
-  findOpenPluginDevelopmentApproval(input: PluginInstallMachine & Readonly<{ review: PluginInstallIntent }>): Promise<string | null>;
+  readOpenPluginDevelopmentApproval(input: PluginInstallMachine & Readonly<{ review: PluginInstallIntent }>): Promise<Readonly<{
+    artifactId: string; request: StoredApprovalRequestV2; pendingChangeId: string }> | null>;
   readPluginChangeApprovalRetirement(input: Readonly<{
     pendingReview: PluginChangePendingReviewResult; machineId: string; serverIdentityId: string;
   }>): Promise<boolean>;
@@ -236,30 +237,31 @@ export function createCliApprovalCreation(params: Readonly<{
   }
 
   return {
-    findOpenPluginDevelopmentApproval: async ({ review, machineId, serverIdentityId }) => {
+    readOpenPluginDevelopmentApproval: async ({ review, machineId, serverIdentityId }) => {
       const accountId = getAccountId();
       if (!accountId) return null;
       const origin = { accountId, machineId, serverIdentityId, serverId: serverIdentityId };
       const identity = developmentApprovalIdentity(review, origin);
       if (!identity) return null;
-      const { inspection } = await resolvePluginInstallApprovalChain({
+      const { artifactId, inspection } = await resolvePluginInstallApprovalChain({
         accountId, sourceId: await accountArtifactStore.resolvePrivateSourceId(identity),
         readLegacyIdentity: () => developmentApprovalIdentity(review, origin, 'current'),
-        hasCandidate: result => result.inspection.pendingChangeId !== null,
+        hasCandidate: result => result.inspection.open !== null,
         inspect: (artifact: AccountArtifact | null) => {
-          if (!artifact || artifact.access !== 'owner') return { followSuccessor: false, pendingChangeId: null };
+          if (!artifact || artifact.access !== 'owner') return { followSuccessor: false, open: null };
           const request = readBuiltInApprovalArtifact(artifact.header, artifact.body);
-          const pendingChangeId = request?.v === 2 ? readPluginInstallApprovalCandidateId(request) : undefined;
-          if (!request || !pendingChangeId
+          if (request?.v !== 2) return { followSuccessor: false, open: null };
+          const pendingChangeId = readPluginInstallApprovalCandidateId(request);
+          if (!pendingChangeId
             || !matchPluginInstallApprovalSubject(request, { pendingReview: { ...review, pendingChangeId }, origin }, identity).matched) {
-            return { followSuccessor: false, pendingChangeId: null };
+            return { followSuccessor: false, open: null };
           }
           return request.status === 'open'
-            ? { followSuccessor: false, pendingChangeId }
-            : { followSuccessor: true, pendingChangeId: null };
+            ? { followSuccessor: false, open: { request, pendingChangeId } }
+            : { followSuccessor: true, open: null };
         },
       });
-      return inspection.pendingChangeId;
+      return inspection.open && { artifactId, ...inspection.open };
     },
     readPluginChangeApprovalRetirement: async ({ pendingReview, machineId, serverIdentityId }) => {
       const accountId = getAccountId();

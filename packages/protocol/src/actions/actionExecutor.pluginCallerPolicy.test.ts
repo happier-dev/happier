@@ -321,7 +321,8 @@ describe('createActionExecutor plugin caller policy', () => {
   it.each(['ui', 'cli'] as const)('keeps native UI install review separate from the CLI approval handle (%s)', async (surface) => {
     const requests: unknown[] = [];
     const executor = createActionExecutor({
-      readActionsSettings: () => (normalizeActionsSettingsV1({ v: 1 })),
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, ...(surface === 'cli'
+        ? { actions: { 'plugins.install': { approvalRequiredSurfaces: ['cli'] } } } : {}) }),
       approvalsCreate: async ({ request }) => { requests.push(request); return { artifactId: 'install-review' }; },
       pluginsDevLoopAction: async () => { throw new Error('Install effect must wait for approval'); },
     } as ActionExecutorDeps);

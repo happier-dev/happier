@@ -1033,7 +1033,9 @@ describe('Action Spec Registry', () => {
     expect(install.approvalPolicy).toMatchObject({ uiConfirmation: 'policy' });
     for (const surface of ['ui', 'cli', 'agent', 'mcp', 'plugin', 'api'] as const) {
       const context = { surface, authority: surface === 'ui' || surface === 'cli' ? 'present_user' as const : 'account_automation' as const };
-      expect(resolveActionApprovalRouting({ actionId: install.id, spec: install, context }).required).toBe(surface !== 'ui');
+      expect(resolveActionApprovalRouting({ actionId: install.id, spec: install, context }).required)
+        // Typed at the person's own command line, the command is their yes.
+        .toBe(surface !== 'ui' && surface !== 'cli');
       if (surface === 'ui') {
         expect(resolveActionApprovalRouting({ actionId: install.id, spec: install, context }))
           .toMatchObject({ required: false, uiConfirmationRequired: true });

@@ -5,7 +5,7 @@ import { createDefaultPluginAccessScopeRegistry } from '@/plugins/store/install/
 import type { PluginResourceSelection } from './changeContract';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import type { PluginAccessSelection } from '@/plugins/store/install/accessScopeRegistry';
-import { preserveValidPluginOptionalSelections } from './updateReviewPolicy';
+import { retainMatchingPluginOptionalSelections } from './updateReviewPolicy';
 
 export function createSelectedPluginOptionalAccess(params: Readonly<{
   pluginId: string;
@@ -37,7 +37,8 @@ export function createSelectedPluginOptionalAccess(params: Readonly<{
  * Applies only the optional-resource choices present in one decision and
  * preserves every still-valid incumbent choice the decision did not mention.
  * Delta-only authority review therefore cannot silently revoke an unrelated
- * optional grant merely because that category was not shown.
+ * optional grant merely because that category was not shown. A choice that the
+ * new version widens is off until the person chooses it again.
  */
 export function updateSelectedPluginOptionalAccess(params: Readonly<{
   pluginId: string;
@@ -45,13 +46,8 @@ export function updateSelectedPluginOptionalAccess(params: Readonly<{
   existing: readonly PluginAccessSelection[];
   decisions: readonly PluginResourceSelection[];
   selectedAtMs: number;
-}>): readonly PluginAccessSelection[] | null {
-  const preserved = preserveValidPluginOptionalSelections(
-    params.pluginId,
-    params.manifest,
-    params.existing,
-  );
-  if (!preserved) return null;
+}>): readonly PluginAccessSelection[] {
+  const preserved = retainMatchingPluginOptionalSelections(params.manifest, params.existing);
   const decidedAccessIds = new Set(params.decisions.map((decision) => decision.accessId));
   const selected = createSelectedPluginOptionalAccess({
     pluginId: params.pluginId,

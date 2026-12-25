@@ -68,7 +68,7 @@ describe('Provider Settings present-user approval policy', () => {
       }
     }, 60_000,
   );
-  it.each(['providers.connections.enabled.set', 'providers.connections.create_contribution', 'connectedServices.pools.patch', 'machines.processes.stop', 'session.rollback'] as const)(
+  it.each(['providers.connections.enabled.set', 'providers.connections.create_contribution', 'connectedServices.pools.patch', 'machines.processes.stop', 'session.rollback', 'plugins.install'] as const)(
     'takes %s typed at the person’s own command line as their yes, unless their settings ask', async actionId => {
       const { getActionSpec } = await import('./actionSpecs.js');
       const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
@@ -102,7 +102,7 @@ describe('Provider Settings present-user approval policy', () => {
     ['lets other people in', 'artifact.folders.shared.reparent'], ['lets other people in', 'teams.credentials.update'],
     ['lets other people in', 'teams.policy.set'], ['lets other people in', 'teams.restore'], ['lets other people in', 'teams.groups.restore'],
     ['adds a computer to the Account', 'machines.pairing.create'],
-    ['is taken only from the App', 'machines.replacement.set'], ['shows what the host found', 'deployments.rollback'], ['shows what the host found', 'plugins.install'],
+    ['is taken only from the App', 'machines.replacement.set'], ['shows what the host found', 'deployments.rollback'], ['shows what the host found', 'scm.change.discard'],
     ['shows the repository’s setup commands', 'projects.prepare'],
   ] as const)('still asks about a typed command that %s: %s', async (_reason, actionId) => {
     const { getActionSpec } = await import('./actionSpecs.js');

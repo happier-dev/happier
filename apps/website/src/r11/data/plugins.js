@@ -420,7 +420,7 @@ export default {
           label: 'Install, trust & rollback',
           icon: 'lock',
           title: 'See what a plugin can reach before it runs, and roll back any update',
-          text: 'Happier reads what a plugin declares without running any of it. Install and trust names the publisher and what it can reach in one step; an update that asks for more asks you again, and any version can be rolled back.',
+          text: 'Happier reads what a plugin declares without running any of it. Install and trust names the publisher and what it can reach in one step; an update shows first what it newly asks for, and any version can be rolled back.',
           pic: {
             ...DETAIL_GUIDED,
             alt: 'Plugin detail and guided setup showing publisher, version pinning, per-machine install status, and clear setup steps.',
@@ -621,7 +621,7 @@ export default {
       items: [
         [
           'Are Happier plugins sandboxed?',
-          'Plugins run as trusted package code. You review the publisher and what the plugin can reach before Install &amp; Trust. With update confirmation enabled, additions or changes to granted scopes require your approval again. The host enforces Account and Team boundaries, origin-scoped credentials, redirect guards, and human-only approvals.',
+          'Plugins run as trusted package code. You review the publisher and what the plugin can reach before Install &amp; Trust. An update shows first what it newly asks for. The update command you type is your approval; updates started for you wait for it when they ask for more. The host enforces Account and Team boundaries, origin-scoped credentials, redirect guards, and human-only approvals.',
         ],
         [
           'What is the difference between <code>$</code> Skills, <code>/</code> Slash templates, and Context stacks?',

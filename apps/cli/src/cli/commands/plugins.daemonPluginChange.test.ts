@@ -7,6 +7,7 @@ import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExec
 import type { ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestV2Schema, type ApprovalRequest, type CurrentApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
@@ -43,11 +44,13 @@ vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({
 
 import { handlePluginsCommand } from './plugins';
 
-function authenticatedActionDeps(options: Readonly<{ approve?: boolean }> = {}): Partial<ActionCliExecutionDeps> {
+function authenticatedActionDeps(options: Readonly<{ approve?: boolean; actionsSettings?: unknown }> = {}): Partial<ActionCliExecutionDeps> {
   let storedRequest: CurrentApprovalRequest | ApprovalRequest | null = null;
   const executor = createActionExecutor({
     ...createUnavailableActionTransportDeps(),
-    pluginsDevLoopAction: async (args) => await executePluginDevLoopAction(args),
+    pluginsDevLoopAction: async (args) => await executePluginDevLoopAction(args,
+      // The Action executor admitted the install, as the production composition tells it.
+      args.actionId === 'plugins.install' ? { installEffectAdmitted: true } : {}),
     buildApprovalPreview: async ({ defaultPreview }) => ({
       ...defaultPreview,
       pluginInstall: {
@@ -85,6 +88,7 @@ function authenticatedActionDeps(options: Readonly<{ approve?: boolean }> = {}):
       execute: async (actionId, input, context) => {
         const result = await executor.execute(actionId, input, {
           ...context,
+          ...(options.actionsSettings ? { actionsSettings: ActionsSettingsV1Schema.parse(options.actionsSettings) } : {}),
           authority: 'present_user',
           actionCaller: { kind: 'host' },
           runtimeAccountId: 'account',
@@ -161,7 +165,8 @@ describe('plugins command daemon mutations', () => {
           kind: 'failed', code: 'plugin_dev_reviewRequired',
           message: 'Plugin development preparation failed', status: { roots: [], plugins: [] },
         }),
-        actionExecutionDeps: authenticatedActionDeps({ approve: false }),
+        actionExecutionDeps: authenticatedActionDeps({ approve: false,
+          actionsSettings: { v: 1, actions: { 'plugins.install': { approvalRequiredSurfaces: ['cli'] } } } }),
       });
       expect(output.json()).toMatchObject({
         ok: true, kind: 'plugins_install',
@@ -171,7 +176,7 @@ describe('plugins command daemon mutations', () => {
     } finally { output.restore(); }
   });
 
-  it.each(['enable', 'disable', 'rollback'] as const)('runs a typed %s without asking again', async command => {
+  it.each(['enable', 'disable', 'rollback', 'update'] as const)('runs a typed %s without asking again', async command => {
     daemon.requestChange.mockResolvedValue({ kind: 'committed', pluginId: 'acme.sample', desiredGeneration: null, appliedGeneration: null, pendingSurfaces: [] });
     const output = captureStdoutJsonOutput();
     try {
@@ -179,20 +184,23 @@ describe('plugins command daemon mutations', () => {
         isInteractiveTerminal: () => false,
         actionExecutionDeps: authenticatedActionDeps({ approve: false }),
       });
-      expect(output.json()).toMatchObject({ ok: true, data: { kind: `plugins_${command}` } });
+      expect(output.json()).toMatchObject({ ok: true, data: { kind: `plugins_${command === 'update' ? 'install' : command}` } });
       expect(daemon.requestChange).toHaveBeenCalledOnce();
     } finally { output.restore(); }
   });
 
-  it.each(['update'] as const)('routes %s through Action approval before requesting a daemon change', async command => {
+  it.each([
+    ['update', { v: 1, actions: { 'plugins.install': { approvalRequiredSurfaces: ['cli'] } } }, { ok: true, data: { kind: 'approval_request_created' } }],
+    ['update', { v: 1, actions: { 'plugins.install': { disabledSurfaces: ['cli'] } } }, { ok: false }],
+  ] as const)('keeps the Ask or Off the person set for a typed %s', async (command, actionsSettings, expected) => {
     daemon.requestChange.mockResolvedValue({ kind: 'committed', pluginId: 'acme.sample', desiredGeneration: null, appliedGeneration: null, pendingSurfaces: [] });
     const output = captureStdoutJsonOutput();
     try {
       await handlePluginsCommand([command, 'acme.sample', '--json'], {
         isInteractiveTerminal: () => false,
-        actionExecutionDeps: authenticatedActionDeps({ approve: false }),
+        actionExecutionDeps: authenticatedActionDeps({ approve: false, actionsSettings }),
       });
-      expect(output.json()).toMatchObject({ ok: true, data: { kind: 'approval_request_created' } });
+      expect(output.json()).toMatchObject(expected);
       expect(daemon.requestChange).not.toHaveBeenCalled();
       expect(daemon.confirm).not.toHaveBeenCalled();
       expect(daemon.decideChange).not.toHaveBeenCalled();
@@ -658,23 +666,19 @@ describe('plugins command daemon mutations', () => {
     }
   });
 
-  it('keeps a headless archive install in the Action approval Inbox without fabricating approval', async () => {
+  it('installs a typed archive at once, without a terminal to answer in', async () => {
     daemon.requestChange.mockResolvedValue(reviewRequired);
+    daemon.readStatus.mockResolvedValue(reviewRequired);
+    daemon.decideChange.mockResolvedValue({ kind: 'committed', pluginId: 'acme.sample', desiredGeneration: 'g', appliedGeneration: 'g', pendingSurfaces: [] });
     const output = captureStdoutJsonOutput();
     try {
       await handlePluginsCommand(['install', '/tmp/acme-sample.tgz', '--json'], {
         actionExecutionDeps: authenticatedActionDeps({ approve: false }),
       });
 
-      expect(daemon.ensureRunning).not.toHaveBeenCalled();
-      expect(daemon.requestChange).not.toHaveBeenCalled();
       expect(daemon.confirm).not.toHaveBeenCalled();
-      expect(daemon.decideChange).not.toHaveBeenCalled();
-      expect(output.json()).toMatchObject({
-        ok: true,
-        kind: 'plugins_install',
-        data: { kind: 'approval_request_created', artifactId: 'plugins-command-approval' },
-      });
+      expect(daemon.decideChange).toHaveBeenCalledOnce();
+      expect(output.json()).toMatchObject({ ok: true, kind: 'plugins_install', data: { outcome: 'applied' } });
     } finally {
       output.restore();
     }
@@ -708,7 +712,7 @@ describe('plugins command daemon mutations', () => {
     }
   });
 
-  it('keeps a non-JSON archive install in the Action approval Inbox without prompting or fabricating approval', async () => {
+  it('names the approval request in the terminal when the person set Ask for installs', async () => {
     daemon.requestChange.mockResolvedValue(reviewRequired);
     // Pending-review guidance names the invoking invoker; pin the documented
     // default lane instead of inheriting the test runner's argv-derived one.
@@ -719,7 +723,8 @@ describe('plugins command daemon mutations', () => {
     try {
       await handlePluginsCommand(['install', '/tmp/acme-sample.tgz'], {
         isInteractiveTerminal: () => false,
-        actionExecutionDeps: authenticatedActionDeps({ approve: false }),
+        actionExecutionDeps: authenticatedActionDeps({ approve: false,
+          actionsSettings: { v: 1, actions: { 'plugins.install': { approvalRequiredSurfaces: ['cli'] } } } }),
       });
 
       expect(daemon.requestChange).not.toHaveBeenCalled();

@@ -11,6 +11,7 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import {
   hasPluginAuthorityExpansion,
   preserveValidPluginOptionalSelections,
+  projectPluginInstallAdditions,
 } from './updateReviewPolicy';
 
 const registry = createDefaultPluginAccessScopeRegistry();
@@ -242,6 +243,13 @@ describe('Connected Accounts plugin update review policy', () => {
       current,
       [],
     )).toBe(true);
+  });
+
+  it('names an account that an update newly uses', () => {
+    const before = readCanonicalPluginManifest(createPluginManifestV2Fixture({ id: 'acme.agent.consumer' }))!;
+    expect(projectPluginInstallAdditions(before, agentManifest()).requiredHostAccess)
+      .toEqual([expect.objectContaining({ capability: 'connectedAccounts', reason: expect.stringContaining('account') })]);
+    expect(projectPluginInstallAdditions(agentManifest(), agentManifest()).requiredHostAccess).toEqual([]);
   });
 
   it('canonicalizes local and explicit self-qualified Agent purpose service references', () => {

@@ -194,6 +194,7 @@ export function createDaemonPluginChangeService(params: Readonly<{
   prepare: (request: PluginChangeRequest, signal?: AbortSignal, options?: DaemonPluginChangePreparationOptions) => Promise<PreparedDaemonPluginChange>;
   readApprovalRetirement?: (review: Extract<PluginPendingChangeEntry, { kind: 'reviewRequired' }>) => Promise<boolean>;
   findOpenDevelopmentApproval?: (intent: PluginInstallIntent) => Promise<string | null>;
+  withdrawOpenDevelopmentApproval?: (intent: PluginInstallIntent) => Promise<void>;
   createPendingChangeId?: () => string;
   onCleanupFailure?: (pluginId: string, error: unknown) => void;
   resolveDevelopmentSourceAuthority?: (input: Readonly<{
@@ -595,7 +596,7 @@ export function createDaemonPluginChangeService(params: Readonly<{
         await cleanupPrepared(prepared);
         if (options?.signal?.aborted) return { kind: 'cancelled' };
         return prepared.review
-          ? { kind: 'preview', alreadyInstalled: prepared.alreadyInstalled === true, review: prepared.review, managedDependencies: prepared.managedDependencies }
+          ? { kind: 'preview', alreadyInstalled: prepared.alreadyInstalled === true, review: prepared.review, summary: prepared.summary }
           : { kind: 'failed', code: 'plugin_change_review_missing' };
       } finally {
         finishActiveRequest();
@@ -621,6 +622,12 @@ export function createDaemonPluginChangeService(params: Readonly<{
           const settled = await cleanupAfterApply(prepared, result);
           removePending(pending);
           recordTerminal(pending, settled);
+          const intent = settled.kind === 'committed' && isDevelopmentCandidate(prepared) ? projectInstallationIntent(prepared) : null;
+          if (intent) {
+            // A typed install, or one asked for elsewhere, answers the request this daemon published for the same source.
+            await params.withdrawOpenDevelopmentApproval?.(intent).catch(() =>
+              logger.warnLocalFile('[plugins] Development approval stays open after its install', { pendingChangeId: pending.id }));
+          }
           return settled;
         })();
         return await pending.applyPromise;

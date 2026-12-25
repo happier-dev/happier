@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setApprovalTraceArtifactId, timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import type { ApprovalRequest, TargetActionApprovalRequestV1, PromptLibraryArtifactStore } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
@@ -83,7 +83,9 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   approvalsUpdate: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsUpdate']>;
   findWorkflowDiscussionReplyApproval(subject: WorkflowDiscussionReplyApprovalSubject,
     options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ artifactId: string }> | null>;
-  findOpenPluginDevelopmentApproval: ReturnType<typeof createCliApprovalCreation>['findOpenPluginDevelopmentApproval'];
+  findOpenPluginDevelopmentApproval(input: Parameters<ReturnType<typeof createCliApprovalCreation>['readOpenPluginDevelopmentApproval']>[0]): Promise<string | null>;
+  /** Closes the request for a development install that went ahead without it. */
+  withdrawOpenPluginDevelopmentApproval(input: Parameters<ReturnType<typeof createCliApprovalCreation>['readOpenPluginDevelopmentApproval']>[0]): Promise<void>;
   readPluginChangeApprovalRetirement: ReturnType<typeof createCliApprovalCreation>['readPluginChangeApprovalRetirement'];
   targetActionApprovalsCreate(args: Readonly<{ request: TargetActionApprovalRequestV1;
     onReady?: (created: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>) => void;
@@ -334,6 +336,15 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     }),
 
     ...creation,
+    findOpenPluginDevelopmentApproval: async input => (await creation.readOpenPluginDevelopmentApproval(input))?.pendingChangeId ?? null,
+    withdrawOpenPluginDevelopmentApproval: async input => {
+      const open = await creation.readOpenPluginDevelopmentApproval(input);
+      if (!open) return;
+      const result = await store.approvalsUpdate({ artifactId: open.artifactId, expectedStatus: 'open', serverId: params.serverId ?? null,
+        request: { ...settleApprovalRequestReplayInputs(open.request), status: 'canceled',
+          updatedAtMs: Math.max(Date.now(), open.request.updatedAtMs) } });
+      if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+    },
 
     approvalsGet: async ({ artifactId, serverId }) => {
       setApprovalTraceArtifactId(artifactId);

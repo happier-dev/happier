@@ -6,6 +6,7 @@ import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace
 
 import type { NpmArtifactCompatibilitySelection } from '@/plugins/distribution/npm/types';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
+import { projectConnectedAccountPurposeDeclarationsToHostAccess } from '@/plugins/runtime/hostAccess/projectConnectedAccountPurpose';
 import { createDefaultPluginAccessScopeRegistry } from '@/plugins/store/install/accessScopeRegistry';
 
 import { projectPluginInstallationReviewRequestInterceptor } from './changeContract';
@@ -154,15 +155,54 @@ function projectContributions(
   }));
 }
 
+/**
+ * Agent Connected Account purposes are projected into required host access by
+ * the canonical purpose projection, so they are compared through the same
+ * scope registry, keyed by the Agent and purpose the user approved.
+ */
+export function connectedAccountPurposeRequestsByKey(
+  manifest: CanonicalPluginManifest,
+): ReadonlyMap<string, PluginHostAccessRequestV2> {
+  const byKey = new Map<string, PluginHostAccessRequestV2>();
+  for (const agent of manifest.contributes.agents) {
+    for (const { request } of projectConnectedAccountPurposeDeclarationsToHostAccess(
+      agent.connectedAccounts ?? [],
+    )) {
+      byKey.set(
+        JSON.stringify([agent.id, request.id]),
+        request,
+      );
+    }
+  }
+  return byKey;
+}
+
+export function projectConnectedAccountPurposeAccess(
+  pluginId: string,
+  requests: Iterable<PluginHostAccessRequestV2>,
+): PluginInstallationReview['requiredHostAccess'] {
+  return projectPluginInstallationReviewHostAccess({ pluginId, requests: [...requests].map((request) => (
+    request.capability === 'connectedAccounts' ? { ...request, reason: `Use your connected account for ${request.scope.serviceRefs
+      .map((service) => typeof service === 'string' ? service : service.localId).join(', ')}` } : request
+  )) });
+}
+
 /** What a person reads before installing: what the plugin adds, may use and may install. */
 export function projectPluginInstallSummary(manifest: CanonicalPluginManifest) {
   return {
     contributions: projectContributions(manifest),
-    requiredHostAccess: projectPluginInstallationReviewHostAccess({ pluginId: manifest.id, requests: manifest.hostAccess.required }),
+    requiredHostAccess: [
+      ...projectPluginInstallationReviewHostAccess({ pluginId: manifest.id, requests: manifest.hostAccess.required }),
+      ...projectConnectedAccountPurposeAccess(manifest.id, connectedAccountPurposeRequestsByKey(manifest).values()),
+    ],
     optionalHostAccess: projectOptionalHostAccess(manifest.id, manifest.hostAccess.optional),
     managedDependencies: projectManagedDependencyTitles(manifest),
+    requestInterceptors: projectRequestInterceptors(manifest),
+    rawCredentialAccess: projectPluginInstallationReviewRawCredentialAccess(manifest),
   };
 }
+
+export type PluginInstallSummary = ReturnType<typeof projectPluginInstallSummary>;
 
 export function projectManagedDependencyTitles(manifest: CanonicalPluginManifest): readonly string[] {
   // A program the person installs themselves is not one Happier installs.

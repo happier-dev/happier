@@ -22,6 +22,7 @@ import type { DevelopmentPluginSourceCustody, PluginRuntimeSourceAuthority } fro
 import type { PluginAccessSelection } from '@/plugins/store/install/accessScopeRegistry';
 import type { PluginTrustRecord } from '@/plugins/store/install/trustIdentity';
 import type { PluginStateRecord } from '@/plugins/store/state';
+import type { PluginInstallSummary } from './installationReview';
 import type { PluginAuthorityExpansionCategory } from './updateReviewPolicy';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 
@@ -169,8 +170,8 @@ export type PluginInstallPreviewRequest = Extract<PluginChangeRequest, Readonly<
 /** What installing a local source would add. Nothing is kept: the prepared candidate is gone when this is returned. */
 export type PluginInstallPreviewResult =
   | Readonly<{ kind: 'preview'; alreadyInstalled: boolean; review: PluginInstallationReview;
-      /** Titles of the programs it may install. Absent from a background service that doesn't report them. */
-      managedDependencies?: readonly string[] }>
+      /** What the install would print. Absent from a background service that doesn't report it. */
+      summary?: PluginInstallSummary }>
   | Extract<PluginChangeRequestResult, Readonly<{ kind: 'failed' | 'unavailable' | 'cancelled' | 'registryProfileRequired' }>>;
 
 /**
@@ -255,7 +256,7 @@ export type PreparedDaemonPluginChangeCandidate = Readonly<{
   /** Read from the installed record: a trusted installation of this plugin is on this computer. Absent means it is new. */
   alreadyInstalled?: boolean;
   review?: PluginInstallationReview;
-  managedDependencies?: readonly string[];
+  summary?: PluginInstallSummary;
   reviewReason?: 'firstInstall' | 'authorityExpansion';
   currentVersion?: string;
   authorityExpansion?: readonly PluginAuthorityExpansionCategory[];
@@ -283,7 +284,7 @@ export type PreparedPluginDevelopmentCandidate = Readonly<{
   manifest: CanonicalPluginManifest;
   preparedActivationGraph: PreparedPluginDevelopmentActivationGraph;
   review?: PluginInstallationReview;
-  managedDependencies?: readonly string[];
+  summary?: PluginInstallSummary;
   reviewReason?: 'firstInstall' | 'authorityExpansion';
   currentVersion?: string;
   authorityExpansion?: readonly PluginAuthorityExpansionCategory[];
