@@ -12,6 +12,7 @@ export type HomeClientCertificateDisplay = Readonly<{
     locked: boolean;
 }>;
 
+const untrustedServerCode = 'server_certificate_untrusted';
 const homeClientCertificateFailureCodes = [
     'client_certificate_required',
     'client_certificate_rejected',
@@ -24,10 +25,12 @@ const homeClientCertificateFailureCodes = [
     'client_certificate_import_authentication',
     'client_certificate_import_no_identity',
     'client_certificate_proxy_required',
-    'server_certificate_untrusted',
+    untrustedServerCode,
     'http_bad_request',
 ] as const;
-export type HomeClientCertificateFailureCode = (typeof homeClientCertificateFailureCodes)[number];
+/** A desktop host adds the issuer it doesn't know (URL-encoded), so the name reaches the message through every step. */
+export type HomeClientCertificateFailureCode = (typeof homeClientCertificateFailureCodes)[number]
+    | `${typeof untrustedServerCode}:${string}`;
 
 export type HomeClientCertificateFailure = Readonly<{ code: HomeClientCertificateFailureCode }>;
 
@@ -44,7 +47,15 @@ export class HomeClientCertificateTransportError extends Error implements HomeCl
 
 export function readHomeClientCertificateFailureCode(code: string | undefined): HomeClientCertificateFailure | undefined {
     const knownCode = homeClientCertificateFailureCodes.find(candidate => candidate === code);
-    return knownCode ? { code: knownCode } : undefined;
+    if (knownCode) return { code: knownCode };
+    return code?.startsWith(`${untrustedServerCode}:`) ? { code: code as `${typeof untrustedServerCode}:${string}` } : undefined;
+}
+
+/** The code without the issuer's name, and that name where the host gave one. */
+export function splitHomeClientCertificateFailureCode(code: HomeClientCertificateFailureCode) {
+    const known = homeClientCertificateFailureCodes.find(candidate => candidate === code);
+    return known ? { code: known, issuer: null }
+        : { code: untrustedServerCode, issuer: decodeURIComponent(code.slice(untrustedServerCode.length + 1)) } as const;
 }
 
 /**
@@ -63,6 +74,16 @@ export function readHomeClientCertificateFailure(
 ): HomeClientCertificateFailure | undefined {
     return error instanceof HomeClientCertificateTransportError ? { code: error.code } : undefined;
 }
+
+/**
+ * The same failure for a running connection. A certificate the person must change stays final; a server certificate
+ * nobody trusts can also come from a network's sign-in page, so that one is tried again.
+ */
+export function readHomeCertificateConnectionFailure(error: unknown) {
+    const failure = readHomeClientCertificateFailure(error);
+    return failure && { ...failure, retryable: splitHomeClientCertificateFailureCode(failure.code).code === untrustedServerCode };
+}
+
 export type NativeCertificateFailure = HomeClientCertificateFailure & Readonly<{ status: 'failed' }>;
 
 export type NativeCertificateChoice =

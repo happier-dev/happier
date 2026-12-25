@@ -11379,6 +11379,7 @@ const ca: HomesJourneysTranslation = {
         proxyBody: 'Happier no s’ha pogut connectar a través del proxy d’aquesta xarxa. Demana ajuda a l’administrador de TI o prova una altra xarxa que tinguis permís per fer servir.',
         untrustedTitle: 'Aquest Home no es pot verificar',
         untrustedBody: 'Aquest dispositiu no confia en el certificat propi del Home. Pregunta a qui el gestiona.',
+        untrustedIssuerBody: ({ issuer }) => `Aquest dispositiu no confia en «${issuer}», que ha emès el certificat propi del Home. Pregunta a qui el gestiona.`,
         installBody: 'Instal·la en aquest dispositiu el certificat proporcionat per a aquest Home i torna-ho a provar.',
         rejectedInstallBody: 'Potser ha caducat. Demana’n un de nou, instal·la’l en aquest dispositiu i torna-ho a provar.',
         checking: 'S’està comprovant amb el Home…',

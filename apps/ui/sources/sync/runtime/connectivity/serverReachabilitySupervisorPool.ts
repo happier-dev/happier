@@ -1,5 +1,5 @@
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
-import { readHomeClientCertificateFailure, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeCertificateConnectionFailure, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
 import {
     buildRetryLaterProbeResultFromResponse,
     createManagedConnectionSupervisor,
@@ -157,10 +157,10 @@ async function probeServerReadiness(params: Readonly<{
                 };
             }
         } catch (error) {
-            const certificateFailure = readHomeClientCertificateFailure(error);
+            const failure = readHomeCertificateConnectionFailure(error);
             return {
                 status: 'server_unreachable',
-                ...(certificateFailure ? { failure: { ...certificateFailure, retryable: false } }
+                ...(failure ? { failure }
                     : { errorMessage: error instanceof Error ? error.message : String(error) }),
             };
         }

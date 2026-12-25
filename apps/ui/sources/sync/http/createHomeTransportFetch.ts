@@ -46,14 +46,7 @@ export function createHomeTransportFetch(
             const headers = certificate.endpoint.requestHeaders(new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)));
             const request = input instanceof Request ? new Request(certificate.endpoint.requestUrl(url), input) : certificate.endpoint.requestUrl(url);
             const requestInit = { ...init, headers, credentials: 'omit', redirect: 'manual' } as const;
-            let response: Response;
-            try {
-                response = await issueCertificate(request, requestInit, beforeIssue && (() => beforeIssue(headers)));
-            } catch (error) {
-                const failure = certificate.endpoint.host && typeof error === 'string' ? readHomeClientCertificateFailureCode(error) : undefined;
-                if (failure) throw new HomeClientCertificateTransportError(failure.code);
-                throw error;
-            }
+            const response = await issueCertificate(request, requestInit, beforeIssue && (() => beforeIssue(headers)));
             // A certificate was offered, so a gateway that still reports none doesn't take this one: the phone keeps back
             // a certificate whose issuer the gateway doesn't list.
             if (response.status === 400 && (await readHomeClientCertificateRefusal(response.clone())).code !== 'http_bad_request') {

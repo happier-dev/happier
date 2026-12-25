@@ -36,7 +36,12 @@ libc = "0.2"
 flate2 = "1.1"
 tauri = { version = "2.12.1", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-log = "2"
-tauri-plugin-http = { version = "=2.5.2", features = ["gzip", "brotli"] }
+# The native roots also reach the updater, which shares this reqwest.
+tauri-plugin-http = { version = "=2.5.2", features = ["gzip", "brotli", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+x509-parser = "0.18"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

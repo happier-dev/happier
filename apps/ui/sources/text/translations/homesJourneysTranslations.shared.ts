@@ -199,6 +199,7 @@ export type HomesJourneysTranslation = Readonly<{
         proxyBody: string;
         untrustedTitle: string;
         untrustedBody: string;
+        untrustedIssuerBody: (params: Readonly<{ issuer: string }>) => string;
         installBody: string;
         rejectedInstallBody: string;
         checking: string;
@@ -392,6 +393,7 @@ export const en: HomesJourneysTranslation = {
         proxyBody: 'Happier couldn’t connect through this network’s proxy. Ask your IT administrator for help, or try another network you’re allowed to use.',
         untrustedTitle: 'This Home can’t be verified',
         untrustedBody: 'This device doesn’t trust the Home’s own certificate. Ask the person who runs it.',
+        untrustedIssuerBody: ({ issuer }) => `This device doesn’t trust “${issuer}”, which issued the Home’s own certificate. Ask the person who runs it.`,
         installBody: 'Install the certificate provided for this Home on this device, then try again.',
         rejectedInstallBody: 'It may have expired. Ask for a new one, install it on this device, then try again.',
         checking: 'Checking it with the Home…',

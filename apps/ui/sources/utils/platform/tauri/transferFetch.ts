@@ -1,3 +1,4 @@
+import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import type { RuntimeFetchAtIssue } from '@/utils/system/runtimeFetch';
 
 import { invokeDesktopHost, isDesktopHost } from '../desktopHost';
@@ -235,7 +236,8 @@ async function desktopHttpFetch(
         }));
     } catch (error) {
         if (signal?.aborted) throw new Error(REQUEST_CANCELLED);
-        throw error;
+        const failure = typeof error === 'string' ? readHomeClientCertificateFailureCode(error) : undefined;
+        throw failure ? new HomeClientCertificateTransportError(failure.code) : error;
     } finally {
         signal?.removeEventListener('abort', cancelHost);
     }

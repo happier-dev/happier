@@ -11387,6 +11387,7 @@ const it: HomesJourneysTranslation = {
         proxyBody: 'Happier non è riuscito a connettersi tramite il proxy di questa rete. Chiedi aiuto al tuo amministratore IT o prova un’altra rete che puoi usare.',
         untrustedTitle: 'Impossibile verificare questo Home',
         untrustedBody: 'Questo dispositivo non si fida del certificato proprio del Home. Chiedi a chi lo gestisce.',
+        untrustedIssuerBody: ({ issuer }) => `Questo dispositivo non si fida di «${issuer}», che ha emesso il certificato proprio del Home. Chiedi a chi lo gestisce.`,
         installBody: 'Installa su questo dispositivo il certificato fornito per questo Home, poi riprova.',
         rejectedInstallBody: 'Potrebbe essere scaduto. Chiedine uno nuovo, installalo su questo dispositivo, poi riprova.',
         checking: 'Verifica con l’Home in corso…',

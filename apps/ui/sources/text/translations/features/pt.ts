@@ -11373,6 +11373,7 @@ const pt: HomesJourneysTranslation = {
         proxyBody: 'O Happier não conseguiu se conectar pelo proxy desta rede. Peça ajuda ao administrador de TI ou tente usar outra rede para a qual você tenha permissão.',
         untrustedTitle: 'Não é possível verificar este Home',
         untrustedBody: 'Este dispositivo não confia no certificado próprio do Home. Pergunte a quem o administra.',
+        untrustedIssuerBody: ({ issuer }) => `Este dispositivo não confia em “${issuer}”, que emitiu o certificado próprio do Home. Pergunte a quem o administra.`,
         installBody: 'Instale neste dispositivo o certificado fornecido para este Home e tente de novo.',
         rejectedInstallBody: 'Pode ter expirado. Peça um novo, instale-o neste dispositivo e tente de novo.',
         checking: 'Verificando com o Home…',

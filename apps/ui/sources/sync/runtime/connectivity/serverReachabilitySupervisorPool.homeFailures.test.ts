@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { HomeClientCertificateTransportError } from '@/sync/runtime/homeClientCertificates/types';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
@@ -78,6 +79,20 @@ describe('failed foreground Home reach episodes', () => {
         await nextOutage;
         expect(readRecentHomeReachFailures('srv_home_a', Date.now())).toBe(2);
         expect(readRecentHomeReachFailures('srv_home_a', Date.now() + 7 * 24 * 60 * 60 * 1000)).toBe(0);
+    });
+
+    it.each([null, 'signed-in-token'])('returns by itself after a network answered with its own certificate for a while (token %s)', async (token) => {
+        const code = 'server_certificate_untrusted:Example%20Network' as const;
+        const read = () => peekServerReachabilityState('https://home.example.test', token);
+        setRuntimeFetch(async () => { throw new HomeClientCertificateTransportError(code); });
+        const refused = expect(waitForServerReachable({ serverUrl: 'https://home.example.test', token, timeoutMs: 1000 })).rejects.toBeDefined();
+        await vi.advanceTimersByTimeAsync(1001);
+        await refused;
+        expect(read()).toMatchObject({ phase: 'offline', failure: { code } });
+
+        setRuntimeFetch(async () => new Response(null, { status: 200 }));
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(read()?.phase).toBe('online');
     });
 
     it('does not count cancellation or a wait gated while backgrounded', async () => {

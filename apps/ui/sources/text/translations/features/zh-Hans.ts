@@ -11274,6 +11274,7 @@ const zhHans: HomesJourneysTranslation = {
         proxyBody: 'Happier 无法通过此网络的代理连接。请联系 IT 管理员寻求帮助，或尝试使用你有权访问的其他网络。',
         untrustedTitle: '无法验证此 Home',
         untrustedBody: '此设备不信任该 Home 自己的证书。请询问管理它的人。',
+        untrustedIssuerBody: ({ issuer }) => `此设备不信任“${issuer}”，该 Home 自己的证书由它颁发。请询问管理它的人。`,
         installBody: '在此设备上安装为此 Home 提供的证书，然后重试。',
         rejectedInstallBody: '证书可能已过期。请申请新证书，在此设备上安装，然后重试。',
         checking: '正在与 Home 核对…',

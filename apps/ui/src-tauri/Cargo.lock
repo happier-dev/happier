@@ -168,6 +168,8 @@ dependencies = [
  "objc2-web-kit 0.3.2",
  "percent-encoding",
  "png 0.17.16",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -191,6 +193,7 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "webkit2gtk",
+ "webpki-roots",
  "webview2-com 0.38.0",
  "window-vibrancy",
  "windows 0.62.2",
@@ -198,6 +201,7 @@ dependencies = [
  "windows-registry 0.6.1",
  "windows-sys 0.60.2",
  "wry 0.55.1",
+ "x509-parser",
 ]
 
 [[package]]
@@ -3217,6 +3221,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
+ "rustls-native-certs",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -6467,6 +6472,7 @@ dependencies = [
  "pin-project-lite",
  "quinn",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",

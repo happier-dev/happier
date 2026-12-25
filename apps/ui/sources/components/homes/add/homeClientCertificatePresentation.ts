@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 
 import type { HomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
-import type { HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
+import { splitHomeClientCertificateFailureCode, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import { t } from '@/text';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
@@ -11,7 +11,8 @@ type CertificateCopy = Readonly<{ title: string; body: string }>;
  * What a certificate failure says (lab Plan 1 "It doesn't connect" / "Adding it fails"). An unclear answer (a bare
  * 400) names no cause: the address step keeps its ordinary notice and its "Use a client certificate" phrase.
  */
-export function describeHomeCertificateFailure(code: HomeClientCertificateFailureCode, locked = false): CertificateCopy | null {
+export function describeHomeCertificateFailure(failureCode: HomeClientCertificateFailureCode, locked = false): CertificateCopy | null {
+    const { code, issuer } = splitHomeClientCertificateFailureCode(failureCode);
     if (locked && (code === 'client_certificate_unavailable' || code === 'client_certificate_unsupported'
         || code === 'client_certificate_expired' || code === 'client_certificate_rejected' || code === 'client_certificate_required')) {
         return { title: t('homesJourneys.certificate.unavailableTitle'), body: t('homesJourneys.certificate.managedUnavailableBody') };
@@ -40,7 +41,8 @@ export function describeHomeCertificateFailure(code: HomeClientCertificateFailur
         case 'client_certificate_proxy_required':
             return { title: t('homesJourneys.certificate.proxyTitle'), body: t('homesJourneys.certificate.proxyBody') };
         case 'server_certificate_untrusted':
-            return { title: t('homesJourneys.certificate.untrustedTitle'), body: t('homesJourneys.certificate.untrustedBody') };
+            return { title: t('homesJourneys.certificate.untrustedTitle'), body: issuer
+                ? t('homesJourneys.certificate.untrustedIssuerBody', { issuer }) : t('homesJourneys.certificate.untrustedBody') };
         case 'http_bad_request':
             return null;
     }

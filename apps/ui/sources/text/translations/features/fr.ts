@@ -11412,6 +11412,7 @@ const fr: HomesJourneysTranslation = {
         proxyBody: 'Happier n’a pas pu se connecter via le proxy de ce réseau. Demande de l’aide à ton service informatique ou essaie un autre réseau que tu es autorisé à utiliser.',
         untrustedTitle: 'Ce Home ne peut pas être vérifié',
         untrustedBody: 'Cet appareil ne fait pas confiance au certificat propre du Home. Demande à la personne qui le gère.',
+        untrustedIssuerBody: ({ issuer }) => `Cet appareil ne fait pas confiance à « ${issuer} », qui a émis le certificat propre du Home. Demande à la personne qui le gère.`,
         installBody: 'Installe sur cet appareil le certificat fourni pour ce Home, puis réessaie.',
         rejectedInstallBody: 'Il a peut-être expiré. Demandes-en un nouveau, installe-le sur cet appareil, puis réessaie.',
         checking: 'Vérification auprès du Home…',

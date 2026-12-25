@@ -27,6 +27,8 @@ use tokio::sync::oneshot;
 
 use crate::home_certificate::{HomeCertificates, ADMISSION_HEADER};
 
+mod server_trust;
+
 /// The largest declared body returned inside the fetch frame. Bigger or undeclared bodies stream,
 /// so a download keeps incremental delivery and progress, and its consumer keeps its own size
 /// bound, instead of the main process buffering the whole body first. API responses at boot are
@@ -127,9 +129,11 @@ pub struct DesktopHttp {
 
 fn build_clients() -> Result<Clients, String> {
     let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+    let tls = server_trust::client_config().map_err(|error| format!("desktop HTTP client unavailable: {error}"))?;
     let build = |policy: Policy| {
         reqwest::Client::builder()
             .cookie_provider(jar.clone())
+            .use_preconfigured_tls(tls.clone())
             .redirect(policy)
             .gzip(true)
             .brotli(true)
@@ -142,7 +146,7 @@ fn build_clients() -> Result<Clients, String> {
 fn report_request_error(error: reqwest::Error) -> String {
     let error = error.without_url();
     log::warn!("Desktop HTTP request failed: {error:?}");
-    error.to_string()
+    server_trust::untrusted_server_code(&error).unwrap_or_else(|| error.to_string())
 }
 
 // Forbidden request headers per https://fetch.spec.whatwg.org/#terminology-headers; the host

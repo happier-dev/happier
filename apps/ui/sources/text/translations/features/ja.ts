@@ -11334,6 +11334,7 @@ const ja: HomesJourneysTranslation = {
         proxyBody: 'Happier はこのネットワークのプロキシ経由で接続できませんでした。IT 管理者に相談するか、使用を許可されている別のネットワークをお試しください。',
         untrustedTitle: 'この Home を確認できません',
         untrustedBody: 'このデバイスは Home 自身の証明書を信頼していません。管理している人に確認してください。',
+        untrustedIssuerBody: ({ issuer }) => `このデバイスは、Home 自身の証明書を発行した「${issuer}」を信頼していません。管理している人に確認してください。`,
         installBody: 'この Home 用に渡された証明書をこのデバイスにインストールしてから、もう一度お試しください。',
         rejectedInstallBody: '有効期限が切れている可能性があります。新しい証明書を依頼し、このデバイスにインストールしてから、もう一度お試しください。',
         checking: 'Home で確認しています…',

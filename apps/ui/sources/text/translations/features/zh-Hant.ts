@@ -11294,6 +11294,7 @@ const zhHant: HomesJourneysTranslation = {
         proxyBody: 'Happier 無法透過此網路的 Proxy 連線。請聯絡 IT 管理員尋求協助，或試用其他你有權使用的網路。',
         untrustedTitle: '無法驗證此 Home',
         untrustedBody: '此裝置不信任該 Home 自己的憑證。請詢問管理它的人。',
+        untrustedIssuerBody: ({ issuer }) => `此裝置不信任「${issuer}」，該 Home 自己的憑證由它簽發。請詢問管理它的人。`,
         installBody: '在此裝置上安裝為此 Home 提供的憑證，然後再試一次。',
         rejectedInstallBody: '憑證可能已過期。請申請新憑證，在此裝置上安裝，然後再試一次。',
         checking: '正在與 Home 核對…',

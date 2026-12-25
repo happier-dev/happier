@@ -11409,6 +11409,7 @@ const pl: HomesJourneysTranslation = {
         proxyBody: 'Happier nie mógł połączyć się przez serwer proxy tej sieci. Poproś o pomoc administratora IT lub spróbuj połączyć się z inną siecią, z której możesz korzystać.',
         untrustedTitle: 'Nie można zweryfikować tego Home',
         untrustedBody: 'To urządzenie nie ufa własnemu certyfikatowi Home. Zapytaj osobę, która nim zarządza.',
+        untrustedIssuerBody: ({ issuer }) => `To urządzenie nie ufa wystawcy „${issuer}”, który wydał własny certyfikat Home. Zapytaj osobę, która nim zarządza.`,
         installBody: 'Zainstaluj na tym urządzeniu certyfikat przekazany dla tego Home i spróbuj ponownie.',
         rejectedInstallBody: 'Mógł wygasnąć. Poproś o nowy, zainstaluj go na tym urządzeniu i spróbuj ponownie.',
         checking: 'Sprawdzanie z Home…',

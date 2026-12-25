@@ -11388,6 +11388,7 @@ const de: HomesJourneysTranslation = {
         proxyBody: 'Happier konnte über den Proxy dieses Netzwerks keine Verbindung herstellen. Wende dich an deine IT-Administration oder versuche es mit einem anderen Netzwerk, das du nutzen darfst.',
         untrustedTitle: 'Dieses Home lässt sich nicht prüfen',
         untrustedBody: 'Dieses Gerät vertraut dem eigenen Zertifikat des Homes nicht. Frag die Person, die es betreibt.',
+        untrustedIssuerBody: ({ issuer }) => `Dieses Gerät vertraut „${issuer}“ nicht, dem Aussteller des eigenen Zertifikats des Homes. Frag die Person, die es betreibt.`,
         installBody: 'Installiere das Zertifikat für dieses Home auf diesem Gerät und versuche es dann noch einmal.',
         rejectedInstallBody: 'Vielleicht ist es abgelaufen. Bitte um ein neues, installiere es auf diesem Gerät und versuche es dann noch einmal.',
         checking: 'Wird mit dem Home geprüft…',

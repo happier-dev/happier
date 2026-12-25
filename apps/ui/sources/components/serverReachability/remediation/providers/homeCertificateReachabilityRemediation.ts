@@ -1,4 +1,4 @@
-import type { HomeClientCertificateFailure, HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
+import { splitHomeClientCertificateFailureCode, type HomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 
 export type HomeCertificateAvailability = 'native' | 'browser' | 'unavailable';
 type CertificateRemedyAction = 'choose_certificate' | 'replace_certificate' | 'retry_password'
@@ -21,7 +21,7 @@ export function resolveHomeCertificateRemedy(
         code, action: 'certificate_guidance', ...(locked ? { locked: true } : {}),
     };
     const canChoose = availability === 'native' && !locked;
-    switch (code) {
+    switch (splitHomeClientCertificateFailureCode(code).code) {
         case 'http_bad_request':
             return canChoose ? { code, action: 'choose_certificate' } : null;
         case 'client_certificate_required':

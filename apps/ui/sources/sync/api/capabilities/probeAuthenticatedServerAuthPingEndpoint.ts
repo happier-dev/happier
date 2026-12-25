@@ -1,5 +1,5 @@
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
-import { readHomeClientCertificateFailure, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeCertificateConnectionFailure, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
 import { buildRetryLaterProbeResultFromResponse, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
@@ -153,8 +153,8 @@ async function probeAuthPing(
         if (followsAppliedBearer && isTerminalAuthError(error)) {
             return { status: 'auth_failed', statusCode: 401, errorMessage: 'Account sign-in withdrawn' };
         }
-        const certificateFailure = readHomeClientCertificateFailure(error);
-        if (certificateFailure) return { status: 'server_unreachable', failure: { ...certificateFailure, retryable: false } };
+        const failure = readHomeCertificateConnectionFailure(error);
+        if (failure) return { status: 'server_unreachable', failure };
         if (error instanceof CredentialRequestRedirectError) return {
             status: 'server_unreachable', errorMessage: error.message,
             failure: { code: error.code, retryable: false, status: error.status },
