@@ -1107,7 +1107,7 @@ function shouldReusePreviousProgressProjection(input: Readonly<{
   const previousTimestamp = resolveProgressTimestamp(previous);
   const nextTimestamp = resolveProgressTimestamp(next);
   if (previousTimestamp === null || nextTimestamp === null) return false;
-  if (nextTimestamp <= previousTimestamp) return false;
+  if (nextTimestamp < previousTimestamp) return false;
   if (nextTimestamp - previousTimestamp >= ROW_PROGRESS_RENDERABLE_MIN_UPDATE_INTERVAL_MS) return false;
 
   return hasSameRelativeProgressLabels(previous, next, nowMs);

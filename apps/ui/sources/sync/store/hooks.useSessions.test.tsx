@@ -623,7 +623,8 @@ describe('useSessionListIndexByServerId', () => {
             expect(hook.getCurrent().indexByServerId['active-server']?.some((item) => (
                 item.type === 'session' && item.sessionId === 'socket-created-session'
             ))).toBe(true);
-            expect(hook.getCurrent().rowsByServerId['active-server']?.['socket-created-session']).toBe(socketRenderable);
+            expect(hook.getCurrent().rowsByServerId['active-server']?.['socket-created-session'])
+                .toEqual({ ...socketRenderable, serverId: 'active-server' });
 
             await hook.unmount();
         } finally {
@@ -1165,13 +1166,14 @@ describe('useSessionListRenderableWithServerScope', () => {
     it('keeps active online scoped row renderables stable when only activeAt changes', async () => {
         const previousState = storage.getState();
         try {
+            const now = Date.now();
             const renderable: SessionListRenderableSession = {
                 ...makeRenderable('session-1'),
                 seq: 10,
                 createdAt: 1,
-                updatedAt: 2,
+                updatedAt: now - 60_000,
                 active: true,
-                activeAt: 2,
+                activeAt: now - 1_000,
                 metadata: { path: '/repo', machineId: 'm-1', host: 'localhost' },
                 metadataVersion: 1,
                 presence: 'online',
@@ -1203,7 +1205,7 @@ describe('useSessionListRenderableWithServerScope', () => {
                         'active-server': {
                             'session-1': {
                                 ...renderable,
-                                activeAt: 3,
+                                activeAt: now,
                             },
                         },
                     },
