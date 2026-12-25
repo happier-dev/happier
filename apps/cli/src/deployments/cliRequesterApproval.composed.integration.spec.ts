@@ -25,7 +25,7 @@ import { configuration } from '@/configuration';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { handleActionsCommand } from '@/cli/commands/actions';
@@ -40,6 +40,8 @@ import { createAccountServerPatIntrospector } from '@/daemon/auth/accountServerP
 import { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/accessActionIdsV1';
 import { db } from '../../../server/sources/storage/db';
+import { registerAutomationActionIndexRoutes } from '../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
+import { sealOwnerSavedSecretEnvelope } from './ownerSavedSecretEnvelope.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
@@ -104,7 +106,9 @@ it.each([
     prefix: 'happier-cli-binding-review-', env: { HAPPIER_ACTIVE_SERVER_ID: 'cli-review-profile' },
 }, async () => {
     const home = await createDeploymentSocketHome({ encryptionMode, credentialVariant, serverId,
-        ...(encryptionMode === 'e2ee' ? { prepareMachineContent: (key: Uint8Array, metadata: Readonly<Record<string, unknown>>) =>
+        // An Action first asks Home whether anything must run before it.
+        configureApp: app => registerAutomationActionIndexRoutes(app),
+        ...(encryptionMode === 'e2ee' ? { enrollPqAccount: true, prepareMachineContent: (key: Uint8Array, metadata: Readonly<Record<string, unknown>>) =>
             createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key,
                 encryptionVariant: 'dataKey' }).encodeStored(metadata) } : {}) });
     let daemon: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>> | undefined;
@@ -116,19 +120,20 @@ it.each([
             () => installationBoundary.getStore() ?? readS0Installation(home));
         const credentials = readS0ControllerCredentials(home);
         expect(credentials.encryption?.type ?? null).toBe(encryptionMode === 'plain' ? null : credentialVariant);
-        const daemonToken = entry === 'targeted-terminal-local'
-            ? await auth.createToken(home.accountId, undefined, { kind: 'terminal', authority: 'account_automation' }) : home.token;
+        const { daemonToken } = home;
         const daemonCredentials = readS0ControllerCredentials({ ...home, token: daemonToken });
         if (entry === 'targeted-terminal-local') {
             expect(readAuthTokenProvenance(decodeJwtPayload(daemonToken), { allowLegacyHome: false })?.provenance)
                 .toMatchObject({ kind: 'terminal', authority: 'account_automation' });
         }
+        // Saved content names its Environment; the Home gives a new one the id its content was prepared for.
+        const environmentId = randomUUID();
         const artifactStore = createCredentialedAccountArtifactStore(credentials);
         const createContentArtifact = async (content: { body: string }, kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
             | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1) => {
             if (encryptionMode === 'plain') return home.createContentArtifact(content, kind);
             const artifact = await runWithServerHttpBaseUrl(home.baseUrl,
-                () => artifactStore.create({ header: { kind, title: 'Deployment content' }, body: content.body }));
+                () => artifactStore.create({ header: { kind, title: 'Deployment content', environmentId }, body: content.body }));
             return { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
                 contentBodyVersion: artifact.revision.bodyVersion };
         };
@@ -147,7 +152,7 @@ it.each([
         const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: daemonCredentials, serverId: home.serverId,
             resolveRequesterIdentity, acquirePluginRuntimeRegistryLease: () => pluginReloadController.acquireRuntimeRegistry(),
             serverHttpBaseUrl: home.baseUrl, machineId: home.machineId, signal: lifetime.signal });
-        daemon = await createS0DeploymentDaemonIngress({ home: { ...home, daemonToken }, resolveDeploymentRequesterIdentity: resolveRequesterIdentity,
+        daemon = await createS0DeploymentDaemonIngress({ home, resolveDeploymentRequesterIdentity: resolveRequesterIdentity,
             createDeploymentActionDeps: (requester, operations) => createRequesterBoundDeploymentActionDeps({
                 credentials: requester?.credentials ?? daemonCredentials, serverId: home.serverId,
                 serverHttpBaseUrl: home.baseUrl, machineId: home.machineId, runtime,
@@ -186,7 +191,7 @@ it.each([
                 .toEqual({ machineId: home.machineId, accountId: home.accountId, port: control.port });
         }
         const callerCredentials = entry === 'targeted-invalid-deploy' ? { ...credentials,
-            token: await auth.createToken(home.accountId, undefined, { kind: 'terminal', authority: 'account_automation' }) } : credentials;
+            token: home.daemonToken } : credentials;
         const caller = createCliActionExecutorFromCredentials({ credentials: callerCredentials, readCredentials: async () => callerCredentials,
             externalActionClient: true, machineId: home.machineId,
             serverId: home.serverId, serverIdentityId: home.serverId, serverApiUrl: home.baseUrl });
@@ -221,7 +226,7 @@ it.each([
         const created = await fetch(`${home.baseUrl}/v1/deployments/environments`, {
             method: 'POST', headers: { Authorization: `Bearer ${home.token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
-            serverId: home.serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
+            serverId: home.serverId, projectSourceId: source.source.id, requestKey: randomUUID(), preparedEnvironmentId: environmentId,
             protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
             controllerMachineId: home.machineId, buildMachineId: home.machineId,
             ...await createContentArtifact({ body: JSON.stringify({ name: 'CLI custody', retainPreviousDeployments: 1,
@@ -261,10 +266,7 @@ it.each([
             ...(home.encryption ? { encryptionMode: 'e2ee',
                 storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
                     content: secretContent, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
-                keyEnvelopes: [{ recipientAccountId: home.accountId,
-                    ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
-                        recipientContentPublicKey: home.encryption.publicKey,
-                        randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }) }] }
+                keyEnvelopes: [await sealOwnerSavedSecretEnvelope(home, resourceDataKey)] }
                 : { encryptionMode: 'plain', storedContent: sealSavedSecretResourceStoredContentV1({ resourceId,
                     mode: 'plain', content: secretContent }), keyEnvelopes: [] }) });
         resourceDataKey.fill(0);
@@ -284,7 +286,7 @@ it.each([
         const terminal = entry === 'targeted-terminal' || entry === 'targeted-terminal-local';
         const controller = entry === 'controller' || entry === 'controller-terminal';
         const targetedCredentials = terminal || entry === 'controller-terminal' ? readS0ControllerCredentials({ ...home,
-            token: await auth.createToken(home.accountId, undefined, { kind: 'terminal', authority: 'account_automation' }) }) : credentials;
+            token: home.daemonToken }) : credentials;
         const executor = !controller
             ? createCliActionExecutorFromCredentials({ credentials: targetedCredentials, readCredentials: async () => targetedCredentials,
                 externalActionClient: true, machineId: home.machineId,
@@ -344,9 +346,12 @@ it.each([
             { surface: 'cli', actionCaller: { kind: 'host' }, authority: controller ? 'present_user' : 'account_automation',
                 serverId: home.serverId, serverIdentityId: home.serverId, actionRequestId: randomUUID(),
                 externalActionTarget: { kind: 'machine', machineId: home.machineId } });
-        expect(approvals, JSON.stringify(decided)).toHaveLength(1);
+        // A present person's request is prepared first, so what this computer lacks is said before they are asked.
+        expect(approvals, JSON.stringify(decided)).toHaveLength(entry === 'controller' ? 0 : 1);
         expect(decided, JSON.stringify(decided)).toMatchObject({ ok: false,
-            errorCode: entry === 'targeted-cli' ? 'present_user_required' : 'service_unavailable' });
+            // This executor alone has no computer to run an approved terminal request on.
+            errorCode: entry === 'targeted-cli' ? 'present_user_required'
+                : entry === 'controller-terminal' ? 'deployment_executor_unavailable' : 'service_unavailable' });
     } finally {
         lifetime.abort();
         await control?.stop();

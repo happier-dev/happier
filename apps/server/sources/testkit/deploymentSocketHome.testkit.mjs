@@ -33,6 +33,7 @@ import { db } from '../storage/db.ts';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 import { createReleaseLessDeclarationV1 } from '../app/plugins/availability/currentDeclaration.ts';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '../app/features/homeConnectionDescriptorContinuity.ts';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { readHomeConnectionDescriptor } from '../app/features/homeConnectionDescriptorPublication.ts';
 import { createEphemeralTlsServerFixture } from '../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
@@ -118,10 +119,16 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         };
         let controllerProvisionerManifest;
         if (machineEncryptionKey && !prepareMachineContent) throw new Error('E2EE fixture requires the owning client Machine codec');
+        const machineId = randomUUID();
+        // An own computer receives the person's sign-in only when their Account key confirmed its installation key.
+        const contentRoot = recoverySecret ? deriveAccountContentRootV2(recoverySecret) : contentKeys ? nacl.randomBytes(32) : null;
         const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: account.id, signInId, active: true, installationId,
+            id: machineId, accountId: account.id, signInId, active: true, installationId,
             installationPublicKey: new Uint8Array(keys.publicKey),
             installationXWingPublicKey: new Uint8Array(xWingRecipient.publicKey),
+            ...(contentRoot ? { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: nacl.randomBytes,
+                target: { homeId: serverId, accountId: account.id, machineId, installationId,
+                    installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: new Uint8Array(xWingRecipient.publicKey) } }), 'base64')) } : {}),
             metadata: machineEncryptionKey ? await prepareMachineContent(machineEncryptionKey, metadata) : encodePlainMachineStoredContent(metadata),
             dataEncryptionKey: contentKeys && machineEncryptionKey ? sealEncryptedDataKeyEnvelopeV1({
                 purpose: 'machine',
@@ -174,7 +181,7 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
                 ? { type: 'legacy', secret: legacySecret, publicKey: new Uint8Array(contentKeys.publicKey) }
                 : { type: 'dataKey', machineKey: new Uint8Array(contentKeys.secretKey),
                     publicKey: new Uint8Array(contentKeys.publicKey),
-                    contentRoot: pqRecoverySecret ? deriveAccountContentRootV2(pqRecoverySecret) : nacl.randomBytes(32) } : null,
+                    contentRoot } : null,
             async prepareControllerProvisioner(rawManifest) {
                 // The already installed controller is the fixture precondition;
                 // managed admission, allocation and guest registration remain live.
