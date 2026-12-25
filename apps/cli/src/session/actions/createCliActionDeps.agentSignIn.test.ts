@@ -122,7 +122,7 @@ describe('machine Agent sign-in Actions', () => {
       });
       expect(await executor.execute(actionId, { machineId: 'machine', agentId: 'codex', ...(actionId.endsWith('cancel') || actionId.endsWith('restart') ? { terminalId: 'acquired' } : {}) }, {
         surface: 'cli', authority: 'present_user', serverId: 'home-2',
-      })).toMatchObject({ ok: false, errorCode: 'action_failed', error: 'server_scope_mismatch' });
+      })).toMatchObject({ ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' });
       expect(invoke).not.toHaveBeenCalled();
       expect(callMachineRpc).not.toHaveBeenCalled();
     },
