@@ -190,14 +190,14 @@ export function createSessionMessageDelivery(params: Readonly<{
         : target.stopped && args.requestedAction?.kind !== 'reset_start';
       // The Machine starts a stopped Session for any message it is handed, so one that is only queued isn't handed to it.
       const onlyQueued = homeResume === 'queue_only' && target.stopped;
-      // A finished approval's answer may wait at its own Home for an away computer.
+      // A finished approval's answer may wait at its own Home for an away computer, a cloud computer included.
       const isApprovalResult = isHostApprovalResultInputV1({ authority: args.context.authority,
         actionCaller: args.actionCaller, localId });
       // The Home derives the queued sender from the Account, so its envelope carries no requester of its own.
       const approvalResultAdmission = isApprovalResult ? buildTrustedHostSessionInputAdmissionV1('mcp') : undefined;
       const requester = args.context.actionRequestAttributionV1?.requester;
       const approvalResultMayWait = isApprovalResult && args.requestedAction?.kind === 'enqueue'
-        && (machine?.managedMachineRef === null || pendingWithoutSignIn)
+        && machine !== null
         && (!args.context.actionRequestAttributionV1
           || requester != null && requester.accountId === account.accountId && requester.serverId === account.serverIdentityId);
       const allowsForgeEvidence = isApprovalResult ? !(pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine)
@@ -273,7 +273,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         return machineId && files ? await waitWithFiles(machineId, resumeWhenAvailable, files) : await waitAtHome(resumeWhenAvailable);
       };
       const queueApprovalResult = async () => {
-        const queued = await waitAtHome();
+        // A cloud computer's own route would have started it for this message; the Home does so instead.
+        const queued = await waitAtHome(machine?.managedMachineRef && !pendingWithoutSignIn && target.stopped ? true : undefined);
         if (!('ok' in queued) || queued.errorCode !== 'session_input_idempotency_conflict' || !localId) return queued;
         const arrival = await readConflictingSessionMessageArrival({ scope: account.accountLifetime.scope, sessionId, localId,
           message: args.message, isCurrent: account.accountLifetime.isCurrent });

@@ -1356,16 +1356,16 @@ describe('createDefaultActionExecutor approvals', () => {
 
     /** A finished signed request as settlement leaves it: the inputs are cleared, the recorded result stays. */
     async function seedFinishedSessionAsk(input: Readonly<{ artifactId: string; requesterAccountId?: string; managed?: boolean;
-        online?: boolean; withoutSignIn?: boolean; delivery?: unknown }>): Promise<void> {
+        online?: boolean; withoutSignIn?: boolean; delivery?: unknown; undecided?: boolean; stopped?: boolean }>): Promise<void> {
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { resolveMachineReachability } = await import('@/sync/domains/machines/reachability/machineReachability');
         const { storage } = await import('@/sync/domains/state/storage');
-        const session = createSessionFixture({ id: 's1', serverId: connection.serverId, active: true,
+        const session = createSessionFixture({ id: 's1', serverId: connection.serverId, active: !input.stopped,
             metadata: { machineId: 'machine-exact', path: '/repo', host: 'tester.local' } });
         storage.setState({ sessions: { s1: session } });
-        const sessionAnswer = { body: { session: createPlainSessionWithDisplayRecordFixture({ id: 's1', active: true, metadata: session.metadata }) } };
+        const sessionAnswer = { body: { session: createPlainSessionWithDisplayRecordFixture({ id: 's1', active: !input.stopped, metadata: session.metadata }) } };
         homes.answer(homeId, '/v2/sessions/s1', sessionAnswer);
         homes.answer(homeId, '/v2/sessions/s1?accessProjectionVersion=1', sessionAnswer);
         const machine = createMachineFixture({ id: 'machine-exact', active: input.online === true, activeAt: Date.now(),
@@ -1384,15 +1384,15 @@ describe('createDefaultActionExecutor approvals', () => {
         }
         const { buildSettledSignedSessionApprovalOrigin } = await import('@/dev/testkit/fixtures/signedSessionApprovalOrigin');
         await seedApproval(input.artifactId, ApprovalRequestV2Schema.parse({
-            v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 2,
+            v: 2, status: input.undecided ? 'open' : 'executed', createdAtMs: 1, updatedAtMs: 2,
             createdBy: { surface: 'agent', sessionId: 's1' }, requestedSurface: 'agent',
             approval: { flow: 'deferred', result: 'optional' },
             executionOriginV1: buildSettledSignedSessionApprovalOrigin({ serverId: homeId, serverIdentityId: 'srv_approval_home',
                 accountId: 'account-a', requesterAccountId: input.requesterAccountId, sessionId: 's1', machineId: 'machine-exact',
                 installationId: 'installation-1', installationPrivateKey: installation.secretKey, reason: 'Investigating' }),
-            actionId: 'session.status.set_reason', actionArgs: null, summary: 'Set status',
-            decision: { kind: 'approve', decidedAtMs: 1, authority: 'present_user' },
-            execution: { executedAtMs: 2, ok: true, result: { ok: true, sessionId: 's1', reason: 'Investigating', version: 2 } },
+            actionId: 'session.status.set_reason', actionArgs: input.undecided ? { sessionId: 's1', reason: 'Investigating' } : null, summary: 'Set status',
+            ...(input.undecided ? {} : { decision: { kind: 'approve', decidedAtMs: 1, authority: 'present_user' },
+                execution: { executedAtMs: 2, ok: true, result: { ok: true, sessionId: 's1', reason: 'Investigating', version: 2 } } }),
             ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
         }));
     }
@@ -1494,12 +1494,9 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(outgoing).toEqual([]);
     });
 
-    it.each([
-        ['another Account asked', { requesterAccountId: 'account-b' }],
-        ['the computer is a managed one that its own route wakes', { managed: true }],
-    ] as const)('never queues a result under the approving Account when %s', async (_case, options) => {
+    it('never queues a result under the approving Account when another Account asked', async () => {
         const artifactId = 'result-kept-on-its-route';
-        await seedFinishedSessionAsk({ artifactId, ...options });
+        await seedFinishedSessionAsk({ artifactId, requesterAccountId: 'account-b' });
         const queued = answerHomeQueue(artifactId);
         // Pressing again while the computer is still away keeps the answer, so the person can press once more.
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -1529,12 +1526,14 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(homes.requestsFor('/v1/actions/session.status.set_reason')).toEqual([]);
     });
 
-    it.each(['action.spec.get', 'session.message.send'] as const)('keeps the answer at the Home when the computer drops off at %s', async refusedAt => {
+    it.each([
+        ['action.spec.get', false], ['session.message.send', false], ['action.spec.get', true], ['session.message.send', true],
+    ] as const)('keeps the answer at the Home when the computer drops off at %s (cloud computer: %s)', async (refusedAt, managed) => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
         const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
-        const artifactId = `dropped-off-${refusedAt}`;
-        await seedFinishedSessionAsk({ artifactId, online: true });
+        const artifactId = `dropped-off-${refusedAt}-${managed}`;
+        await seedFinishedSessionAsk({ artifactId, online: true, managed });
         const queued = answerHomeQueue(artifactId);
         // The Home's answer while it still lists the computer as online but its connection is gone.
         const away = { ok: false as const, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, error: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
@@ -1577,6 +1576,33 @@ describe('createDefaultActionExecutor approvals', () => {
             delivery: { status: 'accepted' } });
         expect(homes.requestsFor('/v1/actions/session.message.send')).toEqual([]);
         expect(outgoing).toEqual([]);
+    });
+
+    it.each([
+        ['reject', false, false, 'rejected'], ['reject', true, false, 'rejected'], ['cancel', true, false, 'canceled'], ['reject', true, true, 'rejected'],
+    ] as const)('tells the Agent of a %s once when the App loses the computer after the decision (cloud computer: %s, asleep: %s)', async (decision, managed, stopped, status) => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const artifactId = `declined-${decision}-${managed}-${stopped}`;
+        await seedFinishedSessionAsk({ artifactId, online: true, managed, stopped, undecided: true });
+        const queued = answerHomeQueue(artifactId);
+        await answerExternalActionAccountForHome(homes, homeId, {
+            actionId: 'action.spec.get', machineId: 'machine-exact', tokenEpoch: 0,
+            execute: () => { throw new Error('The disconnected response boundary owns this request'); },
+        });
+        homes.answer(homeId, 'POST /v1/actions/action.spec.get', { dispatchThenFail: true });
+
+        const decide = () => executor.execute('approval.request.decide', { artifactId, decision }, { ...context(), authority: 'present_user' });
+        const result = await decide();
+
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status, delivery: { status: 'accepted' } } });
+        await decide();
+        expect(queued).toEqual([expect.objectContaining({ localId: `approval-result:${artifactId}`, requestedAction: { v: 1, kind: 'enqueue' } })]);
+        const message = JSON.parse((queued[0] as { content: { v: { content: { text: string } } } }).content.v.content.text);
+        expect(message).toMatchObject({ artifactId, status });
+        // The computer's own route would have woken it for this message, so the Home is asked to.
+        expect((queued[0] as { resumeWhenAvailable?: boolean }).resumeWhenAvailable).toBe(stopped ? true : undefined);
+        expect(persistedApproval(artifactId)).toMatchObject({ status, delivery: { status: 'accepted' } });
+        expect(homes.requestsFor('/v1/actions/session.status.set_reason')).toEqual([]);
     });
 
     it('refuses the asking agent that tries to send its own result again', async () => {
