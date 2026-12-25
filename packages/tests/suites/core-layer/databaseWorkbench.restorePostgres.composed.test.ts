@@ -94,7 +94,8 @@ describe('own-server archive restore on PostgreSQL 16.16', () => {
     };
     const prepare = await prepareDeploymentRestoreV1(input);
     const outcome = await confirmDeploymentRestoreV1({ ...input, prepare, runProtectedStage: effect => effect() });
-    expect(restrictedLogin).toBe('f|f|f|f|f|f');
+    // It inherits, as PostgreSQL 15 needs to restore; the test's other checks show it still can't create a refused extension.
+    expect(restrictedLogin).toBe('f|t|f|f|f|f');
     expect(await pg.sql('postgres', `SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = '${stagingDatabase}'`)).toBe('f');
     if (scenario === 'verified') {
       expect(outcome).toMatchObject({ kind: 'restored', verified: true, nextAction: 'none' });
