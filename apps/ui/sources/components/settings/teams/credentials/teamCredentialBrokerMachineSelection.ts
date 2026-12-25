@@ -1,4 +1,4 @@
-import type { TeamCredentialSourceCandidateListOutputV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialBrokerPlacementV1, TeamCredentialSourceCandidateListOutputV1 } from '@happier-dev/protocol/teams';
 
 import type { MachineAdministrationTargetSelectionV1 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { resolveMachineAdministrationTargetState } from '@/sync/domains/machines/administration/targetSelection';
@@ -32,6 +32,17 @@ export function presentTeamCredentialBrokerMachineCandidate(params: Readonly<{
         .filter(Boolean)
         .join(' · ');
     return { title, ...(subtitle ? { subtitle } : {}) };
+}
+
+/** The one place a credential's use can run, when there is no choice to make: the only Machine that is on, or the only one. */
+export function onlyTeamCredentialBrokerPlacement(
+    presentation: TeamCredentialSourceCandidateListOutputV1['brokerPresentation'],
+): TeamCredentialBrokerPlacementV1 | null {
+    if (presentation.eligiblePools.length > 0) return null;
+    const usable = presentation.eligibleTargets.filter((target) => target.availability !== 'update_required');
+    const on = usable.filter((target) => target.availability !== 'offline');
+    const [only, another] = on.length > 0 ? on : usable;
+    return only && !another ? { kind: 'machine', machineId: only.machineId } : null;
 }
 
 /** Saved summaries and draft reviews name the same Home-qualified candidate as the editor. */

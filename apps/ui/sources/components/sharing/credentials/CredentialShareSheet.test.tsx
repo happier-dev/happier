@@ -105,6 +105,8 @@ function answerTeam(serverId: string, input: Readonly<{
     viewer: Readonly<{ offerOwnCredential: boolean; manageCredentials: boolean }>;
     candidate?: Partial<TeamCredentialSourceCandidateV1>;
     unencryptedMembers?: readonly Readonly<{ teamMembershipId: string; displayName: string | null }>[];
+    /** The second computer is on by default, so where its use runs is a real choice. */
+    secondComputer?: 'available' | 'offline';
 }>): void {
     harness.answer(serverId, LIST_PATH, { body: { resources: [], viewer: teamCredentialViewerFixture(input.viewer) } });
     harness.answer(serverId, SOURCES_PATH, {
@@ -114,7 +116,10 @@ function answerTeam(serverId: string, input: Readonly<{
             unencryptedMembers: input.unencryptedMembers ?? [],
             brokerPresentation: {
                 selectedTarget: null,
-                eligibleTargets: [{ machineId: 'machine-broker', displayName: 'Office Mac', availability: 'available' }],
+                eligibleTargets: [
+                    { machineId: 'machine-broker', displayName: 'Office Mac', availability: 'available' },
+                    { machineId: 'machine-second', displayName: 'Attic', availability: input.secondComputer ?? 'available' },
+                ],
                 selectedPool: null,
                 eligiblePools: [],
             },
@@ -200,6 +205,20 @@ describe('Credential Share sheet', () => {
             memberGrants: [],
         });
         expect(routerPush).not.toHaveBeenCalled();
+    });
+
+    it('takes the only computer that is on without asking, and shows it', async () => {
+        const serverId = await addHome();
+        answerTeam(serverId, { viewer: MANAGER, secondComputer: 'offline' });
+        const { screen, row, addTeam } = await openSheet(serverId);
+        await addTeam();
+
+        await vi.waitFor(() => expect(row()?.level).toMatchObject({ value: 'view' }));
+        expect(harness.requestsFor(CREATE_PATH).map((request) => request.input)).toEqual([
+            expect.objectContaining({ brokerPlacement: { kind: 'machine', machineId: 'machine-broker' } }),
+        ]);
+        expect(screen.findByType(TeamCredentialBrokerPlacementSection).props.placement)
+            .toEqual({ kind: 'machine', machineId: 'machine-broker' });
     });
 
     it('says under “Let them use it” that members need their own login when only that Agent’s own login works', async () => {

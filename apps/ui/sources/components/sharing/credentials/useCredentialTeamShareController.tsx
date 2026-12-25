@@ -18,6 +18,7 @@ import {
     EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT,
     offeredDeliveryModes,
 } from '@/components/settings/teams/credentials/teamCredentialEditorDraft';
+import { onlyTeamCredentialBrokerPlacement } from '@/components/settings/teams/credentials/teamCredentialBrokerMachineSelection';
 import { submitTeamCredentialOffer } from '@/components/settings/teams/credentials/teamCredentialOfferSubmit';
 import {
     findTeamCredentialResourceOfferingHint,
@@ -370,9 +371,11 @@ export function useCredentialTeamShareController(input: Readonly<{
             return;
         }
         if (resolution.offer.managesAudience) {
-            setPhase(teamId, { kind: 'placement', offer: resolution.offer });
-            // Where its use runs is the one choice left, so its row opens on it.
+            // Where its use runs is the one thing left, so its row opens on it; it is asked only when there is a choice.
             setOpenRowRequest({ key: row.principal.key });
+            const only = onlyTeamCredentialBrokerPlacement(resolution.offer.brokerPresentation);
+            if (only) void create(teamId, resolution.offer, only);
+            else setPhase(teamId, { kind: 'placement', offer: resolution.offer });
             return;
         }
         void create(teamId, resolution.offer, null);
