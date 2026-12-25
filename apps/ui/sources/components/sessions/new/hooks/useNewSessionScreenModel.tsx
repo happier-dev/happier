@@ -1239,8 +1239,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
     // Placement needs the same pushed Team context before the machine-dependent
     // Agent catalog resolves. Each field owner resolves its final Agent below.
+    // A host-bound start gets the Account's defaults from its host; its own sign-in can't read them.
     const managedSessionDefaults = useManagedSessionDefaults({
-        enabled: backgroundDetailsReady,
+        enabled: backgroundDetailsReady && hostBoundMachineId === null,
         serverId: targetServerId ?? '',
         teamId: accessDraftState.primaryTeamId,
         access: accessDraftState.access,
@@ -5161,7 +5162,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             reason: agentLaunchBlockedReason ?? `${t('settings.acpCatalog')} · ${t('common.unavailable')}` },
         resolveNewSessionCredentialDefaultsRequirement({ status: poolMaySupplyLaunchRoute ? 'ready' : connectedAccountDefaultsStatus,
             unavailableReason: `${t('settings.connectedServices')} · ${t('common.unavailable')}` }),
-        { ready: managedSessionDefaults.read.status === 'ready',
+        { ready: hostBoundMachineId !== null || managedSessionDefaults.read.status === 'ready',
             reason: managedSessionDefaults.read.status === 'ready'
                 || managedSessionDefaults.binding.kind === 'resolving'
                 || managedSessionDefaults.read.reason === 'unobserved'

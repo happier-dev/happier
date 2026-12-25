@@ -346,6 +346,30 @@ describe('EmbeddedSessionProvider', () => {
         await screen.update(renderNewChat('00000000-0000-4000-8000-000000000002'));
         expect(screen.tree.findHostByTestId('new-session-composer-input')?.props.value).toBe('');
     });
+    it('lets a visitor start a new chat, though their sign-in reads none of the Account\'s defaults', async () => {
+        const draftScope = { serverId: 'https://spawn-only.example', accountId: 'account-1' };
+        const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+        const model = { agentTargetKey, providerConnectionId: null, modelId: 'fixture-model' };
+        const sent: unknown[] = [];
+        const { admitEmbedCreationRequester } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        let live = true;
+        admitEmbedCreationRequester({ ...draftScope, credentials: { token: 'visitor-token' }, isCurrent: () => live,
+            onRetire: () => ({ dispose: () => {} }) });
+        const screen = await renderScreen(host(<EmbeddedSessionNewChat
+            target={{ kind: 'new', creation: { draftId: '00000000-0000-4000-8000-000000000003', draftScope, machineId: 'machine-1',
+                agentTargetKey, allowedModels: [model], modelCatalog: { nativeModels: [{ value: 'fixture-model', label: 'Fixture model', description: '' }], providerProjection: null } },
+                onCreate: async input => { sent.push(input); return { sessionId: 'created' }; }, onPresented: () => {} }}
+            serverId={draftScope.serverId} onCreated={() => {}}
+        />));
+        await vi.waitFor(() => expect(screen.tree.findHostByTestId('new-session-composer-input')).not.toBeNull(), { timeout: 15_000 });
+        await act(async () => { screen.tree.changeTextByTestId('new-session-composer-input', 'A visitor asks'); });
+        await vi.waitFor(() => expect(screen.tree.findHostByTestId('new-session-composer-send')?.props.disabled).toBeFalsy());
+        await screen.pressByTestIdAsync('new-session-composer-send');
+        await vi.waitFor(() => expect(sent).toEqual([expect.objectContaining({ executionTarget: { serverId: draftScope.serverId, machineId: 'machine-1' },
+            modelSelection: expect.objectContaining({ ref: model }) })]));
+        live = false;
+    });
+
     it('renders the real transcript and composer without claiming a route pane', async () => {
         const screen = await renderScreen(host(embedded()));
         expect(screen.tree.findAll(matchesComponent(ChatList))).toHaveLength(1);
