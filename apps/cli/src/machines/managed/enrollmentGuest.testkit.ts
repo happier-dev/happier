@@ -15,14 +15,17 @@ export async function runEnrollmentGuestBoundary(command: 'request' | 'wait', ar
     const { readStoredCredentials } = await import('@/persistence');
     const { readInstallationIdentityIfExistsSync } = await import('@/daemon/identity/store');
     const { ApiClient } = await import('@/api/api');
+    const { ensureMachineRegistered } = await import('@/api/machine/ensureMachineRegistered');
+    const { initialMachineMetadata } = await import('@/daemon/machine/metadata');
     const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
     const { encodeBase64 } = await import('@/api/encryption');
     const credentials = await readStoredCredentials();
     const installation = readInstallationIdentityIfExistsSync();
     const machineId = await readActiveMachineId();
     if (!credentials || !installation || !machineId) throw new Error('Guest enrollment did not persist its identity');
-    const machine = await runWithServerHttpBaseUrl(serverUrl, async () => (await ApiClient.create(credentials)).getMachine(machineId));
-    if (!machine) throw new Error('Guest enrollment did not publish its Machine');
+    // The daemon starts next and registers again: that is what confirms this computer's own key under the Account.
+    const { machine } = await runWithServerHttpBaseUrl(serverUrl, async () => ensureMachineRegistered({ api: await ApiClient.create(credentials),
+        machineId, metadata: initialMachineMetadata, caller: 'startDaemon', publishInstallationKeySelfBinding: true }));
     if (machine.encryptionMode === 'plain') throw new Error('The S0 guest must retain its E2EE Machine content');
     await writeFile(resultPath, JSON.stringify({ machineId, installation, daemonToken: credentials.token,
         machineEncryptionKey: encodeBase64(machine.encryptionKey) }), { mode: 0o600 });
