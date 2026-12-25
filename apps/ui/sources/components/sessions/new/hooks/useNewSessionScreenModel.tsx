@@ -5355,7 +5355,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draftPersistenceEnabled,
         draftPersistenceGenerationRef,
         draftText: draftTextSource,
-        draftChangeKey: `${launchIntentSignature}\u0000${automationDraftChangeKey}`,
+        // A computer made for this draft joins without changing what a Send asks for, yet the draft must remember it.
+        draftChangeKey: `${launchIntentSignature}\u0000${automationDraftChangeKey}\u0000${placementForPersistence.selectedMachineId ?? ''}`,
     });
 
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
