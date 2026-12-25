@@ -7721,6 +7721,7 @@ const enSettingsProviders = {
     probeResponseInvalidTitle: "Provider response is invalid",
     agentRuntimeUnsupportedTitle: "Agent runtime is not supported",
     runnerEntrypointUnavailableDescription: "Happier could not verify the foreground runner executable. Check the Happier installation on this machine, then reopen the session.",
+    preparationFaultDescription: "Happier couldn’t get the Agent ready on the Session’s computer. Try again. If it happens again, update or reinstall Happier there.",
     materializationFailedTitle: "Couldn’t prepare the Provider",
     connectionConfigurationInvalidTitle: "Provider connection is invalid",
     connectionInvalidTitle: 'Provider settings are invalid',

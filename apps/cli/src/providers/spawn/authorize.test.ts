@@ -1,3 +1,4 @@
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import axios from 'axios';
 import { logger } from '@/ui/logger';
@@ -956,7 +957,8 @@ describe('provider spawn authorization lifecycle', () => {
       sessionId: 'session-materialization-error',
     });
 
-    await expect(attempt.materializeAfterHooks()).resolves.toMatchObject({
+    const failure = await attempt.materializeAfterHooks();
+    expect(failure).toMatchObject({
       ok: false,
       error: {
         code: 'provider_materialization_failed',
@@ -967,6 +969,10 @@ describe('provider spawn authorization lifecycle', () => {
         action: 'review_connection',
       },
     });
+    // Nothing about the connection failed, so nobody is sent to review it.
+    if (failure.ok) throw new Error('Expected a refusal');
+    expect(describeProviderRefusalV1(failure.error)).toMatch(/reinstall Happier/);
+    expect(describeProviderRefusalV1(failure.error)).not.toContain('Review the Provider connection');
     attempt.cleanupOnFailure();
   });
 });
@@ -997,6 +1003,8 @@ it('retains the real Agent materialization failure when redaction teardown also 
   const failure = await attempt.materializeAfterHooks();
   expect(failure).toMatchObject({ ok: false, error: { code: 'provider_materialization_failed',
     failureCause: { errorClass: 'TypeError', errorCode: 'ECONNREFUSED' } } });
+  if (failure.ok) throw new Error('Expected a refusal');
+  expect(describeProviderRefusalV1(failure.error)).toContain('Review the Provider connection');
   expect(diagnostic).toHaveBeenCalledWith('[PROVIDER] Unexpected failure', expect.objectContaining({
     failureCause: expect.objectContaining({ errorClass: 'Error', errorCode: 'EBUSY' }),
   }));

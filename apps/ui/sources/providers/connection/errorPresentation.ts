@@ -7,6 +7,7 @@ import {
     type ProviderRecoveryActionV1,
 } from '@happier-dev/protocol/providers/errors';
 
+import { isProviderPreparationFaultV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { PluginSecretSourceFailureV1Schema, SAVED_SECRET_VAULT_READ_PHASE_V1, type PluginSecretSourceFailureV1 } from '@happier-dev/protocol/plugins/contributions/secretSources';
@@ -364,6 +365,7 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
     const vaultReadDescriptionKey = resolveVaultReadDescriptionKey(error);
     return {
         ...PRESENTATIONS[error.code],
+        ...(isProviderPreparationFaultV1(error) ? { descriptionKey: 'settingsProviders.errors.preparationFaultDescription' as const } : {}),
         ...(vaultReadDescriptionKey ? {
             titleKey: 'settingsProviders.errors.secretUnavailableTitle' as const, descriptionKey: vaultReadDescriptionKey,
         } : {}),
@@ -402,7 +404,7 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
             && error.failureCause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 ? {
             descriptionKey: 'settingsProviders.errors.restrictedMachineSavedConnectionDescription' as const,
         } : {}),
-        action: error.action,
+        action: isProviderPreparationFaultV1(error) ? null : error.action,
         severity: needsManagedSetup ? 'neutral' : severityFor(error),
         scope: error.action === 'review_account_grant' ? 'account'
             : error.action === 'review_machine_grant' ? 'machine' : null,
@@ -417,6 +419,7 @@ export function presentProviderRecoveryAction(
     const parsed = ProviderErrorV1Schema.safeParse(input);
     if (!parsed.success
         || resolveRefusalDescriptionKey(parsed.data)
+        || isProviderPreparationFaultV1(parsed.data)
         || !canDispatchProviderRecoveryAction(parsed.data, availability)) return null;
     return { titleKey: RECOVERY_ACTION_TITLE_KEYS[parsed.data.action] };
 }

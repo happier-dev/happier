@@ -19104,6 +19104,7 @@ const zhHant = {
         probeResponseInvalidTitle: "供應商回應無效",
         agentRuntimeUnsupportedTitle: "不支援此代理執行環境",
         runnerEntrypointUnavailableDescription: "Happier 無法驗證前景工作階段的執行檔。請檢查此電腦上的 Happier 安裝，然後重新開啟工作階段。",
+        preparationFaultDescription: "Happier 無法在工作階段所在的電腦上準備代理程式。請重試。如果再次發生，請在那台電腦上更新或重新安裝 Happier。",
         materializationFailedTitle: "無法準備供應商",
         connectionConfigurationInvalidTitle: "供應商連線無效",
 

@@ -107,6 +107,11 @@ const RECOVERY_GUIDANCE = {
   review_current_state: 'Review current Provider state before making another change.',
 } as const satisfies Record<ProviderRecoveryActionV1, string>;
 
+/** The computer itself failed while preparing the Agent, with no cause that has a code: nothing says the connection is at fault. */
+export function isProviderPreparationFaultV1({ code, failureCause }: ProviderErrorV1): boolean {
+  return code === 'provider_materialization_failed' && failureCause?.errorCode === null;
+}
+
 /** What happened and what to do next, without the names of the connection or the computer. */
 export function summarizeProviderRefusalV1(error: ProviderErrorV1): readonly [summary: string, recovery: string] {
   const notListed = error.failureCause?.phase === MODEL_NOT_IN_PROVIDER_LIST_CAUSE.phase;
@@ -118,6 +123,8 @@ export function summarizeProviderRefusalV1(error: ProviderErrorV1): readonly [su
         ? 'Check the Happier installation on this machine, then reopen the Session.'
       : error.code === 'provider_account_scope_required'
         ? `To switch it for all computers, use Settings > Providers, or run "happier providers enable ${error.connectionId ?? '<connection-id>'}" or "happier providers disable ${error.connectionId ?? '<connection-id>'}" without --machine.`
+      : isProviderPreparationFaultV1(error)
+        ? 'Try again. If it happens again, update or reinstall Happier on the Session’s computer.'
         : RECOVERY_GUIDANCE[error.action],
   ];
 }

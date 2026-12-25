@@ -191,6 +191,19 @@ describe('provider error presentation', () => {
         }));
     });
 
+    it('does not send a person to their connection when the computer itself could not prepare the Agent', () => {
+        const cause = { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null } as const;
+        const fault = createProviderErrorV1('provider_materialization_failed', { connectionId: 'pc_work', failureCause: cause });
+        expect(presentProviderError(fault)).toMatchObject({
+            titleKey: 'settingsProviders.errors.materializationFailedTitle',
+            descriptionKey: 'settingsProviders.errors.preparationFaultDescription', action: null,
+        });
+        expect(presentProviderRecoveryAction(fault, { reviewConnection: true })).toBeNull();
+        // A cause with a code of its own, such as a refused address, can still be the connection's.
+        expect(presentProviderError(createProviderErrorV1('provider_materialization_failed', { connectionId: 'pc_work',
+            failureCause: { ...cause, errorCode: 'ECONNREFUSED' } }))).toMatchObject({ action: 'review_connection' });
+    });
+
     it('presents connection revision conflicts as reload-and-review rather than access loss', () => {
         expect(presentProviderError('provider_connection_changed')).toEqual(expect.objectContaining({
             titleKey: 'settingsProviders.errors.connectionChangedTitle',

@@ -19208,6 +19208,7 @@ const it = {
         probeResponseInvalidTitle: "La risposta del provider non è valida",
         agentRuntimeUnsupportedTitle: "L’ambiente dell’agente non è supportato",
         runnerEntrypointUnavailableDescription: "Happier non ha potuto verificare l’eseguibile della sessione in primo piano. Controlla l’installazione di Happier su questo computer e riapri la sessione.",
+        preparationFaultDescription: "Happier non ha potuto preparare l’agente sul computer della sessione. Riprova. Se succede ancora, aggiorna o reinstalla Happier su quel computer.",
         materializationFailedTitle: "Impossibile preparare il provider",
         connectionConfigurationInvalidTitle: "La connessione al provider non è valida",
 

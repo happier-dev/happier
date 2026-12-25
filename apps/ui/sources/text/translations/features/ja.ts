@@ -19144,6 +19144,7 @@ const ja = {
         probeResponseInvalidTitle: "プロバイダーの応答が無効です",
         agentRuntimeUnsupportedTitle: "エージェントの実行環境はサポートされていません",
         runnerEntrypointUnavailableDescription: "Happier はフォアグラウンドセッションの実行ファイルを確認できませんでした。このマシンの Happier のインストールを確認し、セッションを開き直してください。",
+        preparationFaultDescription: "セッションのコンピューターでエージェントを準備できませんでした。もう一度お試しください。繰り返し発生する場合は、そのコンピューターの Happier を更新または再インストールしてください。",
         materializationFailedTitle: "プロバイダーを準備できませんでした",
         connectionConfigurationInvalidTitle: "プロバイダーの接続が無効です",
 

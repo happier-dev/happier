@@ -19132,6 +19132,7 @@ const es = {
         probeResponseInvalidTitle: "La respuesta del proveedor no es válida",
         agentRuntimeUnsupportedTitle: "El entorno del agente no es compatible",
         runnerEntrypointUnavailableDescription: "Happier no pudo verificar el ejecutable de la sesión en primer plano. Revisa la instalación de Happier en este equipo y vuelve a abrir la sesión.",
+        preparationFaultDescription: "Happier no pudo preparar el agente en el equipo de la sesión. Vuelve a intentarlo. Si ocurre de nuevo, actualiza o reinstala Happier en ese equipo.",
         materializationFailedTitle: "No se pudo preparar el proveedor",
         connectionConfigurationInvalidTitle: "La conexión del proveedor no es válida",
 

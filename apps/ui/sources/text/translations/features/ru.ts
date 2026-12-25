@@ -19247,6 +19247,7 @@ const ru = {
         probeResponseInvalidTitle: "Ответ провайдера некорректен",
         agentRuntimeUnsupportedTitle: "Среда выполнения агента не поддерживается",
         runnerEntrypointUnavailableDescription: "Happier не удалось проверить исполняемый файл сеанса переднего плана. Проверьте установку Happier на этом компьютере и откройте сеанс заново.",
+        preparationFaultDescription: "Happier не удалось подготовить агента на компьютере сеанса. Повторите попытку. Если это повторится, обновите или переустановите Happier на том компьютере.",
         materializationFailedTitle: "Не удалось подготовить провайдера",
         connectionConfigurationInvalidTitle: "Подключение к провайдеру некорректно",
 
