@@ -23,6 +23,7 @@ const INTERNAL_TASK_READ_SESSION_LINKS_ACTION_ID_V1 = 'internal/tasks/read-sessi
 const protocol = TriageSourcesContributionProtocolV1;
 const fields = INTERNAL_TASK_EDIT_FIELDS_V1;
 const statuses = INTERNAL_TASK_STATES_V1.map(id => ({ id, label: internalTaskStateV1(id).nativeLabel, state: internalTaskStateV1(id) }));
+const STATUS_LABELS = Object.fromEntries(statuses.map(({ id, label }) => [id, label]));
 export const INTERNAL_TASK_DESCRIPTOR_V1: TriageSourceDescriptorV1 = {
   v: 1, purpose: 'tasks', displayName: INTERNAL_TASK_SOURCE_LABEL_V1, displayNameKey: 'plugins.triage.source.tasks', settingsPageId: 'internal-tasks',
   accountDataInstance: INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1,
@@ -111,7 +112,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
       inputFields: [
         { path: 'lastKnownLocator.routingToken', title: { key: 'plugins.triage.text.location', fallback: 'Location' } },
         { path: 'localRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
-        { path: 'transitionId', title: { key: 'bundledPlugins.shared.newStatus', fallback: 'New status' } },
+        { path: 'transitionId', title: { key: 'bundledPlugins.shared.newStatus', fallback: 'New status' }, valueLabels: STATUS_LABELS },
         { path: 'fieldValues', title: { key: 'bundledPlugins.shared.transitionFields', fallback: 'Transition fields' } },
         { path: 'claim.kind', title: { key: 'plugins.triage.text.claimOperation', fallback: 'Claim operation' } },
         { path: 'claim.attemptBinding.sessionId', title: { key: 'bundledPlugins.shared.session', fallback: 'Session' } },

@@ -3745,6 +3745,32 @@ describe('Board task controls through the contributed Action front door', () => 
             // The existing native confirmation boundary cancels; no provider write follows.
             await act(async () => screen.findHostByTestId(transitionId)!.props.onPress());
             expect(requests).toHaveLength(1);
+            // The question names the Task and the state as the card does, never by their ids.
+            expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({ props: { description: 'Item: Fix checkout\nNew status: Start work' } });
+            // A saved approval of the same change reads the same way; the exact ids stay in Technical details.
+            const [{ useTargetActionApprovalPresentation }, { resolveApprovalRequestApproveAdmission }, { TargetActionApprovalRequestV1Schema }] = await Promise.all([
+                import('@/components/approvals/useTargetActionApprovalPresentation'), import('@/components/approvals/approvalFieldValues'),
+                import('@happier-dev/protocol/approvals/targetActionApprovalRequestV1')]);
+            const saved = (itemId: string) => TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open',
+                createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
+                qualifiedActionId: `${pluginId}/actions/transition`, input: { serverId, itemId, transitionId: 'start' }, secretInputPaths: [],
+                inputFields: declaration.confirmation!.inputFields, sourceCustody: { kind: 'development', registeredRootId: 'root' },
+                policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Change task status?' });
+            let shown: unknown[] = [];
+            const Approval = ({ request }: { request: ReturnType<typeof saved> }) => {
+                const { fieldPresentation } = useTargetActionApprovalPresentation(request, lifetime);
+                shown = resolveApprovalRequestApproveAdmission(request, fieldPresentation).presentation.rows
+                    .flatMap(row => row.kind === 'value' && !row.technical ? [row.value] : []);
+                return null;
+            };
+            for (const [itemId, words] of [['issue', ['Fix checkout', 'Start work']],
+                ['gone', [t('approvals.referenceNameUnavailable'), t('approvals.referenceNameUnavailable')]]] as const) {
+                const request = saved(itemId);
+                const review = await renderScreen(React.createElement(AppShellPluginUiProjectionValueProvider, { value: owner },
+                    React.createElement(Approval, { request })));
+                await vi.waitFor(() => expect(shown).toEqual(words));
+                await review.unmount();
+            }
             expect(screen.findHostByTestId(transitionId)?.props.disabled).toBe(false);
             getStorage().setState(state => ({ settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
                 actions: { [`${pluginId}/actions/transition`]: { enabled: false } } }) } }));

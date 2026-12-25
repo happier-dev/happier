@@ -2101,7 +2101,7 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
     const fallback = request.inputFields?.length ? undefined : context?.targetActionFieldPresentation;
     const resolveText = context?.resolvePluginConfirmationText ?? resolvePluginLocalizedStringV2Text;
     const declaredRows = projectTargetActionApprovalOperandRows(projection,
-      fallback?.fields ?? request.inputFields ?? [], resolveText, fallback?.formatValue)
+      fallback?.fields ?? request.inputFields ?? [], resolveText, context?.targetActionFieldPresentation?.formatValue)
       .map(row => previewPaths.has(row.path) ? { ...row, technical: true as const } : row);
     const declaredPaths = declaredRows.map(row => row.path);
     // The author can name hidden values too: every value of one declared operand then reads as that one hidden fact.

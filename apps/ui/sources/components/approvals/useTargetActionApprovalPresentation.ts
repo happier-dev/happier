@@ -10,6 +10,8 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useBoardTaskItems } from '@/components/boards/model/useBoardTaskItems';
+import { formatWorkItemTransitionOperand, readWorkItemTransitionSubject } from '@/components/boards/model/workItemTransitionNames';
 import { formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import {
@@ -22,6 +24,8 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
+
+const NO_TASKS: Parameters<typeof useBoardTaskItems>[1] = Object.freeze([]);
 
 /** A reviewed secret save names its purpose and who else may use it. Naming nobody leaves it to the person who saves it. */
 function isSavedForRequesterOnly(audience: unknown, input: Readonly<Record<string, unknown>> | undefined): boolean {
@@ -69,18 +73,30 @@ export function useTargetActionApprovalPresentation(
     // The existing field-options owner resolves names using the reviewing Home and its admitted credential.
     const { resolveOptions } = useInputFieldOptions({ requests, accountLifetime,
         serverId: accountLifetime?.scope.serverId, enabled: requests.length > 0 && accountLifetime !== null });
+    // A question about moving a Task names it as its card does.
+    const taskMove = React.useMemo(() => {
+        const identity = parseQualifiedPluginActionId(request?.qualifiedActionId);
+        return request && identity ? readWorkItemTransitionSubject(projection, identity, request.input) : null;
+    }, [projection, request]);
+    const taskRefs = React.useMemo(() => taskMove ? [taskMove.ref] : NO_TASKS, [taskMove]);
+    const tasks = useBoardTaskItems(taskMove?.ref.qualifiedId.serverId ?? null, taskRefs, undefined, taskMove !== null);
     const fieldPresentation = React.useMemo<ApprovalPresentationContext['targetActionFieldPresentation']>(() => {
-        if (!review?.fields) return undefined;
+        const readTaskMove = (path: string, value: unknown) => !taskMove ? null
+            : tasks.settled ? formatWorkItemTransitionOperand(tasks.items.get(taskMove.key), path, value)
+            : path === 'itemId' || path === 'transitionId' ? t('common.loading') : null;
+        if (!review?.fields) return taskMove ? { fields: [], formatValue: readTaskMove } : undefined;
         const byPath = new Map(review.fields.map(field => [field.path, field]));
         return {
             fields: review.fields.map(field => ({ path: field.path, title: field.title ?? field.path })),
             formatValue: (path, value) => {
+                const moved = readTaskMove(path, value);
+                if (moved !== null) return moved;
                 if (path === 'audience' && isSavedForRequesterOnly(value, review.draftInput)) return t('friends.peopleTeamOnlyYou');
                 const field = byPath.get(path);
                 return field && (field.options || field.inputType || field.optionsSourceId)
                     ? formatActionInputFieldChoice(field, value, resolveOptions) : null;
             },
         };
-    }, [resolveOptions, review]);
+    }, [resolveOptions, review, taskMove, tasks]);
     return { fieldPresentation, actionTitle: review?.actionTitle ?? null, title: review?.undeclared?.title ?? null, detail: review?.undeclared?.detail ?? null, decision: review?.decision, irreversible: review?.irreversible ?? false };
 }

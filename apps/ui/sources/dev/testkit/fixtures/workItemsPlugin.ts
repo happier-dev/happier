@@ -20,7 +20,9 @@ export function createExternalWorkItemsPluginFixture(initial: Readonly<Record<st
         workItems: { 'work-items': { client, platforms: ['web'], transitionAction: 'transition' } },
         actions: { transition: {
             title: 'Change task status', surfaces: ['ui', 'plugin'], execution: { target: 'daemon' },
-            dangerLevel: 'writesLocal', confirmation: { title: 'Change task status?' }, confirmationWhen: { presentUserUi: false },
+            dangerLevel: 'writesLocal', confirmation: { title: 'Change task status?', inputFields: [
+                { path: 'itemId', title: 'Item' }, { path: 'transitionId', title: 'New status' },
+            ] }, confirmationWhen: { presentUserUi: false },
             inputSchema: PluginWorkItemTransitionInputV1Schema,
             run: async ({ itemId, transitionId }, context) => {
                 const item = items.get(itemId);

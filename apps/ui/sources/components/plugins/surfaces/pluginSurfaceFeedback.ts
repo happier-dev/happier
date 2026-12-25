@@ -32,7 +32,8 @@ import { getPreferredLanguage, t } from '@/text';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { resolvePluginUiClientExecutablePlatform, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { formatWorkItemTransitionOperand, readWorkItemTransitionSubject } from '@/components/boards/model/workItemTransitionNames';
 import {
     publishPresentationNotice,
     retirePresentationNotice,
@@ -200,6 +201,20 @@ function askComposedReviewPublication(input: unknown, rows: readonly Confirmatio
     };
 }
 
+/** A question about moving a Task names it as its card does. Any other Action keeps its own reading. */
+async function readWorkItemOperandNames(projection: PluginUiProjectionModel | null | undefined,
+    request: Pick<PluginActionCurrentIntentRequest<PluginProjectedActionV2>, 'action' | 'input' | 'signal'>) {
+    const subject = readWorkItemTransitionSubject(projection, { pluginId: request.action.pluginId, localId: request.action.id }, request.input);
+    if (!subject) return undefined;
+    // The reader's own Action services come from this dispatcher.
+    const { readBoardTaskItems } = await import('@/components/boards/model/boardTaskItems');
+    const read = await readBoardTaskItems({ serverId: subject.ref.qualifiedId.serverId, refs: [subject.ref], sessions: [], sources: [subject.source],
+        platform: resolvePluginUiClientExecutablePlatform(), signal: request.signal ?? new AbortController().signal,
+        pluginUiProjection: projection }).catch(() => null);
+    const item = read?.items.get(subject.key);
+    return (path: string, value: unknown) => formatWorkItemTransitionOperand(item, path, value);
+}
+
 /** One localized disclosure for tap and spoken read-back, from the prepared operands. */
 export async function preparePluginActionConfirmation(input: Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
@@ -239,7 +254,12 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     const body = declaredPresentation ? declaredPresentation.body ? readConfirmationText(declaredPresentation.body) : null
         : presentPluginActionApprovalDescription(request.action.description ? readConfirmationText(request.action.description) : null);
     const fields = 'inputFields' in confirmation ? confirmation.inputFields ?? [] : [];
-    const rows = reviewedInput ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText) : [];
+    const formatOperand = fields.length > 0 ? await readWorkItemOperandNames(projection, request) : undefined;
+    if (!input.isCurrent() || request.signal?.aborted) {
+        scoped?.dispose();
+        return null;
+    }
+    const rows = reviewedInput ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText, formatOperand) : [];
     // Saved content this App hasn't opened yet (a design drawn a moment ago) is read first, so the question can name it.
     const state = storage.getState();
     const unread = rows.flatMap(row => [row, ...(row.entries ?? [])]).flatMap(({ reference }) => reference?.kind === 'artifact'
