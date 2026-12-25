@@ -7,6 +7,9 @@ import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPane
 import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation';
 import { resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 
+/** Only the pane's commands are used, so a change inside the pane draws nothing here again. */
+const selectNoPaneState = () => null;
+
 /**
  * Brings a Session's chat in front of the person, from whatever covers it: a phone switches to the chat
  * surface, a Details drawer or overlay side pane over the Session closes, and a full-page reading gives way
@@ -14,7 +17,7 @@ import { resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit
  * their scroll) is retained either way.
  */
 export function useSessionChatReveal(scopeId: string): () => void {
-    const { closeDetails, closeRight } = useAppPaneScope(scopeId);
+    const { closeDetails, closeRight } = useAppPaneScope(scopeId, selectNoPaneState);
     const cockpitNavigation = useSessionCockpitSurfaceNavigation();
     const pathname = useDestinationPathname();
     const router = useDestinationRouter();
