@@ -392,8 +392,9 @@ describe('qualified Session Git presentation', () => {
         checkout.mockReset().mockResolvedValue({ success: true });
         storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: runtime.serverId, active: true,
             metadata: { path: '/repo', host: 'localhost', machineId: 'm1' } })]);
-        storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', activeAt: Date.now() })], true,
-            { sourceServerId: runtime.serverId });
+        const machine = createMachineFixture({ id: 'm1', storageMode: 'plain', activeAt: Date.now(), presenceProtocolVersion: 1 });
+        storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId,
+            activityUpdates: [{ id: machine.id, active: machine.active, activeAt: machine.activeAt }] });
         storage.getState().applySettingsLocal({ scmGitPaneLayout: 'unified', scmFilesAutoRefreshIntervalMs: 0 });
     });
 
@@ -408,7 +409,13 @@ describe('qualified Session Git presentation', () => {
         });
         const { GitBranchButton } = await import('@/components/sessions/panes/git/branches/GitBranchButton');
         const { WorkspaceScmBranchPopover } = await import('@/components/workspaces/scm/branches/WorkspaceScmBranchPopover');
-        const screen = await renderScreen(<runtime.Wrapper><GitBranchButton sessionId={sessionId} serverId={runtime.serverId} snapshot={before} /></runtime.Wrapper>);
+        const { useScmSessionAutoRefresh } = await import('@/scm/refresh/useScmSessionAutoRefresh');
+        // The shown Git pane keeps its repository read; without it a write only marks the hidden status stale.
+        function ShownPane() {
+            useScmSessionAutoRefresh({ sessionId, serverId: runtime.serverId, intervalMs: 60_000 });
+            return <GitBranchButton sessionId={sessionId} serverId={runtime.serverId} snapshot={before} />;
+        }
+        const screen = await renderScreen(<runtime.Wrapper><ShownPane /></runtime.Wrapper>);
         await act(async () => { await screen.findByType(WorkspaceScmBranchPopover).props.onSelectItem('branch:feature'); });
         expect(storage.getState().getSessionProjectScmSnapshot(sessionId, runtime.serverId)?.branch.head).toBe('feature');
         expect(storage.getState().getSessionProjectScmOperationLog(sessionId, runtime.serverId)[0]?.outcome?.kind).toBe('outcome_unknown');

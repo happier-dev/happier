@@ -614,6 +614,8 @@ describe('hosted-web host->frame push channel (§3.12, EU-8)', () => {
             surface: requestSurface,
             requestIdPrefix: 'generated-guest-1rtt',
             identity,
+            // A guest measures itself only for a host that sizes by its content.
+            onHeightChanged: () => {},
             bootstrap: { frameOrigin: 'null' },
             canonicalHostApi: { identity, surface: surface as unknown as PluginUiJsonValueV1, methods: [...PLUGIN_UI_HOST_METHODS_V1] },
             postToFrame: dispatch,
@@ -624,6 +626,7 @@ describe('hosted-web host->frame push channel (§3.12, EU-8)', () => {
         await presentation;
         await vi.waitFor(() => {
             expect(sentEnvelopes.some((e) => e.kind === 'hostApi' && (e.payload as { method?: string })?.method === 'watchContext')).toBe(true);
+            expect(sentEnvelopes.map((e) => e.kind)).toContain('heightChanged');
         });
         const hostApiEnvelopes = sentEnvelopes
             .filter((e) => e.kind === 'hostApi')
