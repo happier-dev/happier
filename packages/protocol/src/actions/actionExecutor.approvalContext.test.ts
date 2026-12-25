@@ -379,9 +379,15 @@ describe('approval captured canonical context', () => {
   });
 
   it.each([
-    { choice: 'allowed', approvalWaivedSurfaces: { 'workspace.sync.conflict.resolve': ['mcp'] }, settles: true },
-    { choice: 'left as it is', approvalWaivedSurfaces: undefined, settles: false },
-  ])("follows what another person $choice for their tools, though their Account stays closed on this computer", async ({ approvalWaivedSurfaces, settles }) => {
+    { choice: 'allowed', choices: { approvalWaivedSurfaces: { 'workspace.sync.conflict.resolve': ['mcp'] } }, approvalRequired: false, settles: true },
+    { choice: 'left as it is', choices: {}, approvalRequired: true, settles: false },
+    // Their own computer decides whether they still have to answer, and seals that with the request.
+    { choice: 'wants to be asked about, and answered,', choices: { actions: { 'workspace.sync.conflict.resolve': { approvalRequiredSurfaces: ['mcp'] } } },
+      approvalRequired: false, settles: true },
+    { choice: 'wants to be asked about', choices: { actions: { 'workspace.sync.conflict.resolve': { approvalRequiredSurfaces: ['mcp'] } } },
+      approvalRequired: true, settles: false },
+    { choice: 'switched off', choices: { actions: { 'workspace.sync.conflict.resolve': { enabled: false } } }, approvalRequired: false, settles: false },
+  ])("follows what another person $choice for their tools, though their Account stays closed on this computer", async ({ choices, approvalRequired, settles }) => {
     let settled = 0;
     const input = { strategy: 'use_source' as const, controllerMachineId: 'machine-1', hubWorkspaceRefId: 'alpha', path: 'README.md',
       source: { workspaceRefId: 'alpha', expected: { kind: 'missing' as const } }, targets: [{ workspaceRefId: 'beta', expected: { kind: 'missing' as const } }],
@@ -397,8 +403,8 @@ describe('approval captured canonical context', () => {
       actionRequestId: 'request', runtimeAccountId: 'requester-account',
       externalActionExecutionAuthorization: { binding: { v: 1, actionId: 'workspace.sync.conflict.resolve', requestId: 'request',
         accountId: 'requester-account', custodianAccountId: 'custodian-account', targetKind: 'machine', targetId: 'machine-1' } } as never,
-      externalRequesterPolicy: { actionId: 'workspace.sync.conflict.resolve', requestId: 'request', approvalRequired: !settles,
-        actionChoices: { settingsVersion: 1, settings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces }) } },
+      externalRequesterPolicy: { actionId: 'workspace.sync.conflict.resolve', requestId: 'request', approvalRequired,
+        actionChoices: { settingsVersion: 1, settings: ActionsSettingsV1Schema.parse({ v: 1, ...choices }) } },
     });
     expect({ ok: result.ok, settled }, JSON.stringify(result)).toEqual({ ok: settles, settled: settles ? 1 : 0 });
   });

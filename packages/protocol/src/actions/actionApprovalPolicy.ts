@@ -193,7 +193,7 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
   context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
   /** Availability and Account policy were already resolved by the authenticated requester. */
-  externalRequesterPolicy?: Pick<NonNullable<ActionExecutorContext['externalRequesterPolicy']>, 'approvalRequired'>;
+  externalRequesterPolicy?: Pick<NonNullable<ActionExecutorContext['externalRequesterPolicy']>, 'approvalRequired' | 'actionChoices'>;
   requiredByPolicy?: boolean;
   /** A replay consumes the recorded decision instead of resolving a fresh Ask. */
   approvalReplay?: boolean;
@@ -769,13 +769,17 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
       ?? SessionInputCausalPermissionAuthorityV1Schema.safeParse(args.context?.causalPermissionAuthority).data?.reviewVerification
     : undefined;
   const admittedVerificationSuggestion = matchesAdmittedReviewVerificationSuggestion(verifierScope, args.actionId, args.input);
+  // The requester's own computer read this saved Ask and sealed that no answer is missing, so they gave it already.
+  const requesterAnsweredAsk = args.externalRequesterPolicy?.approvalRequired === false
+    && settings != null && args.settings === args.externalRequesterPolicy.actionChoices?.settings
+    && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true;
   const requiredByPolicy = args.reviewAdmitted === true || directReviewInvocation
     ? false
     : args.requiredByPolicy === true || (credentialRequiresApproval && args.approvalOwner !== 'receiver') ? true
     : readPersonsYesV1(args.context, policyActionId, args.input, args.reviewedParentActionId) === 'named_token'
     // The owner of the shared computer or database chose this Ask, not the person who made the token.
     ? args.externalRequesterPolicy?.approvalRequired === true || args.targetApproval?.databaseAgentLevel === 'readWriteAsk'
-    : admittedVerificationSuggestion ? false
+    : admittedVerificationSuggestion || requesterAnsweredAsk ? false
     : shareConsent ? !!settings
       && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true
     : args.defaultConfirmation === true
