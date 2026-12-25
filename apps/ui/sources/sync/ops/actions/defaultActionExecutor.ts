@@ -150,6 +150,7 @@ import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/ac
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { CopiedConversation } from '@/sync/domains/sessionHandoff/moveSessionByRecap';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -4452,12 +4453,20 @@ function deferActionPort<T>(create: () => T): () => T {
       ...(signal ? { signal } : {}),
     }),
 
-    workspaceSyncRelationshipTerminate: async ({ input, serverId, signal }) => {
+    workspaceSyncRelationshipTerminate: async ({ input, serverId, signal, context }) => {
       const scope = accountContext?.accountLifetime.scope;
       if (!scope || (serverId && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId))) {
         return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       }
       accountContext?.assertCurrent();
+      // The Home says this computer was removed for good, so nobody there can stop the link: only the person's list still holds it.
+      // A computer that is only off is still asked, and its refusal is the answer.
+      if (accountContext && isMachineRevoked(resolveServerScopedMachine(storage.getState(), scope.serverId, input.controllerMachineId))) {
+        if (!canUsePrivateProjectAccountAction(accountContext, context)) return { ok: false, errorCode: 'project_account_access_denied', error: 'project_account_access_denied' };
+        await createUiProjectAccountRowsClient(accountContext).mutateSnapshot(snapshot => ({ ...snapshot,
+          relationships: snapshot.relationships.filter(link => link.relationshipId !== input.relationshipId) }), signal);
+        return { v: 1 as const, relationshipId: input.relationshipId, terminated: true as const };
+      }
       await terminatePersistedWorkspaceSyncRelationship({
         serverId: scope.serverId,
         controllerMachineId: input.controllerMachineId,

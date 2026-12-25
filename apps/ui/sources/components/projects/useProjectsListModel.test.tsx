@@ -697,6 +697,51 @@ describe('Projects model Action admission', () => {
         await hook.unmount();
     });
 
+    it.each([
+        { controller: 'deleted', linked: true, revokedAt: 5, removed: true },
+        { controller: 'deleted', linked: false, revokedAt: 5, removed: true },
+        { controller: 'only off', linked: true, revokedAt: null, removed: false },
+    ])('removes a Project whose computer is $controller (synced copy=$linked): $removed', async ({ linked, revokedAt, removed }) => {
+        await homes.setActionPolicy(serverId, ['projects.workspace.forget', 'workspace.sync.relationship.terminate'], 'ui', 'allowed');
+        const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
+        const machine = createMachineFixture({ id: 'machine', active: false, activeAt: 1, revokedAt });
+        storage.setState({ machines: { machine }, machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+        const target = { id: 'target', serverId, machineId: 'other', rootPath: '/target', projectKey: 'anchor', createdAtMs: 1 };
+        const targetKey = { kind: 'workspace-ref' as const, serverId, id: 'target' };
+        const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const relationships = linked ? [WorkspaceSyncRelationshipV1Schema.parse({ v: 1, relationshipId: 'link', controllerMachineId: 'machine',
+            alphaWorkspaceRefId: 'ref', betaWorkspaceRefId: 'target', mode: 'keep_synced', enabled: true,
+            contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 })] : [];
+        const graphKey = { kind: 'relationship-graph' as const };
+        rows.push({ key: targetKey, revision: 0, content: { t: 'plain', v: { key: targetKey, value: target } } },
+            { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships } } } });
+        const source = rows[0]?.content;
+        if (source?.t !== 'plain') throw new Error('Expected a plain source workspace fixture');
+        applyProjectAccountRowsFixture(storage, {
+            workspaceRefs: [ProjectAccountWorkspaceRefV1Schema.parse(source.v.value), target], relationships });
+        const before = [...rows];
+        const hook = await renderHook(() => useProjectsListModel());
+        const ref = hook.getCurrent().groups.projectGroups.flatMap(group => group.items).find(item => item.id === 'ref');
+        if (!ref) throw new Error('Expected the source workspace fixture');
+        let outcome: unknown;
+        await act(async () => { outcome = await hook.getCurrent().removeProject(ref); });
+        const content = (key: ProjectAccountRowV1['key']) => rows.find(row => JSON.stringify(row.key) === JSON.stringify(key))?.content;
+        if (removed) {
+            expect(outcome).toMatchObject({ ok: true });
+            expect(alerts).not.toHaveBeenCalled();
+            expect(content({ kind: 'workspace-ref', serverId, id: 'ref' })).toBeNull();
+            expect(content(graphKey)).toMatchObject({ v: { value: { relationships: [] } } });
+        } else {
+            // A computer that is off still keeps the copy: the person hears that, and nothing leaves the list.
+            expect(outcome).toMatchObject({ ok: false });
+            expect(alerts).toHaveBeenCalled();
+            expect(rows).toEqual(before);
+        }
+        // The copy on the other computer is a Project of its own and stays listed.
+        expect(content(targetKey)).toMatchObject({ v: { value: { id: 'target' } } });
+        await hook.unmount();
+    });
+
     it('includes group and direct Account grants in the shared admitted Add composition', async () => {
         const shared = [
             { id: 'group-source', revision: 1, name: 'Group source', repository, createdByAccountId: 'owner', owner: { kind: 'account' as const, accountId: 'owner' },
