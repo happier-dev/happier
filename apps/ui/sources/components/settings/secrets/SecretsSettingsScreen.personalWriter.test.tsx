@@ -146,7 +146,8 @@ it('renames and replaces a private resource directly, but confirms deletion once
 });
 
 it.each([
-    { accountMode: 'e2ee', edit: 'rename', choice: 'secretsSettings.encryptStorage', storedMode: 'e2ee' },
+    { accountMode: 'e2ee', edit: 'rename', choice: null, storedMode: 'plain' },
+    { accountMode: 'e2ee', edit: 'rotate', choice: 'secretsSettings.encryptStorage', storedMode: 'e2ee' },
     { accountMode: 'e2ee', edit: 'rotate', choice: 'secretsSettings.keepHomeManaged', storedMode: 'plain' },
     { accountMode: 'e2ee', edit: 'rotate', choice: 'common.cancel', storedMode: null },
     { accountMode: 'plain', edit: 'rename', choice: null, storedMode: 'plain' },

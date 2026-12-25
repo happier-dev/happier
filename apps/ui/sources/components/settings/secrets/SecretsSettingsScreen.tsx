@@ -150,7 +150,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         setSharedMutationPending(true);
         try {
         let toMode = update.toMode;
-        if (!toMode && entry.encryptionMode === 'plain') {
+        if (!toMode && update.nextValue !== undefined && entry.encryptionMode === 'plain') {
             const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
             try {
                 if (await account.resolveAccountMode() === 'e2ee') {
