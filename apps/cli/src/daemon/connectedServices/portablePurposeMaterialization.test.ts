@@ -11,7 +11,6 @@ import {
     type ConnectedAccountMaterialization,
 } from '@happier-dev/cli-common/connectedAccounts';
 import { createConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
-import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HostConnectedAccountRuntime } from '@/plugins/runtime/connectedAccounts/hostRuntime';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createEstablishedAccountReadScope } from './establishedAccountRead';
@@ -53,7 +52,8 @@ describe('portable Account-purpose materialization through the established runti
             content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', randomBytes,
                 payload: { v: 1, values: { marker: endpoint, foreign, token } } }),
         });
-        const runtime: ConnectedAccountRuntime = {
+        // One runtime for all three realms: its callbacks read only what every realm's context has.
+        const runtime = {
             authentication: { modes: {} }, revoke: async () => ({ status: 'remoteUnsupported' }),
             async refresh(context) {
                 await context.stagedCredentials.set('marker', endpoint);
@@ -71,7 +71,7 @@ describe('portable Account-purpose materialization through the established runti
                 await context.credentials.get('held');
                 return { kind: 'httpHeaders', headers: { authorization: `Bearer ${await context.credentials.get('token')}` } };
             },
-        };
+        } satisfies HostConnectedAccountRuntime;
         const identity = { ref: service, descriptor: configuredDescriptor, runtime,
             occurrenceId: createPluginRuntimeOccurrenceId('redaction-account-host'), isCurrent: () => true };
         const pluginCustody = { kind: 'managed' as const, immutableGenerationId: 'redaction-fixture', installSource: 'archive' as const };

@@ -163,6 +163,7 @@ function createSerializedRecoveryStore(initial: ReadonlyArray<readonly [string, 
     write: (key, intent) => { rows.set(key, JSON.stringify(intent)); },
     remove: (key) => { rows.delete(key); claims.delete(key); },
     readKeysAuthoritative: (keys) => new Map(keys.map((key) => [key, read(key)])),
+    readEffectClaims: () => new Map(claims),
     transactKeys: async (keys, transaction) => {
       const entries = new Map([...rows.keys()].map((key) => [key, {
         // Historical bytes intentionally cross the current typed persistence boundary.

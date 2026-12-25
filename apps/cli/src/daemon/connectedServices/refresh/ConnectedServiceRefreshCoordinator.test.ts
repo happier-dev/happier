@@ -5472,6 +5472,7 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
           registry.adoptExactCredentialRevisionForTarget({ target, serviceId: qualifiedServiceId,
             expectedCredentialRevision: heldRevision(sessionId) as ConnectedServiceCredentialRevisionV1, credentialRevision: revision() });
         }
+        return undefined;
       },
     };
     let pool = { active: 'member-a', generation: 4 };

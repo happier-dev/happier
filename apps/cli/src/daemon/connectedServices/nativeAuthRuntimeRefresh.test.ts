@@ -34,7 +34,7 @@ describe('registered Session native auth refresh through the canonical coordinat
         const switchCore = createConnectedServiceSessionAuthSwitchCore();
         const applied: Array<{ sessionId: string; switchSettled: boolean }> = [];
         let switchSettled = false;
-        let application: Promise<void> | undefined;
+        let application: ReturnType<typeof applyConnectedServiceRefreshToSessions> | undefined;
         let childRefresh: ReturnType<Awaited<ReturnType<typeof createBuiltInQualifiedNativeRefreshHarness>>['coordinator']['refreshConnectedServiceCredentialForQuota']> | undefined;
         const h = await createBuiltInQualifiedNativeRefreshHarness({
             controller: pluginReloadController,

@@ -228,7 +228,8 @@ describe('daemon Agent preconditions', () => {
       const nativeAccountSettings = { [agentId === 'pi' ? 'piAgentDir' : 'ohMyPiAgentDir']: join(fixture.happyHomeDir, 'agent-directory-setting') };
       const chosen = join(fixture.happyHomeDir, 'chosen-home');
       // The home of a chosen account or Preset is the start's own; an exported or configured one doesn't replace it.
-      expect((await prepare({ nativeAccountSettings, connectedServiceAuth: { env: { [homeKey]: chosen }, cleanupOnFailure: null, cleanupOnExit: null } }))[homeKey]).toBe(chosen);
+      expect((await prepare({ nativeAccountSettings, connectedServiceAuth: { env: { [homeKey]: chosen }, cleanupOnFailure: null, cleanupOnExit: null,
+        connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, qualifiedPurposeBindingSnapshot: null } }))[homeKey]).toBe(chosen);
       expect((await prepare({ nativeAccountSettings, profileEnvironmentVariables: { [homeKey]: chosen } }))[homeKey]).toBe(chosen);
     }
     const guest = { home: '/guest/home', holderPath: '/guest/happier-session-holder',

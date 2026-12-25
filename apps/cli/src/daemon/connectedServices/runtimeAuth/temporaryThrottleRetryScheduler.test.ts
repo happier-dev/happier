@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { ConnectedServiceTemporaryThrottleRetryScheduler } from './temporaryThrottleRetryScheduler';
+import { ConnectedServiceTemporaryThrottleRetryScheduler, type ConnectedServiceTemporaryThrottleRetryIntent } from './temporaryThrottleRetryScheduler';
 import { routeSessionUsageLimitRecoveryWaitResumeCancel } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlRouter';
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
@@ -619,7 +619,7 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
   it('goes on with a limit wait whose try ended with its daemon', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'temporary-throttle-cut-off-'));
     try {
-      const createStore = () => createRecoveryIntentFileStore<never>(join(directory, 'intents.json'));
+      const createStore = () => createRecoveryIntentFileStore<ConnectedServiceTemporaryThrottleRetryIntent>(join(directory, 'intents.json'));
       const cutOff = vi.fn(async () => await new Promise<never>(() => {}));
       const first = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => 1_000, store: createStore(), resume: cutOff });
       await first.enable({
