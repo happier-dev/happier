@@ -9,7 +9,7 @@ import { type PromptDocRevisionV1 } from '@happier-dev/protocol/prompts/library/
 import { readPromptDocInLibrary, type PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { ArtifactOrganizationMutationFailureV1, readArtifactFolderCatalogV1 } from '@happier-dev/protocol/prompts/library/promptFolderActionsV1';
 import { resolveArtifactOrganizationHeaderV1, type ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
-import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, readLockedArtifact, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { createPromptDoc, updatePromptDoc } from '@/sync/ops/promptLibrary/promptDocs';
@@ -23,6 +23,9 @@ import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatal
 import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { ArtifactNotFound } from '@/components/artifacts/ArtifactNotFound';
+import { artifactKindLabel } from '@/components/artifacts/artifactKindPresentation';
+import { presentLockedArtifact, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
+import { useArtifactAudienceWake } from '@/components/artifacts/useArtifactAudience';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
@@ -93,7 +96,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   const meta = usePromptLibraryEntryMeta(props.artifactId, { header: documentRef.current?.artifact.header ?? null });
   const [isLoading, setIsLoading] = React.useState<boolean>(Boolean(props.artifactId));
   // A Demo refusal keeps its typed code so the card presents the shared copy.
-  const [loadFailure, setLoadFailure] = React.useState<Readonly<{ code: string | null }> | null>(null);
+  const [loadFailure, setLoadFailure] = React.useState<Readonly<{ code: string | null; locked?: LockedArtifactPresentation }> | null>(null);
   const loadFailed = loadFailure !== null;
   const [notFound, setNotFound] = React.useState(false);
   const [readAttempt, setReadAttempt] = React.useState(0);
@@ -180,8 +183,19 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     loadedArtifactIdRef.current = artifactId;
   }, [applyExternalFolderId, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, setPristineFolderId, setPristineMarkdown, setPristineTagsText, setPristineTitle]);
 
+  // The Home names this document to the person whose key just came; a page waiting for that key then reads again.
+  const wake = useArtifactAudienceWake(targetServerId, props.artifactId);
+  const latestWakeRef = React.useRef(wake);
+  latestWakeRef.current = wake;
+  const readWakeRef = React.useRef(wake);
+  const locked = loadFailure?.locked;
+  React.useEffect(() => {
+    if (locked && wake !== readWakeRef.current) setReadAttempt(attempt => attempt + 1);
+  }, [locked, wake]);
+
   React.useEffect(() => {
     let cancelled = false;
+    readWakeRef.current = latestWakeRef.current;
     const controller = new AbortController();
     let context: LazyActionAccountContext | null = null;
     let retirement: Readonly<{ dispose(): void }> | null = null;
@@ -227,7 +241,11 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
           applyArtifactState(props.artifactId);
         }
       } catch (error) {
-        if (!cancelled) { accountRef.current = null; setEditingScope(null); setLoadFailure({ code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null }); }
+        if (!cancelled) {
+          const row = readLockedArtifact(error);
+          accountRef.current = null; setEditingScope(null);
+          setLoadFailure({ code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null, ...(row ? { locked: presentLockedArtifact(row) } : {}) });
+        }
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -446,7 +464,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
       <PromptEditorHeader
         testID="promptDoc.header"
         mark="file-text"
-        title={title.trim() || (isNew ? t('promptLibrary.newPrompt') : t('promptLibrary.untitledPrompt'))}
+        title={title.trim() || (isNew ? t('promptLibrary.newPrompt') : locked ? artifactKindLabel('prompt') : t('promptLibrary.untitledPrompt'))}
         description={t('promptLibrary.surface.docEditorDescription')}
         meta={meta}
         saveTestID="promptDoc.save"
@@ -460,10 +478,10 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
       {loadFailed ? (
         <SurfaceStateCard
           testID="promptDoc.readFailed"
-          kind="error"
+          kind={locked ? 'warning' : 'error'}
           size="page"
-          title={t('artifacts.browser.loadFailedTitle')}
-          reason={t('artifacts.browser.loadFailedBody')}
+          title={locked ? locked.title : t('artifacts.browser.loadFailedTitle')}
+          reason={locked ? locked.body : t('artifacts.browser.loadFailedBody')}
           diagnosticCode={loadFailure?.code}
           action={{ label: t('common.retry'), onPress: () => setReadAttempt(attempt => attempt + 1) }}
         />
