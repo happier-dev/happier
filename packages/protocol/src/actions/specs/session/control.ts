@@ -623,7 +623,7 @@ function createSessionPendingActionSpecs() {
     cli: { acceptsServerId: true, commands: [] },
     inputHints: { description: 'Hold a queued message until your usage limit resets, then send it.', fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
       { path: 'localId', title: 'Pending message id', widget: 'text', required: true },
-      { path: 'reset', title: 'Qualified accepted reset witness', widget: 'json', required: true }] },
+      { path: 'reset', title: 'Accepted reset witness', widget: 'json', required: true }] },
     inputSchema: PendingResetStartSetInputV1Schema, outputSchema: PendingResetStartSetResultV1Schema,
   } satisfies PreNormalizedActionSpec,
   {

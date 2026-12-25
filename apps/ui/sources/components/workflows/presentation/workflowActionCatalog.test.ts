@@ -128,7 +128,7 @@ describe('workflow executing-machine Action catalog', () => {
         expect(resolveEffectiveActionInputFields(step!, { scope: 'account_all' })
             .find(field => field.path === 'workflow')?.required).toBe(false);
     });
-    it('localizes declared host setup prompts without rewriting plugin-authored questions or noun titles', async () => {
+    it('localizes declared host setup prompts and titles without rewriting plugin-authored ones', async () => {
         const previousLanguage = getPreferredLanguage();
         await preloadTranslations('fr');
         setPreferredLanguageFromSettings('fr');
@@ -140,7 +140,7 @@ describe('workflow executing-machine Action catalog', () => {
             const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, actionsById: { [`${action.pluginId}/${action.id}`]: action } });
             const specs = listWorkflowStepActionSpecs(projection);
             expect(specs.find(spec => spec.id === 'projects.context.update')?.inputHints?.fields.find(field => field.path === 'target'))
-                .toMatchObject({ title: 'Qualified Project', prompt: t('widgetAdd.prompts.project') });
+                .toMatchObject({ title: 'Projet', prompt: t('widgetAdd.prompts.project') });
             expect(specs.find(spec => spec.id === 'example.tools/actions/select')?.inputHints?.fields[0])
                 .toMatchObject({ title: 'Plugin project', prompt: 'Which project?' });
         } finally {

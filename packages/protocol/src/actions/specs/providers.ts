@@ -174,8 +174,8 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
     { path: 'launchBinding', title: 'Explicit launch binding', widget: 'json' },
   ];
   if (id === 'providers.gateways.choose') return [
-    { path: 'contributionKey', title: 'Qualified gateway contribution', widget: 'text' },
-    { path: 'service', title: 'Qualified connected service', widget: 'json' },
+    { path: 'contributionKey', title: 'Gateway contribution', widget: 'text' },
+    { path: 'service', title: 'Connected service', widget: 'json' },
     { path: 'purpose', title: 'Declared gateway purpose', widget: 'text' },
     { path: 'machineId', title: 'Installed contribution Machine', widget: 'text' },
   ];

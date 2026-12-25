@@ -47,7 +47,7 @@ function createDesktopWindowsActionSpecs() {
   toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
   inputSchema: DesktopWindowsOpenInputSchema, outputSchema: DesktopWindowsOpenResultSchema,
   inputHints: { description: 'Open the selected destination in a desktop window.', fields: [
-    { path: 'target', title: 'Qualified destination', widget: 'json', required: true },
+    { path: 'target', title: 'Destination', widget: 'json', required: true },
     { path: 'windowId', title: 'Existing window', widget: 'text' },
   ] },
 }] as const satisfies readonly PreNormalizedActionSpec[];

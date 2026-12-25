@@ -228,7 +228,7 @@ function createWorkflowAuthoringActionSpecs() {
     { path: 'scope', title: 'Home and Account', widget: 'json', required: true },
     { path: 'draftId', title: 'Mounted Workflow draft id', widget: 'text', required: true },
     { path: 'stepId', title: 'Agent step id (null for Workflow default)', widget: 'json', required: true },
-    { path: 'address', title: 'Qualified Session address', widget: 'json', required: true },
+    { path: 'address', title: 'Session address', widget: 'json', required: true },
   ] },
 }, {
   id: 'workflow.authoring.draft.get', returnsContent: 'none', approval: {result: 'required'}, title: 'Read mounted Workflow draft',

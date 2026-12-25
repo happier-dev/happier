@@ -188,7 +188,7 @@ export type WorkspaceClosedTabsListOutput = z.infer<typeof WorkspaceClosedTabsLi
 
 const tabIdHint = { path: 'tabId', title: 'Tab id', widget: 'text', required: true } satisfies ActionInputFieldHint;
 const tabAddressHints = [{ ...tabIdHint, required: false }, {
-  path: 'address', title: 'Qualified tab address', widget: 'json',
+  path: 'address', title: 'Tab address', widget: 'json',
   description: 'Use the workspace or pane address from workspace.tabs.list instead of tabId. Includes Home, Account and layout identity.',
 }] satisfies ActionInputFieldHint[];
 const groupIdHint = { path: 'groupId', title: 'Pane id', widget: 'text', required: true } satisfies ActionInputFieldHint;

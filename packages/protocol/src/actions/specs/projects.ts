@@ -72,7 +72,7 @@ function createProjectContextActionSpecs() {
     inputSchema: lazyZodSchema(() => ProjectSetupSetInputV1Schema), outputSchema: lazyZodSchema(() => ProjectSetupSetOutputV1Schema),
     invocationServerIdForInput: actionInputServerId(lazyZodSchema(() => ProjectSetupSetInputV1Schema), input => input.projectRef.serverId),
     inputHints: { description: 'Accept or detach one reviewed Shared setup, or edit private setup overrides. Preserves personal bindings and never grants execution consent.', fields: [
-      { path: 'projectRef', title: 'Qualified Project', widget: 'json', required: true },
+      { path: 'projectRef', title: 'Project', widget: 'json', required: true },
       { path: 'workspace', title: 'Accepted checkout', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
       { path: 'intent', title: 'Shared selection or personal edit', widget: 'json', required: true },
@@ -146,7 +146,7 @@ function createProjectContextActionSpecs() {
     invocationServerIdForInput: actionInputServerId(lazyZodSchema(() => ProjectContextUpdateInputV1Schema), input => input.target.serverId),
     outputSchema: lazyZodSchema(() => ProjectContextUpdateOutputV1Schema),
     inputHints: { description: 'Add, remove, reorder or edit a personal context item in the selected Project.', fields: [
-      { path: 'target', title: 'Qualified Project', prompt: 'Which project?', widget: 'json', required: true },
+      { path: 'target', title: 'Project', prompt: 'Which project?', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
       { path: 'intent', title: 'Personal context edit', widget: 'json', required: true },
     ] },
@@ -163,7 +163,7 @@ function createProjectContextActionSpecs() {
     inputSchema: lazyZodSchema(() => ProjectOrganizationUpdateInputV1Schema),
     outputSchema: lazyZodSchema(() => ProjectOrganizationUpdateOutputV1Schema),
     inputHints: { description: 'Edit a private Project label, Saved Secret reference or Session default.', fields: [
-      { path: 'projectRef', title: 'Qualified Project', prompt: 'Which project?', widget: 'json', required: true },
+      { path: 'projectRef', title: 'Project', prompt: 'Which project?', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
       { path: 'label', title: 'Project label (null to reset)', widget: 'text' },
       { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
@@ -204,7 +204,7 @@ function createProjectContextActionSpecs() {
     inputSchema: lazyZodSchema(() => ProjectVisibilitySetInputV1Schema),
     outputSchema: lazyZodSchema(() => ProjectVisibilitySetOutputV1Schema),
     inputHints: { description: 'Hide or show the selected Project in your own view.', fields: [
-      { path: 'target', title: 'Qualified Project', prompt: 'Which project?', widget: 'json', required: true },
+      { path: 'target', title: 'Project', prompt: 'Which project?', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
       { path: 'hidden', title: 'Hidden', widget: 'boolean', required: true },
     ] },
