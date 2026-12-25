@@ -1563,9 +1563,11 @@ export async function endLocalSessionHostSession(input: Readonly<{ hostPid: numb
   return { status: 'host_unavailable' };
 }
 
-/** Ask the peer-checked host to retire immediately if it has no Session or hold. */
-export async function stopIdleLocalSessionHost(hostPid: number): Promise<boolean> {
-  return (await callLocalSessionHost(hostPid, HOST_STOP_IF_IDLE_PATH, {}))?.stopping === true;
+/** Ask the peer-checked host to retire immediately if it has no Session or hold. A host whose own daemon is another one by now refuses. */
+export async function stopIdleLocalSessionHost(hostPid: number): Promise<'stopping' | 'not_stopping' | typeof LOCAL_SESSION_PEER_REFUSED> {
+  const result = await callLocalSessionHost(hostPid, HOST_STOP_IF_IDLE_PATH, {});
+  if (result?.errorCode === LOCAL_SESSION_PEER_REFUSED) return LOCAL_SESSION_PEER_REFUSED;
+  return result?.stopping === true ? 'stopping' : 'not_stopping';
 }
 
 /**

@@ -443,7 +443,13 @@ export function createDaemonSessionHost(params: Readonly<{
   };
 
   const retireIdleHost = async (host: RunningHost): Promise<boolean> => {
-    if (currentHost?.host !== host || !host.isRunning() || !await stopIdleLocalSessionHost(host.pid)) return false;
+    if (currentHost?.host !== host || !host.isRunning()) return false;
+    const stop = await stopIdleLocalSessionHost(host.pid);
+    // This daemon's replacement took over while the host was starting: the host refuses this daemon, and the new one
+    // doesn't know it. No Session was ever given to it, so the daemon that launched it ends its process.
+    if (stop === LOCAL_SESSION_PEER_REFUSED && host.exited && !usedHosts.has(host)) {
+      await terminateProcessTree({ targets: [{ pid: host.pid }], tree: false, policy: 'kill' });
+    } else if (stop !== 'stopping') return false;
     await host.exited;
     if (currentHost?.host === host) currentHost = null;
     if (standby === host) standby = null;

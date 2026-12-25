@@ -2620,6 +2620,23 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     expect(census.runnerPreloads).toBe(preloadsBeforeReplacement);
   });
 
+  it('ends the spare host it was still starting when its replacement took over', { timeout: 120_000 }, async () => {
+    // The host only takes orders from the daemon whose state is published, and that is the new one by now.
+    const harness = await createHarness(undefined, async () => await captureProcessBirthWitness(process.ppid));
+    endedHostProcesses.length = 0;
+    const warming = harness.sessionHost.setIdleWarmth(true);
+    const stopping = vi.waitFor(() => expect(harness.hosts).toHaveLength(1), { timeout: 60_000 })
+      .then(() => vi.waitFor(() => expect(endedHostProcesses).toHaveLength(1), { timeout: 10_000 }));
+    // The operating system reports the end of the process the daemon launched.
+    void stopping.then(() => harness.hosts[0]!.exit(0), () => undefined);
+    await stopping;
+    expect(endedHostProcesses).toEqual([expect.objectContaining({ targets: [{ pid: process.pid }], tree: false })]);
+    await warming;
+    await harness.sessionHost.stopIdleHost();
+    expect(harness.sessionHost.isRunning?.()).toBe(false);
+    expect(endedHostProcesses).toHaveLength(1);
+  });
+
   it('reuses the prestarted host after the intent ends without creating a Session', { timeout: 120_000 }, async () => {
     const launchesBefore = census.hostLaunches;
     const harness = await createHarness();
