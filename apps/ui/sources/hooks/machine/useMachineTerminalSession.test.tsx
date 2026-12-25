@@ -1323,6 +1323,63 @@ describe('useMachineTerminalSession', () => {
         await hook.unmount();
     });
 
+    it.each([
+        { away: 'asleep', later: 'the pane is drawn again' },
+        { away: 'offline', later: 'the pane is drawn again' },
+        { away: 'asleep', later: 'only the renderer is replaced' },
+        { away: 'asleep', later: 'another Account opens it' },
+    ] as const)('keeps showing the output of a Machine that is $away after $later', async ({ away, later }) => {
+        const terminalId = `kept-${away}-${later}`;
+        const bytes = Buffer.from('counted 36\r\n');
+        terminalOps.ensure.mockResolvedValue({ ok: true, terminalId, reused: false });
+        terminalOps.streamReadBytes.mockImplementation(async (_machineId: string, request: { byteOffset: number }) =>
+            request.byteOffset >= bytes.length ? new Promise(() => {}) : TerminalStreamReadResponseSchema.parse({
+                ok: true, terminalId, frames: [{ t: 'bytes', terminalId, seq: 0, byteOffset: 0, byteLength: bytes.length,
+                    encoding: 'base64', data: bytes.toString('base64') }],
+                nextByteOffset: bytes.length, availableByteOffset: bytes.length, droppedBeforeByteOffset: 0, done: false, holdForOutput: true }));
+        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
+        const createRenderer = () => {
+            let shown = '';
+            return { read: () => shown, handle: { write: (text: string) => { shown += text; return true; },
+                clear: () => { shown = ''; } } satisfies EmbeddedTerminalRendererHandle };
+        };
+        const mount = async (reachable: boolean) => {
+            const renderer = createRenderer();
+            const terminalRef = { current: renderer.handle as EmbeddedTerminalRendererHandle | null };
+            const hook = await renderHook(({ up }: { up: boolean }) => useMachineTerminalSession({
+                machineId: 'machine', serverId: homeIds.primary, cwd: '/repo', terminalKey: terminalId, terminalRef,
+                machineReachable: up, machineAsleep: !up && away === 'asleep',
+            }), { initialProps: { up: reachable } });
+            await act(async () => hook.getCurrent().onReady(80, 24));
+            await flushHookEffects({ cycles: 4, turns: 2 });
+            return { hook, terminalRef, read: renderer.read };
+        };
+        const first = await mount(true);
+        expect(first.read()).toBe('counted 36\r\n');
+        await first.hook.rerender({ up: false });
+        await flushHookEffects({ cycles: 4, turns: 2 });
+        expect(first.read()).toBe('counted 36\r\n');
+
+        if (later === 'only the renderer is replaced') {
+            const replacement = createRenderer();
+            first.terminalRef.current = replacement.handle;
+            await act(async () => first.hook.getCurrent().onReady(80, 24));
+            expect(replacement.read()).toBe('counted 36\r\n');
+            await first.hook.unmount();
+            return;
+        }
+        await first.hook.unmount();
+        if (later === 'another Account opens it') await act(async () => { await servedHomes.switchAccount('primary', 'replacement-account'); });
+        const again = await mount(false);
+        expect(again.read()).toBe(later === 'another Account opens it' ? '' : 'counted 36\r\n');
+        if (later === 'the pane is drawn again') {
+            expect(again.hook.getCurrent()).toMatchObject({ status: 'error', error: 'terminal_machine_unreachable', machineAsleep: away === 'asleep' });
+        }
+        // Showing what was there starts nothing on the Machine.
+        expect(terminalOps.ensure).toHaveBeenCalledTimes(1);
+        await again.hook.unmount();
+    });
+
     it('settles terminal disposal when its close RPC loses transport', async () => {
         vi.useRealTimers();
         terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'closing', reused: false });

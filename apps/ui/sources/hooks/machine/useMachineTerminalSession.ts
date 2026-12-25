@@ -388,10 +388,11 @@ export function useMachineTerminalSession(params: Readonly<{
         notifyTransportReady(cols, rows);
         // Native crash/unavailability fallback is child-local state. Hydrate the
         // replacement renderer here because it does not rerender this hook owner.
-        if (status === 'connected' || status === 'exited') {
+        if (status === 'connected' || status === 'exited' || status === 'error' && attachmentScopeRef.current
+            && areServerAccountScopesEqual(readTerminalSurfaceState(params.terminalKey)?.scope, attachmentScopeRef.current)) {
             hydrateTerminalRendererIfNeeded();
         }
-    }, [hydrateTerminalRendererIfNeeded, notifyTransportReady, status]);
+    }, [hydrateTerminalRendererIfNeeded, notifyTransportReady, params.terminalKey, status]);
 
     const clearTerminal = React.useCallback(() => {
         // Clear discards an in-flight read's bytes; a held read's next bytes are
@@ -584,14 +585,34 @@ export function useMachineTerminalSession(params: Readonly<{
                 setStatus('not-open');
                 return;
             }
-            if (attemptMachineReachable === false) {
+            const captureCachedOutput = async () => {
+                const authority = await admission.capture(interest.signal);
+                attachmentLifetime = authority;
+                attachmentScopeRef.current = authority.scope;
+                if (!retirement) retirement = authority.onRetire(retire);
+                if (canceled) return authority;
+                // A retained exit enables pre-replay hydration only for its original
+                // Home/Account. Another Account must obtain its own authorized bytes.
+                if (knownExit && !areServerAccountScopesEqual(knownExit.scope, authority.scope)
+                    || cachedSurfaceState.scope && !areServerAccountScopesEqual(cachedSurfaceState.scope, authority.scope)) {
+                    hasEstablishedTerminalRef.current = false;
+                    knownExit = undefined;
+                    cachedSurfaceState = createEmptyTerminalSurfaceState();
+                    replaceSurfaceState(cachedSurfaceState);
+                }
+                await hydrateCachedPreview(authority.scope);
+                return authority;
+            };
+            if (attemptMachineReachable === false || attemptRpcTargetAvailable === false) {
                 setStatus('error');
-                setError('terminal_machine_unreachable');
-                return;
-            }
-            if (attemptRpcTargetAvailable === false) {
-                setStatus('error');
-                setError('terminal_rpc_target_unavailable');
+                setError(attemptMachineReachable === false ? 'terminal_machine_unreachable' : 'terminal_rpc_target_unavailable');
+                // A view drawn again while its Machine is away still shows the output this Account had there.
+                if (cachedSurfaceState.terminalId) {
+                    await captureCachedOutput().catch((e) => {
+                        // Without its Account nothing is shown, and the line still says why the Machine is away.
+                        if (!canceled) handleWithdrawalRef.current(readTerminalStreamInputErrorCode(e));
+                    });
+                }
                 return;
             }
             if (attemptMachineReachable === null) {
@@ -614,21 +635,7 @@ export function useMachineTerminalSession(params: Readonly<{
             // The renderer can accept keys while admission is pending. The
             // existing input owner holds them until this attempt attaches.
             setStatus(retainedExit ? 'exited' : 'connecting');
-            const authority = await admission.capture(interest.signal);
-            attachmentLifetime = authority;
-            attachmentScopeRef.current = authority.scope;
-            if (!retirement) retirement = authority.onRetire(retire);
-            if (canceled) return;
-            // A retained exit enables pre-replay hydration only for its original
-            // Home/Account. Another Account must obtain its own authorized bytes.
-            if (knownExit && !areServerAccountScopesEqual(knownExit.scope, authority.scope)
-                || cachedSurfaceState.scope && !areServerAccountScopesEqual(cachedSurfaceState.scope, authority.scope)) {
-                hasEstablishedTerminalRef.current = false;
-                knownExit = undefined;
-                cachedSurfaceState = createEmptyTerminalSurfaceState();
-                replaceSurfaceState(cachedSurfaceState);
-            }
-            await hydrateCachedPreview(authority.scope);
+            const authority = await captureCachedOutput();
             if (canceled) return;
             retainedExit = (preserveOwnedExit || params.readOnly && params.attachedTerminalId === cachedSurfaceState.terminalId)
                 ? knownExit : undefined;
