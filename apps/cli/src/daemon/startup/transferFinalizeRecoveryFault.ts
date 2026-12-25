@@ -99,7 +99,11 @@ export function resolveStackTransferFinalizeRecoveryFault(
         return null;
     }
 
-    return ({ uploadId, tempPath, destPath }) => {
+    return ({ uploadId, tempPath, destPath, overwrite }) => {
+        // Guarded replacements use atomic publication; this fault exercises the
+        // local create-only copy and its rollback.
+        if (overwrite) return null;
+
         let armRecord: ReturnType<typeof parseArmRecord>;
         try {
             armRecord = parseArmRecord(readFileSync(configuration.armFile, 'utf8'));
@@ -137,45 +141,19 @@ export function resolveStackTransferFinalizeRecoveryFault(
 
         const exactTempPath = resolve(tempPath);
         const exactDestPath = resolve(destPath);
-        let forcedInitialFallback = false;
+        let copiedDestination = false;
         let forcedSourceCleanupFailure = false;
 
         return {
             copyFile: async (sourcePath, destinationPath, mode) => {
                 await copyFile(sourcePath, destinationPath, mode);
+                copiedDestination = resolve(sourcePath) === exactTempPath && resolve(destinationPath) === exactDestPath;
             },
-            rename: async (sourcePath, destinationPath) => {
-                const normalizedSource = resolve(sourcePath);
-                const normalizedDestination = resolve(destinationPath);
-                if (
-                    !forcedInitialFallback
-                    && normalizedSource === exactTempPath
-                    && normalizedDestination === exactDestPath
-                ) {
-                    forcedInitialFallback = true;
-                    const error = new Error(
-                        `Stack transfer recovery testkit forced exact-upload fallback for ${uploadId}`,
-                    ) as NodeJS.ErrnoException;
-                    error.code = 'EXDEV';
-                    throw error;
-                }
-                if (
-                    forcedSourceCleanupFailure
-                    && normalizedDestination === exactDestPath
-                    && normalizedSource.includes('.happier-upload-backup-')
-                ) {
-                    const error = new Error(
-                        `Stack transfer recovery testkit forced exact-upload restore failure for ${uploadId}`,
-                    ) as NodeJS.ErrnoException;
-                    error.code = 'EPERM';
-                    throw error;
-                }
-                await rename(sourcePath, destinationPath);
-            },
+            rename,
             rm: async (path, options) => {
                 const normalizedPath = resolve(path);
                 if (
-                    forcedInitialFallback
+                    copiedDestination
                     && !forcedSourceCleanupFailure
                     && normalizedPath === exactTempPath
                 ) {

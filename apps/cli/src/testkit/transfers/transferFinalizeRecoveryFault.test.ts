@@ -110,7 +110,7 @@ describe('transfer finalize recovery stack testkit', () => {
             uploadId: 'wrong-upload',
             tempPath: stagedPath,
             destPath: join(runtime.runtimeDir, 'workspace', 'other.txt'),
-            overwrite: true,
+            overwrite: false,
         })).toBeNull();
         expect(existsSync(runtime.armFile)).toBe(true);
 
@@ -118,7 +118,7 @@ describe('transfer finalize recovery stack testkit', () => {
             workingDirectory: runtime.runtimeDir,
             path: destinationPath,
             sizeBytes: 7,
-            overwrite: true,
+            overwrite: false,
             finalizeFileOperations: finalizeFileOperations ?? undefined,
         });
         expect(target.success).toBe(true);
@@ -140,6 +140,7 @@ describe('transfer finalize recovery stack testkit', () => {
         expect(readFileSync(stagedPath, 'utf8')).toBe('payload');
         expect(readFileSync(destinationPath, 'utf8')).toBe('payload');
 
+        rmSync(destinationPath);
         await expect(target.target.finalizeUpload({
             uploadId: 'exact-upload',
             tempPath: stagedPath,
