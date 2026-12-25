@@ -740,7 +740,8 @@ it('refuses successor adoption with account_mode_downgrade_unverified when crede
                 code: 'account_mode_downgrade_unverified',
                 canTryAgain: false,
             });
-            expect(currentnessGets).toBe(0);
+            // The one fresh read that could carry the person's own statement.
+            expect(currentnessGets).toBe(1);
         } finally {
             modeGate.resolve();
             apiSocket.disconnect();

@@ -114,7 +114,9 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { latestMachineOutcomeSummaries, retainMachineOutcomeSummary, type MachineResourceOutcomeV1 } from '@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1';
 import { retainInstalledBackupOutcomeSummary, type InstalledBackupOutcomeEventV1 } from '@happier-dev/protocol/deployments/installedBackupOutcomesV1';
 import { createCliAccountKvJsonCollectionTransport } from './client/accountKvJsonTransport';
-import { readStoredCredentials, receivedAccountKeyAfterStart, readStoredCredentialsForServerId, sameStartedSignIn, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { reactivateKeptAccountKeys } from './client/accountModeAdmission';
+import { readAccountE2eeCustody, readStoredCredentials, receivedAccountKeyAfterStart, readStoredCredentialsForServerId, sameStartedSignIn, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import { createExecutionRunManagedProviderEndpointPreparer } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
@@ -7852,6 +7854,8 @@ export class ApiMachineClient {
                         // The mode decides whether a record of Team shares applies. The first one counts: the record may have been read before it.
                         const modeChanged = witness !== null && witness.mode !== lastMode;
                         lastMode = witness?.mode ?? lastMode;
+                        if (modeChanged) void this.followAccountEncryptionMode(witness).catch(error => logger.warn(
+                            '[API MACHINE] The Account encryption change was not followed', { error }));
                         if (modeChanged) void this.notifyManagedProviderRetainedCurrentnessInvalidation({
                             source: 'changes', signal: lifetime.signal, facts: ['team-credential-shares'],
                         }).catch(error => logger.warn('[API MACHINE] Account mode change listener failed', {
@@ -7911,6 +7915,17 @@ export class ApiMachineClient {
         // Only acquisition failure clears the shared promise; cancellation of
         // this reader must not invalidate another reader's pending acquisition.
         return await (signal ? waitForObservation(result, signal) : result);
+    }
+
+    /** Encryption was turned off or on again and this computer's keys followed: a fresh daemon goes on with them. */
+    private async followAccountEncryptionMode(currentness: AccountEncryptionCurrentnessResponse): Promise<void> {
+        await reactivateKeptAccountKeys(currentness, this.token);
+        const started = this.lifecycleDependencies.installedCredentials;
+        const stored = await readStoredCredentialsForServerId(this.machineRuntimeServerId);
+        if (started?.encryption && stored?.encryption && !this.projectionSchedulingClosed
+            && readAccountE2eeCustody(started) !== readAccountE2eeCustody(stored)) {
+            this.lifecycleDependencies.onAccountKeyReceived?.();
+        }
     }
 
     private notifyMachineMetadataChanged(change: MachineMetadataChange): void {

@@ -6,6 +6,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApiTokenGrantDenialReasonV1Schema } from '../auth/apiTokenGrantDenialReasonV1.js';
 import { ClientActionRpcFailureCodeV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, UNEXPECTED_ACTION_FAILURE_CODES_V1, projectUnexpectedActionFailureV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from './actionExecutionResult.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '../account/encryptionMode.js';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, MachineAvailabilityDiagnosticV1Schema, type MachineAvailabilityDiagnosticV1 } from '../machines/machineAccessV1.js';
 import { ExternalActionRequestIdV1Schema } from './externalActionRequestId.js';
 import { MachineReachDenialDetailsV1Schema, type MachineReachDenialDetailsV1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -37,6 +38,8 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   MACHINE_SHARE_SYNC_PENDING,
   MACHINE_OWNER_SHARE_REQUIRED,
   MACHINE_MANAGE_REQUIRED,
+  // The computer waits for its person to confirm that encryption was turned off.
+  ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
   'action_forbidden',
   'credential_scope_denied',
   'source_access_denied',
@@ -220,7 +223,8 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
         ...(code === 'requester_account_material_unavailable' || code === 'workflow_requester_confirmation_required'
             || code === 'provider_authorization_changed'
             || code === 'approval_stale' || code === PQ_ACCOUNT_FOREIGN_MACHINE || code === MACHINE_SHARE_SYNC_PENDING
-            || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED ? { effectAttempted: false } : {}) };
+            || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED
+            || code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED ? { effectAttempted: false } : {}) };
   const details = 'details' in refusal && refusal.details !== undefined ? refusal.details
     : code === 'target_unavailable' && 'diagnostic' in refusal && refusal.diagnostic !== undefined && !('managedAdmission' in refusal)
       ? refusal.diagnostic
@@ -306,6 +310,7 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
     || code === 'session_input_target_update_required'
     || code === 'preset_limit_reached'
     || code === 'provider_authorization_changed'
+    || code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
   ) return 409;
   return 400;
 }

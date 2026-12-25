@@ -110,6 +110,28 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual(original);
     });
 
+    it('remembers when a new sign-in brought the keys, and no later save lowers that time', async () => {
+        restoreLocalStorage = installLocalStorageMock().restore;
+        const token = (nonce: string) => `e30.${Buffer.from(JSON.stringify({ sub: 'alice', nonce })).toString('base64url')}.sig`;
+        const endpoint = 'https://key-arrival-storage.test';
+        const target = { serverId: 'srv_key_arrival_storage' };
+        const signIn = { ...target, preserveHistoricalEncryption: true };
+        const marker = async () => (await TokenStorage.getCredentialsForServerUrl(endpoint, target))?.encryptionOffAtMs;
+        const keyed = { token: token('first'), secret: encodeBase64(new Uint8Array(32).fill(8), 'base64url') };
+        const before = Date.now();
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, signIn, keyed)).toBe(true);
+        expect(await marker()).toBeGreaterThanOrEqual(before);
+
+        const later = Date.now() + 60_000;
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, { ...target, expectedCredentials: keyed },
+            { ...keyed, encryptionOffAtMs: later })).toBe(true);
+        // A credential still held in memory does not carry the time a follower saved meanwhile.
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, { ...target, expectedCredentials: keyed }, keyed)).toBe(true);
+        expect(await marker()).toBe(later);
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, signIn, { ...keyed, token: token('second') })).toBe(true);
+        expect(await marker()).toBe(later);
+    });
+
     it('preserves a paired content root only during refresh of the same Account and content key', async () => {
         restoreLocalStorage = installLocalStorageMock().restore;
         const token = (sub: string, nonce: string) => `e30.${Buffer.from(JSON.stringify({ sub, nonce })).toString('base64url')}.sig`;
@@ -124,11 +146,11 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         const refreshed = { token: token('alice', 'refreshed'), encryption };
         expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, refreshed)).toBe(true);
         expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual({
-            ...refreshed, encryption: { ...encryption, contentRoot },
+            ...refreshed, encryption: { ...encryption, contentRoot }, encryptionOffAtMs: expect.any(Number),
         });
         const replacement = { token: token('bob', 'replacement'), encryption };
         expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, replacement)).toBe(true);
-        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual(replacement);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual({ ...replacement, encryptionOffAtMs: expect.any(Number) });
     });
 
     it.each([['legacy', 'legacy'], ['dataKey', 'dataKey'], ['dataKey', 'legacy']] as const)('keeps an active %s pin on implicit %s restore while explicit custody changes still work', async (kind, incomingKind) => {
@@ -146,21 +168,23 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, active)).toBe(true);
         expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, restored)).toBe(true);
         const retained = { ...active, token: restored.token };
-        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual(retained);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toMatchObject(retained);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).not.toHaveProperty('custody');
 
         // Keep-key and post-conversion writes carry the exact prior credential.
         expect(await TokenStorage.setCredentialsForServerUrl(endpoint, { ...target, expectedCredentials: retained }, restored)).toBe(true);
-        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual(restored);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toMatchObject(restored);
         expect(await TokenStorage.setCredentialsForServerUrl(endpoint, { ...target, expectedCredentials: restored }, active)).toBe(true);
-        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual(active);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toMatchObject(active);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).not.toHaveProperty('custody');
 
         // A different Account and a signed-out device have no same-Account pin.
         const other = { ...restored, token: token('bob', 'restored') };
         expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, other)).toBe(true);
-        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual(other);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toMatchObject(other);
         expect(await TokenStorage.removeCredentialsForServerUrl(endpoint, target)).toBe(true);
         expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, restored)).toBe(true);
-        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual(restored);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toMatchObject(restored);
     });
 
     it('restores the previous exact credential bytes after an admitted write', async () => {

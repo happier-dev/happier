@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, beforeAll, expect, it, vi, type MockInstance } from 'vitest';
@@ -738,6 +739,34 @@ it('preserves all six current catalogs and Settings secrets through a Settings r
             expect(migrationRootExposure).toEqual([false, false]);
         });
     });
+});
+
+it('gives the Home a statement of the person\'s choice that only the Account\'s keys can make, newer each time', async () => {
+    const secret = nacl.randomBytes(32);
+    await withCurrentAccount(async fixture => {
+        const { serverId, accountId } = fixture.scope;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+        const readStatement = async (keys = secret) => {
+            const { encryptionOffStatement: ciphertext } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+            return ciphertext && readAccountEncryptionOffAtMsV1({ ciphertext, accountId, homeId, material: { type: 'legacy', secret: keys, contentRoot: deriveAccountContentRootV2(keys) } });
+        };
+        const saved = async () => (await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId }))!;
+        try {
+            await withEncryptionSettings(fixture, async toggle => {
+                await toggle(false);
+                const first = await readStatement();
+                expect(first).toEqual(expect.any(Number));
+                expect(await readStatement(nacl.randomBytes(32))).toBeNull();
+                expect(await saved()).toMatchObject({ custody: 'historical', encryptionOffAtMs: first });
+                await toggle(true);
+                expect(await readStatement()).toBeNull();
+                expect(await saved()).toMatchObject({ encryptionOffAtMs: first });
+                await toggle(false);
+                // The clock stood still, and the second choice still counts as the newer one.
+                expect(await readStatement()).toBe(Number(first) + 1);
+            });
+        } finally { clock.mockRestore(); }
+    }, 'recovery', undefined, secret);
 });
 
 it('re-enables E2EE after recovery entry on a QR-linked data-key device', async () => {

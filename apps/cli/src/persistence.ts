@@ -686,6 +686,8 @@ const credentialsSchema = lazyZodSchema(() => z.object({
   rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
   /** This computer's own reclassification of its keys; absent means active. */
   custody: z.optional(z.literal('historical')),
+  /** When encryption was turned off, by the newest statement this computer followed. An equal or older one is refused. */
+  encryptionOffAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
 }).check(z.refine((value) => !value.rotatedContent || (!value.secret && !value.encryption && !value.recoveryLocator))))
 
 export type AccountEncryptionCredentials =
@@ -738,6 +740,7 @@ export type Credentials = CredentialProvenanceMarker & {
    * or a keyless re-auth never sets it. Absent means active.
    */
   accountE2eeCustody?: 'historical',
+  encryptionOffAtMs?: number,
 }
 
 export type TokenOnlyCredentials = CredentialProvenanceMarker & {
@@ -828,11 +831,12 @@ function decodeValidatedStoredCredentials(credentials: z.infer<typeof credential
   return { token: credentials.token, ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
     ...(accountXWingPublicKey ? { accountXWingPublicKey: decodeBase64(accountXWingPublicKey) } : {}),
     encryption, ...(encryption && credentials.custody ? { accountE2eeCustody: credentials.custody } : {}),
+    ...(encryption && credentials.encryptionOffAtMs !== undefined ? { encryptionOffAtMs: credentials.encryptionOffAtMs } : {}),
     credentialProvenance: 'stored_session' };
 }
 
 /** Any in-hand credential: custody is read from what the caller holds, not from disk. */
-export type AccountE2eeCustodyHolder = Readonly<{ encryption: unknown; accountE2eeCustody?: 'historical'; heldWorkflowRun?: HeldWorkflowRunV1 }>;
+export type AccountE2eeCustodyHolder = Readonly<{ token?: string; encryption: unknown; accountE2eeCustody?: 'historical'; heldWorkflowRun?: HeldWorkflowRunV1 }>;
 
 /** The custody input to the shared Account mode admission decision. */
 export function readAccountE2eeCustody(credentials: AccountE2eeCustodyHolder): AccountE2eeCustody {
@@ -851,12 +855,21 @@ export async function readAccountE2eeCustodyForToken(token: string): Promise<Acc
     if (scoped?.token === token) return readAccountE2eeCustody(scoped);
     if (sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) return 'absent';
   }
+  const stored = await readStoredSignInForToken(token);
+  return stored ? readAccountE2eeCustody(stored.credentials) : 'absent';
+}
+
+export type StoredSignIn = Readonly<{ serverId: string; credentials: StoredCredentials }>;
+
+/** The saved Home whose stored sign-in is this bearer's. A Session's private custody names none. */
+export async function readStoredSignInForToken(token: string): Promise<StoredSignIn | null> {
+  if (sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) return null;
   const serverIds = await readdir(configuration.serversDir).catch(() => [] as string[]);
   for (const serverId of new Set([configuration.activeServerId, ...serverIds, 'cloud'])) {
-    const stored = await readStoredCredentialCustodyForServerId(serverId).catch(() => null);
-    if (stored && sameAccountSignIn(stored.token, token)) return readAccountE2eeCustody(stored);
+    const credentials = await readStoredCredentialCustodyForServerId(serverId).catch(() => null);
+    if (credentials && sameAccountSignIn(credentials.token, token)) return { serverId, credentials };
   }
-  return 'absent';
+  return null;
 }
 
 /** A Plain Account may keep keys this computer explicitly marked historical. They still read
@@ -870,24 +883,34 @@ export function withoutHistoricalAccountKeys(credentials: StoredCredentials): St
   return Object.defineProperties({ encryption: null }, signIn) as StoredCredentials;
 }
 
-/** The person's explicit reclassification of this computer's keys; the bytes never change. */
+/**
+ * The person's explicit reclassification of this computer's keys; the bytes never change. `encryptionOffAtMs` names
+ * the statement of their choice it follows, and only a newer one than the last counts.
+ */
 export async function writeAccountE2eeCustodyForServerId(
   serverIdRaw: string,
   expectedToken: string,
   custody: 'active' | 'historical',
+  encryptionOffAtMs?: number,
 ): Promise<boolean> {
   const serverId = serverIdRaw.trim();
   if (!isServerIdFilesystemSafe(serverId) || sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) return false;
   return withProfileCredentialMutation(serverId, async (path) => {
     const stored = await readStoredProfileCredentialFile(serverId, path, 'custody');
     if (!stored?.encryption || stored.token !== expectedToken) return false;
-    await writeProfileCredentialFile(path, { ...stored, accountE2eeCustody: custody === 'historical' ? 'historical' : undefined });
+    // A newer statement is saved also when the keys are history already, so it can't count after encryption is on again.
+    if (encryptionOffAtMs !== undefined && encryptionOffAtMs <= (stored.encryptionOffAtMs ?? -1)) return readAccountE2eeCustody(stored) === custody;
+    await writeProfileCredentialFile(path, { ...stored, accountE2eeCustody: custody === 'historical' ? 'historical' : undefined,
+      ...(encryptionOffAtMs === undefined ? {} : { encryptionOffAtMs }) });
     return true;
   });
 }
 
 export function encodeStoredCredentials(credentials: StoredCredentials): z.infer<typeof credentialsSchema> & Pick<StoredCredentials, 'token'> {
-  const custody = credentials.encryption && credentials.accountE2eeCustody === 'historical' ? { custody: 'historical' as const } : {};
+  const custody = credentials.encryption ? {
+    ...(credentials.accountE2eeCustody === 'historical' ? { custody: 'historical' as const } : {}),
+    ...(credentials.encryptionOffAtMs !== undefined ? { encryptionOffAtMs: credentials.encryptionOffAtMs } : {}),
+  } : {};
   const refresh = credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {};
   if (credentials.encryption?.type === 'rotatedContent') {
     return { token: credentials.token, rotatedContent: {
@@ -1078,14 +1101,22 @@ export function receivedAccountKeyAfterStart(started: StoredCredentials | undefi
     && stored.encryption?.type === 'dataKey' && stored.encryption.contentRoot !== undefined;
 }
 
+/** The daemon works with keys it read at its start: the Account key arrived since, or encryption was turned off or on again. */
+export function accountKeyUseChangedAfterStart(started: StoredCredentials | undefined, stored: StoredCredentials): boolean {
+  return receivedAccountKeyAfterStart(started, stored) || Boolean(started?.encryption && stored.encryption
+    && readAccountE2eeCustody(started) !== readAccountE2eeCustody(stored));
+}
+
 /**
- * Whether the sign-in a process or Session started with is still the stored one. Saving the Account key to it
- * replaces nothing: the person, the token and every key it had must be the same.
+ * Whether the sign-in a process or Session started with is still the stored one. Saving the Account key to it, or
+ * turning encryption off or on again, replaces nothing: the person, the token and every key it had must be the same.
  */
 export function sameStartedSignIn(started: StoredCredentials, stored: StoredCredentials | null | undefined): boolean {
-  if (stored?.encryption?.type !== 'dataKey' || !receivedAccountKeyAfterStart(started, stored)) return sameStoredCredentials(started, stored);
-  const { contentRoot: _received, ...encryption } = stored.encryption;
-  return sameStoredCredentials(started, preserveStoredCredentialsHostContext(stored, { ...stored, encryption }));
+  if (!stored || !accountKeyUseChangedAfterStart(started, stored)) return sameStoredCredentials(started, stored);
+  const encryption = stored.encryption?.type === 'dataKey' && receivedAccountKeyAfterStart(started, stored)
+    ? { ...stored.encryption, contentRoot: undefined } : stored.encryption;
+  return sameStoredCredentials(started, preserveStoredCredentialsHostContext(stored,
+    { ...stored, encryption, accountE2eeCustody: started.accountE2eeCustody }));
 }
 
 /** Replace the released Machine bearer only while its exact stored recovery custody is current. */
@@ -1283,11 +1314,20 @@ async function readStoredProfileCredentials(serverIdRaw: string, purpose: Stored
   return await readStoredProfileCredentialFile(serverId, primaryPath, purpose);
 }
 
+/**
+ * A new sign-in brings active keys only while the Account is encrypted, so an earlier statement that encryption was
+ * turned off can't be meant for it.
+ */
+async function newSignInKeyTime(serverId: string, path: string): Promise<{ encryptionOffAtMs: number }> {
+  const previous = await readStoredProfileCredentialFile(serverId, path, 'custody');
+  return { encryptionOffAtMs: Math.max(Date.now(), previous?.encryption && previous.encryptionOffAtMs || 0) };
+}
+
 export async function writeCredentialsLegacy(credentials: { secret: Uint8Array, token: string, refreshCredential?: string, recoveryLocator?: Uint8Array, legacyContentKey?: Uint8Array }): Promise<void> {
   await ensureHappyHomeDirExists();
   const serverId = configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(path, { token: credentials.token,
+    await writeProfileCredentialFile(path, { token: credentials.token, ...await newSignInKeyTime(serverId, path),
       ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
       encryption: { type: 'legacy', secret: credentials.secret,
       ...(credentials.recoveryLocator ? { recoveryLocator: credentials.recoveryLocator,
@@ -1310,7 +1350,7 @@ export async function writeCredentialsDataKey(credentials: {
   const serverId = configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
     await writeProfileCredentialFile(path, { token, ...(refreshCredential ? { refreshCredential } : {}),
-      ...(accountE2eeCustody ? { accountE2eeCustody } : {}),
+      ...(accountE2eeCustody ? { accountE2eeCustody } : await newSignInKeyTime(serverId, path)),
       encryption: { ...material, type: 'dataKey' } });
     await removeMigratedCloudCredentials(serverId, path);
   }, configuration.privateKeyFile);
@@ -1324,9 +1364,10 @@ export async function writeRotatedTerminalCredentials(
     throw new Error('Invalid rotated Account credential');
   }
   await ensureHappyHomeDirExists();
-  await withProfileCredentialMutation(configuration.activeServerId, async (path) => {
-    await writeProfileCredentialFile(path, { token, encryption }, { fsync: true });
-    await removeMigratedCloudCredentials(configuration.activeServerId, path);
+  const serverId = configuration.activeServerId;
+  await withProfileCredentialMutation(serverId, async (path) => {
+    await writeProfileCredentialFile(path, { token, encryption, ...await newSignInKeyTime(serverId, path) }, { fsync: true });
+    await removeMigratedCloudCredentials(serverId, path);
   }, configuration.privateKeyFile);
 }
 
@@ -1384,7 +1425,8 @@ export async function prepareCredentialsTokenOnlyForServerId(
   // A keyless sign-in to the same Account keeps the keys and their custody:
   // an active pin stays active (a Home steering a keyless flow must not
   // reclassify it); only writeAccountE2eeCustodyForServerId does that.
-  return { token, ...refresh, encryption, ...(previous.custody === 'historical' ? { accountE2eeCustody: 'historical' as const } : {}) };
+  return { token, ...refresh, encryption, ...(previous.custody === 'historical' ? { accountE2eeCustody: 'historical' as const } : {}),
+    ...(previous.encryptionOffAtMs !== undefined ? { encryptionOffAtMs: previous.encryptionOffAtMs } : {}) };
 }
 
 export async function writeCredentialsTokenOnly(

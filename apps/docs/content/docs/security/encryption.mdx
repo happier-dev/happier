@@ -168,8 +168,13 @@ to plaintext and recovering older triggers keep the old encryption key on that
 device, even when no encrypted history is currently listed.
 
 A server's word alone never switches a device that holds the Account's encryption
-keys to plaintext. When the Account is switched to plaintext on another device,
-your other devices pause Account changes and show **Switched to unencrypted on
+keys to plaintext. When you turn encryption off in the current 0.3 development app, the app
+adds a confirmation that only your Account's keys can make. Your own computers and other
+devices check it and continue by themselves. They keep the keys for older encrypted
+history. If you turn encryption on again with the same key, they use it again.
+
+Without that confirmation, for example after a change made with an older app, your
+other devices pause Account changes and show **Switched to unencrypted on
 another device** in Account encryption settings. **Keep keys and continue** keeps
 the keys for older encrypted history and continues in plaintext on that device. If
 no one on your account made the change, don't continue. On a computer, run

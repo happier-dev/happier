@@ -117,7 +117,7 @@ import {
   sameStoredCredentials,
   type StoredCredentials,
   writeDaemonStateForLockOwner,
-  receivedAccountKeyAfterStart,
+  accountKeyUseChangedAfterStart,
 } from '@/persistence';
 
 import { reattachTrackedSessionsFromMarkers } from './sessions/reattachFromMarkers';
@@ -5548,7 +5548,7 @@ export async function startDaemon(
       isShuttingDown: admissionDrain.isPublicationQuiescing,
       renewCredentials: async () => {
         const renewed = await renewStoredCredentialsForActiveHome();
-        givesWayForAccountKey = renewed !== null && receivedAccountKeyAfterStart(credentials, renewed);
+        givesWayForAccountKey = renewed !== null && accountKeyUseChangedAfterStart(credentials, renewed);
         return renewed !== null && (renewed.token !== credentials.token || givesWayForAccountKey);
       },
       isSessionStarting: () => sessionLaunchActivity.hasInFlightRequests()

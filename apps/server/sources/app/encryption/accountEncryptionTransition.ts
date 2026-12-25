@@ -171,6 +171,8 @@ export async function applyAccountEncryptionTransitionInTx(
         expectedVersion: number;
         toMode: "plain" | "e2ee";
         accountPublicKeyHex?: string;
+        /** The person's sealed choice to turn encryption off. Turning it on again removes the stored one. */
+        encryptionOffStatement?: string;
         passwordCredential?: Readonly<{
             expectedRevision: number;
             credential: AccountPasswordCredentialV1;
@@ -244,6 +246,7 @@ export async function applyAccountEncryptionTransitionInTx(
         data: {
             encryptionMode: params.toMode,
             encryptionModeUpdatedAt: new Date(),
+            encryptionOffStatement: params.toMode === "plain" ? params.encryptionOffStatement ?? null : null,
             updatedAt: new Date(),
             ...(params.accountPublicKeyHex
                 ? { publicKey: params.accountPublicKeyHex }

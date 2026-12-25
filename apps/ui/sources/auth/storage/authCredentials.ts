@@ -10,7 +10,11 @@ export type TokenOnlyAuthCredentials = Readonly<{
  * provisioning, or the person's explicit
  * reclassification); a Home's reported mode never does.
  */
-export type AccountE2eeMaterialCustody = Readonly<{ custody?: 'historical' }>;
+export type AccountE2eeMaterialCustody = Readonly<{
+    custody?: 'historical';
+    /** When encryption was turned off, by the newest statement this device made or followed. An equal or older one is refused. */
+    encryptionOffAtMs?: number;
+}>;
 
 export type LegacyAuthCredentials = Readonly<{
     token: string;

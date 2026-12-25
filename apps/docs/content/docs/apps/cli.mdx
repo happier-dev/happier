@@ -213,7 +213,8 @@ lets you start encrypted Sessions on a computer that somebody shared with you. A
 CLI connected by pairing can't do that.
 
 If you have the recovery key for a Plain Account, the same command signs you
-in. If this computer still holds active encryption keys for that Account, first
+in. A computer that still holds active encryption keys usually follows by itself when you
+turn encryption off in the app. If it asks for confirmation instead,
 run `happier auth keep-encryption-keys` to keep them for your encrypted history.
 On a Restricted Machine, the development CLI refuses recovery-key sign-in.
 Use a personal device or a Full Machine to recover your Account.

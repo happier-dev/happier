@@ -131,6 +131,19 @@ describe("createExternalActionDaemonDispatcher", () => {
         })).resolves.toEqual({ kind: 'placement_error', code: errorCode });
     });
 
+    it.each([1, 2] as const)('names a computer that waits for its person to confirm the encryption change (request v%i)', async v => {
+        const dispatch = createExternalActionDaemonDispatcher({ io: {} as never,
+            resolveMachine: async () => 'available',
+            forwardRpc: async () => ({ ok: true, result: { error: 'RPC encryption material is unavailable',
+                errorCode: 'account_mode_downgrade_unverified', effectAttempted: false } }),
+        });
+        await expect(dispatch({ actionId: 'browser.diagnostics.snapshot', principal,
+            envelope: v === 2 ? { v, requestId: 'request-unconfirmed', target: { kind: 'machine', machineId: 'machine-1' },
+                payload: { t: 'encrypted', c: 'private-envelope' } }
+                : { v, requestId: 'request-unconfirmed', target: { kind: 'machine', machineId: 'machine-1' }, input: {} },
+        })).resolves.toEqual({ kind: 'placement_error', code: 'account_mode_downgrade_unverified' });
+    });
+
     it('does not copy unvalidated daemon refusal details into the credential scope response', async () => {
         const dispatch = createExternalActionDaemonDispatcher({ io: {} as never,
             resolveMachine: async () => 'available',

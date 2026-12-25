@@ -117,6 +117,8 @@ model Account {
     terminalPresentUserPolicy String @default("allowed")
     encryptionMode  String      @default("e2ee")
     encryptionModeUpdatedAt DateTime @default(now())
+    /// The person's sealed choice to turn encryption off, for their own devices. The Home can't read it.
+    encryptionOffStatement String? @db.Text
     accountScopedWriteV2At DateTime?
     accountScopedResealComplete Boolean @default(false)
     /// Server-readable Automation operational policy; never stored in private Account settings.

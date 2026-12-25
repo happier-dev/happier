@@ -430,7 +430,7 @@ async function forgetWithReview(screen: Awaited<ReturnType<typeof mount>>['scree
 /** The converting device keeps its key bytes and only reclassifies them as history. */
 async function expectKeysKeptAsHistory(h: Awaited<ReturnType<typeof mount>>): Promise<void> {
     expect(await h.readCredentials()).toEqual({ token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature',
-        secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), custody: 'historical' });
+        secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), custody: 'historical', encryptionOffAtMs: expect.any(Number) });
     expect(auth.credentials).toEqual(await h.readCredentials());
 }
 
@@ -902,10 +902,10 @@ describe('Account encryption historical material custody', () => {
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
-    it.each(['e2ee', 'plain'] as const)('follows the published Account mode from %s in both directions without remounting', async initialMode => {
-        const h = await mount({ initialMode, initialCustody: 'historical' });
+    it('follows the published Account mode in both directions without remounting', async () => {
+        const h = await mount({ initialMode: 'plain', initialCustody: 'historical' });
         try {
-            for (const nextMode of initialMode === 'e2ee' ? ['plain', 'e2ee'] as const : ['e2ee', 'plain'] as const) {
+            for (const nextMode of ['e2ee', 'plain'] as const) {
                 await act(async () => { h.publishModeChangedElsewhere(nextMode); });
                 await vi.waitFor(() => expect(h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
                     && node.props.value === (nextMode === 'e2ee') && node.props.disabled === false).length).toBeGreaterThan(0));

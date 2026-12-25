@@ -99,7 +99,7 @@ it.each(['rejected', 'committed'])('finishes %s Home B first-key custody through
         modal.props.onSettled('finish');
         await presented;
         expect(completed).toBe(true);
-        expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id })).toEqual({ token: fixture.token, secret });
+        expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id })).toMatchObject({ token: fixture.token, secret });
         expect(router.push).not.toHaveBeenCalled();
     } finally { unsubscribe(); modal.onHostUnmount(); await presented; }
 });

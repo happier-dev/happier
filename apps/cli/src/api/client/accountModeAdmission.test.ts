@@ -8,7 +8,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 
 // Boundary: a temporary HAPPIER_HOME_DIR holds real stored credentials and only
 // the Home HTTP answer is injected; persistence and both mode owners are real.
-const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_API_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE']);
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_API_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', 'HAPPIER_SESSION_REQUESTER_SESSION_ID']);
 const terminalProvenance = { v: 1, kind: 'terminal', authority: 'account_automation' };
 const tokenFor = (sub: string, nonce: string) =>
   `e30.${Buffer.from(JSON.stringify({ sub, nonce, tokenEpoch: 0, provenance: terminalProvenance })).toString('base64url')}.sig`;
@@ -80,6 +80,22 @@ describe('CLI Account mode downgrade pin', () => {
       const session = { id: 'step', encryptionMode: 'plain', dataEncryptionKey: null };
       expect(() => resolveCredentialSessionContentCrypto(credentials, session)).toThrow(expect.objectContaining(DOWNGRADE));
       expect(resolveCredentialSessionContentCrypto({ token: bearer, encryption: null }, session).crypto).toEqual({ mode: 'plain', ctx: null });
+    });
+  });
+
+  it('refuses plain for a Session whose private sign-in holds active keys, when only its token is at hand', async () => {
+    await withHome(async m => {
+      const { configuration } = await import('@/configuration');
+      const { createRequesterSessionCredentialCustody } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
+      const bearer = token('private');
+      const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir, sessionId: 'session',
+        attribution: { serverId: configuration.activeServerId, accountId: 'alice', machineId: 'machine', installationId: 'installation' },
+        machineAdmission: { custodianAccountId: 'alice' },
+        credentials: { token: bearer, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) } } });
+      env.patch({ HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: custody.path, HAPPIER_SESSION_REQUESTER_SESSION_ID: 'session' });
+      expect((await m.persistence.readStoredCredentials())?.encryption, 'the Session holds keys').not.toBeNull();
+      await expect(reads(bearer, m).mode()).rejects.toMatchObject(DOWNGRADE);
+      await expect(reads(bearer, m).currentness()).rejects.toMatchObject(DOWNGRADE);
     });
   });
 

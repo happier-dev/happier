@@ -553,7 +553,8 @@ export class RpcHandlerManager {
             const errorCode = source === 'authenticated_home_socket' && admittedContent === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
                 ? admittedContent : RPC_ERROR_CODES.UPDATE_REQUIRED;
             diagnostic.outcomeCode = errorCode;
-            return { error: 'RPC encryption material is unavailable', errorCode };
+            return { error: 'RPC encryption material is unavailable', errorCode,
+                ...(errorCode === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED ? { effectAttempted: false } : {}) };
         }
         // The same-OS-user local channel carries the packet in the plain codec: both ends already hold
         // the Session key and the hop never leaves the machine. Handlers keep the Session's content mode.

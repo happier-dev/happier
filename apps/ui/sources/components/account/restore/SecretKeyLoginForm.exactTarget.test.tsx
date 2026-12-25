@@ -185,7 +185,8 @@ it.each(['plain', 'e2ee', 'plain declined'] as const)('commits exact Home B %s c
         <SecretKeyLoginForm target={{ endpointUrl: homeB.serverUrl, canonicalServerUrl: homeB.serverUrl,
             serverIdentityId: 'srv_home_b', serverId: 'srv_home_b', expectedAccountId: 'account-b' }}
             onAuthenticated={async (credentials) => {
-                expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: 'srv_home_b' })).toEqual(credentials);
+                expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: 'srv_home_b' })).toEqual({ ...credentials,
+                    ...(mode === 'e2ee' ? { encryptionOffAtMs: expect.any(Number) } : {}) });
                 completed = credentials;
             }} />
     </AuthProvider>);
@@ -344,7 +345,7 @@ it('reopens the original content key after redeeming a tagged backup on the sele
     await screen.pressByTestIdAsync('restore-manual-submit');
     await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith({ token: fixture.token, secret: encode(current),
         recoveryLocator: binding.ed25519Pk, legacyContentKey: encode(legacyContentKey) }));
-    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(onAuthenticated.mock.calls[0]?.[0]);
+    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ ...onAuthenticated.mock.calls[0]?.[0], encryptionOffAtMs: expect.any(Number) });
 });
 
 it.each([

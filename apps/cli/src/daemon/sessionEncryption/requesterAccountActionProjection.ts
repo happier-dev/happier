@@ -50,7 +50,7 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
 import { configuration } from '@/configuration';
-import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import { admitCliReportedAccountMode, readOwnSignInForEncryptedRequest } from '@/api/client/accountModeAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1201,7 +1201,8 @@ async function admitRequesterAccountActionContextForAccount(
       if (reportedMode === undefined) return refused('mode');
       const mode = await admitCliReportedAccountMode(reportedMode, ownCustody.ownCredentials ?? { encryption: null });
       if (mode === 'e2ee') credentials = await attachOwnMachineAccountKeys({ requester: credentials, requesterAccountId: accountId,
-        installed: ownCustody.ownCredentials, evidence: { kind: 'request', proven: ownCustody.provenRequest } });
+        installed: ownCustody.ownCredentials && await readOwnSignInForEncryptedRequest(ownCustody.ownCredentials, input.serverHttpBaseUrl),
+        evidence: { kind: 'request', proven: ownCustody.provenRequest } });
     }
     if (input.signal?.aborted) return refused('cancelled');
     if (parsed.data.binding.accountEncryptionMode === 'plain') credentials = withoutHistoricalAccountKeys(credentials);

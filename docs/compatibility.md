@@ -20732,3 +20732,12 @@ each row as `true` for every model that isn't incompatible, so that an older App
 offers it. `experimentalBindingConfirmations` stays in saved Provider settings:
 readers accept old entries, drop them and write an empty list. `confirmationSource`
 is accepted and no longer sent. No database migration is required.
+
+## Encryption turned off on another device (unreleased 0.3)
+
+The App's conversion request to `/v1/account/encryption/migrate` and the answer of
+`/v1/account/encryption/currentness` have the optional field `encryptionOffStatement`
+([Account mode admission](./encryption.md)). Both schemas are strict. Update the 0.3
+Home, App and CLI together: an earlier 0.3 build refuses a request or an answer that
+has the field. 0.2 isn't affected, because it neither sends the field nor reads this
+answer. The database step adds one nullable column.

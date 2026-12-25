@@ -96,8 +96,8 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
     };
     const hasTerminalReadFailure = () => readError !== null && typeof readError === 'object'
         && 'canTryAgain' in readError && readError.canTryAgain === false;
-    const readFresh = async (captured: AbortController) => {
-        if (hasTerminalReadFailure()) throw readError;
+    const readFresh = async (captured: AbortController, afterRefusedPush = false) => {
+        if (!afterRefusedPush && hasTerminalReadFailure()) throw readError;
         const next = await waitForAccountEncryptionObservation(options.readFresh(captured.signal), captured.signal);
         const witness = AccountEncryptionCurrentnessResponseSchema.parse(next);
         admitReportedAccountMode({ reported: witness.mode, custody: options.accountE2eeCustody() });
@@ -146,9 +146,13 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
             try {
                 admitReportedAccountMode({ reported: next.mode, custody: options.accountE2eeCustody() });
             } catch (error) {
-                // Settled like any non-retryable verdict until real invalidation.
+                // Settled like any non-retryable verdict until real invalidation. A push carries no statement of the
+                // person's choice; the Home's answer to one fresh read does, and that read decides.
                 invalidate();
                 readError = error;
+                const captured = lifetime;
+                pending = readFresh(captured, true).then(() => undefined, () => undefined)
+                    .finally(() => { if (lifetime === captured) pending = null; });
                 return true;
             }
         }

@@ -272,7 +272,7 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                             homeId: homeServerIdentityId, accountId: parseToken(recovered.token), locator, secret,
                             assertCurrent: () => input.signal?.throwIfAborted(),
                         }) : undefined;
-                        const recoveredCredentials = { ...materialCredentials, token: recovered.token, ...(legacyContentKey ? { legacyContentKey } : {}) };
+                        const recoveredCredentials = { ...materialCredentials, encryptionOffAtMs: Date.now(), token: recovered.token, ...(legacyContentKey ? { legacyContentKey } : {}) };
                         const accountCurrent = await isHomeAccountCurrent(homeServerIdentityId, homeAccountId);
                         if (shouldCancel() || !accountCurrent) return stopped(input);
                         if (!await TokenStorage.setCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId }, recoveredCredentials)) {
@@ -303,7 +303,8 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                 if (pairedCredentials) {
                     const accountCurrent = await isHomeAccountCurrent(homeServerIdentityId, homeAccountId);
                     if (shouldCancel() || !accountCurrent) return stopped(input);
-                    if (!await TokenStorage.setCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId }, pairedCredentials)) {
+                    if (!await TokenStorage.setCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId },
+                        { ...pairedCredentials, encryptionOffAtMs: Date.now() })) {
                         return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'stop', true, homeServerIdentityId, homeAccountId);
                     }
                 }

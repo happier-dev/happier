@@ -1095,12 +1095,36 @@ reported plain (`admitReportedAccountMode`), and a live Session reported plain w
 still carries an encrypted data key (`admitReportedSessionMode`). A token cannot
 reclassify its keys: after a real move to plain, create a new one.
 
-Custody becomes historical only through this device:
+Custody becomes historical only through this device or the person's own sealed statement:
 
 - the converting device, after its own committed E2EE→plain migration, keeps its
   keys and marks them historical; a retained-key plain→E2EE re-enable marks them
   active again;
-- another app device shows **Switched to unencrypted on another device** in
+- with that migration the app sends `encryptionOffStatement`
+  (`account/encryptionOffStatementV1.ts`): an Account-scoped blob of kind 57 with the
+  Account, the Home and the time. It is sealed with the Account's secret content key or
+  content root, so nobody who holds only a public key can make one, the Home included.
+  The Home stores it on the Account in the same transaction, never opens it, and clears
+  it when encryption is turned on again. Only `/v1/account/encryption/currentness`
+  returns it, only for a plain Account and never to an API token. A push doesn't carry it;
+  a device whose push is refused does one fresh read;
+- a computer or another app device that reads a refused `plain` together with this
+  statement opens it with its own keys. If it names this Account and this Home and is
+  newer than the last one the device followed (`encryptionOffAtMs` in its saved sign-in),
+  the keys become historical through the same writer as below, and work goes on. A
+  running daemon then gives way to a fresh one, as it does when the Account key arrives.
+  An answer in progress finishes first, and messages wait in the queue. An equal or older
+  statement is refused, so an old one can't be used again after encryption came back on.
+  If the keys are historical already, for example after a confirmation by hand, only the
+  newer time is saved. A new sign-in or pairing that brings active keys saves its own time,
+  because a Home hands them out only while the Account is encrypted. No later save lowers it;
+- when the Home reports the Account encrypted again and publishes the key a device kept,
+  that device marks its keys active and a running daemon gives way again. With another
+  key the custody stays historical, and requests from the person's own app get
+  `re_link_required`: the computer must be paired again. Until the fresh daemon runs, the
+  old one answers its person's requests with the saved sign-in
+  (`readOwnSignInForEncryptedRequest`);
+- without such a statement another app device shows **Switched to unencrypted on another device** in
   Account encryption settings with one action, **Keep keys and continue**. If the
   app can't open the Home for this reason, it shows **This account isn’t encrypted on
   this Home** with the same action. It asks once per device. This includes an Account
@@ -1120,7 +1144,14 @@ Custody becomes historical only through this device:
   so this carries that belief over once;
 - `happier auth keep-encryption-keys` asks one y/N after confirming the Home reports
   plain. A running daemon re-reads custody on its next fresh read and re-admits at
-  its next reconnect or restart. A CLI keyless sign-in to the same Account keeps
+  its next reconnect or restart. It is still needed when the change was made without a
+  statement (an older app, or no saved Home identity), when the computer can't open it, for a CLI
+  that is signed in but never registered as a Machine and saved no Home identity, when the app device's
+  clock was behind the one used for an earlier change, and when a device was away while
+  encryption was turned off and on with a new key. A device that was away while encryption was turned
+  off and on again with the same key never saw that statement, so a Home that kept it could still have
+  it accepted there once. The time a new sign-in or pairing saves comes from that device's own clock: if it is
+  ahead, the next change can need the step by hand; if it is behind, an old statement could count there once. A CLI keyless sign-in to the same Account keeps
   retained keys with their current custody, so an active pin stays active, and
   `happier auth email login` refuses a Home-chosen `plain_password` flow with
   `account_mode_downgrade_unverified` before the password is sent while the

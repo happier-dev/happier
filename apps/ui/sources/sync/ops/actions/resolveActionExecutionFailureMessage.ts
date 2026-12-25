@@ -2,6 +2,7 @@ import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftO
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
@@ -348,7 +349,12 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'update_required') {
         return t('settingsAccount.encryptionUpdateRequired');
     }
-    if (isAccountModeDowngradeUnverifiedError({ code })) return t('server.homes.accountModeDowngradeUnverifiedTitle');
+    if (isAccountModeDowngradeUnverifiedError({ code })) {
+        // A computer refused the work before it started; without that fact it is this device that asks.
+        return record.effectAttempted === false
+            ? `${t('machineDetailPage.recovery.enrollmentRequired')}. ${t('machineDetailPage.recovery.enrollmentOwner', { command: KEEP_ENCRYPTION_KEYS_COMMAND })}`
+            : t('server.homes.accountModeDowngradeUnverifiedTitle');
+    }
     if (code === VENDOR_HANDOFF_UNSUPPORTED) return t('session.actionMenu.handoffUnavailable.agentUnsupported');
     if (code === 'handoff_guest_unsupported') return t('sessionHandoff.failure.guestAgent');
     const transition = SessionModelTransitionResultV1Schema.safeParse(record.details);

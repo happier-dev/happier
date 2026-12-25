@@ -21,6 +21,7 @@ import {
 import { homeAdmissionCarrierVerdict, readHomeAdmissionExplicitRefusal, readHomeAdmissionRequestRejection, type HomeAdmissionReadObservation } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { parseToken } from '@/utils/auth/parseToken';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { bufferResponse } from '@/sync/http/bufferResponse';
 import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome,
@@ -356,6 +357,12 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
             } });
             encryption.bindAccountMaterialCurrentness(() => isOwnerCurrent(owner) && owner.identity?.mode === 'e2ee');
             owner.encryption = encryption;
+            // Encryption is on again with the keys this device kept: they count again.
+            if (readAccountE2eeCustody(material) === 'historical') {
+                fireAndForget(import('@/sync/ops/account/accountE2eeMaterialCustody').then(({ followAccountEncryptionChange }) =>
+                    followAccountEncryptionChange({ credentials: material, target: { serverUrl, serverId }, custody: 'active' })),
+                { tag: 'scopedAccountEncryption.keptKeysCountAgain' });
+            }
             return encryption;
         } catch (error) {
             // No material has been published by a failed initialization. Drop

@@ -2168,6 +2168,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                                 credential: requestedPasswordCredential.credential,
                             } }
                             : {}),
+                        encryptionOffStatement: migrationRequest.encryptionOffStatement,
                         accountChangeHint,
                     });
                 if (

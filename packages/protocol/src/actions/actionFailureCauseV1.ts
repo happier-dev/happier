@@ -272,7 +272,7 @@ export function readUnexpectedActionErrorDiagnosticV1(error: unknown): Readonly<
         'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', 'socket_connect_timeout', 'socket_disconnected_before_connect', 'socket_destroyed',
         MACHINE_RPC_TIMEOUT_ERROR_CODE,
         'workspace_sync_child_unavailable',
-        'route_conflict', 'invalid_provider_output',
+        'route_conflict', 'invalid_provider_output', 're_link_required',
       ].includes(code) || isNodeTlsCertificateErrorCode(code) || Object.values(RPC_ERROR_CODES).some(known => known === code)
         || DeploymentTargetRoleFailureV1Schema.shape.code.safeParse(code).success
         || ManagedRefusalCodeV1Schema.safeParse(code).success

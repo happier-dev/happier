@@ -9,7 +9,8 @@ import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRunt
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import tweetnacl from 'tweetnacl';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { encodeBase64 } from '@/encryption/base64';
@@ -1830,6 +1831,67 @@ describe('switchConnectionToActiveServer', () => {
         expect(readHomeAdmission(runtime.getActiveServerSnapshot())?.verdict).toMatchObject({
             kind: 'refused', code: 'encryption_setup_required', retryable: false,
         });
+    });
+
+    it('follows encryption turned off and on again on another device, and never the Home’s word alone', async () => {
+        const name = 'followed-choice';
+        const homeId = `srv_${name}`;
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const accountId = `account-${name}`;
+        const secret = new Uint8Array(32).fill(7);
+        const credentials = { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret) };
+        const serverUrl = `https://${name}.example.test`;
+        const serverId = await homes.addHome({ name, serverUrl, serverIdentityId: homeId, accountId, credentials, active: false });
+        homes.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
+        const { TokenStorage, readAccountE2eeCustody } = await import('@/auth/storage/tokenStorage');
+        const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
+        const stored = async () => (await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId }))!;
+        const statement = (offAtMs: number, foreign: Partial<{ accountId: string; homeId: string }> = {}) => sealAccountEncryptionOffStatementV1({
+            accountId: foreign.accountId ?? accountId, homeId: foreign.homeId ?? homeId, offAtMs, material: { type: 'legacy', secret },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), randomBytes: length => tweetnacl.randomBytes(length) });
+        const reportPlain = (encryptionOffStatement?: string) => homes.answer(serverId, '/v1/account/encryption/currentness', {
+            body: { ...createPlainAccountEncryptionCurrentnessFixture(), ...(encryptionOffStatement ? { encryptionOffStatement } : {}) } });
+
+        // What the open App does when its Home says the Account changed.
+        const afterHomeChange = async () => {
+            const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+            const { resolveScopedAccountEncryption } = await import('@/sync/encryption/scopedAccountEncryption');
+            invalidateAccountEncryptionModeCache({ serverId });
+            await resolveScopedAccountEncryption({ serverId, serverUrl, credentials: await stored() });
+        };
+
+        for (const refused of [undefined, statement(10, { accountId: 'another-account' }), statement(10, { homeId: 'srv_another' })]) {
+            reportPlain(refused);
+            await Promise.allSettled([refused ? connection.retryActiveServerConnection() : restoreHome({ serverId, serverUrl, accountId, credentials })]);
+            await flushHookEffects();
+            expect(readAccountE2eeCustody(await stored())).toBe('active');
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
+            expect(readHomeAdmission(runtime.getActiveServerSnapshot())?.verdict).toMatchObject({ code: 'account_mode_downgrade_unverified' });
+        }
+
+        reportPlain(statement(10));
+        await Promise.allSettled([connection.retryActiveServerConnection()]);
+        await vi.waitFor(() => expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true));
+        expect(await stored()).toMatchObject({ custody: 'historical', encryptionOffAtMs: 10, secret: credentials.secret });
+
+        // It missed an on and a second off: the newer time is saved, and the open Home goes on as it is.
+        reportPlain(statement(20));
+        await afterHomeChange();
+        await vi.waitFor(async () => expect(await stored()).toMatchObject({ custody: 'historical', encryptionOffAtMs: 20 }));
+        expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+
+        // Encryption is on again: the keys this device kept count again.
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        await afterHomeChange();
+        await vi.waitFor(async () => expect(readAccountE2eeCustody(await stored())).toBe('active'));
+
+        // A statement it already saw never counts again.
+        reportPlain(statement(20));
+        const before = homes.requestsFor('/v1/account/encryption/currentness').length;
+        await expect(afterHomeChange()).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+        await flushHookEffects();
+        expect(homes.requestsFor('/v1/account/encryption/currentness').length).toBeGreaterThan(before);
+        expect(readAccountE2eeCustody(await stored())).toBe('active');
     });
 
     it.each([1, 2])('opens the Home with an answer saved while the refused attempt is ending (its read %i after the refusal)', async readAfterRefusal => {

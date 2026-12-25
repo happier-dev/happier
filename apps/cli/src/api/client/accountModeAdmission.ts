@@ -1,7 +1,13 @@
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AccountModeDowngradeUnverifiedError, admitMachineRowPlainMode, admitReportedAccountMode } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 
-import { readAccountE2eeCustody, readAccountE2eeCustodyForToken, type AccountE2eeCustodyHolder } from '@/persistence';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountE2eeCustody, readAccountE2eeCustodyForToken, readSavedHttpHomeIdentityId, readStoredSignInForToken, writeAccountE2eeCustodyForServerId,
+  sameStartedSignIn, type AccountE2eeCustodyHolder, type StoredCredentials, type StoredSignIn } from '@/persistence';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 
 /** The shared refusal, naming the one command that resolves it on this computer. */
 export class CliAccountModeDowngradeUnverifiedError extends AccountModeDowngradeUnverifiedError {
@@ -26,24 +32,74 @@ export function projectAccountModeRefusalLaunchError(refusal: CliAccountModeDown
  */
 export type AccountModeRequestCredential = AccountE2eeCustodyHolder | Readonly<{ token: string }>;
 
+/** The bearer that read the mode, and the person's sealed choice the Home returned beside it. */
+type ReportedAccountModeSource = Readonly<{ token: string; serverBaseUrl: string; encryptionOffStatement?: string }>;
+
 /**
  * Applies the shared Account mode admission decision to a Home-reported mode.
- * Custody is read only for a reported `plain`.
+ * Custody is read only for a reported `plain`. This computer's saved sign-in decides, because a running process can
+ * hold one from before its keys became history or counted again.
  */
 export async function admitCliReportedAccountMode<Mode extends 'plain' | 'e2ee'>(
   reported: Mode,
   credential: AccountModeRequestCredential,
+  source?: ReportedAccountModeSource,
 ): Promise<Mode> {
   if (reported !== 'plain') return reported;
   // The guest's device sealed this Run, which proves an encrypted Account although its keys never came here.
-  const custody = 'encryption' in credential
-    ? credential.heldWorkflowRun ? 'active' : readAccountE2eeCustody(credential)
-    : await readAccountE2eeCustodyForToken(credential.token);
+  const guestRun = 'encryption' in credential && credential.heldWorkflowRun !== undefined;
+  const token = source?.token ?? credential.token;
+  const stored = !guestRun && token ? await readStoredSignInForToken(token) : null;
+  const saved = stored ? readAccountE2eeCustody(stored.credentials) : 'absent';
+  // Without a saved sign-in, a bearer alone can still be a Session's private one, which can hold keys.
+  const custody = guestRun ? 'active' : saved !== 'absent' ? saved
+    : 'encryption' in credential ? readAccountE2eeCustody(credential) : await readAccountE2eeCustodyForToken(credential.token);
+  const followed = stored && saved !== 'absent' && source?.encryptionOffStatement
+    ? await followEncryptionOff(stored, source.encryptionOffStatement, source.serverBaseUrl) : false;
   try {
-    return admitReportedAccountMode({ reported, custody });
+    return admitReportedAccountMode({ reported, custody: followed ? 'historical' : custody });
   } catch {
     throw new CliAccountModeDowngradeUnverifiedError();
   }
+}
+
+/**
+ * Moves this computer's keys to history by the person's own statement, or only saves its time when they are history already. Only the Account's keys can seal one, so the
+ * Home can neither make it nor change its Account, Home or time.
+ */
+async function followEncryptionOff(
+  { serverId, credentials }: StoredSignIn, encryptionOffStatement: string, serverBaseUrl: string,
+): Promise<boolean> {
+  const accountId = readAccountIdFromToken(credentials.token);
+  const material = resolveCliAccountScopedCryptoMaterial(credentials);
+  const homeId = await resolveServerProfileHomeIdentityId(serverId) ?? readSavedHttpHomeIdentityId(serverId, serverBaseUrl);
+  if (!accountId || !material || !homeId) return false;
+  const offAtMs = readAccountEncryptionOffAtMsV1({ ciphertext: encryptionOffStatement, accountId, homeId, material });
+  if (offAtMs === null || offAtMs <= (credentials.encryptionOffAtMs ?? -1)) return false;
+  return await writeAccountE2eeCustodyForServerId(serverId, credentials.token, 'historical', offAtMs);
+}
+
+/** Encryption is on again with the keys this computer kept: they count again. Other keys stay history. */
+export async function reactivateKeptAccountKeys(currentness: AccountEncryptionCurrentnessResponse, token: string): Promise<void> {
+  if (currentness.mode !== 'e2ee' || !(currentness.contentKeyFingerprint || currentness.rotatedContentKeyFingerprint)) return;
+  const stored = await readStoredSignInForToken(token);
+  if (!stored || readAccountE2eeCustody(stored.credentials) !== 'historical') return;
+  const { holdsCurrentAccountKeys } = await import('@/daemon/sessionEncryption/ownMachineAccountKeys');
+  if (await holdsCurrentAccountKeys(currentness, { ...stored.credentials, accountE2eeCustody: undefined })) {
+    await writeAccountE2eeCustodyForServerId(stored.serverId, stored.credentials.token, 'active');
+  }
+}
+
+/**
+ * The sign-in a daemon answers its own person's requests with. After encryption came on again it still holds the keys as
+ * history until a fresh daemon takes over; the saved sign-in counts, so a message sent meanwhile is queued, not refused.
+ */
+export async function readOwnSignInForEncryptedRequest(started: StoredCredentials, serverBaseUrl: string): Promise<StoredCredentials> {
+  if (readAccountE2eeCustody(started) !== 'historical') return started;
+  const { fetchAccountEncryptionCurrentnessFromServer } = await import('./accountEncryptionCurrentness');
+  await fetchAccountEncryptionCurrentnessFromServer({ token: started.token, credentials: started, serverBaseUrl });
+  const stored = (await readStoredSignInForToken(started.token))?.credentials;
+  return stored && sameStartedSignIn(started, stored) ? stored : started;
 }
 
 /** An own-Account Machine row the Home reports plain, admitted with the in-hand credential's custody. */

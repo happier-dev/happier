@@ -5,6 +5,7 @@ import { fetchAccountEncryptionCurrentness } from './accountEncryptionCurrentnes
 import { readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
 import { admitCliReportedAccountMode, type AccountModeRequestCredential } from './accountModeAdmission';
 import { normalizeServerHttpBaseUrl } from './serverHttpBaseUrl';
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 
 type AccountEncryptionMode = 'plain' | 'e2ee';
 type AccountEncryptionModeReadUsage = Readonly<{
@@ -75,15 +76,26 @@ export async function readAccountEncryptionModeOnce(input: Readonly<{
   }
   const scopedCache = input.scope ? scopedAccountEncryptionModeCacheStorage.getStore() : undefined;
   const cacheKey = scopedCache && input.scope ? scopedCacheKey(input.scope) : undefined;
+  // This route names only the mode; the person's statement comes with the currentness read.
+  const admitMode = async (mode: AccountEncryptionMode): Promise<AccountEncryptionMode> => {
+    const { credentials, scope } = input;
+    try {
+      return await admitCliReportedAccountMode(mode, credentials);
+    } catch (error) {
+      if (!scope || !isAccountModeDowngradeUnverifiedError(error)) throw error;
+      return (await fetchAccountEncryptionCurrentness({ ...scope,
+        ...('encryption' in credentials ? { credentials } : {}) }).catch(() => { throw error; })).mode;
+    }
+  };
   const admitResolved = async (result: AccountEncryptionModeReadResult): Promise<AccountEncryptionModeReadResult> => (
     result.kind === 'resolved'
-      ? { kind: 'resolved', mode: await admitCliReportedAccountMode(result.mode, input.credentials) }
+      ? { kind: 'resolved', mode: await admitMode(result.mode) }
       : result
   );
   if (!fresh && scopedCache && cacheKey) {
     const cached = scopedCache.get(cacheKey);
     if (cached?.status === 'resolved') {
-      return { kind: 'resolved', mode: await admitCliReportedAccountMode(cached.mode, input.credentials) };
+      return { kind: 'resolved', mode: await admitMode(cached.mode) };
     }
     if (cached?.status === 'pending') {
       const signal = input.scope?.signal;
@@ -109,7 +121,7 @@ export async function readAccountEncryptionModeOnce(input: Readonly<{
     }
     const parsed = AccountEncryptionModeResponseSchema.safeParse(response.data);
     return parsed.success
-      ? { kind: 'resolved', mode: await admitCliReportedAccountMode(parsed.data.mode, input.credentials) }
+      ? { kind: 'resolved', mode: await admitMode(parsed.data.mode) }
       : { kind: 'invalid_response', status: response.status };
   };
   if (!scopedCache || !cacheKey) return await executeRead();

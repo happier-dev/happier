@@ -253,8 +253,12 @@ export function createCredentialAccountEncryptionCurrentness(input: Readonly<{
     return createAccountEncryptionCurrentnessObservation({
         accountId: input.accountId,
         accountE2eeCustody: () => accountE2eeCustody,
-        readFresh: async signal => (await Promise.all([readCustody(),
-            fetchAccountEncryptionCurrentnessFromServer({ token: input.readToken(), serverBaseUrl: input.serverBaseUrl, signal })]))[1],
+        readFresh: async signal => {
+            // The read itself can follow the person's change on this computer, so custody is read after it.
+            const currentness = await fetchAccountEncryptionCurrentnessFromServer({ token: input.readToken(), serverBaseUrl: input.serverBaseUrl, signal });
+            await readCustody();
+            return currentness;
+        },
         unavailable: () => new AccountEncryptionCurrentnessUnavailableError(),
     });
 }

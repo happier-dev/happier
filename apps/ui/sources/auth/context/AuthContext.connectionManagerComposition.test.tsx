@@ -237,7 +237,7 @@ describe('AuthContext with the production connection manager', () => {
             await act(async () => { expect(await getCurrentAuth()!.loginWithCredentials(credentials)).toEqual({ kind: 'completed' }); });
             await act(async () => { await priorSwitch; });
             await flushHookEffects({ cycles: 30 });
-            expect(sync.getCredentials()).toEqual(credentials);
+            expect(sync.getCredentials()).toEqual({ ...credentials, encryptionOffAtMs: expect.any(Number) });
             expect(sync.encryption).not.toBeNull();
             const { storage } = await import('@/sync/domains/state/storage');
             // The switch reset withdrew this Home's list status; only the restored census

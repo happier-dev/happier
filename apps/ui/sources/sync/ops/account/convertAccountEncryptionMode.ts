@@ -19,7 +19,8 @@ import { sync } from '@/sync/sync';
 import { storage } from '@/sync/domains/state/storage';
 import { getMachineDisplayName, readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { HappyError } from '@/utils/errors/errors';
-import { isLegacyAuthCredentials, isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { migrateAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import { buildAccountEncryptionMigrateToPlainRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToPlainRequest';
@@ -703,6 +704,17 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     await getQualifiedConnectedAccountConfigurationV4(credentials, ref, { request: homeRequest }),
             });
         requireCurrentScope();
+        // The person's own computers and other devices go on by this statement; the Home can't make one.
+        const encryptionOffHomeId = nextMode === 'plain'
+            ? resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId })?.serverIdentityId : undefined;
+        const encryptionOffAtMs = encryptionOffHomeId && sourceStorage.mode === 'e2ee' && holdsAccountE2eeMaterial(credentials)
+            ? Math.max(Date.now(), (credentials.encryptionOffAtMs ?? -1) + 1) : undefined;
+        if (encryptionOffHomeId && encryptionOffAtMs !== undefined && sourceStorage.mode === 'e2ee') {
+            request = AccountEncryptionMigrateRequestSchema.parse({ ...request, encryptionOffStatement: sealAccountEncryptionOffStatementV1({
+                accountId, homeId: encryptionOffHomeId, offAtMs: encryptionOffAtMs, material: sourceStorage.material,
+                writePolicy: sourceStorage.writePolicy, randomBytes: getRandomBytes,
+            }) });
+        }
         if (transitionPassword !== null && transitionSecret && nextMode === 'plain') {
             const passwordCredential = await prepareAccountEncryptionModePasswordCredential(homeRequest, {
                 fromMode: 'e2ee', toMode: 'plain', password: transitionPassword,
@@ -846,6 +858,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         await persistAccountE2eeMaterialCustody({
             credentials,
             custody: result.mode === 'plain' ? 'historical' : 'active',
+            ...(result.mode === 'plain' && encryptionOffAtMs !== undefined ? { encryptionOffAtMs } : {}),
             captured: capturedRequest,
             persistCredentials: params.persistCredentials,
         });

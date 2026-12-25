@@ -714,8 +714,9 @@ A person with a recovery key for a Plain Account can also sign in to the CLI.
 The Home verifies the signing key against the existing Account. The CLI
 registers the Machine with a token-only credential and keeps any already
 acknowledged historical keys for that Account. If this computer still treats
-its keys as active, run `happier auth keep-encryption-keys` to acknowledge the
-change to Plain before continuing.
+its keys as active, it follows the change by itself when the person's app sealed a
+statement of it ([Account mode admission](./encryption.md)). Otherwise run
+`happier auth keep-encryption-keys` to acknowledge the change to Plain before continuing.
 
 An installed Restricted Machine credential makes CLI recovery-key sign-in
 return `restricted_machine_recovery_key_login_unavailable` before requesting a

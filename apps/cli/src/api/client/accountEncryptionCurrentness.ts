@@ -21,7 +21,7 @@ import { createHttpStatusError } from './httpStatusError';
 import { SignedHomeAuthorizationHttpError } from './homeAuthorizationHttpFailure';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { classifyServerEndpointError } from './classifyServerEndpointError';
-import { admitCliReportedAccountMode } from './accountModeAdmission';
+import { admitCliReportedAccountMode, reactivateKeptAccountKeys } from './accountModeAdmission';
 import { invalidateAccountEncryptionCurrentnessAttempt, observeFreshAccountEncryptionCurrentnessInAttempt } from './accountEncryptionCurrentnessAttempt';
 import { requestOriginHeaders } from './requestOrigin';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
@@ -203,7 +203,9 @@ export async function fetchAccountEncryptionCurrentnessFromServer(params: Accoun
     allowCredentialRecovery: params.allowCredentialRecovery,
   };
   const admit = async (parsed: AccountEncryptionCurrentnessResponse) => {
-    await admitCliReportedAccountMode(parsed.mode, params.credentials ?? { token: params.token });
+    await admitCliReportedAccountMode(parsed.mode, params.credentials ?? { token: params.token },
+      { token: params.token, serverBaseUrl, encryptionOffStatement: parsed.encryptionOffStatement });
+    if (params.credentials?.accountE2eeCustody === 'historical') await reactivateKeptAccountKeys(parsed, params.token);
     observeFreshAccountEncryptionCurrentnessInAttempt(attemptKey, parsed);
     return parsed;
   };

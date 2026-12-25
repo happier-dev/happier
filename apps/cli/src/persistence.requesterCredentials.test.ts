@@ -260,12 +260,18 @@ describe('a Session launch copy of the stored sign-in', () => {
     { label: 'key type', from: legacy, replaced: () => renewable(dataKey) },
     { label: 'keys dropped', from: dataKey, replaced: () => renewable(null) },
     { label: 'keys added', from: null, replaced: () => renewable(dataKey) },
-    { label: 'key custody', from: dataKey, replaced: () => store({ ...renewable(dataKey), encryption: dataKey, accountE2eeCustody: 'historical' }) },
     { label: 'provenance', from: null, replaced: () => ({ ...renewable(null), credentialProvenance: 'api_token' }) },
     { label: 'Session scope', from: null, replaced: () => bindRequesterSessionCredentialScope(renewable(null),
       { serverId: 'another-home', serverHttpBaseUrl: 'https://another-home.test' }) },
   ])('refuses a replaced sign-in: $label', ({ from, replaced }) => {
     expect(sameSessionLaunchCredentials(launch(renewable(from)), replaced())).toBe(false);
+  });
+
+  it('goes on when the person turned encryption off or on again during the Session', () => {
+    const history = () => store({ ...renewable(dataKey), encryption: dataKey, accountE2eeCustody: 'historical' });
+    expect(sameSessionLaunchCredentials(launch(renewable(dataKey)), history())).toBe(true);
+    expect(sameSessionLaunchCredentials(launch(history()), renewable(dataKey))).toBe(true);
+    expect(sameSessionLaunchCredentials(launch(renewable({ ...dataKey, machineKey: bytes(9) })), history())).toBe(false);
   });
 });
 

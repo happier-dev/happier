@@ -453,6 +453,7 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
             expectedRevision: number;
             credential: AccountPasswordCredentialV1;
         }>;
+        encryptionOffStatement?: string;
         accountChangeHint: unknown;
     }>,
 ): Promise<AccountEncryptionTransitionCoordinatorInTxResult> {
@@ -504,6 +505,7 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
         ...(params.passwordCredential
             ? { passwordCredential: params.passwordCredential }
             : {}),
+        encryptionOffStatement: params.encryptionOffStatement,
     });
     const result = { status: "applied" as const, mode: updated.mode, updatedAt: updated.updatedAt };
     return Object.assign(transactionResult(() => ({

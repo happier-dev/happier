@@ -202,6 +202,7 @@ describe('code-only JSON-RPC failure diagnostics', () => {
     expect(result).toMatchObject({ errorClass: 'Error', errorCode: 'UND_ERR_INVALID_ARG' });
     expect(JSON.stringify(result)).not.toMatch(/PRIVATE_/);
     expect(readUnexpectedActionErrorDiagnosticV1({ code: 'UND_ERR_PRIVATE_TOKEN' }).errorCode).toBeNull();
+    expect(readUnexpectedActionErrorDiagnosticV1({ code: 're_link_required' }).errorCode).toBe('re_link_required');
   });
   it.each(['DEPTH_ZERO_SELF_SIGNED_CERT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID',
     'ERR_TLS_CERT_ALTNAME_FORMAT'])('retains the documented TLS certificate code %s', code => {

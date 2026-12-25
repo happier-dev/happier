@@ -935,6 +935,7 @@ export async function runCliAccountServiceSetupEntry(
                     ...(existing.accountE2eeCustody === 'historical'
                       ? { accountE2eeCustody: 'historical' as const }
                       : {}),
+                    ...(existing.encryptionOffAtMs !== undefined ? { encryptionOffAtMs: existing.encryptionOffAtMs } : {}),
                   }
                   : { token: credential.token, encryption: null },
               );

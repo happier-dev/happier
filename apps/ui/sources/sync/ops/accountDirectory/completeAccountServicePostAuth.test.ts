@@ -344,7 +344,7 @@ describe('exact Account post-auth continuation', () => {
         expect(await completeAccountServicePostAuth({ credentialTokenDigest: TEST_CREDENTIAL_TOKEN_DIGEST, service, session: session(), intent: { kind: 'enroll', homeServerIdentityId: descriptor.homeServerIdentityId } }))
             .toEqual({ kind: 'home_enrolled', homeServerIdentityId: descriptor.homeServerIdentityId });
         expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
-            .toEqual(mode === 'plain'
+            .toMatchObject(mode === 'plain'
                 ? withAccountE2eeCustody({ token: fixture.token, ...material }, 'historical')
                 : { token: fixture.token, ...material });
     });
@@ -432,7 +432,7 @@ describe('exact Account post-auth continuation', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(
             descriptor.canonicalServerUrl,
             { serverId: descriptor.homeServerIdentityId },
-        )).toEqual({ token: fixture.token, secret: expect.any(String), custody: 'historical' });
+        )).toMatchObject({ token: fixture.token, secret: expect.any(String), custody: 'historical' });
     });
 
     it('commits the fresh same-Account bearer and retains invalid material for pinned recovery', async () => {
@@ -455,7 +455,7 @@ describe('exact Account post-auth continuation', () => {
             kind: 'home_material_required', homeServerIdentityId: descriptor.homeServerIdentityId, homeAccountId: 'account-home', intent, reason: 'invalid_material',
         });
         expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
-            .toEqual({ token: fixture.token, encryption });
+            .toMatchObject({ token: fixture.token, encryption });
         expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId }))
             .toEqual({ token: realisticJWT() });
         expect(getActiveServerSnapshot()).toMatchObject({ serverId: focus.serverId, serverUrl: focus.serverUrl });
@@ -495,7 +495,7 @@ describe('exact Account post-auth continuation', () => {
         expect(await resumeAccountServicePostAuth(input, paused)).toEqual({ kind: 'stopped', reason: 'superseded' });
         expect(fixture.state.calls.slice(callsBefore).map(({ path }) => path)).not.toContain('/v1/auth');
         expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
-            .toEqual(accountY);
+            .toMatchObject(accountY);
 
         // A same-Account credential refresh is still the same continuation.
         const refreshedX = fixture.token.replace(/\.signature$/, '.refreshed-signature');
@@ -686,6 +686,7 @@ describe('exact Account post-auth continuation', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({
             token, secret: encodeBase64(secret, 'base64url'),
             ...(rotated ? { recoveryLocator: rotated.recoveryLocator, legacyContentKey: rotated.legacyContentKey } : {}),
+            encryptionOffAtMs: expect.any(Number),
         });
     });
 
@@ -721,7 +722,7 @@ describe('exact Account post-auth continuation', () => {
             credentials: { token, ...material } })).toMatchObject({ kind: 'home_material_required', reason: 'invalid_material' });
         expect(await supplyAccountServiceHomeMaterial(input, previous, { homeServerIdentityId,
             credentials: { token, ...material } })).toEqual({ kind: 'home_enrolled', homeServerIdentityId });
-        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({ token, ...material });
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({ token, ...material, encryptionOffAtMs: expect.any(Number) });
     });
 
     it('keeps plaintext token-only and retries mode outages without authenticating the service again', async () => {

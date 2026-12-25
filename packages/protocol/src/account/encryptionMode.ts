@@ -12,6 +12,9 @@ import { AccountEncryptionModeSchema } from '../features/payload/capabilities/en
 
 export const ACCOUNT_MODE_DOWNGRADE_UNVERIFIED = 'account_mode_downgrade_unverified' as const;
 
+/** Sealed by `sealAccountEncryptionOffStatementV1`. */
+export const AccountEncryptionOffCiphertextSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(4096)));
+
 export const RotatedAccountContentCredentialV1Schema = lazyZodSchema(() => z.strictObject({
   contentRoot: z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32)),
   recoveryLocator: z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32)),
@@ -74,6 +77,8 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
   // without it. Consumers that need readiness fail closed when it is absent
   // rather than rejecting the whole currentness read.
   recipientEnvelopeReadiness: z.optional(AccountRecipientEnvelopeReadinessSchema),
+  // The person's sealed choice behind a Plain mode, for their own devices. The Home stores it and can't read it.
+  encryptionOffStatement: z.optional(AccountEncryptionOffCiphertextSchema),
   // Only the authenticated Account's current public binding and independently pinned locator.
   signedXWingRecipient: z.optional(AccountPqCurrentBindingProofSchema),
   recipientEd25519Pk: z.optional(AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk),

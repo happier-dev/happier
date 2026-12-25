@@ -129,7 +129,8 @@ it.each(['active', 'historical'] as const)('settles a Plain socket update with %
             // The converter's completed custody adoption makes this a legitimate Plain observation.
             await expect(read()).resolves.toMatchObject({ mode: 'plain' });
         }
-        expect(reads).toBe(beforePush);
+        // A refused push is followed by one fresh read: only that answer carries the person's own statement.
+        expect(reads).toBe(beforePush + (custody === 'active' ? 1 : 0));
         expect(() => apiSocket.disconnect()).not.toThrow();
         expect(socket!.connected).toBe(false);
     }

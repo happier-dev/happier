@@ -193,7 +193,7 @@ describe('portable Account encryption observation', () => {
             const refusal = expect(refused).rejects.toMatchObject({ code: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED });
             observation.update(update({ ...plain, version: 4 }));
             await refusal;
-            expect(readFresh, 'a refused fact is not read again').toHaveBeenCalledTimes(3);
+            expect(readFresh, 'a refused fact is followed by one fresh read').toHaveBeenCalledTimes(4);
         } finally { observation.dispose(); }
     });
 
@@ -405,17 +405,31 @@ describe('Account mode downgrade pin', () => {
     const downgrade = { code: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, canTryAgain: false };
 
     it('refuses a pushed plain fact while this device holds active Account E2EE material', async () => {
-        const readFresh = vi.fn(async () => encrypted);
+        const pushed = { ...plain, version: 3, updatedAt: 3 };
+        const readFresh = vi.fn(async () => pushed).mockResolvedValueOnce(encrypted);
         const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'active', readFresh, unavailable });
         try {
             observation.connected();
             await observation.read();
-            expect(observation.update(update({ ...plain, version: 3, updatedAt: 3 }))).toBe(true);
+            expect(observation.update(update(pushed))).toBe(true);
             expect(observation.peek()).toBeNull();
             await expect(observation.read()).rejects.toMatchObject(downgrade);
-            // Locked, not retried: the refusal settles until real invalidation.
+            // One fresh read, because only that answer carries the person's own statement. Then locked, not retried.
             await expect(observation.read()).rejects.toMatchObject(downgrade);
-            expect(readFresh).toHaveBeenCalledTimes(1);
+            expect(readFresh).toHaveBeenCalledTimes(2);
+        } finally { observation.dispose(); }
+    });
+
+    it('goes on after a pushed plain fact when its fresh read followed the person\'s statement', async () => {
+        const pushed = { ...plain, version: 3, updatedAt: 3 };
+        let custody: 'active' | 'historical' = 'active';
+        const readFresh = vi.fn(async () => { custody = 'historical'; return pushed; }).mockResolvedValueOnce(encrypted);
+        const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => custody, readFresh, unavailable });
+        try {
+            observation.connected();
+            await observation.read();
+            observation.update(update(pushed));
+            await expect(observation.read()).resolves.toMatchObject({ mode: 'plain' });
         } finally { observation.dispose(); }
     });
 

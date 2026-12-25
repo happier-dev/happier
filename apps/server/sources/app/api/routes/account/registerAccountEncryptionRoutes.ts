@@ -128,7 +128,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 const { user, currentness, recipient } = await inTx(async tx => {
                     const user = await tx.account.findUnique({
                         where: { id: actorAccountId },
-                        select: accountEncryptionCurrentnessSelect,
+                        select: { ...accountEncryptionCurrentnessSelect, encryptionOffStatement: true },
                     });
                     const currentness = user ? projectAccountEncryptionCurrentnessFromRow(user) : null;
                     // A seal needs the exact refusal even if no signed recipient can be returned.
@@ -158,7 +158,10 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                     ...currentness,
                     signedXWingRecipient: recipient.value.signedXWingRecipient,
                     recipientEd25519Pk: recipient.value.recipientEd25519Pk,
-                } : currentness);
+                } : currentness.mode === 'plain' && user.encryptionOffStatement && request.authTokenKind !== 'api_token'
+                    // Only the person's own devices hold the keys that open it.
+                    ? { ...currentness, encryptionOffStatement: user.encryptionOffStatement }
+                    : currentness);
             } catch (error) {
                 if (error instanceof InactiveAccountError || readDatabaseErrorCode(error)) throw error;
                 return reply.code(500).send({ error: "internal" });

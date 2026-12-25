@@ -192,6 +192,13 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ok: false, ...failure }, 'fallback'))
             .toBe(t('server.homes.accountModeDowngradeUnverifiedTitle'));
     });
+    it('names the command when a computer, not this device, waits for the encryption change to be confirmed', () => {
+        const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+            error: 'invalid_request', code: 'account_mode_downgrade_unverified', requestId: 'request-unconfirmed' }));
+        const message = resolveActionExecutionFailureMessage(failure, 'fallback');
+        expect(message).toContain(t('machineDetailPage.recovery.enrollmentRequired'));
+        expect(message).toContain('happier auth keep-encryption-keys');
+    });
     it('guides a refused in-session model change to a new session', () => {
         const activeSelection = {
             agentTargetKey: 'agent:happier.agent.ohmypi/ohmypi',

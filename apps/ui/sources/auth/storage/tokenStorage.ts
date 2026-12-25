@@ -1067,6 +1067,7 @@ const AuthCredentialsSchema = z.pipe(z.strictObject({
     })),
     rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
     custody: z.optional(z.literal('historical')),
+    encryptionOffAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
 }).check(z.superRefine((record, context) => {
     // Known material fields select the credential shape; dropping additive
     // fields must never reinterpret E2EE or conflicting material as keyless.
@@ -1082,7 +1083,8 @@ const AuthCredentialsSchema = z.pipe(z.strictObject({
         context.addIssue({ code: 'custom', message: 'Invalid credential material shape' });
     }
 })), z.transform((record): AuthCredentials => {
-    const custody = record.custody ? { custody: record.custody } : {};
+    const custody = { ...(record.custody ? { custody: record.custody } : {}),
+        ...(record.encryptionOffAtMs !== undefined ? { encryptionOffAtMs: record.encryptionOffAtMs } : {}) };
     const refresh = record.refreshCredential ? { refreshCredential: record.refreshCredential } : {};
     return record.secret !== undefined
         ? { token: record.token, secret: record.secret, ...refresh, ...custody,
@@ -1265,9 +1267,10 @@ export function needsPairingContentRelink(credentials: AuthCredentials | null): 
 export function withAccountE2eeCustody(
     credentials: AccountE2eeAuthCredentials,
     custody: 'active' | 'historical',
+    encryptionOffAtMs?: number,
 ): AccountE2eeAuthCredentials {
     const { custody: _previous, ...material } = credentials;
-    return custody === 'historical' ? { ...material, custody } : material;
+    return { ...material, ...(custody === 'historical' ? { custody } : {}), ...(encryptionOffAtMs !== undefined ? { encryptionOffAtMs } : {}) };
 }
 
 export function deriveRecoveryContentKey(secret: string | Uint8Array): DataKeyAuthCredentials['encryption'] {
@@ -3343,9 +3346,16 @@ async function writeHomeCredentialsForServerScope(
         }
     }
 
-    const effectiveCredentials = options.preserveHistoricalEncryption && !options.expectedCredentials
+    const isNewSignIn = options.preserveHistoricalEncryption === true && !options.expectedCredentials;
+    const admittedCredentials = isNewSignIn
         ? credentialsForAuthenticationRefresh(currentCredentials, credentials, options.verifiedPlainAccount === true) : credentials;
-    if (!effectiveCredentials) return { stored: false, serverId: identity.serverId, rollback: null };
+    if (!admittedCredentials) return { stored: false, serverId: identity.serverId, rollback: null };
+    // A new sign-in brings active keys only while the Account is encrypted, so an earlier statement that encryption was
+    // turned off can't be meant for it. No save lowers the time: a credential held in memory can predate the saved one.
+    const encryptionOffAtMs = Math.max(admittedCredentials.encryptionOffAtMs ?? 0, currentCredentials?.encryptionOffAtMs ?? 0,
+        isNewSignIn && readAccountE2eeCustody(credentials) === 'active' ? Date.now() : 0);
+    const effectiveCredentials = encryptionOffAtMs > 0 && holdsAccountE2eeMaterial(admittedCredentials)
+        ? { ...admittedCredentials, encryptionOffAtMs } : admittedCredentials;
     const previousPreviewScope = Platform.OS === 'android'
         ? homeAccountCredentialScope(identity.serverId, currentCredentials?.token) : null;
     const nextPreviewScope = Platform.OS === 'android'

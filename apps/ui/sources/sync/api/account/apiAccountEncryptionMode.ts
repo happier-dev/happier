@@ -21,6 +21,9 @@ import {
 } from '@/sync/domains/server/serverRuntime';
 import { HappyError } from '@/utils/errors/errors';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import {
     ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
     AccountEncryptionModeResponseSchema,
@@ -757,8 +760,28 @@ async function readAccountEncryptionCurrentness(
     usage: AccountEncryptionReadUsage,
 ): Promise<AccountEncryptionCurrentnessResponse> {
     const currentness = await readReportedAccountEncryptionCurrentness(credentials, options, usage);
-    admitReportedAccountMode({ reported: currentness.mode, custody: readAccountE2eeCustody(credentials) });
+    const custody = readAccountE2eeCustody(credentials);
+    if (currentness.encryptionOffStatement && custody !== 'absent') {
+        fireAndForget(followEncryptionOffStatement(credentials, options, currentness.encryptionOffStatement),
+            { tag: 'apiAccountEncryptionMode.followEncryptionOffStatement' });
+    }
+    admitReportedAccountMode({ reported: currentness.mode, custody });
     return currentness;
+}
+
+/** Another device turned encryption off. Its statement lets this one go on; the Home's report alone never does. */
+async function followEncryptionOffStatement(
+    credentials: AuthCredentials, options: AccountEncryptionCurrentnessReadOptions, ciphertext: string,
+): Promise<void> {
+    const serverId = options.request ? readHttpConditionalTransportScope(options.request)?.serverId : getActiveServerSnapshot().serverId;
+    const profile = serverId ? getServerProfileById(serverId) : null;
+    const accountId = tryReadAccountIdFromToken(credentials.token);
+    if (!serverId || !profile?.serverIdentityId || !accountId) return;
+    const encryptionOffAtMs = readAccountEncryptionOffAtMsV1({ ciphertext, accountId, homeId: profile.serverIdentityId,
+        material: resolveAccountScopedCryptoMaterialFromCredentials(credentials) });
+    if (encryptionOffAtMs === null || encryptionOffAtMs <= (credentials.encryptionOffAtMs ?? -1)) return;
+    const { followAccountEncryptionChange } = await import('@/sync/ops/account/accountE2eeMaterialCustody');
+    await followAccountEncryptionChange({ credentials, target: { serverUrl: profile.serverUrl, serverId }, custody: 'historical', encryptionOffAtMs });
 }
 
 /**

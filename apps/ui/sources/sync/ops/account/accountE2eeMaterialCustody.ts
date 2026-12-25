@@ -7,9 +7,13 @@ import { parseToken } from '@/utils/auth/parseToken';
 import {
     holdsAccountE2eeMaterial,
     readAccountE2eeCustody,
+    TokenStorage,
     withAccountE2eeCustody,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type { CapturedAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
 
 /**
@@ -22,17 +26,50 @@ export async function persistAccountE2eeMaterialCustody(params: Readonly<{
     /** Before the Account opens nothing runs under the credential yet, so only its Home is known. */
     captured: Pick<CapturedAccountSettingsRequest, 'target'> & Partial<Pick<CapturedAccountSettingsRequest, 'prepareCredentialAdoption'>>;
     persistCredentials: AuthContextType['loginWithCredentials'];
+    /** The statement of the person's choice this follows. */
+    encryptionOffAtMs?: number;
 }>): Promise<boolean> {
     const { credentials, captured } = params;
     if (!holdsAccountE2eeMaterial(credentials)) return false;
     if (readAccountE2eeCustody(credentials) === params.custody) return true;
-    const next = withAccountE2eeCustody(credentials, params.custody);
+    const next = withAccountE2eeCustody(credentials, params.custody, params.encryptionOffAtMs);
     captured.prepareCredentialAdoption?.(next);
-    const result = await params.persistCredentials(next, {
-        target: { serverUrl: captured.target.serverUrl, serverId: captured.target.serverId },
-        expectedCredentials: credentials,
-    });
-    return result.kind === 'completed';
+    try {
+        const result = await params.persistCredentials(next, {
+            target: { serverUrl: captured.target.serverUrl, serverId: captured.target.serverId },
+            expectedCredentials: credentials,
+        });
+        return result.kind === 'completed';
+    } catch (error) {
+        // The Home's push, or another tab, can lead to the same save before this one.
+        const stored = await TokenStorage.getCredentialsForServerUrl(captured.target.serverUrl, { serverId: captured.target.serverId });
+        if (stored && resolveAuthCredentialsScopeKey(stored) === resolveAuthCredentialsScopeKey(next)) return true;
+        throw error;
+    }
+}
+
+/**
+ * Encryption was turned off or on again on another device, and this device's keys follow. The caller has checked why:
+ * `historical` needs the statement only the Account's keys can seal, `active` needs these to be the Account's current keys.
+ * A newer statement's time is saved also when the keys are history already, so it can't count after encryption is on again.
+ * Changing the custody at the open Home reconnects it.
+ */
+export async function followAccountEncryptionChange(params: Readonly<{
+    credentials: AuthCredentials;
+    target: Readonly<{ serverUrl: string; serverId: string }>;
+}> & (Readonly<{ custody: 'historical'; encryptionOffAtMs: number }> | Readonly<{ custody: 'active' }>)): Promise<void> {
+    const { target, custody } = params;
+    const stored = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+    if (!stored || !holdsAccountE2eeMaterial(stored)
+        || resolveAuthCredentialsScopeKey(stored) !== resolveAuthCredentialsScopeKey(params.credentials)) return;
+    const encryptionOffAtMs = 'encryptionOffAtMs' in params ? params.encryptionOffAtMs : undefined;
+    const alreadySo = readAccountE2eeCustody(stored) === custody;
+    if (encryptionOffAtMs === undefined ? alreadySo : encryptionOffAtMs <= (stored.encryptionOffAtMs ?? -1)) return;
+    if (!await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId, expectedCredentials: stored },
+        withAccountE2eeCustody(stored, custody, encryptionOffAtMs))) return;
+    if (alreadySo || !areServerProfileIdentifiersEquivalent(target.serverId, getActiveServerSnapshot().serverId)) return;
+    const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    await switchConnectionToActiveServer();
 }
 
 /**

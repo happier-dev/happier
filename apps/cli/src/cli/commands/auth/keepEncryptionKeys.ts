@@ -33,8 +33,10 @@ export async function handleAuthKeepEncryptionKeys(argv: string[] = [], signal?:
     return;
   }
   try {
-    await fetchAccountEncryptionCurrentnessFromServer({ credentials: credentials, token: credentials.token, ...(signal ? { signal } : {}) });
-    console.log(neutral('This Account is end-to-end encrypted. Nothing to change.'));
+    const { mode } = await fetchAccountEncryptionCurrentnessFromServer({ credentials: credentials, token: credentials.token, ...(signal ? { signal } : {}) });
+    // This read can itself follow the person's own statement that encryption was turned off.
+    if (mode === 'plain') printKeysKept();
+    else console.log(neutral('This Account is end-to-end encrypted. Nothing to change.'));
     return;
   } catch (error) {
     if (!isAccountModeDowngradeUnverifiedError(error)) throw error;
@@ -47,6 +49,10 @@ export async function handleAuthKeepEncryptionKeys(argv: string[] = [], signal?:
   if (!await writeAccountE2eeCustodyForServerId(serverId, credentials.token, 'historical')) {
     throw new Error('Stored credentials changed while confirming. Run the command again.');
   }
+  printKeysKept();
+}
+
+function printKeysKept(): void {
   console.log(ok('Kept the keys for older encrypted history'));
   console.log(gray(`  A running daemon applies this when it reconnects; run ${cmd('happier daemon restart')} to apply it now.`));
 }

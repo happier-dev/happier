@@ -185,7 +185,7 @@ it('replaces the E2EE password through one existing-Account key proof before per
     await replacePassword();
     expect(PasswordMutationPreparationRequestV1Schema.parse(homes.requestsFor(PREPARE)[0]?.input)).toMatchObject({ action: 'recover', expectedCredentialRevision: 7, normalizedNativeEmail: 'person@example.test' });
     expect(AccountPasswordChangeRequestV1Schema.parse(homes.requestsFor(CHANGE)[0]?.input)).toMatchObject({ kind: 'e2ee', action: 'recover', expectedCredentialRevision: 7 });
-    await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId })).toEqual({ token, secret: key }));
+    await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId })).toEqual({ token, secret: key, encryptionOffAtMs: expect.any(Number) }));
     expect(homes.requestsFor(CHANGE)).toHaveLength(1); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
 });
 it('replaces a password using the current tagged backup and original Account locator', async () => {
@@ -226,7 +226,7 @@ it('hands the protected sign-in entry back only after recovering the exact Home'
 it('activates the exact recovered Home before showing its content, with another Home focused', async () => {
     await recoverOnHomeB(); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
     expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeIdForIdentifier(homeBProfileId));
-    await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_B_URL, { serverId: resolveServerProfileScopeIdForIdentifier(homeBProfileId) })).toEqual({ token, secret: key }));
+    await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_B_URL, { serverId: resolveServerProfileScopeIdForIdentifier(homeBProfileId) })).toEqual({ token, secret: key, encryptionOffAtMs: expect.any(Number) }));
 });
 it('stays on recovery with a retry when the recovered Home cannot be activated', async () => {
     blockFocus = true; await recoverOnHomeB();
@@ -272,7 +272,7 @@ it.each([['local', 'c'], ['private network', 'd']] as const)('replaces the passw
     await mount(home); await proveKey(); await replacePassword();
     expect(KeyChallengeV2AuthRequestSchema.parse(homes.requestsFor('/v1/auth')[0]?.input)).toMatchObject({ challengeId: `challenge-${home}`, requireExistingAccount: true });
     expect(homes.requestsFor(PREPARE)).toHaveLength(1);
-    await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(url, { serverId: resolveServerProfileScopeIdForIdentifier(id) }), screen!.getTextContent()).toEqual({ token, secret: key }));
+    await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(url, { serverId: resolveServerProfileScopeIdForIdentifier(id) }), screen!.getTextContent()).toEqual({ token, secret: key, encryptionOffAtMs: expect.any(Number) }));
 });
 it.each(['the Home', 'another machine', 'another machine after the first step'])('asks who answers before the replacement password leaves (%s answers)', async (answers) => {
     const home = await homes.addHome({ name: 'Home C', serverUrl: HOME_C_URL, serverIdentityId: 'srv_home_c', accountId: 'account-1', credentials: { token, secret: key }, accountEncryptionMode: 'e2ee', active: false });

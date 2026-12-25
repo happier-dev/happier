@@ -7,6 +7,7 @@ export {
   AccountEncryptionMigrateRequestBindingDigestV1Schema,
   type AccountEncryptionMigrateRequestBindingDigestV1,
 };
+import { AccountEncryptionOffCiphertextSchema } from './encryptionMode.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { AccountEncryptionMigrateDiscussionsDirectiveV1Schema } from '../discussions/accountEncryptionMigration.js';
 import { ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
@@ -1821,6 +1822,7 @@ export type AccountEncryptionMigrateSettingsHistoryInventoryPage = z.infer<typeo
 
 const AccountEncryptionMigrateCurrentRequestShape: {
   readonly toMode: typeof AccountEncryptionMigrateToModeSchema;
+  readonly encryptionOffStatement: z.ZodMiniOptional<typeof AccountEncryptionOffCiphertextSchema>;
   readonly targetAccountRecipient: z.ZodMiniOptional<typeof AccountPqCurrentBindingProofSchema>;
   readonly expectedAccountVersion: typeof NonNegativeSafeIntegerSchema;
   readonly expectedSigningKeyFingerprint: z.ZodMiniNullable<z.ZodMiniString<string>>;
@@ -1863,6 +1865,8 @@ const AccountEncryptionMigrateCurrentRequestShape: {
   readonly passwordCredential: z.ZodMiniOptional<typeof AccountEncryptionMigrateTransitionPasswordCredentialSchema>;
 } = {
   toMode: AccountEncryptionMigrateToModeSchema,
+  /** The person's choice to turn encryption off, sealed for their other devices. */
+  encryptionOffStatement: z.optional(AccountEncryptionOffCiphertextSchema),
   targetAccountRecipient: z.optional(AccountPqCurrentBindingProofSchema),
   expectedAccountVersion: NonNegativeSafeIntegerSchema,
   expectedSigningKeyFingerprint:

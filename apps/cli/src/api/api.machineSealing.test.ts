@@ -532,7 +532,8 @@ it.each([
   expect(f.counts().writes).toBe(0);
   if (operation === 'registration' && change === 'epoch') expect(readHttpStatus(result)).toBe(401);
   else expect(result).toMatchObject({ code: 'machine_content_key_unavailable' });
-  expect(f.counts()).toEqual({ identityReads: 1, modeReads: 1, writes: 0 });
+  // Only the identity read can carry the person's own statement that encryption was turned off, so a refused Plain asks it once.
+  expect(f.counts()).toEqual({ identityReads: mode === 'e2ee' && change === 'mode' ? 2 : 1, modeReads: 1, writes: 0 });
 });
 
 it('preserves a sign-in conflict as a terminal typed re-pair refusal', async () => {
