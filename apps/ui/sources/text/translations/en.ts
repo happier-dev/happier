@@ -25331,12 +25331,7 @@ const enProjects = {
     pin: 'Pin',
     unpin: 'Unpin',
     remove: 'Remove',
-    removeBlockedBySyncTitle: 'Stop syncing first?',
-    removeBlockedBySyncBody: ({ count }: { count: number }) =>
-      count === 1
-        ? 'This project is still part of a workspace sync relationship. Stop syncing to remove it. Files in both workspaces stay in place.'
-        : `This project is still part of ${count} workspace sync relationships. Stop syncing to remove it. Files in both workspaces stay in place.`,
-    removeBlockedBySyncConfirm: 'Stop syncing and remove',
+    removeConsequence: 'Its files and Sessions stay on the machine. You can add the Project again.',
     removeStopSyncingFailed:
       'Happier could not stop syncing this project. Try again from its workspace sync details.',
   },

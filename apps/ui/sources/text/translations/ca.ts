@@ -21764,11 +21764,7 @@ La meva pregunta: `,
             addFirst: 'Afegeix un projecte',
         },
         actions: {
-            removeBlockedBySyncTitle: "Deixar de sincronitzar primer?",
-            removeBlockedBySyncBody: ({ count }: { count: number }) => count === 1
-                ? "Aquest projecte encara forma part d’una relació de sincronització d’espai de treball. Deixa de sincronitzar per eliminar-lo. Els fitxers dels dos espais de treball es mantenen al seu lloc."
-                : `Aquest projecte encara forma part de ${count} relacions de sincronització d’espai de treball. Deixa de sincronitzar per eliminar-lo. Els fitxers dels dos espais de treball es mantenen al seu lloc.`,
-            removeBlockedBySyncConfirm: "Deixa de sincronitzar i elimina",
+            removeConsequence: "Els fitxers i les sessions es queden a la màquina. Pots tornar a afegir el projecte.",
             removeStopSyncingFailed: "Happier no ha pogut deixar de sincronitzar aquest projecte. Torna-ho a provar des dels detalls de sincronització de l’espai de treball.",
             addProjectToMachine: 'Afegeix un projecte a aquesta màquina',
             addProject: 'Afegeix un projecte',

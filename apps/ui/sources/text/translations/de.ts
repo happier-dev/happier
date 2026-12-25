@@ -22997,11 +22997,7 @@ settingsSession: {
             addFirst: 'Ein Projekt hinzufügen',
         },
         actions: {
-            removeBlockedBySyncTitle: "Zuerst Synchronisierung beenden?",
-            removeBlockedBySyncBody: ({ count }: { count: number }) => count === 1
-                ? "Dieses Projekt gehört noch zu einer Workspace-Synchronisierungsbeziehung. Beende die Synchronisierung, um es zu entfernen. Dateien in beiden Workspaces bleiben erhalten."
-                : `Dieses Projekt gehört noch zu ${count} Workspace-Synchronisierungsbeziehungen. Beende die Synchronisierung, um es zu entfernen. Dateien in beiden Workspaces bleiben erhalten.`,
-            removeBlockedBySyncConfirm: "Synchronisierung beenden und entfernen",
+            removeConsequence: "Dateien und Sitzungen bleiben auf dem Gerät. Du kannst das Projekt wieder hinzufügen.",
             removeStopSyncingFailed: "Happier konnte die Synchronisierung dieses Projekts nicht beenden. Versuche es erneut über die Workspace-Synchronisierungsdetails.",
             addProjectToMachine: 'Projekt zu diesem Rechner hinzufügen',
             addProject: 'Projekt hinzufügen',

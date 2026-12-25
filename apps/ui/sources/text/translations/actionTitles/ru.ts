@@ -935,7 +935,7 @@ export const ru = {
     projects_context_update: "Обновить контекст проекта",
     projects_visibility_set: "Скрыть или показать проект",
     projects_workspace_update: 'Изменить метку, закрепление или проект рабочего пространства',
-    projects_workspace_forget: "Забыть рабочее пространство",
+    projects_workspace_forget: "Убрать проект",
     projects_list: "Показать проекты",
     prompts_invocations_list: "Показать вызовы промптов",
     prompts_invocation_resolve: "Получить текст вызова промпта",

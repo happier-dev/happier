@@ -22809,11 +22809,7 @@ settingsSession: {
       addFirst: "プロジェクトを追加",
     },
     actions: {
-      removeBlockedBySyncTitle: "先に同期を停止しますか？",
-      removeBlockedBySyncBody: ({ count }: { count: number }) => count === 1
-          ? "このプロジェクトはまだワークスペース同期の関係に含まれています。削除するには同期を停止してください。両方のワークスペースのファイルはそのまま残ります。"
-          : `このプロジェクトはまだ ${count} 件のワークスペース同期の関係に含まれています。削除するには同期を停止してください。両方のワークスペースのファイルはそのまま残ります。`,
-      removeBlockedBySyncConfirm: "同期を停止して削除",
+      removeConsequence: "ファイルとセッションはマシンに残ります。プロジェクトはもう一度追加できます。",
       removeStopSyncingFailed: "このプロジェクトの同期を停止できませんでした。ワークスペース同期の詳細から再試行してください。",
       addProjectToMachine: "このマシンにプロジェクトを追加",
       addProject: "プロジェクトを追加",

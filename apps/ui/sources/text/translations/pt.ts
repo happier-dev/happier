@@ -22992,11 +22992,7 @@ settingsSession: {
       addFirst: "Adicionar um projeto",
     },
     actions: {
-      removeBlockedBySyncTitle: "Parar a sincronização primeiro?",
-      removeBlockedBySyncBody: ({ count }: { count: number }) => count === 1
-          ? "Este projeto ainda faz parte de uma relação de sincronização de espaço de trabalho. Pare a sincronização para removê-lo. Os arquivos em ambos os espaços de trabalho permanecem no lugar."
-          : `Este projeto ainda faz parte de ${count} relações de sincronização de espaço de trabalho. Pare a sincronização para removê-lo. Os arquivos em ambos os espaços de trabalho permanecem no lugar.`,
-      removeBlockedBySyncConfirm: "Parar a sincronização e remover",
+      removeConsequence: "Os arquivos e as sessões ficam na máquina. Você pode adicionar o projeto de novo.",
       removeStopSyncingFailed: "O Happier não conseguiu parar a sincronização deste projeto. Tente novamente nos detalhes de sincronização.",
       addProjectToMachine: "Adicionar projeto a esta máquina",
       addProject: "Adicionar projeto",

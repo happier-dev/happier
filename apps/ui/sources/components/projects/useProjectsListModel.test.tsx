@@ -26,13 +26,15 @@ installDisconnectedServerSocketBoundary();
 const { forgetProjectWorkspace } = await import('@/sync/ops/actions/projectWorkspaceActions');
 const confirmation = vi.hoisted(() => ({ name: 'Renamed' }));
 const routerPush = vi.hoisted(() => vi.fn());
+const routerReplace = vi.hoisted(() => vi.fn());
+const route = vi.hoisted(() => ({ pathname: '/projects' }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: { prompt: async () => confirmation.name } }).module;
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: { push: routerPush } }).module;
+    return createExpoRouterMock({ pathname: () => route.pathname, router: { push: routerPush, replace: routerReplace } }).module;
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -41,6 +43,10 @@ vi.mock('react-native-unistyles', async () => {
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({});
+});
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
 });
 // Counting probe only: the real projection runs; the test counts how often the tree is rebuilt.
 const treeBuilds = vi.hoisted(() => ({ count: 0 }));
@@ -568,6 +574,22 @@ describe('Projects model Action admission', () => {
         });
         expect(rows.find(row => row.key.kind === 'workspace-ref')?.content).toBeNull();
         await hook.unmount();
+    });
+
+    it('goes back to Projects after removing the Project that is open', async () => {
+        await homes.setActionPolicy(serverId, 'projects.workspace.forget', 'ui', 'allowed');
+        const { ProjectsColumn } = await import('./ProjectsColumn');
+        route.pathname = '/projects/ref/overview';
+        try {
+            const screen = await renderScreen(<ProjectsColumn />);
+            const menu = screen.root.findAll(node => node.props.workspaceRef?.id === 'ref' && 'onRemove' in node.props)[0]!;
+            await act(async () => {
+                menu.props.onRemove();
+                await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/projects'), { timeout: 10_000 });
+            });
+            expect(rows.find(row => row.key.kind === 'workspace-ref')?.content).toBeNull();
+            await screen.unmount();
+        } finally { route.pathname = '/projects'; }
     });
 
     it('opens New session here with exact placement and offers the same Clone/Manage data', async () => {

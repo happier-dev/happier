@@ -22709,11 +22709,7 @@ settingsSession: {
       addFirst: "Dodaj projekt",
     },
     actions: {
-      removeBlockedBySyncTitle: "Najpierw zatrzymać synchronizację?",
-      removeBlockedBySyncBody: ({ count }: { count: number }) => count === 1
-          ? "Ten projekt nadal należy do relacji synchronizacji przestrzeni roboczej. Zatrzymaj synchronizację, aby go usunąć. Pliki w obu przestrzeniach roboczych pozostaną na miejscu."
-          : `Ten projekt nadal należy do ${count} relacji synchronizacji przestrzeni roboczej. Zatrzymaj synchronizację, aby go usunąć. Pliki w obu przestrzeniach roboczych pozostaną na miejscu.`,
-      removeBlockedBySyncConfirm: "Zatrzymaj synchronizację i usuń",
+      removeConsequence: "Pliki i sesje pozostają na maszynie. Projekt można dodać ponownie.",
       removeStopSyncingFailed: "Happier nie mógł zatrzymać synchronizacji tego projektu. Spróbuj ponownie w szczegółach synchronizacji.",
       addProjectToMachine: "Dodaj projekt do tej maszyny",
       addProject: "Dodaj projekt",

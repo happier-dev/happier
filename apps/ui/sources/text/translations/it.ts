@@ -22896,11 +22896,7 @@ settingsSession: {
       addFirst: "Aggiungi un progetto",
     },
     actions: {
-      removeBlockedBySyncTitle: "Interrompere prima la sincronizzazione?",
-      removeBlockedBySyncBody: ({ count }: { count: number }) => count === 1
-          ? "Questo progetto fa ancora parte di una relazione di sincronizzazione dell’area di lavoro. Interrompi la sincronizzazione per rimuoverlo. I file in entrambe le aree di lavoro restano al loro posto."
-          : `Questo progetto fa ancora parte di ${count} relazioni di sincronizzazione dell’area di lavoro. Interrompi la sincronizzazione per rimuoverlo. I file in entrambe le aree di lavoro restano al loro posto.`,
-      removeBlockedBySyncConfirm: "Interrompi la sincronizzazione e rimuovi",
+      removeConsequence: "I file e le sessioni restano sulla macchina. Puoi aggiungere di nuovo il progetto.",
       removeStopSyncingFailed: "Happier non è riuscito a interrompere la sincronizzazione di questo progetto. Riprova dai dettagli di sincronizzazione.",
       addProjectToMachine: "Aggiungi progetto a questa macchina",
       addProject: "Aggiungi progetto",

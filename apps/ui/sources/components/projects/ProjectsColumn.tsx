@@ -38,6 +38,8 @@ type ColumnMenuInputs = Readonly<{
     projectRefByKey: ReadonlyMap<string, ProjectsListModel['groups']['projectGroups'][number]>;
     model: ProjectsListModel;
     creation: ReturnType<typeof useProjectRowCreationActions>;
+    /** Runs once a Project is out of the list, so the page it had open doesn't stay behind as a missing one. */
+    onRemoved: (ref: WorkspaceRefV1) => void;
 }>;
 
 /** Pin presentation subscribes per row; user intents resolve the current checkout and handlers. */
@@ -69,7 +71,10 @@ function ProjectsColumnRowMenu({ row, inputs }: Readonly<{ row: ProjectsTreeRow;
             onTogglePinned={() => { void actOnRef(ref => inputs.current.model.togglePinned(ref.id)); }}
             onRename={() => { void actOnRef(inputs.current.model.renameProject); }}
             onReset={() => { void actOnRef(inputs.current.model.resetProjectName); }}
-            onRemove={() => { void actOnRef(inputs.current.model.removeProject); }}
+            onRemove={() => { void actOnRef(async (ref) => {
+                const removal = await inputs.current.model.removeProject(ref);
+                if (removal?.ok && !('kind' in removal)) inputs.current.onRemoved(ref);
+            }); }}
             onNewSession={() => actOnRef(inputs.current.creation.newSession)}
             onSaveAsSource={() => actOnRef(inputs.current.creation.saveSource)}
             onHideProject={project ? () => {
@@ -144,8 +149,9 @@ export const ProjectsColumn = React.memo(function ProjectsColumn() {
     const projectRefByKey = React.useMemo(() => new Map(
         [...model.groups.projectGroups, ...model.groups.hiddenProjectGroups].flatMap((group) => group.items[0] ? [[group.projectKey.projectKey, group] as const] : []),
     ), [model.groups.hiddenProjectGroups, model.groups.projectGroups]);
-    const menuInputs = React.useRef<ColumnMenuInputs>({ refsById, projectRefByKey, model, creation });
-    menuInputs.current = { refsById, projectRefByKey, model, creation };
+    const onRemoved = (ref: WorkspaceRefV1) => { if (ref.id === openId) router.replace('/projects' as never); };
+    const menuInputs = React.useRef<ColumnMenuInputs>({ refsById, projectRefByKey, model, creation, onRemoved });
+    menuInputs.current = { refsById, projectRefByKey, model, creation, onRemoved };
     const renderRowMenu = React.useCallback((row: ProjectsTreeRow) => <ProjectsColumnRowMenu row={row} inputs={menuInputs} />, []);
     // Saved-not-open Sources after the tree and the "+" composition: one owner for every Projects entrance.
     const { addSources, saved, cloneRepository } = model;

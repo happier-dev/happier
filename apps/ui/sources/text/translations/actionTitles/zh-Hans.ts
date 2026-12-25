@@ -935,7 +935,7 @@ export const zhHans = {
     projects_context_update: "更新项目上下文",
     projects_visibility_set: "隐藏或显示项目",
     projects_workspace_update: '更新工作区的标签、固定状态或项目',
-    projects_workspace_forget: "忘记工作区",
+    projects_workspace_forget: "移除项目",
     projects_list: "列出项目",
     prompts_invocations_list: "列出提示词调用",
     prompts_invocation_resolve: "解析提示词调用",

@@ -241,7 +241,7 @@ function createProjectContextActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'projects.workspace.forget', approval: {result: 'required'}, title: 'Forget a workspace',
+    id: 'projects.workspace.forget', approval: {result: 'required'}, title: 'Remove a project',
     irreversible: true,
     description: 'Forget one accepted Home-qualified private workspace after approval. Linked workspaces are protected; no files, Sessions or Sources are deleted.',
     sideEffectClass: 'danger', changesAccount: true, safety: 'danger', executionPlacement: 'account', placements: [],

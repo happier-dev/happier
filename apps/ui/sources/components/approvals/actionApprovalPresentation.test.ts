@@ -59,6 +59,10 @@ describe('the shared Action approval presentation owner', () => {
         expect(shown.summary).not.toContain('this agent');
     });
 
+    it('says what stays when a Project is removed', () => {
+        expect(presentActionApproval({ actionId: 'projects.workspace.forget', kind: 'confirmation',
+            actionArgs: { serverId: 'home', workspaceId: 'ref' } }).summary).toBe(t('projects.actions.removeConsequence'));
+    });
     it('leaves a Team credential out of the header because its catalog row names it', () => {
         const actionId = 'teams.credentials.get';
         const actionArgs = getActionSpec(actionId).inputSchema.parse({ resourceId: '67cffe92-bd4e-4b28-8512-706b1cc4ab77' });

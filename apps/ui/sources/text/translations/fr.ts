@@ -22773,11 +22773,7 @@ settingsSession: {
       addFirst: "Ajouter un projet",
     },
     actions: {
-      removeBlockedBySyncTitle: "Arrêter la synchronisation d’abord ?",
-      removeBlockedBySyncBody: ({ count }: { count: number }) => count === 1
-          ? "Ce projet fait encore partie d’une relation de synchronisation d’espace de travail. Arrête la synchronisation pour le supprimer. Les fichiers des deux espaces de travail restent en place."
-          : `Ce projet fait encore partie de ${count} relations de synchronisation d’espace de travail. Arrête la synchronisation pour le supprimer. Les fichiers des deux espaces de travail restent en place.`,
-      removeBlockedBySyncConfirm: "Arrêter la synchronisation et supprimer",
+      removeConsequence: "Ses fichiers et ses sessions restent sur la machine. Tu peux ajouter le projet à nouveau.",
       removeStopSyncingFailed: "Happier n’a pas pu arrêter la synchronisation de ce projet. Réessaie depuis ses détails de synchronisation.",
       addProjectToMachine: "Ajouter un projet à cette machine",
       addProject: "Ajouter un projet",

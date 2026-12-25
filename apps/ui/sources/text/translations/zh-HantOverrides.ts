@@ -17248,11 +17248,7 @@ settingsSession: {
             addFirst: '新增專案',
         },
         actions: {
-            removeBlockedBySyncTitle: "先停止同步？",
-            removeBlockedBySyncBody: ({ count }: { count: number }) => count === 1
-                ? "此專案仍屬於某個工作區同步關係。請先停止同步再移除。兩個工作區中的檔案都會保留。"
-                : `此專案仍屬於 ${count} 個工作區同步關係。請先停止同步再移除。兩個工作區中的檔案都會保留。`,
-            removeBlockedBySyncConfirm: "停止同步並移除",
+            removeConsequence: "檔案和工作階段會保留在機器上。你可以再次新增此專案。",
             removeStopSyncingFailed: "Happier 無法停止此專案的同步。請在其工作區同步詳情中重試。",
             addProjectToMachine: '將專案加入此機器',
             addProject: '新增專案',

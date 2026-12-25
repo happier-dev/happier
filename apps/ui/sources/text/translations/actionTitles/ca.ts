@@ -935,7 +935,7 @@ export const ca = {
     projects_context_update: "Actualitza el context del projecte",
     projects_visibility_set: "Amaga o mostra un projecte",
     projects_workspace_update: 'Actualitza l’etiqueta, la fixació o el projecte de l’espai de treball',
-    projects_workspace_forget: "Oblida un espai de treball",
+    projects_workspace_forget: "Elimina un projecte",
     projects_list: "Llista els projectes",
     prompts_invocations_list: "Llista les invocacions d'instruccions",
     prompts_invocation_resolve: "Resol una invocació d'instruccions",

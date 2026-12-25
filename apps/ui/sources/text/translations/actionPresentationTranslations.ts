@@ -945,7 +945,7 @@ const en = {
         projects_context_update: "Update Project context",
         projects_visibility_set: "Hide or show a Project",
         projects_workspace_update: 'Update workspace label, pin or project',
-        projects_workspace_forget: "Forget a workspace",
+        projects_workspace_forget: "Remove a project",
         projects_list: "List projects",
         prompts_invocations_list: "List prompt invocations",
         prompts_invocation_resolve: "Resolve a prompt invocation",

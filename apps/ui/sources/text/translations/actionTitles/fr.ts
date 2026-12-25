@@ -935,7 +935,7 @@ export const fr = {
     projects_context_update: "Modifier le contexte du projet",
     projects_visibility_set: "Masquer ou afficher un projet",
     projects_workspace_update: 'Modifier le nom, l’épinglage ou le projet de l’espace de travail',
-    projects_workspace_forget: "Oublier un espace de travail",
+    projects_workspace_forget: "Retirer un projet",
     projects_list: "Lister les projets",
     prompts_invocations_list: "Lister les appels de prompt",
     prompts_invocation_resolve: "Résoudre un appel de prompt",

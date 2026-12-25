@@ -935,7 +935,7 @@ export const it = {
     projects_context_update: "Aggiorna il contesto del progetto",
     projects_visibility_set: "Nascondi o mostra un progetto",
     projects_workspace_update: 'Aggiorna l’etichetta, il fissaggio o il progetto dell’area di lavoro',
-    projects_workspace_forget: "Dimentica un'area di lavoro",
+    projects_workspace_forget: "Rimuovi un progetto",
     projects_list: "Elenca i progetti",
     prompts_invocations_list: "Elenca le invocazioni dei prompt",
     prompts_invocation_resolve: "Risolvi un'invocazione di prompt",

@@ -22520,11 +22520,7 @@ settingsSession: {
       addFirst: "添加项目",
     },
     actions: {
-      removeBlockedBySyncTitle: "先停止同步？",
-      removeBlockedBySyncBody: ({ count }: { count: number }) => count === 1
-          ? "此项目仍属于某个工作区同步关系。请先停止同步再移除。两个工作区中的文件都会保留。"
-          : `此项目仍属于 ${count} 个工作区同步关系。请先停止同步再移除。两个工作区中的文件都会保留。`,
-      removeBlockedBySyncConfirm: "停止同步并移除",
+      removeConsequence: "文件和会话会保留在机器上。你可以再次添加该项目。",
       removeStopSyncingFailed: "Happier 无法停止此项目的同步。请在其工作区同步详情中重试。",
       addProjectToMachine: "将项目添加到此机器",
       addProject: "添加项目",
