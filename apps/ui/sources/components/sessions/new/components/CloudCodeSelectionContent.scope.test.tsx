@@ -7,6 +7,7 @@ import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { setWorkflowProjectFilesSource } from '@/sync/domains/workflows/workflowProjectTarget';
 
@@ -49,7 +50,10 @@ it('copies a non-repository Project folder from a selected background Home throu
             profile: { connectedAccountsV4: [targetAccount] } },
         { key: 'active', serverUrl: 'https://code-active.test', accountId: 'active-account',
             profile: { connectedAccountsV4: [activeAccount] } },
-    ], route: request => request.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+    ], route: request => request.path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 && request.home === 'target'
+        ? Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [
+            { v: 1, subject: { kind: 'account', account: targetAccount.ref }, label: 'My own name' }] } } })
+        : request.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
         ? Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: request.home === 'target' ? [{
             id: 'target-notes', serverId: targetHomeId, machineId: 'target-machine', rootPath: '/srv/Notes',
             label: 'Notes', createdAtMs: 1,
@@ -74,6 +78,9 @@ it('copies a non-repository Project folder from a selected background Home throu
         if (github?.kind !== 'dynamic') throw new Error('Expected selected Home GitHub account group');
         expect(github.resolverKey).toContain('target-github');
         expect(github.resolverKey).not.toContain('active-github');
+        await vi.waitFor(() => expect(screen.findAllByType(SelectionList).find(node => node.props.testID === 'cloud-code-picker')
+            ?.props.rootStep.sections.find((candidate: { id: string }) => candidate.id === 'github:0:first').title).toContain('My own name'));
+        expect(homes.httpRequests.filter(request => request.home === 'target' && request.path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1)).toHaveLength(1);
         expect(homes.httpRequests.filter(request => request.home === 'target' && request.path === '/v1/account/profile')).toHaveLength(1);
         const section = picker?.props.rootStep.sections.find((candidate: { id: string }) => candidate.id === 'background-home-folders');
         expect(section?.kind).toBe('dynamic');

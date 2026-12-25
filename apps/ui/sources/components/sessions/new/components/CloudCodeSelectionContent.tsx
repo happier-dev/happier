@@ -20,6 +20,7 @@ import { useActiveServerAccountScope, useLaunchSelectionMachines, useProfile } f
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
+import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { useProjectSources } from '@/components/projects/sources/useProjectSources';
@@ -127,6 +128,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
         && account.ref.service.pluginId === GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId
         && account.ref.service.localId === GITHUB_CONNECTED_ACCOUNT_SERVICE.localId) : [],
         [listedAccounts, scope]);
+    const labelsByKey = useConnectedMetadataCatalog(scope, selectConnectedMetadataLabels, { enabled: connectedAccounts.length > 0 });
     const [branchNeeded, setBranchNeeded] = React.useState<CloudCodeRepositoryChoice | null>(null);
     const [pendingBranch, setPendingBranch] = React.useState('');
     const [showAddress, setShowAddress] = React.useState(false);
@@ -169,7 +171,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                         if (parsed.data.partial) throw directoryFailure('github_repository_directory_partial');
                         const label = presentQualifiedConnectedAccountTarget({
                             target: { kind: 'account', account: account.ref }, accounts: listedAccounts,
-                            groups: [], labelsByKey: {}, serviceTitle: t('settings.github'), presentIdentity: present,
+                            groups: [], labelsByKey, serviceTitle: t('settings.github'), presentIdentity: present,
                             serviceNamedBySurface: true,
                         }).primaryLabel;
                         for (const repository of parsed.data.repositories) {
@@ -306,7 +308,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
     const githubSection = (account: typeof connectedAccounts[number], index: number, cursor?: string, search?: string): SelectionListSectionDescriptor => ({
         kind: 'dynamic', id: `github:${index}:${cursor ?? 'first'}`, resolverKey: JSON.stringify([scope, account.ref, cursor, search]),
         title: cursor ? undefined : `${t('settings.github')} · ${presentQualifiedConnectedAccountTarget({
-            target: { kind: 'account', account: account.ref }, accounts: listedAccounts, groups: [], labelsByKey: {},
+            target: { kind: 'account', account: account.ref }, accounts: listedAccounts, groups: [], labelsByKey,
             serviceTitle: t('settings.github'), presentIdentity: present, serviceNamedBySurface: true,
         }).primaryLabel}`,
         retryLabel: t('common.retry'),
@@ -364,7 +366,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             ...staticSections.slice(1),
         ],
     }), [addressChoice, backgroundAccounts.status, backgroundAccounts.errorCode, backgroundAccounts.retry,
-        connectedAccounts, listedAccounts, present, props, scope, staticSections]);
+        connectedAccounts, labelsByKey, listedAccounts, present, props, scope, staticSections]);
     const selectedProject = props.selected && !props.selected.gitAccount && !props.selected.gitHubApp
         && props.projects.find(choice => choice.source.repository.nameWithOwner === props.selected?.source.repository.nameWithOwner);
     const github = props.selected && !selectedProject && props.githubAccounts?.flatMap((account, index) => account.repositories.map(choice => ({ choice, index })))

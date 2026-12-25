@@ -30,6 +30,9 @@ import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClie
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
 import { teamSummaryFixture } from '../../../../ui/sources/dev/testkit/fixtures/teamFixtures';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { registerMachineRpcHandlers } from './rpcHandlers';
 
 const accountId = 'owner';
@@ -44,7 +47,7 @@ const teamSelection = {
 } as const;
 const team = teamSummaryFixture();
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
 it.each([
   { sessionId: 'auth-failed-stopped', active: false, teamScoped: false },
@@ -61,6 +64,8 @@ it.each([
   const metadata = { machineId, path: '/test/workspace', host: 'test', flavor: 'muse', connectedServices,
     ...(pinned ? { multiProviderPoolPinV1: pin } : {}) };
   const signal = new AbortController().signal;
+  setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
   const teamRoutes = TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [{
     id: teamSelection.resourceId, teamId: team.id, resourceRevision: 7, displayName: null,
     readiness: { kind: 'available' }, recoveryAction: null, mayBroker: false, mayReceiveDirect: true,
@@ -81,7 +86,13 @@ it.each([
           configurationReady: true, configurationRevision: null, revisionSemantics: 'legacy_unfenced', credentialRevision: null },
       ],
     } };
-    if (!active && path === '/v1/account/encryption/currentness') return { status: 200, data: {
+    if (path.endsWith('/connected-metadata/presentation')) return { status: 200, data: { status: 'present', revision: 1,
+      content: { t: 'plain', v: { v: 1, entries: [
+        { v: 1, subject: { kind: 'account', account: { service, accountId: 'subscription' } }, label: 'My subscription' },
+      ] } } } };
+    if (path.endsWith('/connected-metadata/acknowledgements')) return { status: 200, data: { status: 'present', revision: 1,
+      content: { t: 'plain', v: { v: 1, entries: [] } } } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     } };
     if (!active && path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: {
@@ -134,7 +145,7 @@ it.each([
     } as const;
     const result = SessionConnectedServiceAuthSwitchOptionsResultSchema.parse(await handler(request, context));
     if (!result.ok) throw new Error(result.errorCode);
-    expect(result.options.map(option => option.label)).toEqual(teamScoped ? ['Subscription', 'Team credential'] : ['Subscription']);
+    expect(result.options.map(option => option.label)).toEqual(teamScoped ? ['My subscription', 'Team credential'] : ['My subscription']);
     expect(result.options[0]?.routing.bindings.bindingsByServiceId[serviceId])
       .toEqual({ source: 'connected', selection: 'profile', profileId: 'subscription' });
     if (teamScoped) expect(result.options[1]?.routing).toMatchObject({
@@ -197,6 +208,10 @@ it('projects eligible Team legs under one requester defaults read and shared gro
     directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
     connectedServiceSelections: [targetSelection], providerModels: [], sourcePresentation: { kind: 'connected_service', service: targetService },
   }], nextCursor: null });
+  const unnamed = (id: string) => ({ ref: { service, accountId: id }, status: 'connected', kind: 'oauth', authenticationModeId: 'device',
+    configurationReady: true, configurationRevision: null, revisionSemantics: 'legacy_unfenced', credentialRevision: null });
+  let labelsAvailable = true;
+  const labelReads: string[] = [];
   const groupReads: string[] = [];
   const sessionReads: string[] = [];
   const purposeReads: string[] = [];
@@ -207,7 +222,21 @@ it('projects eligible Team legs under one requester defaults read and shared gro
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const address = new URL(String(url));
     const authorization = config?.headers?.Authorization;
-    if (address.pathname === '/v1/account/profile') return { status: 200, data: { id: authorization === requesterAuthorization ? actor : accountId } };
+    if (address.pathname === '/v1/account/profile') return { status: 200, data: {
+      id: authorization === requesterAuthorization ? actor : accountId,
+      connectedAccountsV4: [unnamed('acct_first'), unnamed('acct_labelled'), unnamed('acct_third')],
+    } };
+    if (address.pathname.endsWith('/connected-metadata/presentation')) {
+      labelReads.push(String(authorization));
+      if (!labelsAvailable) return { status: 503, data: { error: 'unavailable' } };
+      // Each person has their own names: the requester's must not be replaced by the installed Account's.
+      const [named, label] = authorization === requesterAuthorization ? ['acct_labelled', 'Mine'] : ['acct_first', 'Theirs'];
+      return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1,
+        entries: [{ v: 1, subject: { kind: 'account', account: { service, accountId: named } }, label }] } } } };
+    }
+    if (address.pathname.endsWith('/connected-metadata/acknowledgements')) {
+      return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [] } } } };
+    }
     if (address.pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }) };
     if (address.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (address.pathname === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
@@ -288,6 +317,20 @@ it('projects eligible Team legs under one requester defaults read and shared gro
     });
     if (!requester) throw new Error('Requester runtime failed');
     const read = host.runtime.readSessionConnectedServiceAuthOptions;
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+    const readNames = async (from: typeof context | undefined) => {
+      labelReads.length = 0;
+      const answer = await read(sessionId, from);
+      if (!answer.ok) throw new Error(answer.errorCode);
+      return answer.options.map(option => option.label).filter(label => label !== 'Native sign-in');
+    };
+    expect(await readNames(context)).toEqual(['Muse account', 'Mine', 'Muse account 2']);
+    expect(labelReads).toEqual([requesterAuthorization]);
+    labelsAvailable = false;
+    expect(await readNames(context)).toEqual(['Muse account', 'Muse account', 'Muse account']);
+    labelsAvailable = true;
+    sessionReads.length = 0;
     const startupPurposeReads = purposeReads.length;
     const startupTeamResourceReads = teamResourceReads;
     const result = await read(sessionId, context, true);

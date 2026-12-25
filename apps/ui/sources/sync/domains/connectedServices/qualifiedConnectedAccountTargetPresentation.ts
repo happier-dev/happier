@@ -13,13 +13,19 @@ import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/conne
 import { t } from '@/text';
 import type { ConnectedAccountUiNegotiation } from './resolveConnectedAccountUiNegotiation';
 import type { ConnectedAccountIdentityLabelKind, ConnectedAccountIdentityPresenter } from './maskAccountEmail';
-import { abbreviateConnectedAccountId } from './maskAccountEmail';
 import { humanizeConnectedServiceIdentity } from './connectedServiceIdentityLabel';
 
 import {
-  resolveConnectedAccountPrimaryNameV1,
+  presentConnectedAccountNamesV1,
+  presentConnectedAccountNameV1,
   resolveQualifiedConnectedAccountLabel,
+  type ConnectedAccountNameEntry,
+  type ConnectedAccountNamePresentation,
+  type ConnectedAccountNameWordsV1,
 } from './connectedServiceProfilePreferences';
+
+export { formatConnectedAccountNameInline } from './connectedServiceProfilePreferences';
+export type { ConnectedAccountNameEntry, ConnectedAccountNamePresentation } from './connectedServiceProfilePreferences';
 
 /** The non-secret account facts a qualified-target surface may present. */
 export type QualifiedConnectedAccountPresentationAccount = Readonly<{
@@ -133,135 +139,20 @@ function createPresentation(input: Readonly<{
   };
 }
 
-export type ConnectedAccountNamePresentation = Readonly<{
-  /** The name people read: the user's label, the provider display name or email, else "<Service> account". */
-  primaryLabel: string;
-  primaryLabelKind?: ConnectedAccountIdentityLabelKind;
-  /** The account has neither a name nor an email: `primaryLabel` already names its service. */
-  serviceFallback: boolean;
-  /** Identity beside the name: its email when that is not the name, else a short provider id hint. */
-  identityLabel: string | null;
-  /** Distinguishes matching names where a compact consumer has no secondary identity line. */
-  inlineLabel?: string;
-  /**
-   * Names that nothing else tells apart are numbered ("Name 2"): the shared name and the number, for a consumer that
-   * gives the number its own line so truncating the name never cuts it.
-   */
-  numbered?: Readonly<{ label: string; number: number }>;
-  /** The number that ends `primaryLabel`, an unnamed account's included, for a surface whose title may be cut before it. */
-  nameNumber?: number;
-  /** The email as the privacy policy shows it. */
-  email: string | null;
-}>;
+/** The App's words for the shared naming rule. */
+const NAME_WORDS: ConnectedAccountNameWordsV1 = {
+  account: service => t('connectedServicesCollection.accountLabel', { service }),
+  numbered: (service, number) => t('connectedServicesCollection.accountLabelNumbered', { service, number }),
+};
 
-/** Single-line consumers retain the same presented identity that rows show beside the name. */
-export function formatConnectedAccountNameInline(name: Pick<ConnectedAccountNamePresentation, 'primaryLabel' | 'identityLabel'>): string {
-  return uniqueNonEmpty([name.primaryLabel, name.identityLabel]).join(' · ');
+/** One account's name: the shared rule (`presentConnectedAccountNameV1`) in the App's language. */
+export function presentConnectedAccountName(input: Parameters<typeof presentConnectedAccountNameV1>[0]): ConnectedAccountNamePresentation {
+  return presentConnectedAccountNameV1(input, NAME_WORDS);
 }
 
-/**
- * The one connected-account naming rule. The canonical `accountId` is routing identity and is never
- * presented: a stored display name that is that id (or the provider id, or the service title, as earlier
- * producers wrote) reads as no name, and an account with neither name nor email reads as its service's
- * account. A provider id is only a short secondary hint.
- */
-export function presentConnectedAccountName(input: Readonly<{
-  serviceTitle: string;
-  userLabel?: string | null;
-  providerDisplayName?: string | null;
-  email?: string | null;
-  providerAccountId?: string | null;
-  accountId?: string | null;
-  presentIdentity?: ConnectedAccountIdentityPresenter;
-}>): ConnectedAccountNamePresentation {
-  const serviceTitle = input.serviceTitle;
-  const email = nonEmptyText(input.email);
-  const providerAccountId = nonEmptyText(input.providerAccountId);
-  const name = resolveConnectedAccountPrimaryNameV1({
-    ...input, displayName: input.providerDisplayName,
-  });
-  const isProviderName = nonEmptyText(input.providerDisplayName) !== null
-    && !nonEmptyText(input.userLabel) && !!name.name && !name.labelKind;
-  const fallbackLabel = t('connectedServicesCollection.accountLabel', { service: serviceTitle });
-  const primaryLabel = name.name ?? fallbackLabel;
-  const primaryLabelKind = name.labelKind;
-  const shown = input.presentIdentity?.({ label: primaryLabel, labelKind: isProviderName ? 'providerName' : primaryLabelKind, email, accountId: providerAccountId })
-    ?? { label: primaryLabel, email, accountId: providerAccountId };
-  const shownPrimaryLabel = shown.label ?? fallbackLabel;
-  const identityLabel = shown.email && shown.email !== shownPrimaryLabel
-    ? shown.email
-    : shownPrimaryLabel === fallbackLabel ? abbreviateConnectedAccountId(shown.accountId) : null;
-  return {
-    primaryLabel: shownPrimaryLabel,
-    ...(primaryLabelKind ? { primaryLabelKind } : {}),
-    serviceFallback: shownPrimaryLabel === fallbackLabel,
-    identityLabel,
-    email: shown.email,
-  };
-}
-
-export type ConnectedAccountNameEntry = Parameters<typeof presentConnectedAccountName>[0] & Readonly<{
-  /** The account's stable list key (service and account). */
-  key: string;
-}>;
-
-/**
- * The naming rule over a list shown together: accounts of one service that would all read as that
- * service's account are told apart by number ("Claude account", "Claude account 2"). Matching human
- * names keep their distinct, privacy-presented identity in the secondary line, or use a number when that identity also matches.
- * Numbers follow the given order. Pass every account of the service in the Account's own list order (oldest first), never a
- * filtered or re-sorted list: then one account has one number everywhere, and adding another never renames it. Never an id.
- */
+/** The names of a list shown together: the shared rule (`presentConnectedAccountNamesV1`) in the App's language. */
 export function presentConnectedAccountNames(entries: readonly ConnectedAccountNameEntry[]): ReadonlyMap<string, ConnectedAccountNamePresentation> {
-  const names = new Map<string, ConnectedAccountNamePresentation>();
-  const fallbacksByService = new Map<string, string[]>();
-  for (const entry of entries) {
-    if (names.has(entry.key)) continue;
-    const name = presentConnectedAccountName(entry);
-    names.set(entry.key, name);
-    if (!name.serviceFallback) continue;
-    const keys = fallbacksByService.get(entry.serviceTitle) ?? [];
-    keys.push(entry.key);
-    fallbacksByService.set(entry.serviceTitle, keys);
-  }
-  for (const [service, keys] of fallbacksByService) {
-    if (keys.length < 2) continue;
-    keys.forEach((key, index) => {
-      if (index === 0) return;
-      const name = names.get(key)!;
-      names.set(key, { ...name, primaryLabel: t('connectedServicesCollection.accountLabelNumbered', { service, number: index + 1 }), nameNumber: index + 1 });
-    });
-  }
-  const keysByName = new Map<string, string[]>();
-  for (const [key, name] of names) {
-    const keys = keysByName.get(name.primaryLabel) ?? [];
-    keys.push(key);
-    keysByName.set(name.primaryLabel, keys);
-  }
-  for (const keys of keysByName.values()) {
-    if (keys.length < 2) continue;
-    const identityCounts = new Map<string, number>();
-    for (const key of keys) {
-      const identity = names.get(key)!.identityLabel;
-      if (identity) identityCounts.set(identity, (identityCounts.get(identity) ?? 0) + 1);
-    }
-    const indistinguishable: string[] = [];
-    for (const key of keys) {
-      const name = names.get(key)!;
-      if (name.identityLabel && identityCounts.get(name.identityLabel) === 1) {
-        names.set(key, { ...name, inlineLabel: formatConnectedAccountNameInline(name) });
-        continue;
-      } else {
-        indistinguishable.push(key);
-      }
-    }
-    if (indistinguishable.length < 2) continue;
-    indistinguishable.forEach((key, index) => {
-      const name = names.get(key)!;
-      names.set(key, { ...name, primaryLabel: [name.primaryLabel, index + 1].join(' '), numbered: { label: name.primaryLabel, number: index + 1 }, nameNumber: index + 1 });
-    });
-  }
-  return names;
+  return presentConnectedAccountNamesV1(entries, NAME_WORDS);
 }
 
 /**

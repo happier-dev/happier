@@ -13,6 +13,7 @@ import { projectMachineAgent, projectMachineAgentForCredential, resolveMachineAg
 import { isMachineAgentReady } from './resolveMachineAgentState';
 import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { t } from '@/text';
 import { createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 it('projects the selected Team delivery readiness instead of borrowing broker limits or native sign-in', () => {
@@ -150,7 +151,7 @@ describe('projectMachineAgentConnectedServices', () => {
             ? 'Same name · se•••@e•••.com' : 'Same name · second@example.com' } });
     });
 
-    it('retains stable shared numbering when hidden identities also collide', () => {
+    it('numbers matching names in the order of the Account list when hidden identities also collide', () => {
         const accounts = [account({ displayName: 'Same name', providerIdentity: { email: 'leeroy+work@example.com' } }),
             account({ ref: { service, accountId: 'backup' }, displayName: 'Same name', providerIdentity: { email: 'leeroy+personal@example.com' } })];
         for (const connectedAccountsV4 of [accounts, [...accounts].reverse()]) {
@@ -159,9 +160,21 @@ describe('projectMachineAgentConnectedServices', () => {
                     email: input.email ?? null, accountId: input.accountId ?? null }),
                 profile: { ...profileDefaults, connectedAccountsV4 } });
             expect(Object.fromEntries(projected.acme![0]!.profiles!.map(profile => [profile.profileId, profile.profileLabel])))
-                .toEqual({ work: 'Same name 2', backup: 'Same name 1' });
+                .toEqual(connectedAccountsV4 === accounts ? { work: 'Same name 1', backup: 'Same name 2' }
+                    : { work: 'Same name 2', backup: 'Same name 1' });
             expect(JSON.stringify(projected)).not.toContain('leeroy+');
         }
+    });
+
+    it('shows the own name of an account and leaves it out of the numbering of unnamed ones', () => {
+        const unnamed = (accountId: string) => account({ ref: { service, accountId }, displayName: undefined });
+        const projected = projectMachineAgentConnectedServices({ ...defaults,
+            labelsByKey: { 'acme.agent%2Faccount/labelled': 'Mine' },
+            presentIdentity: input => ({ label: input.label ?? null, email: input.email ?? null, accountId: input.accountId ?? null }),
+            profile: { ...profileDefaults, connectedAccountsV4: [unnamed('labelled'), unnamed('first'), unnamed('second')] } });
+        expect(projected.acme![0]!.profiles!.map(profile => profile.profileLabel)).toEqual(['Mine',
+            t('connectedServicesCollection.accountLabel', { service: 'Acme account' }),
+            t('connectedServicesCollection.accountLabelNumbered', { service: 'Acme account', number: 2 })]);
     });
 
     it('lets a declared usable healthy connected account sign in while the native probe is signed out', () => {

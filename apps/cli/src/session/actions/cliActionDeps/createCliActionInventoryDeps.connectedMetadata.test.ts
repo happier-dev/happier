@@ -29,7 +29,12 @@ it.each(['ready', 'partial', 'unavailable'] as const)('projects real connected i
   const profile = AccountProfileSchema.parse({ id: 'bob', connectedAccountsV4: [{ ref: account, status: 'connected',
     authenticationModeId: 'oauth', kind: 'oauth', revisionSemantics: 'legacy_unfenced', credentialRevision: null,
     configurationReady: true, configurationRevision: null, scopes: [], displayName: 'Native Account',
-    providerIdentity: { accountId: 'private-provider-identity', email: 'work@example.test' } }, {
+    providerIdentity: { accountId: 'private-provider-identity', email: 'work@example.test' } },
+  // Accounts without a name: one stored its own id as its name, one is signed out and still has its number.
+  ...([['acct_first', 'connected'], ['acct_signed_out', 'needs_reauth'], ['acct_third', 'connected']] as const).map(([accountId, accountStatus]) => ({
+    ref: { service, accountId }, status: accountStatus, authenticationModeId: 'oauth', kind: 'oauth' as const,
+    revisionSemantics: 'legacy_unfenced' as const, credentialRevision: null, configurationReady: true, configurationRevision: null,
+    scopes: [], ...(accountId === 'acct_first' ? { displayName: accountId } : {}) })), {
     ref: { service: unsupportedKindService, accountId: 'unsupported-oauth' }, status: 'connected',
     authenticationModeId: 'oauth', kind: 'oauth', revisionSemantics: 'legacy_unfenced', credentialRevision: null,
     configurationReady: true, configurationRevision: null, scopes: [], displayName: 'Unsupported OAuth Kimi' }],
@@ -78,6 +83,8 @@ it.each(['ready', 'partial', 'unavailable'] as const)('projects real connected i
     mode: 'plain', ctx: null, ...{ savedSecretOperationContext: operationContext } });
   const result = await deps.spawnConnectedServicesList!({ agentId: 'codex', backendTargetKey: 'agent:happier.agent.codex/codex' }, { surface: 'cli' });
   const accountLabel = status === 'unavailable' ? 'Native Account' : 'Row Account';
+  // Without the person's own names a number could point at another account than in the App.
+  const number = (value: number) => status === 'unavailable' ? '' : ` ${value}`;
   const groupLabel = status === 'unavailable' ? 'Native Group' : 'Row Group';
   expect(result).toMatchObject({ profileOptionsByServiceId: {
     'happier.agent.kimi/kimi-code': [{ profileId: 'unsupported-oauth', kind: 'oauth',
@@ -90,10 +97,14 @@ it.each(['ready', 'partial', 'unavailable'] as const)('projects real connected i
     'happier.agent.codex/openai-codex', 'happier.agent.kimi/kimi-code',
   ]),
     profileOptionsByServiceId: { 'happier.agent.codex/openai-codex': [{ profileId: 'work', label: accountLabel,
-      status: 'connected', kind: 'oauth', providerEmail: 'work@example.test' }] },
+      status: 'connected', kind: 'oauth', providerEmail: 'work@example.test' },
+      { profileId: 'acct_first', label: 'ChatGPT account' }, { profileId: 'acct_signed_out', label: `ChatGPT account${number(2)}` },
+      { profileId: 'acct_third', label: `ChatGPT account${number(3)}` }] },
     groupOptionsByServiceId: { 'happier.agent.codex/openai-codex': [{ groupId: 'team', label: groupLabel,
       activeProfileId: 'work', memberProfileIds: ['work'], generation: 4, enabledMemberCount: 2, autoSwitch: false, status: 'ready' }] },
-    items: [{ value: 'happier.agent.codex/openai-codex:profile:work', label: accountLabel }] });
+    items: [{ value: 'happier.agent.codex/openai-codex:profile:work', label: accountLabel },
+      { value: 'happier.agent.codex/openai-codex:profile:acct_first', label: 'ChatGPT account' },
+      { value: 'happier.agent.codex/openai-codex:profile:acct_third', label: `ChatGPT account${number(3)}` }] });
   expect(profileReads).toEqual(new Set(['https://bob-inventory.test Bearer bob-inventory']));
   expect(JSON.stringify(result)).not.toContain('private-provider-identity');
   expect(writes).toEqual(status === 'ready' ? [{ futurePreference: 'retained' }] : []);

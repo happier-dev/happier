@@ -1269,6 +1269,16 @@ describe('machine inventory lifecycle boundary', () => {
             await vi.waitFor(() => { for (const row of rows()) expect(row).toMatchObject({ signIn: {
                 status: 'signedIn', via: { kind: 'connected', profileLabel: 'Work account' },
             } }); });
+            const { applyConnectedMetadataCatalogSnapshot } = await import('@/sync/store/settings/connectedMetadataCatalogSnapshot');
+            await act(async () => applyConnectedMetadataCatalogSnapshot(scope, { acknowledgements: { status: 'loading' },
+                presentation: { status: 'ready', revision: 1, diagnostics: [], entries: [
+                    { v: 1, subject: { kind: 'account', account: { service, accountId: 'work' } }, label: 'My name' }] } }, true));
+            const expectOwnName = () => vi.waitFor(() => { for (const row of rows()) expect(row).toMatchObject({
+                signIn: { via: { kind: 'connected', profileLabel: 'My name' } } }); });
+            await expectOwnName();
+            // A refresh publishes without the mounted observer and must not take the name away.
+            await act(async () => { await refreshMachineAgents({ serverId: server.id, machineId: machine.id, accountLifetime: lifetime }); });
+            await expectOwnName();
             const acquired = publishDaemonMergedProjectionInputs({ projection });
             const readAuthentication = () => hook.getCurrent().authentication({ phase: 'ready', inputs: acquired });
             const parse = vi.spyOn(QualifiedConnectedAccountPurposeV1Schema, 'parse');

@@ -722,9 +722,12 @@ async function handleConnectTarget(
   );
   const described = await describeService(client, target);
   const nativeImport = options.import ? resolveConnectNativeImportIntent(described.descriptor.authentication.modes, options.source) : null;
-  const accountId =
+  let labels: ReturnType<NonNullable<ConnectedAccountDaemonClient['readAccountLabels']>> | undefined;
+  const readAccountLabels = () => labels ??= client.readAccountLabels?.() ?? Promise.resolve(null);
+  const chosen =
     options.accountId ??
     (options.profileId !== 'default' ? options.profileId : null);
+  const accountId = chosen ? await resolveChosenAccountId({ readAccountLabels }, described.accounts, target, chosen) : null;
   const intent: AuthenticationIntent = accountId
     ? {
         kind: 'reconnect',
@@ -759,27 +762,59 @@ async function handleConnectTarget(
     ...(signal ? { signal } : {}),
     ...(nativeImport ? { nativeImportFields: nativeImport.fields } : {}),
   });
-  console.log(
-    ok(
-      `${localizedText(described.descriptor.title) || target.commandId}: connected (${connected.account.accountId})`,
-    ),
-  );
+  // The list after connecting: a new account and its number are not in the one read before.
+  const accounts = await client.listAccounts?.([target.service]).catch(() => null) ?? described.accounts;
+  const name = (await nameAccounts({ readAccountLabels }, accounts, [target]))(connected.account).join(' · ');
+  console.log(ok(`${localizedText(described.descriptor.title) || target.commandId}: connected${name ? ` (${name})` : ''}`));
 }
 
-function accountPresentation(
-  account: QualifiedConnectedAccountProfileV4,
-): string {
-  return (
-    account.providerIdentity?.email ??
-    account.providerIdentity?.accountId ??
-    account.displayName ??
-    account.ref.accountId
-  );
+/** Every account of the listed services by its name in the App, plus its email when that is not the name. */
+async function nameAccounts(
+  client: Pick<ConnectedAccountDaemonClient, 'readAccountLabels'>,
+  accounts: readonly QualifiedConnectedAccountProfileV4[],
+  targets: readonly ConnectTarget[],
+): Promise<(account: QualifiedConnectedAccountProfileV4['ref']) => readonly string[]> {
+  if (accounts.length === 0) return () => [];
+  const [labelsByKey, { nameConnectedAccounts }, { connectedEntitySubjectKeyV1 }] = await Promise.all([
+    client.readAccountLabels?.() ?? null,
+    import('@/settings/connected/connectedAccountNames'),
+    import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1'),
+  ]);
+  const names = nameConnectedAccounts({ accounts, labelsByKey, resolveServiceTitle: service =>
+    localizedText(targets.find(target => sameService(target.service, service))?.descriptor.title) });
+  return account => {
+    const name = names.get(connectedEntitySubjectKeyV1({ kind: 'account', account }));
+    return [...new Set([name?.primaryLabel, name?.email])].filter(part => part != null);
+  };
+}
+
+/** The account id behind what the person typed: the id itself, or the name or email this command shows, in any letter case. */
+async function resolveChosenAccountId(
+  client: Pick<ConnectedAccountDaemonClient, 'readAccountLabels'>,
+  accounts: readonly QualifiedConnectedAccountProfileV4[],
+  target: ConnectTarget,
+  text: string,
+): Promise<string> {
+  if (accounts.some(account => account.ref.accountId === text)) return text;
+  const title = localizedText(target.descriptor.title) || target.commandId;
+  if (accounts.length === 0) throw new Error(`There is no ${title} account to reconnect.`);
+  const nameOf = await nameAccounts(client, accounts, [target]);
+  const wanted = text.toLowerCase();
+  const matches = accounts.filter(({ ref }) => {
+    const parts = nameOf(ref);
+    return [...parts, parts.join(' · ')].some(shown => shown.toLowerCase() === wanted);
+  });
+  if (matches.length === 1) return matches[0]!.ref.accountId;
+  throw new Error([
+    matches.length > 0 ? `"${text}" fits several ${title} accounts. Pass one of these ids:` : `No ${title} account is called "${text}". Your accounts:`,
+    ...(matches.length > 0 ? matches : accounts).map(({ ref }) => `  ${nameOf(ref).join(' · ')} (${ref.accountId})`),
+  ].join('\n'));
 }
 
 function renderTargetStatusLine(
   title: string,
   accounts: readonly QualifiedConnectedAccountProfileV4[],
+  nameOf: Awaited<ReturnType<typeof nameAccounts>>,
 ): string {
   const connected = accounts.filter((account) => account.status === 'connected');
   if (connected.length === 0) {
@@ -791,7 +826,7 @@ function renderTargetStatusLine(
     }`;
   }
   return `  ${ok(`${title}: connected`)}${gray(
-    ` (${connected.map(accountPresentation).join(', ')})`,
+    ` (${connected.map(account => nameOf(account.ref).join(' · ')).join(', ')})`,
   )}`;
 }
 
@@ -800,6 +835,7 @@ async function handleConnectStatus(client: ConnectedAccountDaemonClient, targets
   if (client.listAccounts && targets.length > 0) {
     try {
       const accounts = await client.listAccounts(targets.map((target) => target.service));
+      const nameOf = await nameAccounts(client, accounts, targets);
       const accountsByServiceKey = new Map<string, QualifiedConnectedAccountProfileV4[]>();
       for (const account of accounts) {
         const key = `${account.ref.service.pluginId}\0${account.ref.service.localId}`;
@@ -810,7 +846,7 @@ async function handleConnectStatus(client: ConnectedAccountDaemonClient, targets
       for (const target of targets) {
         const title = localizedText(target.descriptor.title) || target.commandId;
         const key = `${target.service.pluginId}\0${target.service.localId}`;
-        console.log(renderTargetStatusLine(title, accountsByServiceKey.get(key) ?? []));
+        console.log(renderTargetStatusLine(title, accountsByServiceKey.get(key) ?? [], nameOf));
       }
       console.log('');
       return;
@@ -826,20 +862,22 @@ async function handleConnectStatus(client: ConnectedAccountDaemonClient, targets
       return;
     }
   }
-  const lines = await Promise.all(targets.map(async (target) => {
+  const describedServices = await Promise.all(targets.map(async (target) => {
     const fallbackTitle = localizedText(target.descriptor.title) || target.commandId;
     try {
       const described = await describeService(client, target);
-      const title = localizedText(described.descriptor.title) || fallbackTitle;
-      return renderTargetStatusLine(title, described.accounts);
+      return { title: localizedText(described.descriptor.title) || fallbackTitle, accounts: described.accounts };
     } catch (error) {
       if (process.env.DEBUG) {
         console.error(gray(`[debug] failed to check ${fallbackTitle} connection:`), error);
       }
-      return `  ${warn(`${fallbackTitle}: unknown (check failed)`)}`;
+      return { title: fallbackTitle, accounts: null };
     }
   }));
-  for (const line of lines) console.log(line);
+  const nameOf = await nameAccounts(client, describedServices.flatMap(service => service.accounts ?? []), targets);
+  for (const { title, accounts } of describedServices) {
+    console.log(accounts ? renderTargetStatusLine(title, accounts, nameOf) : `  ${warn(`${title}: unknown (check failed)`)}`);
+  }
   console.log('');
 }
 

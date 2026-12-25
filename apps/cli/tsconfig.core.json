@@ -3584,6 +3584,7 @@
     "src/settings/actionsSettingsProvider.ts",
     "src/settings/applyAccountSettingsToProcessEnv.ts",
     "src/settings/authoringMemory/createAuthoringMemoryClient.ts",
+    "src/settings/connected/connectedAccountNames.ts",
     "src/settings/connected/connectedMetadataStore.ts",
     "src/settings/connected/hydrateConnectedMetadataCatalog.ts",
     "src/settings/connectedAccounts/connectedAccountCatalogStore.ts",

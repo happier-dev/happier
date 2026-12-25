@@ -32,26 +32,35 @@ export function projectMachineAgentConnectedServices(params: Readonly<{
     titleForService?: (entry: ConnectedServiceRegistryEntry) => string;
     presentIdentity?: ConnectedAccountIdentityPresenter;
     groupOptionsByServiceId?: Readonly<Record<string, readonly ConnectedServicesAccountGroupOption[]>>;
+    /** The person's own account names. */
+    labelsByKey?: Record<string, string | undefined>;
 }>): Readonly<Record<string, readonly MachineAgentConnectedService[]>> {
     const agents = params.agents.map(agent => ({ ...agent,
         connectedAccounts: selectAgentConnectedAccountPurposesForSessionSource(agent.connectedAccounts ?? [], 'local'),
     }));
     const declarations = agents.flatMap(agent => agent.connectedAccounts);
-    const qualifiedOptions: Readonly<Record<string, readonly ConnectedServicesProfileOption[]>> = params.accountTransport === 'advertised-v4'
-        ? buildQualifiedConnectedAccountProfileOptionsByServiceId({
-            accounts: params.profile.connectedAccountsV4,
-            supportedServiceIds: resolveProjectedConnectedAccountServiceKeys(declarations),
-            labelsByKey: {},
-            presentIdentity: params.presentIdentity,
-        })
-        : {};
-
     const entriesByServiceKey = new Map<string, ConnectedServiceRegistryEntry>();
     for (const candidate of params.entries) {
         if (!candidate.service) continue;
         const key = buildQualifiedPluginContributionKey(candidate.service);
         if (!entriesByServiceKey.has(key)) entriesByServiceKey.set(key, candidate);
     }
+    const titleOf = (serviceId: string) => {
+        const entry = entriesByServiceKey.get(serviceId);
+        const projectedTitle = entry?.projectedTitle ?? entry?.projectedDescriptor?.title;
+        return entry && params.titleForService
+            ? params.titleForService(entry)
+            : entry?.shortName ?? (projectedTitle == null ? undefined : resolvePluginLocalizedStringV2Text(projectedTitle)) ?? serviceId;
+    };
+    const qualifiedOptions: Readonly<Record<string, readonly ConnectedServicesProfileOption[]>> = params.accountTransport === 'advertised-v4'
+        ? buildQualifiedConnectedAccountProfileOptionsByServiceId({
+            accounts: params.profile.connectedAccountsV4,
+            supportedServiceIds: resolveProjectedConnectedAccountServiceKeys(declarations),
+            labelsByKey: params.labelsByKey ?? {},
+            presentIdentity: params.presentIdentity,
+            resolveServiceTitle: titleOf,
+        })
+        : {};
 
     const accountsV4ByKey = params.accountTransport === 'advertised-v4'
         ? (() => {
@@ -77,10 +86,7 @@ export function projectMachineAgentConnectedServices(params: Readonly<{
     // Several purposes may use one service: it is listed once, and an account serves it when any purpose accepts it.
     return Object.fromEntries(agents.map((agent) => [agent.agentId, resolveProjectedConnectedAccountServiceKeys(agent.connectedAccounts).map((serviceId) => {
         const entry = entriesByServiceKey.get(serviceId);
-        const projectedTitle = entry?.projectedTitle ?? entry?.projectedDescriptor?.title;
-        const title = entry && params.titleForService
-            ? params.titleForService(entry)
-            : entry?.shortName ?? (projectedTitle == null ? undefined : resolvePluginLocalizedStringV2Text(projectedTitle)) ?? serviceId;
+        const title = titleOf(serviceId);
         const disconnected: MachineAgentConnectedService = { serviceId, title, connected: false, healthy: false, profileLabel: null };
         if (!entry || params.accountTransport === 'indeterminate' || entry.executable !== true) return disconnected;
 

@@ -354,7 +354,8 @@ describe('handleConnectCommand daemon facade', () => {
 
       const rendered = output.logs.join('\n').replace(/\u001b\[[0-9;]*m/gu, '');
       expect(rendered).toContain('ABCD-1234');
-      expect(rendered).toContain('account-device');
+      expect(rendered).toContain('Codex: connected');
+      expect(rendered).not.toContain('account-device');
       expect(authenticateMock).toHaveBeenNthCalledWith(3, {
         operation: 'pollDevice',
         attemptId: 'attempt-device',
@@ -388,6 +389,94 @@ describe('handleConnectCommand daemon facade', () => {
       expect(rendered).toContain('GitHub account: connected');
       expect(rendered).toContain('dev@example.com');
       expect(rendered).toContain('Codex: not connected');
+    } finally {
+      output.restore();
+    }
+  });
+
+  const unnamedAccount = (accountId: string, status: 'connected' | 'needs_reauth' = 'connected') => ({
+    ref: { service: CODEX_SERVICE, accountId }, status, authenticationModeId: 'oauth',
+    credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null, scopes: [],
+    providerIdentity: { accountId: `provider-${accountId}` },
+  });
+  const labelledClient = (labels: Record<string, string> | null) => {
+    const readAccountLabels = vi.fn(async () => labels);
+    createClientMock.mockReturnValueOnce({
+      authenticate: authenticateMock, control: controlMock, readAccountLabels,
+      listAccounts: vi.fn(async () => [unnamedAccount('acct_a'), unnamedAccount('acct_labelled'),
+        unnamedAccount('acct_signed_out', 'needs_reauth'), unnamedAccount('acct_d')]),
+      readContributions: async () => (await import('@/plugins/projection/registry/createResolvedContributionRegistry'))
+        .resolveMergedContributionRegistry({}),
+      dispose: async () => undefined,
+    } as never);
+    return readAccountLabels;
+  };
+  const labels = { 'happier.agent.codex%2Fopenai-codex/acct_labelled': 'Work' };
+
+  it('names accounts in status as the App does, or without a number when the own names cannot be read', async () => {
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      const { handleConnectCommand } = await import('./connect');
+      const readAccountLabels = labelledClient(labels);
+      await handleConnectCommand(['status']);
+      expect(output.logs.join('\n')).toContain('(Codex account, Work, Codex account 3)');
+      expect(readAccountLabels).toHaveBeenCalledTimes(1);
+      output.logs.length = 0;
+      labelledClient(null);
+      await handleConnectCommand(['status']);
+      expect(output.logs.join('\n')).toContain('(Codex account, Codex account, Codex account)');
+      expect(output.logs.join('\n')).not.toContain('acct_');
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('names the account it just connected', async () => {
+    const readAccountLabels = labelledClient(labels);
+    controlMock.mockResolvedValueOnce(describedCodex());
+    authenticateMock.mockResolvedValueOnce({ status: 'connected', attemptId: 'attempt-9',
+      account: { service: CODEX_SERVICE, accountId: 'acct_d' } });
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      const { handleConnectCommand } = await import('./connect');
+      await handleConnectCommand(['openai-codex']);
+      expect(output.logs.join('\n')).toContain('Codex: connected (Codex account 3)');
+      expect(readAccountLabels).toHaveBeenCalledTimes(1);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('reconnects the account a person names as the command shows it, and refuses a name several accounts share', async () => {
+    const output = captureConsoleLogAndMuteStdout();
+    const accounts = [unnamedAccount('acct_a'), unnamedAccount('acct_labelled'), unnamedAccount('acct_signed_out', 'needs_reauth'),
+      { ...unnamedAccount('acct_mail'), providerIdentity: { accountId: 'provider-mail', email: 'Sam@example.test' } },
+      { ...unnamedAccount('acct_mail_2'), providerIdentity: { accountId: 'provider-mail-2', email: 'sam@example.test' } }];
+    const connect = async (account: string, names: Record<string, string> | null = labels) => {
+      const readAccountLabels = labelledClient(names);
+      controlMock.mockResolvedValueOnce({ ...describedCodex(), accounts });
+      authenticateMock.mockReset();
+      authenticateMock.mockResolvedValueOnce({ status: 'connected', attemptId: 'attempt-9',
+        account: { service: CODEX_SERVICE, accountId: 'acct_labelled' } });
+      const { handleConnectCommand } = await import('./connect');
+      const failure = await handleConnectCommand(['openai-codex', '--account', account]).then(() => null, (error: unknown) => String(error));
+      expect(readAccountLabels.mock.calls.length).toBeLessThanOrEqual(1);
+      return failure ?? authenticateMock.mock.calls[0]?.[0];
+    };
+    const reconnect = (accountId: string) => ({ operation: 'beginReconnect', account: { service: CODEX_SERVICE, accountId } });
+    try {
+      expect(await connect('wORK')).toEqual(reconnect('acct_labelled'));
+      expect(await connect('Codex account 2')).toEqual(reconnect('acct_signed_out'));
+      expect(await connect('acct_mail_2')).toEqual(reconnect('acct_mail_2'));
+      const shared = await connect('sam@example.test');
+      expect(shared).toContain('acct_mail)');
+      expect(shared).toContain('acct_mail_2)');
+      expect(shared).not.toContain('acct_a)');
+      // Without the own names nobody knows which account has that number.
+      expect(await connect('Codex account 2', null)).toContain('acct_signed_out)');
+      expect(authenticateMock).not.toHaveBeenCalled();
+      expect(await connect('Codex account 9')).toContain('acct_a)');
+      expect(authenticateMock).not.toHaveBeenCalled();
     } finally {
       output.restore();
     }

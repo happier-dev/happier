@@ -9,18 +9,19 @@ import { AgentModelsProbeObservationSchema, projectProbedConfigOptionDefinitions
 import type { ConnectedServicesProfileOption } from '@happier-dev/agents';
 
 import { getBundledAgentDeclaration } from '@/agents/catalog/catalog';
-import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { probeAgentInventory, type AgentInventoryProbeTarget } from './agentInventoryProbe';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { connectedEntitySubjectKeyV1, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import {
     applyProjectedCredentialKindRestrictions,
     buildQualifiedConnectedAccountGroupOptionsByServiceId,
     buildQualifiedConnectedAccountProfileOptionsByServiceId,
+    nameQualifiedConnectedAccounts,
     resolveProjectedConnectedAccountServiceKeys,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
 
@@ -369,8 +370,9 @@ export async function listSpawnConnectedServicesInContext(account: import('./act
     account.assertCurrent();
     const connectedAccounts = profile.connectedAccountsV4;
     const connectedGroups = profile.connectedAccountGroupsV4;
-    const labelsByKey = catalog.presentation.status === 'ready' || catalog.presentation.status === 'partial'
-        ? projectConnectedPresentationLabelsV1(catalog.presentation) : {};
+    const ownLabels = catalog.presentation.status === 'ready' || catalog.presentation.status === 'partial'
+        ? projectConnectedPresentationLabelsV1(catalog.presentation) : null;
+    const labelsByKey = ownLabels ?? {};
     const profileOptionsByServiceId = applyProjectedCredentialKindRestrictions({
         optionsByServiceId: buildQualifiedConnectedAccountProfileOptionsByServiceId({
             accounts: connectedAccounts,
@@ -385,14 +387,30 @@ export async function listSpawnConnectedServicesInContext(account: import('./act
         labelsByKey,
     });
 
+    const [{ t }, { getConnectedServiceRegistrySnapshot }, { resolveQualifiedConnectedServiceRegistryDisplayName }] = await Promise.all([
+        import('@/text'),
+        import('@/sync/domains/connectedServices/connectedServiceRegistry'),
+        import('@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName'),
+    ]);
+    account.assertCurrent();
+    const names = nameQualifiedConnectedAccounts({ accounts: connectedAccounts, supportedServiceIds, labelsByKey: ownLabels,
+        resolveServiceTitle: (serviceKey) => {
+            const service = parseQualifiedPluginContributionKey(serviceKey);
+            return service ? resolveQualifiedConnectedServiceRegistryDisplayName(getConnectedServiceRegistrySnapshot(), service, t) : serviceKey;
+        } });
+    const nameByValue = new Map(connectedAccounts.flatMap(({ ref }) => {
+        const name = names.get(connectedEntitySubjectKeyV1({ kind: 'account', account: ref }));
+        return name ? [[`${buildQualifiedPluginContributionKey(ref.service)}:profile:${ref.accountId}`, name.inlineLabel ?? name.primaryLabel] as const] : [];
+    }));
+
     const includeUnavailable = args.includeUnavailable === true;
     const items = Object.entries(profileOptionsByServiceId).flatMap(([serviceId, options]) => (
         options
             .filter((option) => includeUnavailable || option.status === 'connected')
-            .map((option) => ({
-                value: `${serviceId}:profile:${option.profileId}`,
-                label: option.label ?? option.providerEmail ?? `${serviceId}:${option.profileId}`,
-            }))
+            .map((option) => {
+                const value = `${serviceId}:profile:${option.profileId}`;
+                return { value, label: nameByValue.get(value) ?? option.label };
+            })
     ));
 
     return {

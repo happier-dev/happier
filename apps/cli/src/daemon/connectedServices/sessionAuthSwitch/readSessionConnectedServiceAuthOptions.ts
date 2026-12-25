@@ -14,6 +14,7 @@ import type { TrackedSession } from '@/daemon/types';
 import type { StoredCredentials } from '@/persistence';
 import { readSessionTeamCredentialResourceCatalog } from '@/session/services/sessionTeamCredentialCatalog';
 import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
+import { loadConnectedAccountLabels } from '@/settings/connected/connectedAccountNames';
 
 import { resolveTrackedConnectedServiceBindingsRaw } from '../trackedSessionConnectedServiceBindings';
 import { readConnectedServiceBindingsOrEmpty } from './credentialApplicationState';
@@ -78,8 +79,10 @@ export function createSessionConnectedServiceAuthOptionsReader(params: Readonly<
           serverHttpBaseUrl,
         });
         if (!homeDomainAction) return { ok: false, errorCode: 'unavailable' };
-        const [profile, teamResources, manualPinnedLegs] = await Promise.all([
+        const [profile, labelsByKey, teamResources, manualPinnedLegs] = await Promise.all([
           fetchAccountProfile({ token: credentials.token, signal }),
+          loadConnectedAccountLabels({ credentials, serverHttpBaseUrl, signal,
+            ...(requester ? { operationContext: requester.bootstrap.savedSecretOperationContext } : {}) }),
           readSessionTeamCredentialResourceCatalog({
             homeDomainAction, applications: [], executionMachineId: params.machineId, signal,
           }),
@@ -88,7 +91,7 @@ export function createSessionConnectedServiceAuthOptionsReader(params: Readonly<
             installedQualifiedConnectedAccountApi: requester ? undefined : params.readInstalledQualifiedConnectedAccountApi?.(),
           }) : undefined,
         ]);
-        return { ok: true, options: projectSessionConnectedServiceAuthSwitchOptions({ agentId, bindings, profile, teamResources }),
+        return { ok: true, options: projectSessionConnectedServiceAuthSwitchOptions({ agentId, bindings, profile, teamResources, labelsByKey }),
           ...(manualPinnedLegs ? { manualPinnedLegs } : {}) };
       });
     };

@@ -10,7 +10,7 @@ import type {
 
 import { readActiveSharedPoolMember } from './connectedAccountPurposeTargetEligibility';
 import type { ConnectedAccountIdentityPresenter } from './maskAccountEmail';
-import { presentConnectedAccountNames, resolveQualifiedConnectedAccountGroupLabel } from './qualifiedConnectedAccountTargetPresentation';
+import { presentConnectedAccountName, presentConnectedAccountNames, resolveQualifiedConnectedAccountGroupLabel, type ConnectedAccountNamePresentation } from './qualifiedConnectedAccountTargetPresentation';
 import { resolveQualifiedConnectedAccountLabel } from './connectedServiceProfilePreferences';
 import { humanizeConnectedServiceIdentity } from './connectedServiceIdentityLabel';
 
@@ -34,6 +34,39 @@ export function resolveProjectedConnectedAccountServiceKeys(
     return result;
 }
 
+/**
+ * The names the App shows for these accounts, keyed by `connectedEntitySubjectKeyV1`. Pass the whole list: a name's
+ * number is its place in it, so naming a filtered list would call one account by another's name. Without the person's
+ * own names (`null`) that place is unknown, and the accounts stay without a number.
+ */
+export function nameQualifiedConnectedAccounts(params: Readonly<{
+    accounts: ReadonlyArray<QualifiedConnectedAccountProfileV4>;
+    supportedServiceIds: ReadonlyArray<ConnectedAccountServiceKey>;
+    labelsByKey: Record<string, string | undefined> | null;
+    presentIdentity?: ConnectedAccountIdentityPresenter;
+    resolveServiceTitle?: (serviceKey: ConnectedAccountServiceKey) => string;
+}>): ReadonlyMap<string, ConnectedAccountNamePresentation> {
+    const supported = new Set<string>(params.supportedServiceIds);
+    const { labelsByKey } = params;
+    const entries = params.accounts.flatMap(account => {
+        const serviceKey = buildQualifiedPluginContributionKey(account.ref.service);
+        if (!supported.has(serviceKey)) return [];
+        return [{
+            key: connectedEntitySubjectKeyV1({ kind: 'account', account: account.ref }),
+            serviceTitle: params.resolveServiceTitle?.(serviceKey) ?? humanizeConnectedServiceIdentity(account.ref.service.localId),
+            userLabel: labelsByKey ? resolveQualifiedConnectedAccountLabel({ labelsByKey,
+                service: account.ref.service, accountId: account.ref.accountId }) : null,
+            providerDisplayName: account.displayName,
+            email: account.providerIdentity?.email,
+            providerAccountId: account.providerIdentity?.accountId,
+            accountId: account.ref.accountId,
+            presentIdentity: params.presentIdentity,
+        }];
+    });
+    return labelsByKey ? presentConnectedAccountNames(entries)
+        : new Map(entries.map(entry => [entry.key, presentConnectedAccountName(entry)]));
+}
+
 export function buildQualifiedConnectedAccountProfileOptionsByServiceId(params: Readonly<{
     accounts: ReadonlyArray<QualifiedConnectedAccountProfileV4>;
     /** Peer names preserve list disambiguation when projecting only selected accounts. */
@@ -47,21 +80,8 @@ export function buildQualifiedConnectedAccountProfileOptionsByServiceId(params: 
     const supported = new Set<string>(params.supportedServiceIds);
     const options: Record<string, ConnectedServicesProfileOption[]> = {};
     // Name the visible list together, once: isolated projections cannot distinguish matching names.
-    const names = params.presentIdentity ? presentConnectedAccountNames((params.presentationAccounts ?? params.accounts).flatMap(account => {
-        const serviceKey = buildQualifiedPluginContributionKey(account.ref.service);
-        if (!supported.has(serviceKey)) return [];
-        return [{
-            key: connectedEntitySubjectKeyV1({ kind: 'account', account: account.ref }),
-            serviceTitle: params.resolveServiceTitle?.(serviceKey) ?? humanizeConnectedServiceIdentity(account.ref.service.localId),
-            userLabel: resolveQualifiedConnectedAccountLabel({ labelsByKey: params.labelsByKey,
-                service: account.ref.service, accountId: account.ref.accountId }),
-            providerDisplayName: account.displayName,
-            email: account.providerIdentity?.email,
-            providerAccountId: account.providerIdentity?.accountId,
-            accountId: account.ref.accountId,
-            presentIdentity: params.presentIdentity,
-        }];
-    })) : null;
+    const names = params.presentIdentity
+        ? nameQualifiedConnectedAccounts({ ...params, accounts: params.presentationAccounts ?? params.accounts }) : null;
     for (const account of params.accounts) {
         const serviceKey = buildQualifiedPluginContributionKey(account.ref.service);
         if (!supported.has(serviceKey)) continue;

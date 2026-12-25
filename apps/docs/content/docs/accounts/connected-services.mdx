@@ -133,6 +133,11 @@ In the CLI:
 - `happier connect claude ...`
 - `happier connect gemini`
 
+To sign in again to an account you already connected, add `--account` with its
+name or email, for example `happier connect openai-codex --account "Work"`. If
+no account or several accounts fit, the command lists them with their ids, and
+you can pass an id instead.
+
 In 0.3 development, CLI Connect asks for required approval in the terminal.
 Confirm once to continue to configuration and sign-in fields, or pass `--yes`
 when starting the connection. Declining or closing input ends the request.

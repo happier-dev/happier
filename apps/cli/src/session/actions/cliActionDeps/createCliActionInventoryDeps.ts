@@ -18,7 +18,7 @@ import { isAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/a
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
-import type { connectedServiceProfileKey, legacyCustomAcpCompat } from '@happier-dev/agents';
+import type { legacyCustomAcpCompat } from '@happier-dev/agents';
 import { readAgentTargetReadinessV1 } from '@happier-dev/protocol/actions/executor/agents/agentBackendReadiness';
 import { AgentModelSearchRankSchema } from '@happier-dev/protocol/models/descriptor';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
@@ -44,10 +44,9 @@ import type { readAccountLaunchProfiles, readProfilesFromAccountSettings } from 
 import type { ConnectedServicesDefaultUnavailableError, resolveSpawnConnectedServicesDefaults } from '@/session/services/spawnConnectedServicesDefaults';
 import type { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import type { createCliConnectedAccountCatalogStore } from '@/settings/connectedAccounts/connectedAccountCatalogStore';
-import type { createCliConnectedMetadataStore } from '@/settings/connected/connectedMetadataStore';
-import type { refreshActiveConnectedMetadataCatalog } from '@/settings/connected/hydrateConnectedMetadataCatalog';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { connectedEntitySubjectKeyV1, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { loadConnectedAccountLabels, nameConnectedAccounts } from '@/settings/connected/connectedAccountNames';
 import type { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -1033,7 +1032,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
     },
     spawnConnectedServicesList: async (args, context) => {
       const normalizedAgentId = normalizeStringValue((args as { agentId?: unknown }).agentId);
-      const [{ connectedServiceProfileKey, applyProjectedCredentialKindRestrictions }, { resolveSpawnConnectedServicesDefaults }, { readActiveConnectedAccountCatalog }, { fetchAccountProfile }, { resolveCatalogAgentConnectedAccountServiceIds }] = await Promise.all([import("@happier-dev/agents"), import("@/session/services/spawnConnectedServicesDefaults"), import("@/settings/connectedAccounts/hydrateConnectedAccountCatalog"), import("@/api/accountProfile"), import("@/agent/catalog/registry")]);
+      const [{ applyProjectedCredentialKindRestrictions }, { resolveSpawnConnectedServicesDefaults }, { readActiveConnectedAccountCatalog }, { fetchAccountProfile }, { resolveCatalogAgentConnectedAccountServiceIds }] = await Promise.all([import("@happier-dev/agents"), import("@/session/services/spawnConnectedServicesDefaults"), import("@/settings/connectedAccounts/hydrateConnectedAccountCatalog"), import("@/api/accountProfile"), import("@/agent/catalog/registry")]);
       const supportedServiceIds = resolveCatalogAgentConnectedAccountServiceIds(normalizedAgentId);
       if (supportedServiceIds.length === 0) {
         return { ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}), supportedServiceIds: [], items: [] };
@@ -1084,19 +1083,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       await assertCurrent();
       // Labels are optional display hints. Partial catalogs retain readable
       // neighbors; unavailable metadata must not withdraw credential inventory.
-      let labelsByKey: Readonly<Record<string, string>> = {};
-      try {
-        const metadataInput = { ...storeInput, serverHttpBaseUrl: store.serverHttpBaseUrl };
-        const [{ createCliConnectedMetadataStore }, { refreshActiveConnectedMetadataCatalog }] = await Promise.all([import("@/settings/connected/connectedMetadataStore"), import("@/settings/connected/hydrateConnectedMetadataCatalog")]);
-        const metadata = operationContext
-          ? await createCliConnectedMetadataStore(metadataInput).readCatalog()
-          : await refreshActiveConnectedMetadataCatalog(metadataInput);
-        if (metadata.presentation.status === 'ready' || metadata.presentation.status === 'partial') {
-          labelsByKey = projectConnectedPresentationLabelsV1(metadata.presentation);
-        }
-      } catch {
-        // No legacy label fallback: native names remain usable without metadata.
-      }
+      const labelsByKey = await loadConnectedAccountLabels({ ...storeInput, serverHttpBaseUrl: store.serverHttpBaseUrl });
       await assertCurrent();
       const supported = new Set<string>(supportedServiceIds);
       const profileOptionsByServiceId = (accountProfile?.connectedAccountsV4 ?? []).reduce<
@@ -1108,25 +1095,28 @@ export function createCliActionInventoryDeps(params: Readonly<{
         return byServiceId;
       }, {});
       const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
-      const declaration = readCurrentContributionRegistry().agentDefinitionsById.get(agentId);
+      const registry = readCurrentContributionRegistry();
+      const declaration = registry.agentDefinitionsById.get(agentId);
+      const names = nameConnectedAccounts({ accounts: Object.values(profileOptionsByServiceId).flat(), labelsByKey,
+        resolveServiceTitle: (service) => {
+          const title = registry.connectedAccountDescriptorsById?.get(buildQualifiedPluginContributionKey(service))?.definition.title;
+          return typeof title === 'string' ? title : title?.fallback;
+        } });
       const { projectAgentConnectedAccounts } = await import('@/plugins/projection/registry/projection/v2');
       const connectedAccounts = declaration ? projectAgentConnectedAccounts(declaration) : [];
       const normalizedProfileOptionsByServiceId = applyProjectedCredentialKindRestrictions({ connectedAccounts, optionsByServiceId: Object.fromEntries(
         Object.entries(profileOptionsByServiceId).map(([serviceId, accounts]) => [
           serviceId,
-          (accounts ?? []).map((account) => ({
-            profileId: account.ref.accountId,
-            status: account.status,
-            kind: account.kind ?? null,
-            providerEmail: account.providerIdentity?.email ?? null,
-            label: labelsByKey[connectedServiceProfileKey({
-              serviceId,
+          (accounts ?? []).map((account) => {
+            const name = names.get(connectedEntitySubjectKeyV1({ kind: 'account', account: account.ref }));
+            return {
               profileId: account.ref.accountId,
-            })]
-              ?? account.displayName
-              ?? account.providerIdentity?.email
-              ?? account.ref.accountId,
-          })),
+              status: account.status,
+              kind: account.kind ?? null,
+              providerEmail: account.providerIdentity?.email ?? null,
+              label: name?.inlineLabel ?? name?.primaryLabel ?? null,
+            };
+          }),
         ]),
       ) });
       const groupOptionsByServiceId = Object.fromEntries(
@@ -1136,7 +1126,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
             .filter((group) => buildQualifiedPluginContributionKey(group.ref.service) === serviceId)
             .map((group) => ({
               groupId: group.ref.groupId,
-              label: labelsByKey[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })]
+              label: labelsByKey?.[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })]
                 ?? group.displayName ?? group.ref.groupId,
               activeProfileId: group.activeConnectedAccountId,
               memberProfileIds: group.members
@@ -1159,7 +1149,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
           .filter((option) => includeUnavailable || option.status === 'connected')
           .map((option) => ({
             value: `${serviceId}:profile:${option.profileId}`,
-            label: option.label ?? option.providerEmail ?? `${serviceId}:${option.profileId}`,
+            label: option.label,
           }))
       ));
       return {

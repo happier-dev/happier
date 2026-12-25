@@ -29,17 +29,18 @@ describe('Connected services grouped Add choices', () => {
     const gatewayPresentation = (key: string) => ({ title: `Gateway ${key}`, purpose: 'Draws on your accounts' });
     const gatewayAdmission = { canAdd: true, reason: null };
     it('offers Secret first and declaration-owned Voice key drafts through the existing key sheet', () => {
+        const localize = (text: string | Readonly<{ fallback: string }>) => typeof text === 'string' ? text : text.fallback;
         const voiceProviders = [elevenlabs, xai].flatMap(manifest =>
             (manifest.contributes.voiceProviders ?? []).map(raw => ({ pluginId: manifest.id,
                 declaration: VoiceProviderContributionSchema.parse(raw) })));
         const choices = buildConnectedServicesAddChoices({ model: { sheets: [], connectable: [] },
             gateways: { status: 'unavailable', choices: [] }, gatewayAdmission, gatewayPresentation,
-            includeSecret: true, voiceProviders, localize: text => typeof text === 'string' ? text : text.fallback });
+            includeSecret: true, voiceProviders, localize });
         expect(choices[0]).toMatchObject({ kind: 'key', key: 'secret', service: { kind: 'key' } });
         const voice = choices.filter(choice => choice.category === 'voice');
         expect(voice).toHaveLength(2);
         expect(voice).toEqual(expect.arrayContaining(voiceProviders.map(({ pluginId, declaration }) => expect.objectContaining({
-            kind: 'key', service: { kind: 'key', keyKind: 'apiKey', suggestedName: declaration.credentials!.slot.title },
+            kind: 'key', service: { kind: 'key', keyKind: 'apiKey', suggestedName: localize(declaration.credentials!.slot.title) },
             bindingTarget: { kind: 'voice', contribution: { pluginId, localId: declaration.id }, slot: declaration.credentials!.slot.id },
         }))));
     });

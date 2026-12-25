@@ -18,6 +18,7 @@ import type { createCliActionExecutorFromCredentials } from '@/session/actions/c
 import type { resolveAccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { ConnectedAccountLabels } from '@/settings/connected/connectedAccountNames';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION,
   CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
@@ -51,6 +52,8 @@ export type ConnectedAccountDaemonClient = Readonly<{
   listAccounts?(
     services: readonly PluginContributionIdentityV1[],
   ): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
+  /** The person's own account names, read once per call; `null` when they cannot be read. */
+  readAccountLabels?(): Promise<ConnectedAccountLabels>;
   readContributions(): Promise<Pick<ResolvedContributionRegistry, 'connectedAccountDescriptors'>>;
   dispose(): Promise<void>;
 }>;
@@ -166,6 +169,19 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
         ...(params.signal ? { signal: params.signal } : {}),
       }));
       return listed.accounts;
+    },
+    async readAccountLabels() {
+      try {
+        await readRegistry();
+        return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+          const { loadConnectedAccountLabels } = await import('@/settings/connected/connectedAccountNames');
+          return await loadConnectedAccountLabels({ credentials: params.credentials, serverHttpBaseUrl,
+            operationContext: savedSecretOperationContext, ...(params.signal ? { signal: params.signal } : {}) });
+        });
+      } catch {
+        // Names are a display help: without them an account still shows, only without its number.
+        return null;
+      }
     },
     async dispose() {
       if (lifetime.signal.aborted) return;

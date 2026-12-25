@@ -7,6 +7,7 @@ import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersisten
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
+import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -46,6 +47,8 @@ export function useMachineAgentAuthentication(input: Readonly<{
     const savedProfile = React.useMemo(() => lifetime ? loadAccountProfile(lifetime.scope) : profileDefaults, [lifetime]);
     const profile = lifetime && areServerAccountScopesEqual(profileSlice.scope, lifetime.scope) ? profileSlice : savedProfile;
     const purposeCatalog = useConnectedAccountCatalog('purposes', enabled ? lifetime?.scope ?? null : null);
+    const labelsByKey = useConnectedMetadataCatalog(lifetime?.scope ?? null, selectConnectedMetadataLabels,
+        { enabled: enabled && profile.connectedAccountsV4.length > 0 });
     const providerCatalog = useProviderCatalogSelection(selectProviderCatalogData, lifetime?.scope ?? null, { enabled });
     const liveFeatures = useServerFeaturesSnapshotForServerId(serverId, { enabled });
     // Every producer of one Machine inventory must evaluate the same Account fact. The imperative reader
@@ -62,7 +65,7 @@ export function useMachineAgentAuthentication(input: Readonly<{
     const teamCredentialResources = teamCatalog.current ? teamCatalog.resources : undefined;
     return React.useCallback((projection: DaemonMergedProjectionInputsState, machine: MachineAgentAuthenticationMachine) => projectMachineAgentAuthentication({
         projection, machine, providerCatalog, scope: lifetime?.scope ?? null, profile, purposeBindings: purposeCatalog.value, features,
-        accountGroupsEnabled, teamCredentialResources,
+        accountGroupsEnabled, teamCredentialResources, labelsByKey,
         titleForService: entry => resolveConnectedServiceRegistryEntryDisplayName(entry, t, localize), presentIdentity: present,
-    }), [accountGroupsEnabled, features, lifetime, localize, present, profile, providerCatalog, purposeCatalog.value, teamCredentialResources]);
+    }), [accountGroupsEnabled, features, labelsByKey, lifetime, localize, present, profile, providerCatalog, purposeCatalog.value, teamCredentialResources]);
 }

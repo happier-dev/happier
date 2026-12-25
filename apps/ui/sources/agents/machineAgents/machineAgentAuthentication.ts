@@ -20,6 +20,8 @@ import { projectConnectedServiceRegistryEntries, type ConnectedServiceRegistryEn
 import { buildQualifiedConnectedAccountGroupOptionsByServiceId, resolveProjectedConnectedAccountServiceKeys } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
 import { presentConnectedAccountIdentity, type ConnectedAccountIdentityPresenter } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { refreshConnectedAccountCatalog } from '@/sync/engine/settings/connectedAccountCatalogEngine';
+import { readConnectedMetadataCatalogSnapshot } from '@/sync/engine/settings/connectedMetadataCatalogEngine';
+import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { getConnectedAccountCatalogValue, type ConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { getTeamCredentialResourceCatalogSnapshot } from '@/sync/store/teams/teamsSnapshots';
 import type { MachineAgentInventoryObservation } from './machineAgentInventoryStore';
@@ -42,6 +44,8 @@ export function projectMachineAgentAuthentication(input: Readonly<{
     features: ServerFeaturesRuntimeSnapshot;
     accountGroupsEnabled: boolean;
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
+    /** The person's own names for accounts and pools. */
+    labelsByKey?: Record<string, string | undefined>;
     titleForService?: (entry: ConnectedServiceRegistryEntry) => string;
     presentIdentity?: ConnectedAccountIdentityPresenter;
 }>): AuthenticationObservation {
@@ -57,11 +61,12 @@ export function projectMachineAgentAuthentication(input: Readonly<{
     const groupOptionsByServiceId = buildQualifiedConnectedAccountGroupOptionsByServiceId({
         groups: input.profile.connectedAccountGroupsV4,
         supportedServiceIds: resolveProjectedConnectedAccountServiceKeys(agents.flatMap(([, agent]) => agent.connectedAccounts ?? [])),
+        labelsByKey: input.labelsByKey,
     });
     const connectedServicesByAgentId = projectMachineAgentConnectedServices({
         agents: agents.map(([agentId, agent]) => ({ agentId, connectedAccounts: agent.connectedAccounts ?? undefined })),
         profile: input.profile, accountTransport: resolveConnectedAccountUiNegotiation(input.features), entries, now: Date.now(),
-        titleForService: input.titleForService, presentIdentity: input.presentIdentity,
+        titleForService: input.titleForService, presentIdentity: input.presentIdentity, labelsByKey: input.labelsByKey,
         groupOptionsByServiceId: input.accountGroupsEnabled ? groupOptionsByServiceId : {},
     });
     const declarationContext = { kind: 'account' as const, projection: input.projection.inputs.pluginProjectionV2 };
@@ -95,6 +100,11 @@ export function projectMachineAgentAuthentication(input: Readonly<{
     return { connectedServicesByAgentId, credentialSelectionsByAgentId };
 }
 
+function readAuthenticationProfile(scope: ServerAccountScope) {
+    const state = getStorage().getState();
+    return areServerAccountScopesEqual(state.profileScope, scope) ? state.profile : loadAccountProfile(scope);
+}
+
 /** Finite inventory demand acquires the same Account defaults as a mounted inventory. */
 export async function loadMachineAgentAuthentication(input: Readonly<{
     scope: ServerAccountScope;
@@ -108,6 +118,9 @@ export async function loadMachineAgentAuthentication(input: Readonly<{
         getServerFeaturesSnapshot({ serverId: input.scope.serverId, signal: input.signal }),
         purposes.status !== 'ready' || purposes.stale
             ? refreshConnectedAccountCatalog(input.scope, 'purposes') : Promise.resolve(),
+        // Names only: without them the accounts still project.
+        readAuthenticationProfile(input.scope).connectedAccountsV4.length > 0
+            ? readConnectedMetadataCatalogSnapshot(input.scope, input.signal, 'presentation').catch(() => undefined) : Promise.resolve(),
         getProviderCatalogSnapshot(input.scope)?.data ? Promise.resolve() : refreshProviderCatalog(input.scope, input.signal),
     ]);
 }
@@ -120,7 +133,7 @@ export function readMachineAgentAuthentication(input: Readonly<{
 }>): AuthenticationObservation {
     if (!input.projection.inputs) return {};
     const state = getStorage().getState();
-    const profile = areServerAccountScopesEqual(state.profileScope, input.scope) ? state.profile : loadAccountProfile(input.scope);
+    const profile = readAuthenticationProfile(input.scope);
     const purposeBindings = getConnectedAccountCatalogValue(input.scope, 'purposes').value;
     const features = getCachedServerFeaturesSnapshot({ serverId: input.scope.serverId }) ?? { status: 'loading' as const };
     const teamCatalogs = (purposeBindings?.teamResourceSelections ?? []).map(selection => getTeamCredentialResourceCatalogSnapshot(
@@ -131,6 +144,7 @@ export function readMachineAgentAuthentication(input: Readonly<{
     const accountGroupsEnabled = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'connectedServices.accountGroups',
         settings: state.settings, snapshot: features, scope: { scopeKind: 'spawn', serverId: input.scope.serverId } })?.state === 'enabled';
     return projectMachineAgentAuthentication({ ...input, providerCatalog: getProviderCatalogSnapshot(input.scope)?.data ?? null, profile, purposeBindings, features, accountGroupsEnabled, teamCredentialResources,
+        labelsByKey: getConnectedMetadataCatalog(input.scope).labelsByKey,
         presentIdentity: identity => presentConnectedAccountIdentity({ hidden: state.localSettings.hideConnectedAccountIdentities === true,
             label: identity.label ?? null, labelKind: identity.labelKind, email: identity.email ?? null, accountId: identity.accountId ?? null }),
     });

@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { resolveConnectedServiceProfileLabel, resolveQualifiedConnectedAccountLabel } from './connectedServiceProfilePreferences.js';
+import { presentConnectedAccountNamesV1, resolveConnectedServiceProfileLabel, resolveQualifiedConnectedAccountLabel } from './connectedServiceProfilePreferences.js';
 
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+
+describe('names of accounts listed together', () => {
+    it('numbers only accounts without a name, in the given order and with the words of the host', () => {
+        const entry = (accountId: string, facts: Readonly<{ userLabel?: string; email?: string }> = {}) => ({
+            key: accountId, serviceTitle: 'ChatGPT', accountId, providerDisplayName: accountId, ...facts,
+        });
+        const names = presentConnectedAccountNamesV1([
+            entry('acct_a'), entry('acct_b', { userLabel: 'Work' }), entry('acct_c'), entry('acct_d', { email: 'me@example.test' }), entry('acct_e'),
+        ], { account: service => `Konto ${service}`, numbered: (service, number) => `Konto ${service} Nr. ${number}` });
+        expect([...names.values()].map(name => name.primaryLabel))
+            .toEqual(['Konto ChatGPT', 'Work', 'Konto ChatGPT Nr. 2', 'me@example.test', 'Konto ChatGPT Nr. 3']);
+    });
+});
 
 describe('canonical connected Account label projection', () => {
     it('does not resolve scalar-display labels from unencoded personal-label aliases', () => {

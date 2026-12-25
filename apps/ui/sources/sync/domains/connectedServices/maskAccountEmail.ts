@@ -1,22 +1,15 @@
-/** The run that stands for hidden characters in a masked identity (the plain-text form of the blur). */
-export const CONNECTED_ACCOUNT_IDENTITY_MASK = '•••';
+import {
+    abbreviateConnectedAccountId,
+    CONNECTED_ACCOUNT_IDENTITY_MASK,
+    type ConnectedAccountIdentityLabelKind,
+} from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
+
+export { abbreviateConnectedAccountId, CONNECTED_ACCOUNT_IDENTITY_MASK };
+export type {
+    ConnectedAccountIdentityInput, ConnectedAccountIdentityLabelKind, ConnectedAccountIdentityPresenter,
+} from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
+
 const MASK = CONNECTED_ACCOUNT_IDENTITY_MASK;
-
-/** Where a resolved account label came from; absent means a name. */
-export type ConnectedAccountIdentityLabelKind = 'email' | 'accountId' | 'providerName';
-
-export type ConnectedAccountIdentityInput = Readonly<{
-    label?: string | null;
-    labelKind?: ConnectedAccountIdentityLabelKind;
-    email?: string | null;
-    accountId?: string | null;
-}>;
-
-export type ConnectedAccountIdentityPresenter = (input: ConnectedAccountIdentityInput) => Readonly<{
-    label: string | null;
-    email: string | null;
-    accountId: string | null;
-}>;
 
 /**
  * An account email as a recognizable hint that does not print the address: the first two letters of the
@@ -32,14 +25,6 @@ export function maskAccountEmail(email: string | null | undefined): string | nul
     if (labels.length < 2) return null;
     const tld = labels[labels.length - 1]!;
     return `${Array.from(name).slice(0, 2).join('')}${MASK}@${Array.from(labels[0]!)[0]}${MASK}.${tld}`;
-}
-
-/** An account id keeps its prefix and last two characters when long enough to tell accounts apart. */
-export function abbreviateConnectedAccountId(value: string | null | undefined): string | null {
-    const chars = Array.from(value?.trim() ?? '');
-    if (chars.length === 0) return null;
-    if (chars.length < 10) return `${chars.slice(0, 2).join('')}${MASK}`;
-    return `${chars.slice(0, 5).join('')}${MASK}${chars.slice(-2).join('')}`;
 }
 
 /** A name someone gave the account stays; a label that is itself an address is masked as one. */

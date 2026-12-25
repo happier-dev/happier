@@ -1,5 +1,6 @@
 import { applyProjectedCredentialKindRestrictions } from '@happier-dev/agents/connectedServices/sessionOptions';
 import type { AccountProfileResponse, ConnectedServiceBindingsV2, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { isConnectedServiceCredentialHealthStatusUsable, normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { SessionConnectedServiceAuthSwitchOption } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -11,6 +12,7 @@ import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/r
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { projectAgentConnectedAccounts } from '@/plugins/projection/registry/projection/v2';
+import { nameConnectedAccounts, type ConnectedAccountLabels } from '@/settings/connected/connectedAccountNames';
 import { groupHasEnabledMember } from './groupHasEnabledMember';
 
 type Binding = ConnectedServiceBindingsV2['bindingsByServiceId'][string];
@@ -21,8 +23,11 @@ export function projectSessionConnectedServiceAuthSwitchOptions(input: Readonly<
   bindings: ConnectedServiceBindingsV2;
   profile: AccountProfileResponse;
   teamResources: readonly TeamCredentialResourceCatalogEntryV1[];
+  /** The own names of the Account in `profile`. */
+  labelsByKey: ConnectedAccountLabels;
 }>): SessionConnectedServiceAuthSwitchOption[] {
-  const agent = readCurrentContributionRegistry().agentDefinitionsById.get(input.agentId);
+  const registry = readCurrentContributionRegistry();
+  const agent = registry.agentDefinitionsById.get(input.agentId);
   if (!agent?.identity) return [];
   const identity = agent.identity;
   const purposes = projectAgentConnectedAccounts(agent);
@@ -63,12 +68,19 @@ export function projectSessionConnectedServiceAuthSwitchOptions(input: Readonly<
       || agent.richDefinition?.definition.capabilities?.connectedToNativeSwitchUnsupported !== true) {
       add({ source: 'native' }, 'Native sign-in');
     }
-    const profiles = input.profile.connectedAccountsV4
-      .filter(profile => buildQualifiedPluginContributionKey(profile.ref.service) === serviceId)
-      .map(profile => ({
+    const accounts = input.profile.connectedAccountsV4
+      .filter(profile => buildQualifiedPluginContributionKey(profile.ref.service) === serviceId);
+    const names = nameConnectedAccounts({ accounts, labelsByKey: input.labelsByKey, resolveServiceTitle: () => {
+      const title = registry.connectedAccountDescriptorsById?.get(serviceId)?.definition.title;
+      return typeof title === 'string' ? title : title?.fallback;
+    } });
+    const profiles = accounts.map(profile => {
+      const name = names.get(connectedEntitySubjectKeyV1({ kind: 'account', account: profile.ref }));
+      return {
         profileId: profile.ref.accountId, status: normalizeConnectedServiceCredentialHealthStatus(profile.status),
-        kind: profile.kind ?? null, label: profile.displayName ?? profile.ref.accountId,
-      }));
+        kind: profile.kind ?? null, label: name?.inlineLabel ?? name?.primaryLabel,
+      };
+    });
     const projectedProfiles = applyProjectedCredentialKindRestrictions({
       optionsByServiceId: { [serviceId]: profiles }, connectedAccounts: servicePurposes,
     })[serviceId] ?? [];
@@ -83,7 +95,8 @@ export function projectSessionConnectedServiceAuthSwitchOptions(input: Readonly<
       if (buildQualifiedPluginContributionKey(group.ref.service) !== serviceId || !active
         || !eligibleProfileIds.has(active) || !groupHasEnabledMember({ group, profileId: active })) continue;
       add({ source: 'connected', selection: 'group', groupId: group.ref.groupId },
-        group.displayName ?? group.ref.groupId, { expectedGroupGenerationByServiceId: { [serviceId]: group.generation } });
+        input.labelsByKey?.[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })]
+          ?? group.displayName ?? group.ref.groupId, { expectedGroupGenerationByServiceId: { [serviceId]: group.generation } });
     }
     if (servicePurposes.length === 0) continue;
     for (const resource of input.teamResources) {
