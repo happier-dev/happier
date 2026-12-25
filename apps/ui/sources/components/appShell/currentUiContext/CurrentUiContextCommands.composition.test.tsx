@@ -9,7 +9,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
 import { type DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { createSessionFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, createSessionViewerFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -428,7 +428,8 @@ describe('mounted current-context descendant commands', () => {
             }
             return request.path === '/v1/kv/bulk'
             ? Response.json({ values: [] }) : request.path === '/v2/sessions/session-b/read-state' && request.method === 'POST'
-                ? Response.json({ success: true, state: 'unread', lastViewedSessionSeq: 0, didChange: true })
+                ? Response.json({ success: true, state: 'unread', lastViewedSessionSeq: 0, didChange: true,
+                    viewer: createSessionViewerFixture({ readState: { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: 1 } }) })
                 : request.path === '/v2/sessions/session-b'
                 ? Response.json({ error: 'Session not found' }, { status: 404 }) : undefined;
         });
@@ -456,7 +457,9 @@ describe('mounted current-context descendant commands', () => {
         const { deriveSessionReadState } = await import('@/sync/domains/session/readState/sessionReadState');
         if (origin === 'header') {
             getStorage().getState().applySessions(['session-a', 'session-b'].map(id =>
-                createSessionFixture({ id, serverId: server.id, encryptionMode: 'plain', seq: 1, lastViewedSessionSeq: 1 })));
+                createSessionFixture({ id, serverId: server.id, encryptionMode: 'plain', seq: 1, lastViewedSessionSeq: 1,
+                    // The list row states what this person has read through its viewer projection, as every Home sends it.
+                    viewer: createSessionViewerFixture({ readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null } }) })));
             for (const sessionId of ['session-a', 'session-b']) {
                 getStorage().getState().applyMessages(sessionId, [{ id: `${sessionId}-answer`, localId: `${sessionId}-answer`,
                     createdAt: 1, seq: 1, role: 'agent', isSidechain: false,

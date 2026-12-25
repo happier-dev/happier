@@ -98,6 +98,7 @@ export function createSessionMetadataHttpBoundary(readSessions: () => Readonly<R
                     responsibleAccountId: null, responsibleAccount: null, share: null, dataEncryptionKey: null,
                     agentState: session.agentState ? JSON.stringify(session.agentState) : null,
                     agentStateVersion: session.agentStateVersion ?? 0, pendingCount: 0, pendingVersion: 0,
+                    ...(session.viewer ? { viewer: session.viewer } : {}),
                 }));
             }
             if (listing) return Response.json({ sessions: [...records.values()], hasNext: false, nextCursor: null });

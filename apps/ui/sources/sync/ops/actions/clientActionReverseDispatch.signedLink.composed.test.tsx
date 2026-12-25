@@ -20,6 +20,7 @@ import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createUiClientActionReverseHandler } from './clientActionReverseDispatch';
+import { captureLazyActionAccountContext } from './actionAccountContext';
 import { createDefaultActionExecutor } from './defaultActionExecutor';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -118,6 +119,8 @@ describe('approved Agent document sharing delivery', () => {
         await setServerProfileIdentityForUrl('https://agent-template-share.test', 'srv_signed_link');
         // The Home fixture admits its active runtime before this authenticated
         // identity arrives; apply that identity as the connection owner does.
+        // Observing this sign-in for the first time withdraws the Home applied for the one before it.
+        (await captureLazyActionAccountContext(home.home.id)).dispose();
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         home.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id: draftId, isDecrypted: true, title: 'Garden',
             header: artifactLink ? { kind: 'markdown' } : projectBotTemplateArtifactHeaderV1(draft), body: artifactLink ? '# Garden' : JSON.stringify(draft), access: 'owner', publicAudience: 'none',
@@ -175,8 +178,11 @@ describe('approved Agent document sharing delivery', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'artifact-account', provenance: {
             v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
         const { createCliActionExecutorFromCredentials } = await import('../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials');
+        // A person's interactive terminal shows the issued link itself.
+        const terminalLinks: string[] = [];
         const cli = createCliActionExecutorFromCredentials({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
             serverId: home.home.id, serverApiUrl: endpoint, serverIdentityId: 'srv_signed_link', clientActionExecute: dispatch,
+            ...(reviewer === 'person' ? { onPublicLinkIssued: ({ url }) => { terminalLinks.push(url); } } : {}),
             resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }) });
         const [{ createCliActionExecutorHarness }, { bootstrapAccountSettingsContext }, { runWithServerHttpBaseUrl },
             { createHostApprovalOriginCurrentness }] = await Promise.all([
@@ -219,7 +225,13 @@ describe('approved Agent document sharing delivery', () => {
         if (reviewer === 'person') {
             const result = await cli.execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
             expect(result.ok, JSON.stringify({ code: result.ok ? 'success' : result.errorCode, cliHttpPaths })).toBe(true);
-            expect(result.ok && 'url' in result.result && typeof result.result.url === 'string').toBe(true);
+            if (sessionLink) {
+                expect(result.ok && 'url' in result.result && typeof result.result.url === 'string').toBe(true);
+            } else {
+                expect(terminalLinks).toHaveLength(1);
+                expect(/^https:\/\/[^\s]+#k=[^\s]+$/u.test(terminalLinks[0] ?? '')).toBe(true);
+                expect(JSON.stringify(result).includes('#k=')).toBe(false);
+            }
             expect(clientResponses).toHaveLength(0);
             expect(screen.getTextContent().includes('#k=')).toBe(false);
             expect(issuedLinks()).toEqual([]);
