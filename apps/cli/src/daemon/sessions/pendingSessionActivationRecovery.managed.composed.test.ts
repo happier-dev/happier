@@ -96,6 +96,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'holds a proved message when the sealed owner metadata names another Session', source: 'other-session' },
     { name: 'holds a message under a replaced Session key although the real local conversation exists', source: 'swapped-key' },
     { name: 'wakes the first input still waiting after a start that stopped before taking it', source: 'first' },
+    { name: 'opens a prepared no-folder Session for its first queued input', source: 'first-no-folder' },
     { name: 'wakes an own stopped encrypted Session created before recovery replacement', source: 'historical' },
     { name: 'wakes a released App message by resuming its exact local Codex conversation', source: 'released' },
     { name: 'wakes a released App message after the daemon settled the runner that died with the old version', source: 'released-dead-runner' },
@@ -118,6 +119,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'refuses a released App message after a rename, then starts it by its owner\'s press', source: 'pressed-renamed' },
   ] as const)('$name', async ({ source, ...row }) => {
     const computerIsStarting = 'computerIsStarting' in row;
+    const firstNoFolder = source === 'first-no-folder';
+    const templateBirth = source === 'first' || firstNoFolder;
     const directory = await mkdtemp(join(tmpdir(), 'own-encrypted-pending-'));
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     const identity = await installationStore.readOrCreateInstallationIdentity(join(directory, 'installation.json'));
@@ -129,11 +132,11 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     let restore: (() => void) | undefined;
     let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     try {
-      const seed = source === 'first' ? 85 : 86;
+      const seed = firstNoFolder ? 87 : source === 'first' ? 85 : 86;
       const oldEncryption = { type: 'legacy' as const, secret: source === 'historical'
         ? new Uint8Array(32).fill(seed) : getRandomBytes(32) };
       const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(oldEncryption)).publicKey;
-      const rotated = source === 'first' || source === 'historical' ? await createRotatedE2eeAccount({ seed }) : null;
+      const rotated = templateBirth || source === 'historical' ? await createRotatedE2eeAccount({ seed }) : null;
       const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: {
         ...createSignedAccountContentBinding(contentPublicKey, tweetnacl.sign.keyPair.fromSeed(oldEncryption.secret)),
         encryptionMode: 'e2ee',
@@ -204,9 +207,9 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const nativeSession = pressed ? { opencodeSessionId: vendorResumeId } : { codexSessionId: vendorResumeId, runtimeDescriptorV1: {
         v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' },
       } };
-      const creation = source === 'first' ? buildSessionCreationCorrespondence({
+      const creation = templateBirth ? buildSessionCreationCorrespondence({
         identity: { callerCreationNamespace: 'user', creationKey: randomUUID() },
-        recipe: { execution: { machineId, directory: { kind: 'path', path: directory } },
+        recipe: { execution: { machineId, directory: firstNoFolder ? { kind: 'managed' } : { kind: 'path', path: directory } },
           organization: { folderId: null, tagIds: [] }, requestedPermissionMode: 'read-only',
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
       }) : null;
@@ -216,7 +219,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       if (!migrated.ok) throw new Error('Expected released metadata to migrate');
       const ownerView: SessionOwnerMetadataV1 = migratedOwner ? migrated.ownerMetadata
         : source === 'other-session' ? { ...migrated.ownerMetadata, sessionId: randomUUID() }
-        : { v: 1, sessionId, workspace: { machineId, path: directory, ...(creation ? {} : { flavor: 'codex' }) },
+        : { v: 1, sessionId, workspace: { machineId, ...(firstNoFolder ? {} : { path: directory }), ...(creation ? {} : { flavor: 'codex' }) },
           ...(creation ? { system: { sessionCreationCorrespondenceV1: creation } } : { nativeSession }),
           ...(source === 'own-computer-guest-stopped' ? { runtime: { permissionMode: 'read-only' as const, permissionModeUpdatedAt: 5,
             sessionExplicitStopV1: { v: 1 as const, cause: 'explicit_stop' as const, requestId: 'own-stop', requestedAtMs: 6 } } } : {}),
@@ -296,11 +299,13 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
             requestedAction, requesterBootstrap: { v: 1, kind: 'own_content_root_v1', installationId: identity.installationId } } } });
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({ result: { status: 'accepted', localId } });
-        // The runner publishes these before it is ready to take the message, then the computer stops.
-        await db.session.update({ where: { id: sessionId }, data: { runtimeActivityRevision: 1n, metadataVersion: { increment: 1 },
-          ownerMetadata: JSON.stringify(sealOwnerView({ ...ownerView, workspace: { ...ownerView.workspace, flavor: 'codex', host: 'own-host' },
-            runtime: { hostPid: 4242, startedBy: 'daemon', lifecycleState: 'running', lifecycleStateSince: 9,
-              permissionMode: 'read-only', permissionModeUpdatedAt: 9 } })) } });
+        if (!firstNoFolder) {
+          // The runner publishes these before it is ready to take the message, then the computer stops.
+          await db.session.update({ where: { id: sessionId }, data: { runtimeActivityRevision: 1n, metadataVersion: { increment: 1 },
+            ownerMetadata: JSON.stringify(sealOwnerView({ ...ownerView, workspace: { ...ownerView.workspace, flavor: 'codex', host: 'own-host' },
+              runtime: { hostPid: 4242, startedBy: 'daemon', lifecycleState: 'running', lifecycleStateSince: 9,
+                permissionMode: 'read-only', permissionModeUpdatedAt: 9 } })) } });
+        }
       } else {
         expect(await runWithServerHttpBaseUrl(serverUrl, () => enqueuePendingQueueV2MessageViaHttp({
           token, sessionId, executionAuthority: 'present_user',
@@ -320,6 +325,12 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       } });
       const spawn = vi.fn(async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
         expect(options.admittedPendingSessionAttach).toBeDefined();
+        if (firstNoFolder) {
+          const prepared = await prepareExecuteSpawnSessionRequest({ request: { credentials, options }, validateEnvVarRecordStrict });
+          if ('type' in prepared) return prepared;
+          expect(prepared.directoryKind).toBe('managed');
+          return { type: 'success', sessionId };
+        }
         const plan = await resolveSpawnBackendIdentity({
           existingSessionId: options.existingSessionId ?? '', resume: options.resume ?? '',
           agentTarget: options.agentTarget, backendTarget: options.backendTarget,
@@ -413,7 +424,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
           const refreshed = await db.sessionDataKeyEnvelope.findFirstOrThrow({ where: { sessionId, recipientAccountId: owner.id } });
           expect(encodeBase64(refreshed.encryptedDataKey, 'base64') !== key.dataEncryptionKey).toBe(true);
         }
-        expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ existingSessionId: sessionId, directory,
+        expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ existingSessionId: sessionId,
+          directory: firstNoFolder ? expect.stringMatching(/[\\/]session-directories[\\/][a-f0-9]{64}$/) : directory,
           ...(source === 'released' || source === 'released-dead-runner' || source === 'released-before-key' ? { resume: vendorResumeId } : {}),
           ...(guest || olderKey || migratedOwner ? { permissionMode: 'read-only' } : {}),
           ...(creation ? { permissionMode: 'read-only', sessionCreationTag: creation.sessionCreationTag } : {}) }),

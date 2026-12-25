@@ -196,7 +196,9 @@ export function buildInactiveSessionResumeSpawnOptions(
   const runtimeIdentity = resolveSessionPersistedRuntimeIdentity(params.metadata);
   const directory = params.selectedWorkspaceDirectory ?? persistedDirectory;
   if (!directory || !machineId || !runtimeIdentity) return null;
-  const directoryKind = params.selectedWorkspaceDirectory ? 'path' : readSessionDirectoryKind(params.metadata);
+  const directoryKind = firstManagedBirth
+    ? 'managed'
+    : params.selectedWorkspaceDirectory ? 'path' : readSessionDirectoryKind(params.metadata);
 
   let resolved: SpawnSessionOptions;
   try {
@@ -206,6 +208,7 @@ export function buildInactiveSessionResumeSpawnOptions(
         machineId,
         directory,
         directoryKind,
+        freshSessionCreation: firstManagedBirth || undefined,
         ...(initialRecipe?.modelSelection ? { modelSelection: initialRecipe.modelSelection } : {}),
         ...(initialRecipe?.checkoutCreationDraft ? { checkoutCreationDraft: initialRecipe.checkoutCreationDraft } : {}),
         ...(initialPermissionMode ? { permissionMode: initialPermissionMode,
