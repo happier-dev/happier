@@ -3808,6 +3808,63 @@ describe('Board task controls through the contributed Action front door', () => 
     });
 });
 
+it('explains unavailable source transition names in the question and saved request', async () => {
+    const { PLUGIN_MANIFEST: firstSource } = await import('../../../../../../packages/plugins/linear/src/manifest');
+    const { PLUGIN_MANIFEST: secondSource } = await import('../../../../../../packages/plugins/jira/src/manifest');
+    const { PLUGIN_MANIFEST: thirdSource, GITHUB_TRIAGE_ACTION_IDS_V1 } =
+        await import('../../../../../../packages/plugins/scm-github/src/manifest');
+    const { LINEAR_ACTIONS } = await import('../../../../../../packages/plugins/linear/src/contracts');
+    const { JIRA_ACTIONS } = await import('../../../../../../packages/plugins/jira/src/contracts');
+    const { createTriageSourceV1Fixture } = await import('@happier-dev/triage-protocol/testing/v1');
+    const { TargetActionApprovalRequestV1Schema } = await import('@happier-dev/protocol/approvals/targetActionApprovalRequestV1');
+    const { preparePluginActionConfirmation } = await import('./pluginSurfaceFeedback');
+    const { useTargetActionApprovalPresentation } = await import('@/components/approvals/useTargetActionApprovalPresentation');
+    const { resolveApprovalRequestApproveAdmission } = await import('@/components/approvals/approvalFieldValues');
+    const { t } = await import('@/text');
+    const unavailable = t('approvals.referenceNameUnavailable');
+    const fixture = createTriageSourceV1Fixture();
+
+    for (const [manifest, localId, transitionId, stateName] of [
+        [firstSource, LINEAR_ACTIONS.transition, 'opaque-workflow-state', unavailable],
+        [secondSource, JIRA_ACTIONS.transition, '47', unavailable],
+        [thirdSource, GITHUB_TRIAGE_ACTION_IDS_V1.transition, 'not_planned', 'Not planned'],
+    ] as const) {
+        const declaration = manifest.contributes.actions?.find(action => action.id === localId);
+        if (!declaration?.confirmation?.inputFields) throw new Error('Expected declared transition operands');
+        const action = PluginProjectedActionV2Schema.parse({
+            id: localId, pluginId: manifest.id, occurrenceId: 'current', available: true,
+            title: declaration.title, scopes: declaration.scopes, surfaces: declaration.surfaces,
+            execution: declaration.execution, dangerLevel: declaration.dangerLevel, confirmation: declaration.confirmation,
+        });
+        const input = {
+            v: 1,
+            instance: { ...fixture.configuredInstance, instance: { ...fixture.configuredInstance.instance,
+                source: { ...fixture.configuredInstance.instance.source, pluginId: manifest.id } } },
+            localRef: { ...fixture.getInput.localRef, kindId: 'issue', entryId: 'opaque-source-entry' },
+            transitionId,
+        };
+        const question = await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input });
+        expect(question?.message).toContain(unavailable);
+        if (stateName !== unavailable) expect(question?.message).toContain(stateName);
+        else expect(question?.message.split(unavailable).slice(1)).toHaveLength(2);
+        expect(question?.message).not.toContain(input.localRef.entryId);
+        expect(question?.message).not.toContain(transitionId);
+
+        const request = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open',
+            createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
+            qualifiedActionId: `${manifest.id}/actions/${localId}`, input, secretInputPaths: [],
+            inputFields: declaration.confirmation.inputFields, sourceCustody: { kind: 'development', registeredRootId: 'root' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Change task status?' });
+        const review = await renderHook(() => useTargetActionApprovalPresentation(request, null));
+        const values = resolveApprovalRequestApproveAdmission(request, review.getCurrent().fieldPresentation).presentation.rows
+            .flatMap(row => row.kind === 'value' && !row.technical ? [row.value] : []);
+        expect(values.filter(value => value === unavailable || value === stateName)).toEqual([unavailable, stateName]);
+        expect(values).not.toContain(input.localRef.entryId);
+        expect(values).not.toContain(transitionId);
+        await review.unmount();
+    }
+});
+
 describe('Account Action placement through the executable dispatcher', () => {
     it('opens an exact Triage pull request and can retain and remove its Session link with zero Machines', async () => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');

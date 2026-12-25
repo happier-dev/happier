@@ -33,6 +33,7 @@ import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNam
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { resolvePluginUiClientExecutablePlatform, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { readSourceTaskTransitionOperandFormatter } from '@/components/approvals/sourceTaskTransitionOperandNames';
 import { formatWorkItemTransitionOperand, readWorkItemTransitionSubject } from '@/components/boards/model/workItemTransitionNames';
 import {
     publishPresentationNotice,
@@ -254,7 +255,10 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     const body = declaredPresentation ? declaredPresentation.body ? readConfirmationText(declaredPresentation.body) : null
         : presentPluginActionApprovalDescription(request.action.description ? readConfirmationText(request.action.description) : null);
     const fields = 'inputFields' in confirmation ? confirmation.inputFields ?? [] : [];
-    const formatOperand = fields.length > 0 ? await readWorkItemOperandNames(projection, request) : undefined;
+    const formatOperand = fields.length > 0
+        ? await readWorkItemOperandNames(projection, request)
+            ?? readSourceTaskTransitionOperandFormatter(request.action.pluginId, request.input)
+        : undefined;
     if (!input.isCurrent() || request.signal?.aborted) {
         scoped?.dispose();
         return null;

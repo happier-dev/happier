@@ -25,6 +25,8 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
+import { readSourceTaskTransitionOperandFormatter } from './sourceTaskTransitionOperandNames';
+
 const NO_TASKS: Parameters<typeof useBoardTaskItems>[1] = Object.freeze([]);
 
 /** A reviewed secret save names its purpose and who else may use it. Naming nobody leaves it to the person who saves it. */
@@ -74,17 +76,19 @@ export function useTargetActionApprovalPresentation(
     const { resolveOptions } = useInputFieldOptions({ requests, accountLifetime,
         serverId: accountLifetime?.scope.serverId, enabled: requests.length > 0 && accountLifetime !== null });
     // A question about moving a Task names it as its card does.
-    const taskMove = React.useMemo(() => {
+    const { taskMove, readSourceTaskMove } = React.useMemo(() => {
         const identity = parseQualifiedPluginActionId(request?.qualifiedActionId);
-        return request && identity ? readWorkItemTransitionSubject(projection, identity, request.input) : null;
+        if (!request || !identity) return { taskMove: null, readSourceTaskMove: undefined };
+        const taskMove = readWorkItemTransitionSubject(projection, identity, request.input);
+        return { taskMove, readSourceTaskMove: taskMove ? undefined : readSourceTaskTransitionOperandFormatter(identity.pluginId, request.input) };
     }, [projection, request]);
     const taskRefs = React.useMemo(() => taskMove ? [taskMove.ref] : NO_TASKS, [taskMove]);
     const tasks = useBoardTaskItems(taskMove?.ref.qualifiedId.serverId ?? null, taskRefs, undefined, taskMove !== null);
     const fieldPresentation = React.useMemo<ApprovalPresentationContext['targetActionFieldPresentation']>(() => {
-        const readTaskMove = (path: string, value: unknown) => !taskMove ? null
+        const readTaskMove = (path: string, value: unknown) => !taskMove ? readSourceTaskMove?.(path) ?? null
             : tasks.settled ? formatWorkItemTransitionOperand(tasks.items.get(taskMove.key), path, value)
             : path === 'itemId' || path === 'transitionId' ? t('common.loading') : null;
-        if (!review?.fields) return taskMove ? { fields: [], formatValue: readTaskMove } : undefined;
+        if (!review?.fields) return taskMove || readSourceTaskMove ? { fields: [], formatValue: readTaskMove } : undefined;
         const byPath = new Map(review.fields.map(field => [field.path, field]));
         return {
             fields: review.fields.map(field => ({ path: field.path, title: field.title ?? field.path })),
@@ -97,6 +101,6 @@ export function useTargetActionApprovalPresentation(
                     ? formatActionInputFieldChoice(field, value, resolveOptions) : null;
             },
         };
-    }, [resolveOptions, review, taskMove, tasks]);
+    }, [readSourceTaskMove, resolveOptions, review, taskMove, tasks]);
     return { fieldPresentation, actionTitle: review?.actionTitle ?? null, title: review?.undeclared?.title ?? null, detail: review?.undeclared?.detail ?? null, decision: review?.decision, irreversible: review?.irreversible ?? false };
 }
