@@ -1039,7 +1039,7 @@ export function createSessionPublisherPresence(options: Readonly<{
             publisherGenerationLastActiveAt: committedFence,
         });
         if (!updated) throw new RegistrationContentionError();
-        if (retainedPlacement && runtimeMachineTarget && "machineId" in runtimeMachineTarget
+        if (retainedPlacement && "machineId" in retainedPlacement && runtimeMachineTarget && "machineId" in runtimeMachineTarget
             && retainedPlacement.machineId !== runtimeMachineTarget.machineId) {
             await moveWaitingInputsToMachineInTx(tx, runtimeMachineTarget);
             await deleteLeftMachineSessionSecretGrantsInTx(tx, runtimeMachineTarget);

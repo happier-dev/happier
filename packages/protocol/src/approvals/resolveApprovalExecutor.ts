@@ -1,6 +1,6 @@
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { parseRetainedApprovalActionInput } from './approvalActionInput.js';
-import { isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest, type ApprovalRequestV2 } from './approvalRequestV1.js';
+import { isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest, type ApprovalRequestV2, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema } from './privateSecretContinuationV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -49,7 +49,7 @@ export function readSignedDesignUploadOrigin(origin: ApprovalRequestV2['executio
  * in a public read, which leaves the signature out.
  */
 export function isRequesterAppWorkflowStartV1(request: Readonly<{ actionId: string; preview?: unknown;
-  executionOriginV1?: Pick<ApprovalRequestV2['executionOriginV1'], 'caller' | 'target' | 'externalActionExecutionAuthorization'> }>): boolean {
+  executionOriginV1?: Pick<StoredApprovalRequestV2['executionOriginV1'], 'caller' | 'target' | 'externalActionExecutionAuthorization'> }>): boolean {
   const origin = request.executionOriginV1;
   return request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && origin?.caller.kind === 'session' && origin.target?.kind === 'machine'
     && !origin.externalActionExecutionAuthorization && readRecord(request.preview).requesterCredentialDisclosure !== undefined;

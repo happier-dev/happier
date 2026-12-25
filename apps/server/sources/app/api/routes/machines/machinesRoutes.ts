@@ -1269,7 +1269,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     });
 
     // POST /v1/machines/:id/revoke - revoke/forget a machine and invalidate its access.
-    app.post<{ Reply: {
+    app.post<{ Params: { id: string }; Reply: {
         200: { machine: Awaited<ReturnType<typeof serializeMachineRowForRequestInTx>> };
         403: z.infer<typeof PresentUserRequiredResponseSchema>;
         404: { error: 'machine_not_found' };
@@ -1326,7 +1326,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             return;
         }
 
-        return reply.send({ machine: result.machine });
+        return reply.code(200).send({ machine: result.machine });
     });
 
 

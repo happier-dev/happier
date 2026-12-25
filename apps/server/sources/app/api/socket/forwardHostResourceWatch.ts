@@ -44,6 +44,7 @@ export async function forwardHostResourceWatch(input: Readonly<{
     if (credential?.authTokenKind !== 'account' || credential.authority === 'session_runtime') {
         return refused(RPC_ERROR_CODES.FORBIDDEN);
     }
+    const { authority } = credential;
     const root = await auth.verifyExternalActionExecutionAuthorization(executionAuthorization.token);
     if (!root || !('authentication' in root) || root.authentication.kind !== 'account'
         || root.authentication.tokenEpoch !== credential.tokenEpoch || root.accountId !== input.actorAccountId
@@ -54,8 +55,8 @@ export async function forwardHostResourceWatch(input: Readonly<{
         return refused(RPC_ERROR_CODES.FORBIDDEN);
     }
     const principal = projectExternalActionBoundPrincipal(root, {
-        accountId: input.actorAccountId, authority: credential.authority, authentication: root.authentication,
-    }, credential.authority);
+        accountId: input.actorAccountId, authority, authentication: root.authentication,
+    }, authority);
     if (!principal) return refused(RPC_ERROR_CODES.FORBIDDEN);
     const admittedMachine = await inReadSnapshot(async tx => {
         if (!await auth.isSignedCredentialCurrent(tx, { accountId: root.accountId, tokenEpoch: credential.tokenEpoch, signInId: credential.signIn?.id, legacySignIn: credential.legacySignIn })) return null;
@@ -68,7 +69,7 @@ export async function forwardHostResourceWatch(input: Readonly<{
         // same current Link and installation checks as the Home Action relay.
         const machine = await resolveExternalActionExecutionMachineAdmissionInTx(tx, {
             actorAccountId: root.accountId, machineId, actionId: root.actionId, executionBinding: root, envelope,
-            authentication: { authenticationAuthority: credential.authority, authenticationEvidence: credential.authenticationEvidence },
+            authentication: { authenticationAuthority: authority, authenticationEvidence: credential.authenticationEvidence },
         });
         if (machine.kind !== 'admitted') return null;
         const deployment = await readCurrentDeploymentRootEnvironmentAdmissionInTx(
