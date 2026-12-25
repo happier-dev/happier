@@ -21,6 +21,10 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { fetchAccountEncryptionSessionFollowRulesMigrationCandidates } from './fetchAccountEncryptionSessionFollowRulesMigrationCandidates';
 
+/** Every difference the runner reports beside a committed change fails the case that did not expect it. */
+const convertAndReport = (params: Parameters<typeof runAccountEncryptionModeMigration>[0]) =>
+  runAccountEncryptionModeMigration({ ...params, reportLocalFailure: error => { throw error; } });
+
 const address = {
   kind: 'newSession' as const,
   draftId: '00000000-0000-4000-8000-000000000301',
@@ -100,9 +104,9 @@ describe('runAccountEncryptionModeMigration', () => {
       receiver: item.receiver, version: item.expectedVersion + 1, content: item.content }));
     expect(encryptedRows.map(row => row.content.t)).toEqual(['encrypted', 'encrypted']);
     const activateTargetMode = vi.fn();
-    await runAccountEncryptionModeMigration({ request: encryptedRequest,
+    await convertAndReport({ request: encryptedRequest,
       migrate: async () => success({ mode: 'e2ee', sessionFollowRules: { rules: encryptedRows } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
+      activateTargetMode });
     const opened = await fetchAccountEncryptionSessionFollowRulesMigrationCandidates({ storage: createE2eeAccountScopedStorageFixture(credentials),
       request: async () => Response.json({ rules: encryptedRows }), assertCurrent() {} });
     const plainRequest = await buildAccountEncryptionMigrateToPlainRequest({ ...common,
@@ -111,33 +115,31 @@ describe('runAccountEncryptionModeMigration', () => {
       decryptAutomationTemplateRaw: async () => { throw new Error('unexpected automation read'); } });
     expect(plainRequest.sessionFollowRules).toEqual({ items: rows.map(row => ({ ruleId: row.ruleId,
       receiver: row.receiver, expectedVersion: row.version + 1, content: row.content })) });
-    await runAccountEncryptionModeMigration({ request: plainRequest,
+    await convertAndReport({ request: plainRequest,
       migrate: async () => success({ sessionFollowRules: { rules: rows.map(row => ({ ...row, version: row.version + 2 })) } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
+      activateTargetMode });
     expect(activateTargetMode).toHaveBeenCalledTimes(2);
   });
-  it('requires the complete migrated Follow rule census before activating the target Account mode', async () => {
+  it('reports anything but the complete migrated Follow rule census', async () => {
     const rule = { ruleId: 'payments', receiver: { kind: 'account' as const }, expectedVersion: 3,
       content: { t: 'plain' as const, v: { v: 1 as const, enabled: true, policy: { preset: 'important' as const },
         filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' }) } } };
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
     const migrationRequest = { ...withoutDrafts, sessionFollowRules: { items: [rule] } };
     const activateTargetMode = vi.fn();
-    await expect(runAccountEncryptionModeMigration({ request: migrationRequest,
-      migrate: async () => success(), activateTargetMode, acknowledgeSessionDrafts: async () => {},
+    await expect(convertAndReport({ request: migrationRequest,
+      migrate: async () => success(), activateTargetMode,
     })).rejects.toThrow();
-    expect(activateTargetMode).not.toHaveBeenCalled();
     const migrated = { ruleId: rule.ruleId, receiver: rule.receiver, version: 4, content: rule.content };
     for (const rules of [[{ ...migrated, version: 3 }], [{ ...migrated, receiver: { kind: 'session' as const, sessionId: 'other' } }],
       [{ ...migrated, content: { t: 'plain' as const, v: { ...rule.content.v, enabled: false } } }], [migrated, migrated]]) {
-      await expect(runAccountEncryptionModeMigration({ request: migrationRequest,
-        migrate: async () => success({ sessionFollowRules: { rules } }), activateTargetMode, acknowledgeSessionDrafts: async () => {},
+      await expect(convertAndReport({ request: migrationRequest,
+        migrate: async () => success({ sessionFollowRules: { rules } }), activateTargetMode,
       })).rejects.toThrow();
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await runAccountEncryptionModeMigration({ request: migrationRequest,
+    await convertAndReport({ request: migrationRequest,
       migrate: async () => success({ sessionFollowRules: { rules: [{ ruleId: rule.ruleId, receiver: rule.receiver,
-        version: 4, content: rule.content }] } }), activateTargetMode, acknowledgeSessionDrafts: async () => {},
+        version: 4, content: rule.content }] } }), activateTargetMode,
     });
     expect(activateTargetMode).toHaveBeenCalledOnce();
   });
@@ -177,35 +179,34 @@ describe('runAccountEncryptionModeMigration', () => {
   it.each([
     ['connectedConfigurations', { key: 'configurations', value: { v: 1, entries: [] } }],
     ['connectedPurposes', { key: 'purposes', value: { v: 1, bindings: [], teamResourceSelections: [] } }],
-  ] as const)('requires the exact Connected private-row acknowledgement before adopting Account mode (%s)', async (key, record) => {
+  ] as const)('requires the exact Connected private-row acknowledgement (%s)', async (key, record) => {
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
     const content = { t: 'plain' as const, v: record };
     const withCatalog = { ...withoutDrafts, [key]: { expectedRevision: 7, content } };
     const activateTargetMode = vi.fn();
     for (const row of [undefined, null, { revision: 7, content }, { revision: 8, content: null },
       { revision: 8, content: { t: 'encrypted' as const, c: 'wrong-mode' } }]) {
-      await expect(runAccountEncryptionModeMigration({ request: withCatalog,
+      await expect(convertAndReport({ request: withCatalog,
         migrate: async () => ({ ...success(), ...(row === undefined ? {} : { [key]: { row } }) }),
-        activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+        activateTargetMode,
       })).rejects.toThrow();
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await runAccountEncryptionModeMigration({ request: withCatalog,
+    await convertAndReport({ request: withCatalog,
       migrate: async () => ({ ...success(), [key]: { row: { revision: 8, content } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     });
     expect(activateTargetMode).toHaveBeenCalledOnce();
     const tombstone = { ...withoutDrafts, [key]: { expectedRevision: 7, content: null } };
-    await expect(runAccountEncryptionModeMigration({ request: tombstone,
+    await expect(convertAndReport({ request: tombstone,
       migrate: async () => ({ ...success(), [key]: { row: { revision: 8, content: null } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     })).rejects.toThrow();
-    await runAccountEncryptionModeMigration({ request: tombstone,
+    await convertAndReport({ request: tombstone,
       migrate: async () => ({ ...success(), [key]: { row: { revision: 7, content: null } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     });
   });
-  it('refuses missing, stale or changed Provider catalog acknowledgements before activating the Account mode', async () => {
+  it('refuses missing, stale or changed Provider catalog acknowledgements', async () => {
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
     const content = { t: 'plain' as const, v: { v: 1 as const, connections: [], connectionTombstones: [],
       accountGrants: [], machineGrants: [], secretBindingsByConnectionId: {}, manualModelsByConnectionId: {},
@@ -216,15 +217,14 @@ describe('runAccountEncryptionModeMigration', () => {
       { row: { revision: 8, content: null } },
       { row: { revision: 8, content: { ...content, v: { ...content.v, connectionTombstones: [{ v: 1 as const, id: 'deleted',
         contributionKey: null, lastDisplayName: 'Deleted', deletedAt: 1 }] } } } }]) {
-      await expect(runAccountEncryptionModeMigration({ request: providerRequest,
+      await expect(convertAndReport({ request: providerRequest,
         migrate: async () => ({ ...success(), ...(providerConnections ? { providerConnections } : {}) }),
-        activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+        activateTargetMode,
       })).rejects.toThrow('Provider catalog migration response');
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await runAccountEncryptionModeMigration({ request: providerRequest,
+    await convertAndReport({ request: providerRequest,
       migrate: async () => ({ ...success(), providerConnections: { row: { revision: 8, content } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     });
     expect(activateTargetMode).toHaveBeenCalledOnce();
   });
@@ -234,7 +234,7 @@ describe('runAccountEncryptionModeMigration', () => {
     ['notificationChannels', { v: 1, channels: [] }],
     ['connectedPresentation', { v: 1, entries: [] }],
     ['connectedAcknowledgements', { v: 1, entries: [] }],
-  ] as const)('requires exact singleton catalog acknowledgement before adopting the target mode, including retained tombstones (%s)', async (key, value) => {
+  ] as const)('requires exact singleton catalog acknowledgement, including retained tombstones (%s)', async (key, value) => {
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
       const content = { t: 'plain' as const, v: value };
       const withCatalog = { ...withoutDrafts, [key]: { expectedRevision: 7, content } };
@@ -242,32 +242,30 @@ describe('runAccountEncryptionModeMigration', () => {
       const row = { revision: 8, content };
       for (const response of [undefined, { ...row, revision: 7 }, { ...row, content: null },
         { ...row, content: { t: 'encrypted', c: 'wrong-mode' } }]) {
-        await expect(runAccountEncryptionModeMigration({ request: withCatalog,
+        await expect(convertAndReport({ request: withCatalog,
           migrate: async () => ({ ...success(), ...(response ? { [key]: response } : {}) }),
-          activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+          activateTargetMode,
         })).rejects.toThrow();
       }
-      expect(activateTargetMode).not.toHaveBeenCalled();
-      await runAccountEncryptionModeMigration({ request: withCatalog,
-        migrate: async () => ({ ...success(), [key]: row }), activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
+      await convertAndReport({ request: withCatalog,
+        migrate: async () => ({ ...success(), [key]: row }), activateTargetMode });
       expect(activateTargetMode).toHaveBeenCalledOnce();
       const withTombstone = { ...withoutDrafts, [key]: { expectedRevision: 7, content: null } };
-      await expect(runAccountEncryptionModeMigration({ request: withTombstone,
+      await expect(convertAndReport({ request: withTombstone,
         migrate: async () => ({ ...success(), [key]: { revision: 8, content: null } }),
-        activateTargetMode, acknowledgeSessionDrafts: vi.fn() })).rejects.toThrow();
-      await runAccountEncryptionModeMigration({ request: withTombstone,
+        activateTargetMode })).rejects.toThrow();
+      await convertAndReport({ request: withTombstone,
         migrate: async () => ({ ...success(), [key]: { revision: 7, content: null } }),
-        activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
+        activateTargetMode });
   });
   it.each(['remoteHosts', 'notificationChannels', 'connectedPresentation', 'connectedAcknowledgements'] as const)(
-    'refuses an unsolicited %s catalog acknowledgement before adopting the target mode', async key => {
+    'refuses an unsolicited %s catalog acknowledgement', async key => {
       const { sessionDrafts: _drafts, ...withoutDrafts } = request;
       const activateTargetMode = vi.fn();
-      await expect(runAccountEncryptionModeMigration({ request: withoutDrafts,
+      await expect(convertAndReport({ request: withoutDrafts,
         migrate: async () => ({ ...success(), [key]: { revision: 7, content: null } }),
-        activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+        activateTargetMode,
       })).rejects.toThrow();
-      expect(activateTargetMode).not.toHaveBeenCalled();
     },
   );
 
@@ -306,9 +304,9 @@ describe('runAccountEncryptionModeMigration', () => {
       material: resolveAccountScopedCryptoMaterialFromCredentials(credentials), content: encryptedItem.content })).toEqual(value);
     const encryptedRow = { rowId, revision: 8, content: encryptedItem.content };
     const activateTargetMode = vi.fn();
-    await runAccountEncryptionModeMigration({ request: encryptedRequest,
+    await convertAndReport({ request: encryptedRequest,
       migrate: async () => success({ mode: 'e2ee', workspaceExecutionConfig: { rows: [encryptedRow] } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
+      activateTargetMode });
     const opened = await fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({
       storage: { mode: 'e2ee', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials) }, request: census([encryptedRow]),
     });
@@ -319,9 +317,9 @@ describe('runAccountEncryptionModeMigration', () => {
       decryptAutomationTemplateRaw: async () => { throw new Error('unexpected automation read'); },
     });
     expect(plainRequest.workspaceExecutionConfig).toEqual({ items: [{ rowId, expectedRevision: 8, content: { t: 'plain', v: value } }] });
-    await runAccountEncryptionModeMigration({ request: plainRequest,
+    await convertAndReport({ request: plainRequest,
       migrate: async () => success({ workspaceExecutionConfig: { rows: [{ rowId, revision: 9, content: { t: 'plain', v: value } }] } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
+      activateTargetMode });
     expect(activateTargetMode).toHaveBeenCalledTimes(2);
   });
 
@@ -344,13 +342,10 @@ describe('runAccountEncryptionModeMigration', () => {
     const content = { t: 'plain' as const, v: { v: 2 as const, address, document } };
     const withOpen: AccountEncryptionMigrateRequest = { ...request, sessionDrafts: { v: 2, items: [{ address, expectedRevision: 5, content }] } };
     const record = { address, revision: 6, content, createdAt: 1, updatedAt: 2 };
-    const acknowledged: unknown[] = [];
-    await expect(runAccountEncryptionModeMigration({ request: withOpen,
-      migrate: async () => success({ sessionDrafts: { v: 2, records: [record] } }), activateTargetMode: () => {},
-      acknowledgeSessionDrafts: records => { acknowledged.push(...records); } })).resolves.toMatchObject({ mode: 'plain' });
-    expect(acknowledged).toEqual([record]);
+    await expect(convertAndReport({ request: withOpen,
+      migrate: async () => success({ sessionDrafts: { v: 2, records: [record] } }), activateTargetMode: () => {} })).resolves.toMatchObject({ mode: 'plain' });
   });
-  it('requires exact prompt catalog coverage before adopting the target mode', async () => {
+  it('reports anything but exact prompt catalog coverage', async () => {
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
     const content = { t: 'plain' as const, v: { key: 'role-overrides' as const,
       value: { v: 1 as const, overrides: { reviewer: { roleId: 'reviewer', workspaceWrites: 'deny' as const } } } } };
@@ -359,16 +354,15 @@ describe('runAccountEncryptionModeMigration', () => {
     const row = { key: 'role-overrides' as const, revision: 8, content };
     for (const rows of [undefined, [], [{ ...row, revision: 7 }], [{ ...row, content: null }], [row, row],
       [{ ...row, content: { ...content, v: { ...content.v, value: { ...content.v.value, overrides: {} } } } }]]) {
-      await expect(runAccountEncryptionModeMigration({ request: withCatalog,
-        migrate: async () => success(rows ? { promptLibrary: { rows } } : {}), activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      await expect(convertAndReport({ request: withCatalog,
+        migrate: async () => success(rows ? { promptLibrary: { rows } } : {}), activateTargetMode,
       })).rejects.toThrow('Prompt catalog migration response');
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await expect(runAccountEncryptionModeMigration({ request: withCatalog,
-      migrate: async () => success({ promptLibrary: { rows: [row] } }), activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+    await expect(convertAndReport({ request: withCatalog,
+      migrate: async () => success({ promptLibrary: { rows: [row] } }), activateTargetMode,
     })).resolves.toMatchObject({ mode: 'plain' });
   });
-  it('requires exact ACP catalog coverage before adopting the target mode', async () => {
+  it('reports anything but exact ACP catalog coverage', async () => {
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
     const content = { t: 'plain' as const, v: { v: 1 as const, definitions: [] } };
     const withCatalog = { ...withoutDrafts, acpCatalog: { expectedRevision: 7, content } };
@@ -376,22 +370,21 @@ describe('runAccountEncryptionModeMigration', () => {
     const row = { revision: 8, content };
     for (const resultRow of [undefined, null, { ...row, revision: 7 }, { ...row, content: null },
       { ...row, content: { t: 'encrypted' as const, c: 'wrong-content' } }]) {
-      await expect(runAccountEncryptionModeMigration({ request: withCatalog,
-        migrate: async () => success(resultRow === undefined ? {} : { acpCatalog: { row: resultRow } }), activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      await expect(convertAndReport({ request: withCatalog,
+        migrate: async () => success(resultRow === undefined ? {} : { acpCatalog: { row: resultRow } }), activateTargetMode,
       })).rejects.toThrow('ACP catalog migration response');
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await expect(runAccountEncryptionModeMigration({ request: withCatalog,
-      migrate: async () => success({ acpCatalog: { row } }), activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+    await expect(convertAndReport({ request: withCatalog,
+      migrate: async () => success({ acpCatalog: { row } }), activateTargetMode,
     })).resolves.toMatchObject({ mode: 'plain' });
     const withTombstone = { ...withoutDrafts, acpCatalog: { expectedRevision: 7, content: null } };
-    await expect(runAccountEncryptionModeMigration({ request: withTombstone,
+    await expect(convertAndReport({ request: withTombstone,
       migrate: async () => success({ acpCatalog: { row: { revision: 8, content: null } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     })).rejects.toThrow('ACP catalog migration response');
-    await expect(runAccountEncryptionModeMigration({ request: withTombstone,
+    await expect(convertAndReport({ request: withTombstone,
       migrate: async () => success({ acpCatalog: { row: { revision: 7, content: null } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     })).resolves.toMatchObject({ mode: 'plain' });
   });
   it('captures exact ACP inventory without keys for Plain and refuses partial or unavailable census', async () => {
@@ -414,7 +407,7 @@ describe('runAccountEncryptionModeMigration', () => {
     await expect(fetchAccountEncryptionAcpCatalogMigrationCandidate({ ...params,
       request: async () => new Response(null, { status: 503 }) })).rejects.toThrow();
   });
-  it('requires exact Profile coverage and the unchanged reference tombstone before adopting the target mode', async () => {
+  it('reports anything but exact Profile coverage and the unchanged reference tombstone', async () => {
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
     const content = { t: 'plain' as const, v: {
       v: 1 as const, id: 'profile-a', definition: { kind: 'artifact' as const, artifactId: 'artifact-a' },
@@ -436,17 +429,16 @@ describe('runAccountEncryptionModeMigration', () => {
       { rows: [validRow], referenceGuardRevision: 12 },
     ];
     for (const profileRows of invalid) {
-      await expect(runAccountEncryptionModeMigration({
+      await expect(convertAndReport({
         request: withProfiles,
         migrate: async () => ({ ...success(), ...(profileRows ? { profileRows: { ...profileRows, transferControl: { status: 'absent' as const } } } : {}) }),
-        activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+        activateTargetMode,
       })).rejects.toThrow('Profile row migration response');
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await expect(runAccountEncryptionModeMigration({
+    await expect(convertAndReport({
       request: withProfiles,
       migrate: async () => ({ ...success(), profileRows: { rows: [validRow], referenceGuardRevision: 11, transferControl: { status: 'absent' } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     })).resolves.toMatchObject({ mode: 'plain' });
     expect(activateTargetMode).toHaveBeenCalledOnce();
   });
@@ -456,10 +448,9 @@ describe('runAccountEncryptionModeMigration', () => {
     const withProfiles = { ...withoutDrafts, profileRows: { items: [], expectedReferenceGuardRevision: 11,
       transferControl: { expectedRevision: 'absent' as const, content: null } } };
     const activateTargetMode = vi.fn();
-    await expect(runAccountEncryptionModeMigration({
-      request: withProfiles, migrate: async () => success(), activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+    await expect(convertAndReport({
+      request: withProfiles, migrate: async () => success(), activateTargetMode,
     })).rejects.toThrow('Profile row migration response');
-    expect(activateTargetMode).not.toHaveBeenCalled();
   });
 
   it('validates the genuine Profile transfer control revision and envelope before adoption', async () => {
@@ -475,15 +466,14 @@ describe('runAccountEncryptionModeMigration', () => {
       { status: 'absent' as const }, { status: 'deleted' as const, revision: 3 }, { ...valid, revision: 3 },
       { ...valid, content: { t: 'plain' as const, v: { ...content.v, migratedLogicalRevision: 8 } } },
     ]) {
-      await expect(runAccountEncryptionModeMigration({ request: withProfiles,
+      await expect(convertAndReport({ request: withProfiles,
         migrate: async () => success({ profileRows: { rows: [], referenceGuardRevision: 11, transferControl } }),
-        activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+        activateTargetMode,
       })).rejects.toThrow('Profile transfer migration response');
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await expect(runAccountEncryptionModeMigration({ request: withProfiles,
+    await expect(convertAndReport({ request: withProfiles,
       migrate: async () => success({ profileRows: { rows: [], referenceGuardRevision: 11, transferControl: valid } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     })).resolves.toMatchObject({ mode: 'plain' });
   });
 
@@ -492,45 +482,58 @@ describe('runAccountEncryptionModeMigration', () => {
     const withProfiles = { ...withoutDrafts, profileRows: { items: [], expectedReferenceGuardRevision: 11,
       transferControl: { expectedRevision: 3, content: null } } };
     const activateTargetMode = vi.fn();
-    await expect(runAccountEncryptionModeMigration({ request: withProfiles,
+    await expect(convertAndReport({ request: withProfiles,
       migrate: async () => success({ profileRows: { rows: [], referenceGuardRevision: 11, transferControl: { status: 'absent' } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     })).rejects.toThrow('Profile transfer migration response');
-    await expect(runAccountEncryptionModeMigration({ request: withProfiles,
+    await expect(convertAndReport({ request: withProfiles,
       migrate: async () => success({ profileRows: { rows: [], referenceGuardRevision: 11, transferControl: { status: 'deleted', revision: 3 } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     })).resolves.toMatchObject({ mode: 'plain' });
   });
 
-  it('refuses a committed response in a different Account mode before local adoption', async () => {
-    const activateTargetMode = vi.fn();
-    await expect(runAccountEncryptionModeMigration({
-      request, migrate: async () => success({ mode: 'e2ee', sessionDrafts: { records: [migratedRecord] } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
-    })).rejects.toThrow('Account mode migration response');
-    expect(activateTargetMode).not.toHaveBeenCalled();
+  it.each(['a missing row', 'a failing local step'] as const)('keeps a committed change and reports %s beside it', async failure => {
+    const steps: string[] = [];
+    const reported: unknown[] = [];
+    await expect(runAccountEncryptionModeMigration({ request,
+      migrate: async () => success(failure === 'a missing row' ? {} : { sessionDrafts: { records: [migratedRecord] } }),
+      settleCommitted: async () => { steps.push('custody'); },
+      activateTargetMode: () => { steps.push('activate'); if (failure === 'a failing local step') throw new Error('no local scope'); },
+      reportLocalFailure: error => { reported.push(error); },
+    })).resolves.toMatchObject({ mode: 'plain' });
+    expect(steps).toEqual(['custody', 'activate']);
+    expect(reported).toEqual([expect.any(Error)]);
   });
 
-  it('requires exact Project row coverage before adopting the target mode', async () => {
+  it('writes nothing for an answer in a different Account mode', async () => {
+    const activateTargetMode = vi.fn();
+    const settleCommitted = vi.fn();
+    await expect(convertAndReport({
+      request, migrate: async () => success({ mode: 'e2ee', sessionDrafts: { records: [migratedRecord] } }),
+      activateTargetMode, settleCommitted,
+    })).rejects.toThrow('Account mode migration response');
+    expect(activateTargetMode).not.toHaveBeenCalled();
+    expect(settleCommitted).not.toHaveBeenCalled();
+  });
+
+  it('reports anything but exact Project row coverage', async () => {
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
     const key = { kind: 'project-organization' as const, serverId: 'home', projectKey: 'project' };
     const content = { t: 'plain' as const, v: { key, value: { hidden: true } } };
     const withRows = { ...withoutDrafts, projectRows: { items: [{ key, expectedRevision: 7, content }] } };
     const activateTargetMode = vi.fn();
-    const acknowledgeSessionDrafts = vi.fn();
     for (const rows of [undefined, [], [{ key, revision: 7, content }], [{ key, revision: 8, content: null }],
       [{ key: { ...key, serverId: 'other-home' }, revision: 8, content }]]) {
-      await expect(runAccountEncryptionModeMigration({ request: withRows,
-        migrate: async () => success(rows ? { projectRows: { rows } } : {}), activateTargetMode, acknowledgeSessionDrafts,
+      await expect(convertAndReport({ request: withRows,
+        migrate: async () => success(rows ? { projectRows: { rows } } : {}), activateTargetMode,
       })).rejects.toThrow('Project row migration response');
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await expect(runAccountEncryptionModeMigration({ request: withRows,
-      migrate: async () => success({ projectRows: { rows: [{ key, revision: 8, content }] } }), activateTargetMode, acknowledgeSessionDrafts,
+    await expect(convertAndReport({ request: withRows,
+      migrate: async () => success({ projectRows: { rows: [{ key, revision: 8, content }] } }), activateTargetMode,
     })).resolves.toMatchObject({ mode: 'plain' });
   });
 
-  it('requires exact workspace execution row coverage before adopting the target mode', async () => {
+  it('reports anything but exact workspace execution row coverage', async () => {
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
     const content = { t: 'plain' as const, v: {
       enabled: false as const, unavailable: 'ask' as const, allowAdHoc: false,
@@ -548,113 +551,95 @@ describe('runAccountEncryptionModeMigration', () => {
       [{ rowId, revision: 8, content: null }],
       [{ rowId, revision: 8, content: { ...content, v: { ...content.v, services: {} } } }],
       [{ rowId: 'b'.repeat(64), revision: 8, content }]]) {
-      await expect(runAccountEncryptionModeMigration({
+      await expect(convertAndReport({
         request: withWorkspace,
         migrate: async () => ({ ...success(), ...(rows ? { workspaceExecutionConfig: { rows } } : {}) }),
-        activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+        activateTargetMode,
       })).rejects.toThrow('workspace execution config migration response');
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await expect(runAccountEncryptionModeMigration({
+    await expect(convertAndReport({
       request: withWorkspace,
       migrate: async () => ({ ...success(), workspaceExecutionConfig: { rows: [{ rowId, revision: 8, content }] } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn(),
+      activateTargetMode,
     })).resolves.toMatchObject({ mode: 'plain' });
     expect(activateTargetMode).toHaveBeenCalledOnce();
   });
 
-  it('requires exact qualified Project Trust acknowledgement before adopting the target mode', async () => {
+  it('reports anything but exact qualified Project Trust acknowledgement', async () => {
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
     const project = { serverId: 'home', projectId: 'project' };
     const content = { t: 'plain' as const, v: { project, reviewedEffectDigest: 'effect', approvedAtMs: 1 } };
     const withTrust = { ...withoutDrafts, projectTrust: { items: [{ project, expectedRevision: 7, content }] } };
     const activateTargetMode = vi.fn();
-    const acknowledgeSessionDrafts = vi.fn();
     for (const rows of [undefined, [], [{ project, revision: 7, content }], [{ project: { ...project, serverId: 'other' }, revision: 8, content }],
       [{ project, revision: 8, content: { ...content, v: { ...content.v, reviewedEffectDigest: 'wrong' } } }]]) {
-      await expect(runAccountEncryptionModeMigration({ request: withTrust,
-        migrate: async () => success(rows ? { projectTrust: { rows } } : {}), activateTargetMode, acknowledgeSessionDrafts,
+      await expect(convertAndReport({ request: withTrust,
+        migrate: async () => success(rows ? { projectTrust: { rows } } : {}), activateTargetMode,
       })).rejects.toThrow('Project Trust migration response');
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await expect(runAccountEncryptionModeMigration({ request: withTrust,
-      migrate: async () => success({ projectTrust: { rows: [{ project, revision: 8, content }] } }), activateTargetMode, acknowledgeSessionDrafts,
+    await expect(convertAndReport({ request: withTrust,
+      migrate: async () => success({ projectTrust: { rows: [{ project, revision: 8, content }] } }), activateTargetMode,
     })).resolves.toMatchObject({ mode: 'plain' });
     expect(activateTargetMode).toHaveBeenCalledOnce();
   });
 
-  it('requires exact authoring-memory coverage before adopting the target mode', async () => {
+  it('reports anything but exact authoring-memory coverage', async () => {
     const { sessionDrafts: _drafts, ...withoutDrafts } = request;
     const content = { t: 'plain' as const, v: 'profile-a' };
     const withMemory = { ...withoutDrafts, authoringMemory: {
       items: [{ key: 'lastUsedProfile' as const, expectedRevision: 7, content }],
     } };
     const activateTargetMode = vi.fn();
-    const acknowledgeSessionDrafts = vi.fn();
     for (const rows of [undefined, [], [{ key: 'lastUsedProfile' as const, revision: 7, content }],
       [{ key: 'lastUsedProfile' as const, revision: 8, content: { t: 'plain' as const, v: 'wrong-profile' } }]]) {
-      await expect(runAccountEncryptionModeMigration({
+      await expect(convertAndReport({
         request: withMemory,
         migrate: async () => success(rows ? { authoringMemory: { rows } } : {}),
-        activateTargetMode, acknowledgeSessionDrafts,
+        activateTargetMode,
       })).rejects.toThrow('authoring memory migration response');
     }
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    await expect(runAccountEncryptionModeMigration({
+    await expect(convertAndReport({
       request: withMemory,
       migrate: async () => success({ authoringMemory: { rows: [{ key: 'lastUsedProfile', revision: 8, content }] } }),
-      activateTargetMode, acknowledgeSessionDrafts,
+      activateTargetMode,
     })).resolves.toMatchObject({ mode: 'plain' });
     expect(activateTargetMode).toHaveBeenCalledOnce();
   });
 
-  it('requires the selected draft response epoch before changing local encryption state', async () => {
+  it('reports a draft answer in another epoch', async () => {
     const capableRequest = { ...request, sessionDrafts: { ...request.sessionDrafts, v: 2 as const } };
     const activateTargetMode = vi.fn();
-    const acknowledgeSessionDrafts = vi.fn();
-    await expect(runAccountEncryptionModeMigration({
+    await expect(convertAndReport({
       request: capableRequest,
       migrate: async () => success({ sessionDrafts: { records: [migratedRecord] } }),
       activateTargetMode,
-      acknowledgeSessionDrafts,
     })).rejects.toThrow('draft migration response');
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    expect(acknowledgeSessionDrafts).not.toHaveBeenCalled();
 
-    await expect(runAccountEncryptionModeMigration({
+    await expect(convertAndReport({
       request: capableRequest,
       migrate: async () => success({ sessionDrafts: { v: 2, records: [migratedRecord] } }),
       activateTargetMode,
-      acknowledgeSessionDrafts,
     })).resolves.toMatchObject({ sessionDrafts: { v: 2 } });
-    expect(acknowledgeSessionDrafts).toHaveBeenCalledWith([migratedRecord]);
   });
 
   it('does not mutate the local cipher or repository before atomic server success', async () => {
     let resolve!: (value: AccountEncryptionMigrateSuccessResponse) => void;
     const serverResult = new Promise<AccountEncryptionMigrateSuccessResponse>((done) => { resolve = done; });
     const activateTargetMode = vi.fn();
-    const acknowledgeSessionDrafts = vi.fn();
 
-    const pending = runAccountEncryptionModeMigration({
+    const pending = convertAndReport({
       request,
       migrate: async () => await serverResult,
       activateTargetMode,
-      acknowledgeSessionDrafts,
     });
     await Promise.resolve();
 
     expect(activateTargetMode).not.toHaveBeenCalled();
-    expect(acknowledgeSessionDrafts).not.toHaveBeenCalled();
 
     resolve(success({ sessionDrafts: { records: [migratedRecord] } }));
     await pending;
 
     expect(activateTargetMode).toHaveBeenCalledOnce();
-    expect(acknowledgeSessionDrafts).toHaveBeenCalledWith([migratedRecord]);
-    expect(activateTargetMode.mock.invocationCallOrder[0]).toBeLessThan(
-      acknowledgeSessionDrafts.mock.invocationCallOrder[0],
-    );
   });
 
   it('retains the committed receipt without publishing it into a retired Home', async () => {
@@ -662,30 +647,24 @@ describe('runAccountEncryptionModeMigration', () => {
     const receipt = new Promise<AccountEncryptionMigrateSuccessResponse>(done => { resolve = done; });
     let current = true;
     const activateTargetMode = vi.fn();
-    const acknowledgeSessionDrafts = vi.fn();
-    const pending = runAccountEncryptionModeMigration({ request, migrate: async () => receipt,
-      isCurrent: () => current, activateTargetMode, acknowledgeSessionDrafts });
+    const pending = convertAndReport({ request, migrate: async () => receipt,
+      isCurrent: () => current, activateTargetMode });
     current = false;
     const committed = success({ sessionDrafts: { records: [migratedRecord] } });
     resolve(committed);
     await expect(pending).resolves.toBe(committed);
     expect(activateTargetMode).not.toHaveBeenCalled();
-    expect(acknowledgeSessionDrafts).not.toHaveBeenCalled();
   });
 
-  it('rejects missing or stale success coverage before changing local state', async () => {
+  it('rejects missing or stale success coverage', async () => {
     const activateTargetMode = vi.fn();
-    const acknowledgeSessionDrafts = vi.fn();
 
-    await expect(runAccountEncryptionModeMigration({
+    await expect(convertAndReport({
       request,
       migrate: async () => success(),
       activateTargetMode,
-      acknowledgeSessionDrafts,
     })).rejects.toThrow('draft migration response');
 
-    expect(activateTargetMode).not.toHaveBeenCalled();
-    expect(acknowledgeSessionDrafts).not.toHaveBeenCalled();
   });
 
   it('accepts semantically equal envelopes independent of object key insertion order', async () => {
@@ -696,27 +675,23 @@ describe('runAccountEncryptionModeMigration', () => {
         v: { document, address, v: 1 as const },
       },
     };
-    await expect(runAccountEncryptionModeMigration({
+    await expect(convertAndReport({
       request,
       migrate: async () => success({ sessionDrafts: { records: [reordered] } }),
       activateTargetMode: vi.fn(),
-      acknowledgeSessionDrafts: vi.fn(),
     })).resolves.toMatchObject({ mode: 'plain' });
   });
 
   it('keeps the released zero-draft success path optional', async () => {
     const activateTargetMode = vi.fn();
-    const acknowledgeSessionDrafts = vi.fn();
     const { sessionDrafts: _sessionDrafts, ...zeroDraftRequest } = request;
 
-    await expect(runAccountEncryptionModeMigration({
+    await expect(convertAndReport({
       request: zeroDraftRequest,
       migrate: async () => success(),
       activateTargetMode,
-      acknowledgeSessionDrafts,
     })).resolves.toMatchObject({ mode: 'plain' });
 
     expect(activateTargetMode).toHaveBeenCalledOnce();
-    expect(acknowledgeSessionDrafts).not.toHaveBeenCalled();
   });
 });

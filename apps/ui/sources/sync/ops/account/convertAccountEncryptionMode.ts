@@ -19,7 +19,7 @@ import { sync } from '@/sync/sync';
 import { storage } from '@/sync/domains/state/storage';
 import { getMachineDisplayName, readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { HappyError } from '@/utils/errors/errors';
-import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { migrateAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMigrate';
@@ -49,7 +49,7 @@ import { fetchReviewCommentAccountEncryptionMigrationInventory } from '@/sync/do
 import { fetchSessionOrganizationAccountEncryptionMigrationInventory } from '@/sync/ops/account/fetchSessionOrganizationAccountEncryptionMigrationInventory';
 import { accountEncryptionRestoreRequired, prepareAccountEncryptionMigrateToE2eeKey } from '@/sync/ops/account/prepareAccountEncryptionMigrateToE2eeKey';
 import { openAccountEncryptionFirstKeyExternalAuthUrl, requestAccountEncryptionFirstKeyPasswordProof, retryPendingAccountEncryptionFirstKeyExternalAuth, resumeAccountEncryptionFirstKeyExternalAuth, startAccountEncryptionFirstKeyExternalAuth, shouldRetainAccountEncryptionMigrationArtifactUploads } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
-import { acknowledgeNewSessionDraftEncryptionMigration, listNewSessionDraftEncryptionMigrationCandidates } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { ensureSessionDraftRepositoryHydrated, listNewSessionDraftEncryptionMigrationCandidates } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates } from '@/sync/ops/account/fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates';
 import { fetchAccountEncryptionProjectTrustMigrationCandidates } from '@/sync/ops/account/fetchAccountEncryptionProjectTrustMigrationCandidates';
 import { runAccountEncryptionModeMigration } from '@/sync/ops/account/runAccountEncryptionModeMigration';
@@ -551,6 +551,11 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const sessionDraftScope = sessionDraftSyncEnabled
             ? settingsScope
             : null;
+        // The Home may hold newer revisions, for instance right after this device's last change.
+        if (sessionDraftScope) {
+            await ensureSessionDraftRepositoryHydrated(sessionDraftScope, { addressKind: 'newSession', isCurrent: capturedRequest.isCurrent });
+            requireCurrentScope();
+        }
         const sessionDrafts = sessionDraftScope
             ? listNewSessionDraftEncryptionMigrationCandidates(
                 sessionDraftScope,
@@ -773,6 +778,22 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             request = AccountEncryptionMigrateRequestSchema.parse({ ...request, externalAuthProof });
         }
 
+        const captured = capturedRequest;
+        const targetCustody = nextMode === 'plain' ? 'historical' : 'active';
+        const committedOffAtMs = nextMode === 'plain' ? encryptionOffAtMs : undefined;
+        // This device's own committed transition reclassifies its material:
+        // retained keys keep reading encrypted history on a plain Account, and
+        // a retained-key re-enable makes them active again. A failed write
+        // leaves the downgrade lock, whose in-place action reclassifies.
+        const persistCustody = async () => {
+            await persistAccountE2eeMaterialCustody({
+                credentials,
+                custody: targetCustody,
+                ...(committedOffAtMs !== undefined ? { encryptionOffAtMs: committedOffAtMs } : {}),
+                captured,
+                persistCredentials: params.persistCredentials,
+            });
+        };
         const result =
             nextMode === 'e2ee'
             && preparedE2eeKey!
@@ -840,49 +861,22 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                                 ...options, onIssued: () => { retainStagedArtifactUploads = true; },
                             }), target },
                         ),
+                    settleCommitted: persistCustody,
                     isCurrent: capturedRequest.isCurrent,
                     activateTargetMode: () => {
                         if (!capturedRequest?.isCurrent()) return;
-                        sync.reconfigureAuthoringMemoryForAccountMode(
-                            nextMode === 'e2ee' ? preparedE2eeKey!.credentials : credentials,
-                            nextMode,
-                        );
-                        sync.reconfigureSessionDraftRepositoryForAccountMode(
-                            nextMode === 'e2ee'
-                                ? preparedE2eeKey!.credentials
-                                : credentials,
-                            nextMode,
-                        );
-                    },
-                    acknowledgeSessionDrafts: async (records) => {
-                        if (!capturedRequest?.isCurrent()) return;
-                        if (!sessionDraftScope) {
-                            throw new Error(
-                                'Session draft repository scope is unavailable',
-                            );
-                        }
-                        await acknowledgeNewSessionDraftEncryptionMigration(
-                            sessionDraftScope,
-                            records,
-                        );
+                        const source = nextMode === 'e2ee' ? preparedE2eeKey!.credentials : credentials;
+                        // Reads under the old custody would refuse the mode that was just committed.
+                        const active = holdsAccountE2eeMaterial(source)
+                            ? withAccountE2eeCustody(source, targetCustody, committedOffAtMs) : source;
+                        sync.reconfigureAuthoringMemoryForAccountMode(active, nextMode);
+                        sync.reconfigureSessionDraftRepositoryForAccountMode(active, nextMode);
                     },
                 });
 
-        // The migration acknowledgement remains an external fact after a Home switch.
-        // runAccountEncryptionModeMigration already retires local activation and draft acknowledgements.
         if (result === 'interaction_opened') return result;
         if (!result) return null;
-        // This device's own committed transition reclassifies its material:
-        // retained keys keep reading encrypted history on a plain Account, and
-        // a retained-key re-enable makes them active again. A failed write
-        // leaves the downgrade lock, whose in-place action reclassifies.
-        await persistAccountE2eeMaterialCustody({
-            credentials,
-            custody: result.mode === 'plain' ? 'historical' : 'active',
-            ...(result.mode === 'plain' && encryptionOffAtMs !== undefined ? { encryptionOffAtMs } : {}),
-            captured: capturedRequest,
-            persistCredentials: params.persistCredentials,
-        });
+        if (firstKeyArtifactCustody && result.mode === nextMode) await persistCustody();
         return { mode: result.mode, ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}) };
 
     } catch (error) {

@@ -30,7 +30,6 @@ const mocks = vi.hoisted(() => ({
     fetchCurrentness: vi.fn(),
     authGetTokenAtEndpoint: vi.fn(),
     readExactAttempt: vi.fn(),
-    acknowledgeSessionDrafts: vi.fn(),
     reconfigureSessionDraftRepository: vi.fn(),
     reconfigureAuthoringMemory: vi.fn(),
     endpointFetch: vi.fn(),
@@ -41,11 +40,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('expo-web-browser', () => ({
     openAuthSessionAsync: mocks.openAuthSessionAsync,
-}));
-
-vi.mock('@/sync/ops/sessionDrafts/sessionDraftRepository', () => ({
-    acknowledgeNewSessionDraftEncryptionMigration:
-        mocks.acknowledgeSessionDrafts,
 }));
 
 vi.mock('@/sync/sync', () => ({
@@ -272,7 +266,6 @@ beforeEach(async ({ onTestFinished }) => {
     });
     mocks.authGetTokenAtEndpoint.mockReset();
     mocks.readExactAttempt.mockReset();
-    mocks.acknowledgeSessionDrafts.mockReset();
     mocks.reconfigureSessionDraftRepository.mockReset();
     mocks.reconfigureAuthoringMemory.mockReset();
     mocks.endpointFetch.mockReset();
@@ -1438,7 +1431,7 @@ describe('first Account key external auth', () => {
         }), expect.anything());
     });
 
-    it.each(['empty', 'authoring-memory', 'project-rows', 'profile-rows', 'profile-reference-conflict'] as const)('validates the exact OAuth migration before adopting it (%s)', async (family) => {
+    it.each(['empty', 'authoring-memory', 'project-rows', 'profile-rows', 'profile-reference-conflict'] as const)('adopts the committed OAuth migration (%s)', async (family) => {
         const fixture = await createFixture();
         const withMemory = family === 'authoring-memory';
         if (withMemory) {
@@ -1499,7 +1492,8 @@ describe('first Account key external auth', () => {
         });
         const persistCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
 
-        const resume = resumeAccountEncryptionFirstKeyExternalAuth({
+        // A Profile answer that differs (`profile-reference-conflict`) must not cost this device the committed key.
+        const result = await resumeAccountEncryptionFirstKeyExternalAuth({
                 provider: 'github',
                 pending: 'oauth-pending',
                 target: {
@@ -1509,13 +1503,6 @@ describe('first Account key external auth', () => {
                 currentCredentials: fixture.currentCredentials,
                 persistCredentials,
             });
-        if (family === 'profile-reference-conflict') {
-            await expect(resume).rejects.toThrow('Invalid Profile row migration response');
-            expect(persistCredentials).not.toHaveBeenCalled();
-            expect(mocks.clearPending).not.toHaveBeenCalled();
-            return;
-        }
-        const result = await resume;
 
         expect(result.returnTo).toBe('/settings/account');
         if (family === 'profile-rows') {
@@ -1672,19 +1659,8 @@ describe('first Account key external auth', () => {
             fixture.proposedCredentials,
             'e2ee',
         );
-        expect(mocks.acknowledgeSessionDrafts).toHaveBeenCalledWith(
-            { serverId: 'server-a', accountId: 'account-1' },
-            [record],
-        );
         expect(
             mocks.reconfigureSessionDraftRepository
-                .mock.invocationCallOrder[0],
-        ).toBeLessThan(
-            mocks.acknowledgeSessionDrafts
-                .mock.invocationCallOrder[0]!,
-        );
-        expect(
-            mocks.acknowledgeSessionDrafts
                 .mock.invocationCallOrder[0],
         ).toBeLessThan(
             persistCredentials.mock.invocationCallOrder[0]!,

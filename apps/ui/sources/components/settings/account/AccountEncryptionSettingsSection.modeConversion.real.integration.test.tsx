@@ -127,6 +127,9 @@ const { loginEmailPassword } = await import('@/auth/password/loginEmailPassword'
 const { createAutomationDefinition, getAutomationDefinition } = await import('@/sync/api/automations/apiAutomations');
 const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
 const { getQualifiedConnectedAccountCredentialV4 } = await import('@/sync/api/account/apiQualifiedConnectedAccountsV4');
+const { sync } = await import('@/sync/sync');
+const { ensureSessionDraftRepositoryHydrated, flushSessionDraft, getSessionDraftSnapshot, listNewSessionDraftEncryptionMigrationCandidates,
+    writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { fetchAndApplyProfile } = await import('@/sync/engine/account/syncAccount');
 const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -492,7 +495,7 @@ type PublishedAuth = NonNullable<ReturnType<typeof getCurrentAuth>>;
 async function convertWithRenewedStoreAndLaggingAuth(afterCommit: (published: Readonly<{
     previous: PublishedAuth;
     renewed: AuthCredentials;
-}>) => void | Promise<void>, prepare?: (scope: CurrentAccount['scope']) => Promise<void>) {
+}>) => void | Promise<void>, prepare?: (scope: CurrentAccount['scope']) => Promise<void>, followsStatement?: true) {
     let observed: Readonly<{ alerts: unknown[]; renewed: boolean; custody: string; committedWithRenewedBearer: boolean }> | undefined;
     await withCurrentAccount(async fixture => {
         const { scope } = fixture;
@@ -528,7 +531,13 @@ async function convertWithRenewedStoreAndLaggingAuth(afterCommit: (published: Re
             try {
                 await toggle(false);
                 expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) })).toEqual([200]);
-                const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+                const readStored = () => TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+                // Following the statement runs beside the conversion.
+                if (followsStatement) await vi.waitFor(async () => {
+                    const followed = await readStored();
+                    expect(followed && readAccountE2eeCustody(followed)).toBe('historical');
+                }, { timeout: 10_000 });
+                const stored = await readStored();
                 if (!stored) throw new Error('Expected the device to retain the credential');
                 observed = { alerts: alert.mock.calls, renewed: stored.token === renewed.token,
                     custody: readAccountE2eeCustody(stored), committedWithRenewedBearer };
@@ -558,7 +567,7 @@ it('retains the renewed credential as historical after conversion while Auth pub
 });
 
 it.each(['Account', 'sign-in', 'encryption material'] as const)(
-    'does not install custody when the published Auth holds a different %s after the conversion commits',
+    'reports it when the published Auth holds a different %s after the conversion commits, and the stored keys follow their own Account',
     async change => {
         let otherAccountToken: string | undefined;
         const observed = await convertWithRenewedStoreAndLaggingAuth(({ previous, renewed }) => {
@@ -574,9 +583,10 @@ it.each(['Account', 'sign-in', 'encryption material'] as const)(
             const other = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
                 secret: nacl.randomBytes(32) });
             otherAccountToken = other.token;
-        });
+        }, true);
+        // The other sign-in saves nothing here. The Account's own signed statement does.
         expect({ reported: observed.alerts.length > 0, renewed: observed.renewed, custody: observed.custody })
-            .toEqual({ reported: true, renewed: true, custody: 'active' });
+            .toEqual({ reported: true, renewed: true, custody: 'historical' });
     },
 );
 
@@ -736,6 +746,47 @@ async function writeMigrationFixtures({ scope, request }: CurrentAccount) {
     };
     return { expectEncrypted, expectPlain };
 }
+
+it('turns encryption off and on again on this device while a new Session draft is synced', async () => {
+    await withCurrentAccount(async fixture => {
+        const { scope } = fixture;
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const address = { kind: 'newSession', draftId: randomUUID() } as const;
+            const write = async (text: string) => {
+                writeNewSessionDraft({ scope, draftId: address.draftId, patch: { text }, materializationIntent: 'userEdit' });
+                await flushSessionDraft({ scope, address });
+            };
+            const synced = () => listNewSessionDraftEncryptionMigrationCandidates(scope).map(row => row.baseRevision);
+            const stored = async () => (await db.userKVStore.findMany({ where: { accountId: scope.accountId, key: { contains: address.draftId } } }))
+                .map(row => ({ revision: row.version, form: JSON.parse(Buffer.from(row.value ?? []).toString('utf8')).t }));
+            const custody = async () => {
+                const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+                return credentials && readAccountE2eeCustody(credentials);
+            };
+            sync.reconfigureSessionDraftRepositoryForAccountMode(fixture.credentials, 'e2ee');
+            await ensureSessionDraftRepositoryHydrated(scope);
+            await write('Look at the build');
+            expect(synced()).toEqual([0]);
+            expect(await stored()).toEqual([{ revision: 0, form: 'encrypted' }]);
+
+            await toggle(false);
+            expect({ alerts: alert.mock.calls, migrations, custody: await custody(), stored: await stored() })
+                .toEqual({ alerts: [], migrations: [200], custody: 'historical', stored: [{ revision: 1, form: 'plain' }] });
+            await write('Look at the build and the tests');
+            await vi.waitFor(async () => expect(await stored()).toEqual([{ revision: 2, form: 'plain' }]), { timeout: 10_000 });
+
+            await toggle(true);
+            expect({ alerts: alert.mock.calls, migrations, custody: await custody(), stored: await stored() })
+                .toEqual({ alerts: [], migrations: [200, 200], custody: 'active', stored: [{ revision: 3, form: 'encrypted' }] });
+            expect(getSessionDraftSnapshot(scope, address)?.document).toMatchObject({ composer: { text: { value: 'Look at the build and the tests' } } });
+
+            // Straight off again: the conversion itself reads which revision the Home now has.
+            await toggle(false);
+            expect({ alerts: alert.mock.calls, migrations, custody: await custody(), stored: await stored() })
+                .toEqual({ alerts: [], migrations: [200, 200, 200], custody: 'historical', stored: [{ revision: 4, form: 'plain' }] });
+        });
+    });
+});
 
 it('preserves all six current catalogs and Settings secrets through a Settings round trip', async () => {
     await withCurrentAccount(async fixture => {
@@ -1606,7 +1657,7 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
     for (const cause of causes.filter(cause => ranAs.includes(cause.kind))) {
         const runId = randomUUID();
         const [rootId, stepId] = [randomUUID(), randomUUID()];
-        const key = mode === 'plain' ? null : await createResourceDataKey({ credentials: { token: credentials.token,
+        const key = mode === 'plain' ? null : await createResourceDataKey({ credentials: {
             encryption: { type: 'legacy' as const, secret } }, mode, suite: 'self', purpose: 'workflow-run' });
         const sealing = key?.mode === 'e2ee' ? { mode: 'e2ee' as const, runDataKey: key.dataKey, randomBytes: nacl.randomBytes }
             : { mode: 'plain' as const };
@@ -1615,7 +1666,7 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
             binding: { v: 1, purpose: 'checkpoint', accountId, runId },
             checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId, nextSequence: '2', frontier: { nextBlockOrdinal: 1, paused: false } } })));
         const invocation = (id: string, sequence: number, parentRecordId: string | null) => ({ id, sequence: BigInt(sequence), parentRecordId,
-            memberOrdinal: 0n, attempt: 0n, contentRevision: 3n, lifecycle: 'completed',
+            memberOrdinal: 0n, attempt: 0n, contentRevision: 3n, lifecycle: 'completed' as const,
             contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ ...sealing,
                 binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id, sequence: String(sequence), parentRecordId, memberOrdinal: '0', attempt: '0' },
                 progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: parentRecordId ? 'message' : '$root', scope: [] },

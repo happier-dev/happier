@@ -3569,62 +3569,6 @@ export class SessionDraftRepository {
             }));
     }
 
-    async acknowledgeNewSessionDraftEncryptionMigration(
-        scope: SessionDraftRepositoryScope,
-        records: readonly SessionDraftRecordV2[],
-    ): Promise<void> {
-        if (this.storage.prepare) await this.storage.prepare();
-        const runtime = this.syncRuntime(scope);
-        if (!runtime) throw new Error('Session draft repository scope is unavailable');
-        const candidates = this.listNewSessionDraftEncryptionMigrationCandidates(scope);
-        const candidateKeys = new Set(candidates.map((candidate) => canonicalSessionDraftAddressV2(candidate.address)));
-        const candidateRevisionByKey = new Map(candidates.map((candidate) => [
-            canonicalSessionDraftAddressV2(candidate.address),
-            candidate.baseRevision,
-        ]));
-        const recordKeys = new Set(records.map((record) => canonicalSessionDraftAddressV2(record.address)));
-        if (
-            records.length !== candidates.length
-            || recordKeys.size !== records.length
-            || candidateKeys.size !== recordKeys.size
-            || [...candidateKeys].some((key) => !recordKeys.has(key))
-        ) {
-            throw new Error('Session draft encryption migration response did not cover the exact candidate set');
-        }
-        const openedRecords: Array<Readonly<{ record: SessionDraftRecordV2; document: SessionDraftDocumentV2 }>> = [];
-        for (const record of records) {
-            if (!isAccountOwnedDraftAddressV2(record.address) || record.content === null) {
-                throw new Error('Session draft encryption migration returned an invalid record');
-            }
-            const document = await runtime.cipher.open(record.address, record.content);
-            if (!this.isCurrentRuntime(runtime)) {
-                throw new Error('Session draft repository scope changed during encryption migration');
-            }
-            if (!document) throw new Error(`Unable to open migrated session draft ${canonicalSessionDraftAddressV2(record.address)}`);
-            openedRecords.push({ record, document });
-        }
-        this.withAtomicScopeMutation(scope, () => {
-            for (const { record, document } of openedRecords) {
-                const replica = this.readReplica(scope, record.address);
-                if (
-                    !replica
-                    || !isAccountOwnedDraftAddressV2(replica.address)
-                    || replica.baseRevision !== candidateRevisionByKey.get(canonicalSessionDraftAddressV2(record.address))
-                ) {
-                    throw new Error('Session draft encryption migration candidate changed before acknowledgement');
-                }
-                this.writeReplica(scope, {
-                    ...replica,
-                    baseRevision: record.revision,
-                    baseRawDocument: document,
-                    createdAt: record.createdAt,
-                    updatedAt: Math.max(replica.updatedAt, record.updatedAt),
-                });
-            }
-        });
-        if (this.storage.flush) await this.flushStorage(scope);
-    }
-
 }
 
 export function createSessionDraftRepository(options: RepositoryOptions): SessionDraftRepository {
@@ -3705,5 +3649,4 @@ export const listNewSessionDraftProjections = singleton.listNewSessionDraftProje
 export const resolveInterruptedNewSessionDraftId = singleton.resolveInterruptedNewSessionDraftId.bind(singleton);
 export const isSessionDraftRemoteAcknowledged = singleton.isSessionDraftRemoteAcknowledged.bind(singleton);
 export const listNewSessionDraftEncryptionMigrationCandidates = singleton.listNewSessionDraftEncryptionMigrationCandidates.bind(singleton);
-export const acknowledgeNewSessionDraftEncryptionMigration = singleton.acknowledgeNewSessionDraftEncryptionMigration.bind(singleton);
 export const resetSessionDraftRepositoryForTests = singleton.resetForTests.bind(singleton);

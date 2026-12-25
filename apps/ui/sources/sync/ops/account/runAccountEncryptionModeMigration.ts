@@ -7,24 +7,38 @@ import { equalFollowRuleReceiverV1 } from '@happier-dev/protocol/sessions/follow
 type Params = Readonly<{
   request: AccountEncryptionMigrateRequest;
   migrate(request: AccountEncryptionMigrateRequest): Promise<AccountEncryptionMigrateSuccessResponse>;
+  /** Runs first after the commit: this device's own record of the mode, which its later reads need. */
+  settleCommitted?(): Promise<void>;
   activateTargetMode(): void | Promise<void>;
-  acknowledgeSessionDrafts(records: readonly SessionDraftRecordV2[]): void | Promise<void>;
   isCurrent?(): boolean;
+  /** Default: the developer log. */
+  reportLocalFailure?(error: unknown): void;
 }>;
 
+/**
+ * The Home's answer decides. Only an answer in the requested mode counts as committed; after it, no local step
+ * or difference in the returned rows may undo or hide the change. They are reported, and the next read repairs them.
+ */
 export async function runAccountEncryptionModeMigration(
   params: Params,
 ): Promise<AccountEncryptionMigrateSuccessResponse> {
   const result = await params.migrate(params.request);
-  // A committed migration response remains authoritative, but a Home switch
-  // retires local projection and acknowledgement. Do not turn that committed
-  // result into a false failure or publish it into the newly selected Home.
-  if (params.isCurrent && !params.isCurrent()) return result;
   if (result.mode !== params.request.toMode) {
     throw new Error('Invalid Account mode migration response');
   }
-  if (params.request.sessionFollowRules || result.sessionFollowRules) {
-    const expected = params.request.sessionFollowRules?.items;
+  await params.settleCommitted?.();
+  // A Home switch retires local projection, never the committed change.
+  if (params.isCurrent && !params.isCurrent()) return result;
+  const report = params.reportLocalFailure
+    ?? (error => console.info('[accountEncryption] local step after a committed change', error));
+  try { assertReturnedRowsMatch(params.request, result); } catch (error) { report(error); }
+  try { await params.activateTargetMode(); } catch (error) { report(error); }
+  return result;
+}
+
+function assertReturnedRowsMatch(request: AccountEncryptionMigrateRequest, result: AccountEncryptionMigrateSuccessResponse): void {
+  if (request.sessionFollowRules || result.sessionFollowRules) {
+    const expected = request.sessionFollowRules?.items;
     const rules = result.sessionFollowRules?.rules;
     const byId = new Map(expected?.map(item => [item.ruleId, item]));
     const seen = new Set<string>();
@@ -37,7 +51,7 @@ export async function runAccountEncryptionModeMigration(
     })) throw new Error('Invalid Follow rule migration response');
   }
   for (const field of ['remoteHosts', 'notificationChannels', 'connectedPresentation', 'connectedAcknowledgements'] as const) {
-    const expected = params.request[field];
+    const expected = request[field];
     const row = result[field];
     if (expected === undefined ? row !== undefined : row === undefined
       || row.revision !== expected.expectedRevision + (expected.content === null ? 0 : 1)
@@ -45,25 +59,24 @@ export async function runAccountEncryptionModeMigration(
       throw new Error('Account catalog migration response is incomplete or invalid');
     }
   }
-  if (params.request.mcpServerCatalog) {
-    const expected = params.request.mcpServerCatalog;
+  if (request.mcpServerCatalog) {
+    const expected = request.mcpServerCatalog;
     const row = result.mcpServerCatalog;
     if (!row || row.revision !== expected.expectedRevision + (expected.content === null ? 0 : 1)
       || !pluginJsonValuesEqual(row.content, expected.content)) {
       throw new Error('MCP catalog migration response is incomplete or invalid');
     }
   }
-  const expectedItems = params.request.sessionDrafts?.items ?? [];
-  let migratedRecords: readonly SessionDraftRecordV2[] = [];
+  const expectedItems = request.sessionDrafts?.items ?? [];
 
-  if (params.request.sessionDrafts && "v" in params.request.sessionDrafts
+  if (request.sessionDrafts && "v" in request.sessionDrafts
     && (!result.sessionDrafts || !("v" in result.sessionDrafts)
-      || result.sessionDrafts.v !== params.request.sessionDrafts.v)) {
+      || result.sessionDrafts.v !== request.sessionDrafts.v)) {
     throw new Error('Invalid session draft migration response');
   }
 
   if (expectedItems.length > 0) {
-    migratedRecords = result.sessionDrafts?.records ?? [];
+    const migratedRecords: readonly SessionDraftRecordV2[] = result.sessionDrafts?.records ?? [];
     const expectedByAddress = new Map(expectedItems.map((item) => [
       canonicalSessionDraftAddressV2(item.address),
       item,
@@ -85,17 +98,17 @@ export async function runAccountEncryptionModeMigration(
     }
   }
 
-  const expectedMemory = params.request.authoringMemory?.items ?? [];
-  if (params.request.acpCatalog) {
-    const expected = params.request.acpCatalog;
+  const expectedMemory = request.authoringMemory?.items ?? [];
+  if (request.acpCatalog) {
+    const expected = request.acpCatalog;
     const row = result.acpCatalog?.row;
     if (!row || row.revision !== expected.expectedRevision + (expected.content === null ? 0 : 1)
       || !pluginJsonValuesEqual(row.content, expected.content)) {
       throw new Error('ACP catalog migration response is incomplete or invalid');
     }
   }
-  if (params.request.providerConnections) {
-    const expected = params.request.providerConnections;
+  if (request.providerConnections) {
+    const expected = request.providerConnections;
     const row = result.providerConnections?.row;
     if (!row || row.revision !== expected.expectedRevision + (expected.content === null ? 0 : 1)
       || !pluginJsonValuesEqual(row.content, expected.content)) {
@@ -103,7 +116,7 @@ export async function runAccountEncryptionModeMigration(
     }
   }
   for (const key of ['connectedConfigurations', 'connectedPurposes'] as const) {
-    const expected = params.request[key];
+    const expected = request[key];
     if (!expected) continue;
     const row = result[key]?.row;
     if (!row || row.revision !== expected.expectedRevision + (expected.content === null ? 0 : 1)
@@ -111,8 +124,8 @@ export async function runAccountEncryptionModeMigration(
       throw new Error('Connected catalog migration response is incomplete or invalid');
     }
   }
-  if (params.request.promptLibrary) {
-    const expected = params.request.promptLibrary.items;
+  if (request.promptLibrary) {
+    const expected = request.promptLibrary.items;
     const rows = result.promptLibrary?.rows ?? [];
     const byKey = new Map(expected.map(item => [item.key, item]));
     const seen = new Set<string>();
@@ -124,7 +137,7 @@ export async function runAccountEncryptionModeMigration(
         && pluginJsonValuesEqual(row.content, item.content);
     })) throw new Error('Prompt catalog migration response is incomplete or invalid');
   }
-  const expectedTrust = params.request.projectTrust?.items ?? [];
+  const expectedTrust = request.projectTrust?.items ?? [];
   if (expectedTrust.length > 0) {
     const rows = result.projectTrust?.rows ?? [];
     const identity = (project: Readonly<{ serverId: string; projectId: string }>) => JSON.stringify([project.serverId, project.projectId]);
@@ -151,13 +164,13 @@ export async function runAccountEncryptionModeMigration(
     })) throw new Error('Invalid authoring memory migration response');
   }
 
-  if (params.request.profileRows) {
-    const expectedItems = params.request.profileRows.items;
+  if (request.profileRows) {
+    const expectedItems = request.profileRows.items;
     const rows = result.profileRows?.rows ?? [];
     const expectedById = new Map(expectedItems.map((item) => [item.id, item]));
     const seen = new Set<string>();
     if (!result.profileRows
-      || result.profileRows.referenceGuardRevision !== params.request.profileRows.expectedReferenceGuardRevision
+      || result.profileRows.referenceGuardRevision !== request.profileRows.expectedReferenceGuardRevision
       || rows.length !== expectedItems.length
       || !rows.every((row) => {
         const expected = expectedById.get(row.id);
@@ -166,7 +179,7 @@ export async function runAccountEncryptionModeMigration(
         return row.revision === expected.expectedRevision + 1 && row.content !== null
           && pluginJsonValuesEqual(row.content, expected.content);
       })) throw new Error('Invalid Profile row migration response');
-    const expectedControl = params.request.profileRows.transferControl;
+    const expectedControl = request.profileRows.transferControl;
     const returnedControl = result.profileRows.transferControl;
     const controlMatches = expectedControl.content !== null
       ? returnedControl.status === 'present'
@@ -179,7 +192,7 @@ export async function runAccountEncryptionModeMigration(
     if (!controlMatches) throw new Error('Invalid Profile transfer migration response');
   }
 
-  const expectedExecutionConfig = params.request.workspaceExecutionConfig?.items ?? [];
+  const expectedExecutionConfig = request.workspaceExecutionConfig?.items ?? [];
   if (expectedExecutionConfig.length > 0) {
     const rows = result.workspaceExecutionConfig?.rows ?? [];
     const expectedByRowId = new Map(expectedExecutionConfig.map((item) => [item.rowId, item]));
@@ -193,7 +206,7 @@ export async function runAccountEncryptionModeMigration(
     })) throw new Error('Invalid workspace execution config migration response');
   }
 
-  const expectedProjects = params.request.projectRows?.items ?? [];
+  const expectedProjects = request.projectRows?.items ?? [];
   if (expectedProjects.length > 0) {
     const rows = result.projectRows?.rows ?? [];
     const expectedByKey = new Map(expectedProjects.map(item => [buildProjectAccountRowPhysicalKeyV1(item.key), item]));
@@ -207,10 +220,4 @@ export async function runAccountEncryptionModeMigration(
         && pluginJsonValuesEqual(row.content, expected.content);
     })) throw new Error('Invalid Project row migration response');
   }
-
-  await params.activateTargetMode();
-  if (migratedRecords.length > 0) {
-    await params.acknowledgeSessionDrafts(migratedRecords);
-  }
-  return result;
 }

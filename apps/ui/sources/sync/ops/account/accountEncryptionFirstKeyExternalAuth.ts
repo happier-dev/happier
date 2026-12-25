@@ -1746,19 +1746,11 @@ async function submitAccountEncryptionFirstKeyMigration(
         });
     const [
         { runAccountEncryptionModeMigration },
-        {
-            acknowledgeNewSessionDraftEncryptionMigration,
-        },
         { sync },
     ] = await Promise.all([
         import('./runAccountEncryptionModeMigration'),
-        import('@/sync/ops/sessionDrafts/sessionDraftRepository'),
         import('@/sync/sync'),
     ]);
-    const sessionDraftScope = {
-        serverId: params.target.serverId,
-        accountId: params.accountId,
-    };
     return await runAccountEncryptionModeMigration({
         request: requestWithExternalAuth,
         isCurrent: () => params.scopeGuard?.isCurrent() ?? true,
@@ -1782,17 +1774,6 @@ async function submitAccountEncryptionFirstKeyMigration(
                     'e2ee',
                 );
             }
-        },
-        acknowledgeSessionDrafts: async (records) => {
-            if (!sessionDraftScope) {
-                throw new Error(
-                    'Session draft repository scope is unavailable',
-                );
-            }
-            await acknowledgeNewSessionDraftEncryptionMigration(
-                sessionDraftScope,
-                records,
-            );
         },
     });
 }

@@ -2258,7 +2258,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
 
             if (result.type === "internal-error") return reply.code(500).send({ error: "internal" });
             if (result.type === "invalid-params") {
-                return "check" in result
+                return result.check !== undefined
                     ? reply.code(400).send(refuseWithoutReason(request, result.check))
                     : reply.code(400).send({ error: "invalid-params", reason: result.reason });
             }

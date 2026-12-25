@@ -120,7 +120,7 @@ describe('Account Provider catalog encryption conversion', () => {
     const activateTargetMode = vi.fn();
     await runAccountEncryptionModeMigration({ request: encryptedRequest,
       migrate: async () => ({ success: true, mode: 'e2ee', accountVersion: 2, settingsVersion: 2,
-        providerConnections: { row: { revision: 8, content: encrypted.content } } }), activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
+        providerConnections: { row: { revision: 8, content: encrypted.content } } }), activateTargetMode });
     const opened = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: createE2eeAccountScopedStorageFixture(credentials),
       request: census({ status: 'present', revision: 8, content: encrypted.content }) });
     const plainRequest = await buildAccountEncryptionMigrateToPlainRequest({ ...common, sourceStorage: createE2eeAccountScopedStorageFixture(credentials), providerConnections: opened,
@@ -131,7 +131,7 @@ describe('Account Provider catalog encryption conversion', () => {
     await runAccountEncryptionModeMigration({ request: plainRequest,
       migrate: async () => ({ success: true, mode: 'plain', accountVersion: 3, settingsVersion: 3,
         providerConnections: { row: { revision: 9, content: plainRequest.providerConnections!.content } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
+      activateTargetMode });
     expect(activateTargetMode).toHaveBeenCalledTimes(2);
   });
 
@@ -146,12 +146,12 @@ describe('Account Provider catalog encryption conversion', () => {
     const activateTargetMode = vi.fn();
     await expect(runAccountEncryptionModeMigration({ request: plainRequest,
       migrate: async () => ({ success: true, mode: 'plain', accountVersion: 2, settingsVersion: 2, providerConnections: { row: { revision: 12, content: null } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn() })).rejects.toThrow('Provider catalog migration response');
-    expect(activateTargetMode).not.toHaveBeenCalled();
+      activateTargetMode, reportLocalFailure: error => { throw error; } })).rejects.toThrow('Provider catalog migration response');
+    activateTargetMode.mockClear();
     await runAccountEncryptionModeMigration({ request: plainRequest,
       migrate: async () => ({ success: true, mode: 'plain', accountVersion: 2, settingsVersion: 2,
         providerConnections: { row: { revision: 11, content: null } } }),
-      activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
+      activateTargetMode });
     expect(activateTargetMode).toHaveBeenCalledOnce();
     const retainedExtension = { t: 'plain' as const, v: { ...catalog, futureLabel: 'retained' } };
     expect(openProviderConnectionsContentV1({ mode: 'plain', material: null, content: retainedExtension }))

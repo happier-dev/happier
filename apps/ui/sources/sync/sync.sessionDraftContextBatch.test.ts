@@ -197,7 +197,7 @@ describe('Session draft collection context batching', () => {
         expect(sessionReads).toEqual([]);
     });
 
-    it('keeps a new-session draft readable and acknowledged when a renewed bearer of the same sign-in switches the Account mode', async () => {
+    it('keeps a new-session draft readable and current when a renewed bearer of the same sign-in switches the Account mode', async () => {
         await disconnectActiveServerConnection();
         const accountId = 'draft-renewal-plain';
         // Renewal reissues the same signed sign-in claims with a new lifetime; another sign-in has its own sid.
@@ -253,9 +253,8 @@ describe('Session draft collection context batching', () => {
             .toThrow('Session draft repository scope is unavailable');
         // A committed mode switch activates drafts with the caller's renewed credential, while Sync keeps the bearer it applied.
         sync.reconfigureSessionDraftRepositoryForAccountMode(renewed, 'plain');
-        await drafts.acknowledgeNewSessionDraftEncryptionMigration(scope, [{
-            address, content: await cipher.seal(address, document), revision: 1, createdAt: 1, updatedAt: 2,
-        }]);
+        records = [{ address, content: await cipher.seal(address, document), revision: 1, createdAt: 1, updatedAt: 2 }];
+        await drafts.ensureSessionDraftRepositoryHydrated(scope);
         expect(drafts.listNewSessionDraftEncryptionMigrationCandidates(scope)).toMatchObject([{
             address, baseRevision: 1, document: { composer: { text: { value: 'kept across renewal' } } },
         }]);

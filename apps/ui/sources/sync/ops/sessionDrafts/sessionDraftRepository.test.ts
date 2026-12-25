@@ -3867,7 +3867,7 @@ describe('sessionDraftRepository', () => {
         expect(requireComposerDraftDocument(restored.getSessionDraftSnapshot(scope, sessionAddress)?.document)?.composer.text.value).toBe('typed while loading');
     });
 
-    it('censuses only numeric-base new-session records and atomically acknowledges migrated base bytes', async () => {
+    it('converts the synced base of a new-session draft, keeps the pending edit and takes the converted base from the Home', async () => {
         const cipher = plainCipher();
         const address = { kind: 'newSession', draftId: uuid(290) } as const;
         const remote = createRemote(undefined, address);
@@ -3902,23 +3902,19 @@ describe('sessionDraftRepository', () => {
         }]);
         const migratedBase = repository.listNewSessionDraftEncryptionMigrationCandidates(scope)[0]!.document;
 
-        await repository.acknowledgeNewSessionDraftEncryptionMigration(scope, [{
-            address,
-            revision: 1,
-            content: await cipher.seal(address, migratedBase),
-            createdAt: 1,
-            updatedAt: 3,
-        }]);
+        const converted = { revision: 1, content: await cipher.seal(address, migratedBase), createdAt: 1, updatedAt: 3 };
+        remote.replaceCurrent(converted);
+        vi.mocked(remote.transport.list).mockResolvedValue({ items: [{ address, ...converted }], nextAfter: undefined });
+        await repository.ensureSessionDraftRepositoryHydrated(scope);
+        await repository.flushSessionDraft({ scope, address });
 
+        // The pending edit went out on top of the converted record.
+        expect(remote.readCurrent()?.revision).toBe(2);
         expect(repository.listNewSessionDraftEncryptionMigrationCandidates(scope)).toMatchObject([{
             address,
-            baseRevision: 1,
-            document: { composer: { text: { value: 'server base' } } },
-        }]);
-        expect(repository.getSessionDraftSnapshot(scope, address)).toMatchObject({
-            status: 'pending',
+            baseRevision: 2,
             document: { composer: { text: { value: 'pending local edit' } } },
-        });
+        }]);
     });
 
     it('returns referentially stable snapshots and list projections until the replica changes', () => {
