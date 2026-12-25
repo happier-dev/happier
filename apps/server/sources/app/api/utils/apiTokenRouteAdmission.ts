@@ -527,7 +527,7 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
     if (!scope.managedEnrollment) return undefined;
     const body = readRecord(request.body);
     const enrollment = scope.managedEnrollment;
-    if (!body || body.teamArmedRunId !== undefined) return undefined;
+    if (!body) return undefined;
     if (route === "run-team") {
         // The Sessions of its Run are shown to the Team that sees the Run. It reads that one Team, and only while it holds the Run.
         if (typeof body.teamId !== "string" || !await holdsRun(request.userId, enrollment.requestId, scope.machineId, true, body.teamId)) return undefined;

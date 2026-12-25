@@ -352,7 +352,7 @@ type HostedChannelsArmRequest = Extract<AutomationArmingGrantV1, { hostedDeliver
 
 export type PrepareAutomationArmingGrantV1Input =
   | (ArmAuthoring & Readonly<{
-    kind: DeviceArmKind;
+    kind: 'personal-device';
     installation: MachineInstallationBindingPayloadV1;
     controllerAccountMlDsa65Pk: string;
     requestAttestation: (scope: TeamControllerArmingScopeV1) => Promise<unknown>;

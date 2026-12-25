@@ -582,7 +582,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       });
     });
 
-    it.each(['waiting_for_review', 'completed', 'parked', 'interrupted', 'restricted_started',
+    it.each(['waiting_for_review', 'completed', 'parked', 'interrupted',
       'succeeded', 'paused', 'cancelled', 'skipped'])('accepts normal first-start outcome %s', state => {
       const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
       onTestFinished(() => { warn.mockRestore(); });

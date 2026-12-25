@@ -66,7 +66,7 @@ type Scenario = Readonly<{
   recipe?: 'works' | 'fails' | 'hangs';
   runtime?: 'own' | 'requester';
   /** An encrypted Account's first start: this computer holds no sign-in that reads the Home's record. */
-  firstStart?: 'homeDelegated' | 'teamArmed';
+  firstStart?: 'homeDelegated';
   /** The Account whose sign-in presses "Run now". */
   startedBy?: string;
   /** An Agent asks for the start, so the person has to approve it first. */
@@ -204,7 +204,6 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
     const runtime = createProductionDaemonWorkflowRuntime({ credentials: { token: 'token', encryption: null }, accountId,
       ...(scenario.runtime === 'requester' ? {} : { machineOwnRuntime: true }) });
     const coordinate = runtime.createCoordinatorForMachine({ machineId, serverIdentityId: homeId,
-      ...(scenario.firstStart === 'teamArmed' ? { teamArmedFirstStart: { runId: 'run-1', accountId } } : {}),
       ...(scenario.firstStart === 'homeDelegated' ? { homeMadeOwnComputer: true } : {}),
       machineAdmissionTransport: async () => { throw new Error('No Session effect before the accepted snapshot'); },
       machineActionDirectTargetTransport: transport,
@@ -222,7 +221,7 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
             accountCurrentness: encryptedWitness, templateVersion: 1, armingGrantId: 'arming-1', definition: claimedDefinition,
             triggerEvidence: null, launchFacts: projectWorkflowMaterializationLaunchFacts(accountSettingsParse({})),
             runDataKey: new Uint8Array(32).fill(3), recipientKeyEnvelopes: [],
-            ...(scenario.firstStart === 'teamArmed' ? { teamArmingGrantId: 'arming-1' } : { grant: {} }) } as never });
+            grant: {} } as never });
         results.push(result);
         return result;
       },
@@ -383,14 +382,6 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
     expect(run.readFailure()).toMatchObject({ kind: 'available',
       detail: 'Selected Agent is not installed on this Machine (agent_not_installed) (block ask)',
       failureCause: { errorCode: 'target_unavailable', diagnostic: { reason: 'agent_not_installed' } } });
-  });
-
-  it('installs nothing for a Run a Team starts on this computer', async () => {
-    const run = await startRun({ machines: [managedRecord()], firstStart: 'teamArmed' });
-    await run.finished;
-    expect(run.installs).toEqual([]);
-    expect(run.accepted).toEqual([]);
-    expect(run.results).toMatchObject([{ reason: 'target_unavailable', targetUnavailableReason: 'agent_not_installed' }]);
   });
 
   it('ends the Run with the installer\'s reason when the install fails', async () => {

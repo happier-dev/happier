@@ -1,7 +1,7 @@
 import {
   openTeamControllerArmedWorkflowGrantV1, useArmedWorkflowRunClaimV1, type RestrictedWorkflowFirstStart,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import type { AutomationTeamArmedWorkflowStartV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import type { ArmedWorkflowRunFrozenInputsV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { bindHeldWorkflowRun, preserveStoredCredentialsHostContext, type StoredCredentials } from '@/persistence';
@@ -11,14 +11,19 @@ function rearmRequired(): Error {
   return Object.assign(new Error('automation_rearm_required'), { code: 'automation_rearm_required' });
 }
 
-/** Prepare the same scoped first start using only the admitted Team arm and installation keys. */
-export async function useTeamArmedWorkflowFirstStart<T>(input: AutomationTeamArmedWorkflowStartV1 & Readonly<{
+type ArmOpening = Parameters<typeof openTeamControllerArmedWorkflowGrantV1>[0];
+
+/** Prepare the same scoped first start using only the admitted arm and this computer's installation keys. */
+export async function useTeamArmedWorkflowFirstStart<T>(input: Readonly<{
+  frozenInputs: ArmedWorkflowRunFrozenInputsV1;
+  teamController: Pick<ArmOpening, 'presetId' | 'installation' | 'requesterBinding'>;
+  grant: ArmOpening['grant'];
   installationEd25519SecretKey: Uint8Array;
   installationXWingSeed: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   signal?: AbortSignal;
   use: (start: RestrictedWorkflowFirstStart,
-    arm: Parameters<Parameters<typeof openTeamControllerArmedWorkflowGrantV1>[0]['use']>[0]) => Promise<T>;
+    arm: Parameters<ArmOpening['use']>[0]) => Promise<T>;
 }>): Promise<T | null> {
   const { grant, frozenInputs, teamController, signal } = input;
   const { runId, automationRunId, triggerOccurrence, triggerEvidenceEnvelope, accountCurrentness } = frozenInputs;

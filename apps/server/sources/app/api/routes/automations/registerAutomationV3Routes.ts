@@ -112,7 +112,7 @@ import {
     resolveExactAutomationWorkerPublisher,
     type AutomationWorkerPublisherDependencies,
 } from "./automationWorkerPublisher";
-import { readTeamArmedWorkflowRunRequester, resolveWorkflowAutomationWorkerPublisher, resolveAutomationRunWorkerPublisher } from './automationWorkerPublisher';
+import { resolveWorkflowAutomationWorkerPublisher, resolveAutomationRunWorkerPublisher } from './automationWorkerPublisher';
 import { registerHostedDataViewInvalidationRoute } from '@/app/dataViews/hostedDataViewInvalidationRoute';
 import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
 
@@ -1162,28 +1162,16 @@ export function registerAutomationV3Routes(
             path: AUTOMATION_WORKER_CLAIM_HTTP_PATH,
             machineId: body.machineId,
         };
-        const publisher = request.restrictedMachineRunAdmission?.publisher ?? await (body.scope === 'workflow' && !body.teamArmedRunId
+        const publisher = request.restrictedMachineRunAdmission?.publisher ?? await (body.scope === 'workflow'
             ? resolveWorkflowAutomationWorkerPublisher({ ...publisherInput, purpose: 'claim', captureVerifiedMachine: true })
             : resolveExactAutomationWorkerPublisher({ ...publisherInput, captureVerifiedMachine: true }));
-        if (!publisher || publisher.kind !== "publisherProof") {
-            if (body.teamArmedRunId) return reply.code(409).send({ error: 'automation_rearm_required' });
-            return reply.code(401).send(null);
-        }
-        let accountId = request.userId;
-        if (body.teamArmedRunId) {
-            const requesterAccountId = await readTeamArmedWorkflowRunRequester(body.teamArmedRunId, publisher);
-            if (!requesterAccountId) return reply.code(409).send({ error: 'automation_rearm_required' });
-            accountId = requesterAccountId;
-        }
+        if (!publisher || publisher.kind !== "publisherProof") return reply.code(401).send(null);
+        const accountId = request.userId;
         const hostedRestrictedClaim = request.restrictedMachineRunAdmission?.hostedClaim;
-        const includeWorkflowSnapshot = !body.teamArmedRunId && !hostedRestrictedClaim
+        const includeWorkflowSnapshot = !hostedRestrictedClaim
             && request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] === '1';
         const result = await claimAutomationRun({
             accountId,
-            ...(body.teamArmedRunId ? { teamArmedClaim: {
-                runId: body.teamArmedRunId, accountId: request.userId, machineId: body.machineId,
-                installationId: publisher.machineInstallationId,
-            } } : {}),
             machineId: body.machineId,
             leaseDurationMs: body.leaseDurationMs ?? 30_000,
             recipeFeaturePolicy: await resolveAutomationRecipeFeaturePolicy({ request }),
@@ -1198,7 +1186,6 @@ export function registerAutomationV3Routes(
                 expiresAt: publisher.proofExpiresAt,
             },
         });
-        if (result.teamArmedRefusal) return reply.code(409).send({ error: result.teamArmedRefusal });
         if (result.hostedClaimRefusal) return reply.code(409).send({ error: result.hostedClaimRefusal });
         const claim = toAutomationV3WorkerClaimResponse(result, accountId);
         if (claim.restrictedRunGrant) {
@@ -1382,21 +1369,6 @@ export function registerAutomationV3Routes(
             runId: request.params.runId,
         });
         if (!publisher) return reply.code(401).send(null);
-        if (body.errorCode === 'automation_rearm_required' && body.errorDetailEnvelope === null
-            && body.producedSessionId == null && body.terminalState === undefined) {
-            const runId = request.params.runId;
-            const accountId = await readTeamArmedWorkflowRunRequester(runId, publisher);
-            if (accountId && accountId !== request.userId) {
-                const settled = await failUninitializedWorkflowRunForPrivateRefusal({
-                    accountId, runId, machineId: publisher.machineId, installationId: publisher.machineInstallationId,
-                    installedController: { accountId: request.userId, machineId: publisher.machineId,
-                        installationId: publisher.machineInstallationId },
-                    errorCode: 'automation_rearm_required', attempt: body.attempt, accountCurrentness: body.accountCurrentness,
-                });
-                if (settled) return reply.code(204).send();
-                return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
-            }
-        }
         if (body.errorCode === 'waiting_for_keys' && body.errorDetailEnvelope === null
             && body.producedSessionId == null && body.terminalState === undefined
             && await failUninitializedWorkflowRunForPrivateRefusal({

@@ -2194,33 +2194,23 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     machineId: controller.id, installationId: controllerInstallationId,
                 }));
             });
-            // The paired controller claims the one Run it was told about, and gets the arm only it can open.
-            const claimWithFullMachine = (runId?: string) => claimAutomationRun({
+            const claimWithFullMachine = () => claimAutomationRun({
                 accountId: account.accountId, machineId: controller.id, scope: 'workflow', leaseDurationMs: 30_000,
                 verifiedMachine: { accountId: account.accountId, kind: controller.kind, installationId: controllerInstallationId,
                     encryptionMode: 'e2ee' },
-                ...(runId ? { teamArmedClaim: { runId, accountId: account.accountId, machineId: controller.id, installationId: controllerInstallationId } } : {}),
                 claimRequest: { machineInstallationId: controllerInstallationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
                 recipeFeaturePolicy: { workflowsEnabled: true },
             });
             const startWithConsent = await queueColdStart();
             await expect(startWithConsent()).resolves.toMatchObject({ kind: cloudMachineDefaultAccess });
             const startAfterRevocation = await queueColdStart();
-            let queuedFullRun: string | undefined;
             if (cloudMachineDefaultAccess === 'full') {
+                // Sent to the person's own computer, a Run needs nothing of what they sealed for the Preset.
                 const claimable = await inTx(tx => queueForeignRun(tx, controller.id));
-                await expect(claimWithFullMachine(claimable)).resolves.toMatchObject({ run: { id: claimable },
-                    teamArmedStart: { grant: { sealedContent: foreignArm.sealedContent } } });
-                queuedFullRun = await inTx(tx => queueForeignRun(tx, controller.id));
+                await expect(claimWithFullMachine()).resolves.toMatchObject({ run: { id: claimable } });
             }
             const revoke = await setScope(foreignOwner.id, false);
             expect(revoke.statusCode, revoke.body).toBe(200);
-            if (queuedFullRun) {
-                await expect(claimWithFullMachine(queuedFullRun)).resolves.toMatchObject({ run: null, teamArmedRefusal: 'automation_rearm_required' });
-                expect(await db.automationRun.findUniqueOrThrow({ where: { id: queuedFullRun },
-                    select: { attempt: true, claimedByMachineId: true, startedAt: true } }))
-                    .toEqual({ attempt: 0, claimedByMachineId: null, startedAt: null });
-            }
             await expect(startAfterRevocation()).rejects.toMatchObject({ code: 'automation_rearm_required' });
 
             expect((await setScope(foreignOwner.id, true)).statusCode).toBe(200);
@@ -2238,8 +2228,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await expect(startAfterDisarming()).rejects.toMatchObject({ code: 'automation_rearm_required' });
             if (claimAfterDisarming) {
                 await expect((await queueColdStart())()).resolves.toMatchObject({ kind: 'full' });
-                await expect(claimWithFullMachine(claimAfterDisarming)).resolves.toMatchObject({ run: null, teamArmedRefusal: 'automation_rearm_required' });
-                // Without an arm the Run is ordinary work again, so the ordinary claim says why it cannot start.
                 await expect(claimWithFullMachine()).resolves.toMatchObject({ run: null });
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: claimAfterDisarming },
                     select: { attempt: true, state: true, errorCode: true } }))

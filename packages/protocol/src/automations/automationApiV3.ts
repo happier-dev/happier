@@ -35,8 +35,6 @@ import { WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { AutomationOccurrenceKeyV1Schema } from './automationOccurrenceV1.js';
 import { AutomationTriggerInstallationOccurrenceV1Schema } from './automationEventTriggerEvidence.js';
-import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
-import { MachineInstallationBindingPayloadV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { AutomationIdV1Schema } from './automationIdV1.js';
 import { AutomationTriggerDispositionEntryV1Schema } from './automationTriggerDispositionV1.js';
 import { AutomationOnceScheduleSchema } from './automationSchedule.js';
@@ -1239,12 +1237,8 @@ export const AutomationV3WorkerClaimRequestSchema = lazyZodSchema(() => z.strict
   /** At ordinary worker capacity, admit only session-scoped trigger runs. */
   scope: z.optional(z.enum(['session_scoped', 'workflow', 'execution'])),
   restrictedRunGrant: z.optional(MachineAutomationRunClaimGrantV1Schema),
-  teamArmedRunId: z.optional(IDENTIFIER_SCHEMA),
 }).check(z.superRefine((request, context) => {
   const grant = request.restrictedRunGrant;
-  if (request.teamArmedRunId && (request.scope !== 'workflow' || grant)) {
-    context.addIssue({ code: 'custom', path: ['teamArmedRunId'], message: 'Team armed start requires an exact Workflow claim' });
-  }
   if (grant && (request.scope !== 'workflow' || grant.machineId !== request.machineId
     || grant.runId !== grant.automationRunId || grant.originProof === undefined)) {
     context.addIssue({ code: 'custom', path: ['restrictedRunGrant'], message: 'Restricted Workflow claim recipient mismatch' });
@@ -1504,32 +1498,23 @@ const AutomationV3WorkerWorkflowSnapshotSchema = lazyZodSchema(() => z.strictObj
 }));
 export type AutomationV3WorkerWorkflowSnapshot = z.infer<typeof AutomationV3WorkerWorkflowSnapshotSchema>;
 
-export const AutomationTeamArmedWorkflowStartV1Schema = lazyZodSchema(() => z.strictObject({
-  grant: AccountArmedWorkflowGrantV1Schema,
-  teamController: z.strictObject({
-    presetId: IDENTIFIER_SCHEMA,
-    installation: MachineInstallationBindingPayloadV1Schema,
-    requesterBinding: AccountPqCurrentBindingProofSchema,
-  }),
-  frozenInputs: z.strictObject({
-    runId: IDENTIFIER_SCHEMA,
-    automationRunId: IDENTIFIER_SCHEMA,
-    definitionEnvelope: AutomationRunExecutionInputEnvelopeSchema,
-    triggerEvidenceEnvelope: z.nullable(IDENTIFIER_SCHEMA),
-    triggerDefinitionEnvelope: z.nullable(IDENTIFIER_SCHEMA),
-    accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
-    triggerOccurrence: z.optional(AutomationTriggerInstallationOccurrenceV1Schema),
-  }),
+/** One due Run as the Home froze it, for the person's own computer that opens its sealed start. */
+export const ArmedWorkflowRunFrozenInputsV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: IDENTIFIER_SCHEMA,
+  automationRunId: IDENTIFIER_SCHEMA,
+  definitionEnvelope: AutomationRunExecutionInputEnvelopeSchema,
+  triggerEvidenceEnvelope: z.nullable(IDENTIFIER_SCHEMA),
+  triggerDefinitionEnvelope: z.nullable(IDENTIFIER_SCHEMA),
+  accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
+  triggerOccurrence: z.optional(AutomationTriggerInstallationOccurrenceV1Schema),
 }));
-export type AutomationTeamArmedWorkflowStartV1 = z.infer<typeof AutomationTeamArmedWorkflowStartV1Schema>;
+export type ArmedWorkflowRunFrozenInputsV1 = z.infer<typeof ArmedWorkflowRunFrozenInputsV1Schema>;
 
 export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.strictObject({
   run: z.nullable(AutomationV3WorkerClaimedRunSchema),
   automation: z.nullable(AutomationV3WorkerClaimedAutomationSchema),
   /** The exact fresh Workflow state at the returned claim revision, when requested and available. */
   workflowSnapshot: z.optional(AutomationV3WorkerWorkflowSnapshotSchema),
-  /** Returned only to the exact installed Team controller while its admitted Run has no snapshot. */
-  teamArmedStart: z.optional(AutomationTeamArmedWorkflowStartV1Schema),
   /** Returned only to the installed Restricted guest for the exact admitted hosted Run. */
   restrictedRunGrant: z.optional(HostedRestrictedRunDeliveryV2Schema),
   /** The accounts that Run's signed start names for its steps, sealed to the same guest and never stored. */
@@ -1547,22 +1532,9 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
       message: 'A worker claim contains Account currentness with its Run and an Automation only for Automation origin',
     });
   }
-  const start = value.teamArmedStart;
-  const occurrence = start?.frozenInputs.triggerOccurrence;
-  const cause = value.run && 'cause' in value.run ? value.run.cause : undefined;
-  const matchesOccurrence = occurrence !== undefined && cause?.kind === 'trigger'
-    && cause.triggerId === occurrence.triggerId && cause.triggerRevision === occurrence.triggerRevision
-    && cause.occurrenceKey === occurrence.occurrenceKey;
-  if (start && (!value.run || value.run.automationId !== start.grant.automationId
-    || value.run.id !== start.frozenInputs.runId || value.run.id !== start.frozenInputs.automationRunId
-    || value.run.executionInputEnvelope !== start.frozenInputs.definitionEnvelope
-    || value.run.workflowAcceptedSnapshotEnvelope || value.workflowSnapshot
-    || ((occurrence !== undefined || (cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent')) && !matchesOccurrence))) {
-    context.addIssue({ code: 'custom', path: ['teamArmedStart'], message: 'Team armed start must match the admitted Run and occurrence' });
-  }
   const snapshot = value.workflowSnapshot;
   const restricted = value.restrictedRunGrant;
-  if (restricted && (value.teamArmedStart || snapshot || !value.run
+  if (restricted && (snapshot || !value.run
     || value.run.id !== restricted.runId || restricted.automationRunId !== restricted.runId
     || value.run.automationId !== restricted.automationId)) {
     context.addIssue({ code: 'custom', path: ['restrictedRunGrant'], message: 'Restricted delivery must match the admitted Run' });

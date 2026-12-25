@@ -32,7 +32,7 @@ import {
     readAutomationRunClaimEligibilityWhereInTx,
 } from './automationRunClaimEligibility';
 import { endUnbegunArmedWorkflowRunInTx, readArmedWorkflowStartForRunInTx, readHostedRestrictedWorkflowClaimGrantInTx, verifyRestrictedWorkflowClaimGrantInTx,
-    type ArmedWorkflowStartInstalledController, type HostedRestrictedWorkflowClaimTarget } from "./automationArmingGrant";
+    type HostedRestrictedWorkflowClaimTarget } from "./automationArmingGrant";
 import { expectedRunTriggerCauseWhere, tryClaimAutomationRunInTx } from './automationRunClaim';
 import {
     fetchAutomationAccountCurrentnessWitnessTx,
@@ -95,8 +95,6 @@ type AutomationClaimResult = Readonly<{
         checkpointEnvelope: null;
         resultEnvelope: null;
     }>;
-    teamArmedStart?: AutomationV3WorkerClaimResponse["teamArmedStart"];
-    teamArmedRefusal?: "automation_rearm_required";
     restrictedRunGrant?: AutomationV3WorkerClaimResponse["restrictedRunGrant"];
     hostedClaimRefusal?: "automation_rearm_required";
     /** Exact frozen V3 wire payload when this result rejoins a receipt. */
@@ -342,7 +340,6 @@ export function toAutomationV3WorkerClaimResponse(
         run: projected.run,
         automation: projected.automation,
         accountCurrentness: projected.run ? result.accountCurrentness : null,
-        ...(projected.run && result.teamArmedStart ? { teamArmedStart: result.teamArmedStart } : {}),
         ...(projected.run && result.restrictedRunGrant ? { restrictedRunGrant: result.restrictedRunGrant } : {}),
     };
 }
@@ -897,7 +894,6 @@ export async function claimAutomationRun(params: {
     claimRequest?: AutomationClaimRequest;
     restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
     hostedRestrictedClaim?: HostedRestrictedWorkflowClaimTarget;
-    teamArmedClaim?: ArmedWorkflowStartInstalledController & Readonly<{ runId: string }>;
     /** Pre-verified Machine snapshot from publisher-proof admission to avoid a duplicate Machine read. */
     verifiedMachine?: Readonly<{
         accountId: string;
@@ -912,30 +908,16 @@ export async function claimAutomationRun(params: {
 }): Promise<AutomationClaimResult> {
     const restrictedGrant = params.restrictedRunGrant;
     const hostedClaim = params.hostedRestrictedClaim;
-    const teamClaim = params.teamArmedClaim;
     const signedClaimDeadlineMs = params.claimRequest?.expiresAt.getTime();
     const isSignedClaimCurrentAt = (timeMs: number) =>
         signedClaimDeadlineMs === undefined || signedClaimDeadlineMs > timeMs;
-    const exactRunId = restrictedGrant?.runId ?? teamClaim?.runId ?? hostedClaim?.runId;
-    if (hostedClaim && (restrictedGrant || teamClaim || params.scope !== "workflow"
+    const exactRunId = restrictedGrant?.runId ?? hostedClaim?.runId;
+    if (hostedClaim && (restrictedGrant || params.scope !== "workflow"
         || params.accountId !== hostedClaim.accountId || params.machineId !== hostedClaim.machineId
         || params.claimRequest?.machineInstallationId !== hostedClaim.installationId
         || params.verifiedMachine?.accountId !== hostedClaim.accountId)) {
         return { run: null, accountCurrentness: null, hostedClaimRefusal: "automation_rearm_required" };
     }
-    if (teamClaim && (restrictedGrant || params.scope !== "workflow" || params.machineId !== teamClaim.machineId
-        || params.claimRequest?.machineInstallationId !== teamClaim.installationId
-        || params.verifiedMachine?.accountId !== teamClaim.accountId)) {
-        return { run: null, accountCurrentness: null, teamArmedRefusal: "automation_rearm_required" };
-    }
-    const readTeamStart = async (tx: Tx, now: Date): Promise<AutomationV3WorkerClaimResponse["teamArmedStart"]> => {
-        if (!teamClaim) return undefined;
-        const arm = await readArmedWorkflowStartForRunInTx(tx, {
-            accountId: params.accountId, runId: teamClaim.runId, installedController: teamClaim,
-        }, { machineId: teamClaim.machineId, now });
-        if (arm.status !== "available" || !arm.teamController) return undefined;
-        return { grant: arm.grant, teamController: arm.teamController, frozenInputs: arm.frozenInputs };
-    };
     if (restrictedGrant && (params.scope !== "workflow" || params.accountId !== restrictedGrant.accountId
         || params.machineId !== restrictedGrant.machineId || params.claimRequest?.machineInstallationId !== restrictedGrant.installationId)) {
         return { run: null, accountCurrentness: null };
@@ -1044,7 +1026,7 @@ export async function claimAutomationRun(params: {
                     result,
                 })
                 : result;
-        if (candidateRunIds.length === 0 && !teamClaim && !hostedClaim) {
+        if (candidateRunIds.length === 0 && !hostedClaim) {
             // A new empty request publishes no Run or Account content. Its
             // receipt alone needs current Machine identity; it must not queue
             // behind unrelated Account cursor publication. Existing receipts
@@ -1088,10 +1070,6 @@ export async function claimAutomationRun(params: {
         if (hostedClaim && (!hostedGrant || "status" in hostedGrant)) {
             return { run: null, accountCurrentness: null, ...(hostedGrant ? { hostedClaimRefusal: hostedGrant.status } : {}) };
         }
-        const teamArmedStart = await readTeamStart(tx, now);
-        if (teamClaim && !teamArmedStart) {
-            return { run: null, accountCurrentness: null, teamArmedRefusal: "automation_rearm_required" };
-        }
         if (claimRequestNonceDigest) {
             const replayed = await resolveClaimReceiptTx({
                 tx,
@@ -1107,7 +1085,7 @@ export async function claimAutomationRun(params: {
             // A receipt miss can reflect expiry cleanup during the lookup.
             // Admit a new claim only while the signed request is still valid.
             if (!isSignedClaimCurrentAt(Date.now())) return { run: null, accountCurrentness: null };
-            if (replayed !== undefined) return { ...replayed, ...(teamArmedStart ? { teamArmedStart } : {}),
+            if (replayed !== undefined) return { ...replayed,
                 ...(replayed.receiptReplay && hostedGrant && !("status" in hostedGrant) ? { restrictedRunGrant: hostedGrant } : {}) };
         }
         if (accountFence.status !== "ready" || !fencedCurrentness) {
@@ -1590,7 +1568,6 @@ export async function claimAutomationRun(params: {
                     ...(causeWorkDepth?.kind === "available" ? { causeWorkDepth: causeWorkDepth.workDepth } : {}) },
                 accountCurrentness,
                 ...(workflowSnapshot ? { workflowSnapshot } : {}),
-                ...(teamArmedStart ? { teamArmedStart } : {}),
                 ...(hostedGrant && !("status" in hostedGrant) ? { restrictedRunGrant: hostedGrant } : {}),
             });
             return settled;
@@ -1676,10 +1653,6 @@ export async function claimAutomationRun(params: {
             if (hostedClaim && (!hostedGrant || "status" in hostedGrant)) {
                 return { run: null, accountCurrentness: null, ...(hostedGrant ? { hostedClaimRefusal: hostedGrant.status } : {}) };
             }
-            const teamArmedStart = await readTeamStart(tx, now);
-            if (teamClaim && !teamArmedStart) {
-                return { run: null, accountCurrentness: null, teamArmedRefusal: "automation_rearm_required" };
-            }
             const result = await resolveClaimReceiptTx({
                 tx,
                 accountId: params.accountId,
@@ -1691,7 +1664,7 @@ export async function claimAutomationRun(params: {
                 restrictedRunId: exactRunId,
             });
             if (!isSignedClaimCurrentAt(Date.now())) return { run: null, accountCurrentness: null };
-            const replayed = result && { ...result, ...(teamArmedStart ? { teamArmedStart } : {}),
+            const replayed = result && { ...result,
                 ...(result.receiptReplay && hostedGrant && !("status" in hostedGrant) ? { restrictedRunGrant: hostedGrant } : {}) };
             // A conflicting request never retries the non-idempotent effect.
             // The winner should be visible after the unique-key conflict; if a

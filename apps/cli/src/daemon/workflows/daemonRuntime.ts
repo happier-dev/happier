@@ -359,7 +359,6 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     isAcceptedAuthorizationCurrent,
     createCoordinatorForMachine(input: Readonly<{
       machineId: string;
-      teamArmedFirstStart?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['teamArmedFirstStart'];
       /** The Home delegated this Account's first start to the computer it made; its sign-in can't read the Home's record. */
       homeMadeOwnComputer?: true;
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
@@ -486,7 +485,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         const materialization = await observeForRunStart({ observe, machineId: input.machineId,
           transport: input.machineActionDirectTargetTransport, admitted: true,
           // The Account's own sealed start runs with that start's credentials, on the computer the Home made for it.
-          owner: async () => input.teamArmedFirstStart ? null : input.homeMadeOwnComputer ? 'home_delegated'
+          owner: async () => input.homeMadeOwnComputer ? 'home_delegated'
             : params.machineOwnRuntime && input.serverIdentityId ? { credentials: params.credentials,
               serverHttpBaseUrl: resolveServerHttpBaseUrl(), homeId: input.serverIdentityId, accountId: params.accountId } : null,
           ...(claim.signal ? { signal: claim.signal } : {}) });
@@ -529,8 +528,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       return createProductionWorkflowRunCoordinator({
         token: params.credentials.token,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
-        accountId: input.teamArmedFirstStart?.accountId ?? params.accountId,
-        teamArmedFirstStart: input.teamArmedFirstStart,
+        accountId: params.accountId,
         machineId: input.machineId,
         onCommittedTransition: async transition => {
           await input.onCommittedTransition?.(transition);

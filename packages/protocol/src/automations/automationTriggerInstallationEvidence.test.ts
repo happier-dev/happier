@@ -83,19 +83,18 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
       ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'account-content-root' },
       ownerWriteRecipient },
   };
-  const controllerSecret = new Uint8Array(32).fill(22);
-  const controllerAccountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(controllerSecret)), 'base64url');
+  const controllerAccountMlDsa65Pk = binding.mlDsa65Pk;
   const installationSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(23));
   const installationSeed = new Uint8Array(32).fill(24);
   const opener = await createXWingDraft11Recipient(installationSeed);
-  const installation = { v: 1 as const, homeId: scope.homeId, accountId: 'controller-owner', machineId: 'machine-1',
+  const installation = { v: 1 as const, homeId: scope.homeId, accountId: scope.accountId, machineId: 'machine-1',
     installationId: 'installation-1', installationEd25519Pk: encodeBase64(installationSigner.publicKey, 'base64url'),
     installationXWingPk: encodeBase64(opener.publicKey, 'base64url') };
-  const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret: controllerSecret,
+  const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret,
     accountMlDsa65Pk: controllerAccountMlDsa65Pk, randomBytes });
-  if (!installationBinding) throw new Error('Expected the signed Team installation binding');
+  if (!installationBinding) throw new Error('Expected the signed installation binding');
   const requesterBinding = { binding, possessionSignature };
-  const seal = { kind: 'team-device', material, resources: [], installation,
+  const seal = { kind: 'personal-device', material, resources: [], installation,
     requesterBinding, requesterXWingPublicKey: recipient.publicKey, controllerAccountMlDsa65Pk, randomBytes,
     signDelegation: (delegationScope, teamControllerProof) => signRestrictedArmingDelegationV1({
       scope: delegationScope, accountMlDsa65Pk: binding.mlDsa65Pk, recoverySecret, randomBytes,
@@ -107,7 +106,7 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
     }),
   } satisfies PrepareAutomationArmingGrantV1Input;
   const grant = await prepareAutomationArmingGrantV1(seal);
-  if (!grant || grant.issuerMode === 'hosted_escrow') throw new Error('Expected the Team grant');
+  if (!grant || grant.issuerMode === 'hosted_escrow') throw new Error('Expected the grant');
   const read = { grant: { ...grant, accountId: scope.accountId, tokenEpoch: 0 }, presetId: scope.presetId,
     installation, installationXWingSeed: installationSeed, installationEd25519SecretKey: installationSigner.secretKey,
     requesterBinding,

@@ -225,18 +225,17 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     const openedForSession = await armMaterial.openRetainedArmedWorkflowV1({ sealedStart: forSession, holder, installationXWingSeed: computerSeed });
     expect(openedForSession).toMatchObject({ session, namedSessions });
 
-    const controllerSecret = new Uint8Array(32).fill(22);
-    const controllerAccountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(controllerSecret)), 'base64url');
+    const controllerAccountMlDsa65Pk = binding.mlDsa65Pk;
     const installationSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(23));
     const installationSeed = new Uint8Array(32).fill(24);
     const opener = await createXWingDraft11Recipient(installationSeed);
-    const installation = { v: 1 as const, homeId: scope.homeId, accountId: 'controller-owner', machineId: 'machine-1',
+    const installation = { v: 1 as const, homeId: scope.homeId, accountId: scope.accountId, machineId: 'machine-1',
       installationId: 'installation-1', installationEd25519Pk: encodeBase64(installationSigner.publicKey, 'base64url'),
       installationXWingPk: encodeBase64(opener.publicKey, 'base64url') };
-    const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret: controllerSecret,
+    const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret,
       accountMlDsa65Pk: controllerAccountMlDsa65Pk, randomBytes });
-    if (!installationBinding) throw new Error('Expected the signed Team installation binding');
-    const { scopedPreset: _scopedPreset, ...teamMaterial } = material;
+    if (!installationBinding) throw new Error('Expected the signed installation binding');
+    const { scopedPreset: _scopedPreset, ...deviceMaterial } = material;
     const signDelegation = (delegationScope: Parameters<typeof signRestrictedArmingDelegationV1>[0]['scope'],
       teamControllerProof?: Parameters<typeof signRestrictedArmingDelegationV1>[0]['teamControllerProof']) =>
       signRestrictedArmingDelegationV1({ scope: delegationScope, accountMlDsa65Pk: binding.mlDsa65Pk,
@@ -245,7 +244,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       requesterBinding: { binding, possessionSignature }, requesterXWingPublicKey: recipient.publicKey, randomBytes, signDelegation });
     expect(hosted?.armingDelegation).toMatchObject({ templateVersion: scope.templateVersion, delegate: { kind: 'home' } });
     expect(hosted?.armingDelegation).not.toHaveProperty('expiresAtMs');
-    const seal = { kind: 'team-device' as const, material: teamMaterial, resources: [], installation,
+    const seal = { kind: 'personal-device' as const, material: deviceMaterial, resources: [], installation,
       requesterBinding: { binding, possessionSignature }, requesterXWingPublicKey: recipient.publicKey,
       controllerAccountMlDsa65Pk, signDelegation, randomBytes,
       requestAttestation: async (requested: Parameters<typeof attestTeamControllerArmingKeyV1>[0]['scope']) => ({
@@ -255,11 +254,11 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     };
     const grant = await prepareAutomationArmingGrantV1(seal);
     expect(grant?.armingDelegation?.delegate).toMatchObject({ kind: 'teamController', installationId: installation.installationId });
-    if (!grant || grant.issuerMode === 'hosted_escrow') throw new Error('Expected the Team grant');
+    if (!grant || grant.issuerMode === 'hosted_escrow') throw new Error('Expected the grant');
     expect(grant.armingDelegation).toMatchObject({ sealedContentDigest: computeSha256HexDigest(grant.sealedContent) });
     const box = { sealedContent: grant.sealedContent, context: automationArmingGrantXWingContextV1(scope) };
     const opened = await openMachineSecretGrantBoxV1({ ...box, recipientXWingSeed: installationSeed });
-    expect(opened && readArmedWorkflowRunMaterialV1(opened, scope, recipient)).toEqual(teamMaterial);
+    expect(opened && readArmedWorkflowRunMaterialV1(opened, scope, recipient)).toEqual(deviceMaterial);
     await expect(openMachineSecretGrantBoxV1({ ...box, recipientXWingSeed: new Uint8Array(32).fill(25) })).resolves.toBeNull();
     await expect(openMachineSecretGrantBoxV1({ ...box, recipientXWingSeed: installationSeed,
       expectedRecipientXWingPk: binding.xWingDraft11Pk,
@@ -274,26 +273,10 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
         return material;
       },
     } satisfies Parameters<typeof openTeamControllerArmedWorkflowGrantV1>[0];
-    await expect(openTeamControllerArmedWorkflowGrantV1(read)).resolves.toEqual(teamMaterial);
+    await expect(openTeamControllerArmedWorkflowGrantV1(read)).resolves.toEqual(deviceMaterial);
     expect(usedSeed).toEqual(new Uint8Array(32));
-    const ownInstallation = { ...installation, accountId: scope.accountId };
-    const ownInstallationBinding = await signMachineInstallationBindingV1({ payload: ownInstallation, recoverySecret,
-      accountMlDsa65Pk: binding.mlDsa65Pk, randomBytes });
-    const personal = await prepareAutomationArmingGrantV1({ kind: 'personal-device', material: teamMaterial,
-      resources: [], installation: ownInstallation,
-      controllerAccountMlDsa65Pk: binding.mlDsa65Pk, requesterBinding: seal.requesterBinding,
-      requesterXWingPublicKey: recipient.publicKey, randomBytes, signDelegation,
-      requestAttestation: async requested => ({
-        ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey }),
-        installation: ownInstallationBinding,
-      }),
-    });
-    if (!personal || personal.issuerMode === 'hosted_escrow') throw new Error('Expected the personal arm to be sealed to the paired installation');
-    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
-      grant: { ...personal, accountId: scope.accountId, tokenEpoch: 0 }, installation: ownInstallation,
-    })).resolves.toEqual(teamMaterial);
     const substitute = await sealMachineSecretGrantBoxV1({ context: box.context, recipientXWingPublicKey: opener.publicKey,
-      randomBytes, plaintext: serializeArmedWorkflowRunMaterialV1({ ...teamMaterial,
+      randomBytes, plaintext: serializeArmedWorkflowRunMaterialV1({ ...deviceMaterial,
         runKeyCensus: { ...material.runKeyCensus, ownerAccountCurrentness: { ...material.runKeyCensus.ownerAccountCurrentness, version: 3 } } }),
     });
     await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, grant: { ...read.grant, sealedContent: substitute } })).resolves.toBeNull();
@@ -308,6 +291,8 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
       installation: { ...installation, installationXWingPk: binding.xWingDraft11Pk },
     })).resolves.toBeNull();
+    // Another person's computer never gets a start sealed to it.
+    await expect(prepareAutomationArmingGrantV1({ ...seal, installation: { ...installation, accountId: 'controller-owner' } })).resolves.toBeNull();
     await expect(prepareAutomationArmingGrantV1({ ...seal,
       installation: { ...installation, installationEd25519Pk: encodeBase64(locator.publicKey, 'base64url') },
     })).resolves.toBeNull();

@@ -6,9 +6,7 @@ import { listAutomationTriggerDispositionsInSnapshot } from "@/app/automations/a
 import { readSharedWorkflowTriggerAudienceInTx } from '@/app/automations/automationSharedWorkflowSummaries';
 import type { AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import {
-    readArmedWorkflowStartForRunInTx,
     verifyRestrictedWorkflowClaimGrantInTx,
-    type ArmedWorkflowStartInstalledController,
 } from '@/app/automations/automationArmingGrant';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, type WorkflowRunMachineEndCodeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -858,13 +856,11 @@ export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-requester-custody-refusal' });
 }
 
-/** An exact active claim may settle a key or Team rearm refusal before any private execution begins. */
+/** An exact active claim may settle a key refusal before any private execution begins. */
 export async function failUninitializedWorkflowRunForPrivateRefusal(input: Readonly<{
     accountId: string; runId: string; machineId: string; installationId: string;
     attempt: number; accountCurrentness: AutomationAccountCurrentnessWitnessV1;
 }> & (Readonly<{ errorCode: 'waiting_for_keys' }> | Readonly<{
-    errorCode: 'automation_rearm_required'; installedController: ArmedWorkflowStartInstalledController;
-}> | Readonly<{
     /** The Restricted computer that holds this Run refused its start. Nobody else can tell the person. */
     errorCode: string; restrictedMachine: true; terminalState?: 'skipped';
 }>) & WorkflowLifecyclePoolInput): Promise<boolean> {
@@ -874,19 +870,11 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
             if (mode !== "e2ee") return false;
             const now = new Date();
             const restricted = 'restrictedMachine' in input;
-            const team = 'installedController' in input;
-            if (team) {
-                if (input.installedController.accountId === input.accountId) return false;
-                const start = await readArmedWorkflowStartForRunInTx(tx, {
-                    accountId: input.accountId, runId: input.runId, installedController: input.installedController,
-                }, { machineId: input.machineId, now, requireClaim: 'snapshot' });
-                if (start.status !== 'available' || !start.teamController) return false;
-            }
             const result = await failAutomationRunWithoutContentInTx({ tx, accountId: input.accountId, runId: input.runId,
                 previousState: 'claimed', errorCode: input.errorCode, settleWorkflowCustody: true, now,
                 ...(restricted ? input.terminalState ? { state: input.terminalState } : { tellPerson: true } : {}),
                 where: { ...automationRunWithoutExecutionWhere, workflowCustodyState: 'pending',
-                    workflowAcceptedSnapshotEnvelope: restricted ? undefined : team ? null : { not: null }, claimedByMachineId: input.machineId,
+                    workflowAcceptedSnapshotEnvelope: restricted ? undefined : { not: null }, claimedByMachineId: input.machineId,
                     attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {
                         machineId: input.machineId, admittedMachineInstallationId: input.installationId,
                     } } } });
@@ -935,46 +923,26 @@ export async function publishAdmittedAutomationWorkflowRunChangeTx(tx: Tx, param
     }
 }
 
-/** Freezes resolved Automation inputs once, before any root or effect is admitted. */
-type TeamWorkflowFirstStart = Readonly<{
-    armingGrantId: string;
-    controller: ArmedWorkflowStartInstalledController;
-}>;
-
 async function verifyWorkflowPrivateFirstStartInTx(tx: Tx, input: Readonly<{
     accountId: string;
     runId: string;
     machineId: string;
     restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
-    teamFirstStart?: TeamWorkflowFirstStart;
 }>, now: Date, operation: "snapshot" | "initialize"): Promise<string | undefined> {
-    const { restrictedRunGrant: grant, teamFirstStart: team } = input;
-    if (grant) {
-        if (team || grant.accountId !== input.accountId || grant.runId !== input.runId
-            || grant.machineId !== input.machineId
-            || !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant, now, firstAttempt: operation })) {
-            throw new WorkflowRunServiceError("run_access_denied");
-        }
-        return grant.installationId;
-    }
-    if (!team) return undefined;
-    if (team.controller.machineId !== input.machineId || team.controller.accountId === input.accountId) {
+    const { restrictedRunGrant: grant } = input;
+    if (!grant) return undefined;
+    if (grant.accountId !== input.accountId || grant.runId !== input.runId
+        || grant.machineId !== input.machineId
+        || !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant, now, firstAttempt: operation })) {
         throw new WorkflowRunServiceError("run_access_denied");
     }
-    const start = await readArmedWorkflowStartForRunInTx(tx, {
-        accountId: input.accountId, runId: input.runId, installedController: team.controller,
-    }, { machineId: input.machineId, now, requireClaim: operation });
-    if (start.status !== 'available' || !start.teamController || start.grant.armingGrantId !== team.armingGrantId) {
-        throw new WorkflowRunServiceError("run_access_denied");
-    }
-    return team.controller.installationId;
+    return grant.installationId;
 }
 
 type WorkflowTriggerAdmissionClaim = Readonly<{
     accountId: string; runId: string; machineId: string; parentAttempt: number;
     expectedRevision: number; occurrenceKey: string;
     restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
-    teamFirstStart?: TeamWorkflowFirstStart;
 }>;
 
 /** Allows a private executor to open just the hold belonging to its exact claim. */
@@ -1065,6 +1033,7 @@ export async function recordWorkflowTriggerAdmission(input: WorkflowTriggerAdmis
     }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-hold-trigger-admission" });
 }
 
+/** Freezes resolved Automation inputs once, before any root or effect is admitted. */
 export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly<{
     accountId: string; runId: string; automationId: string; machineId: string;
     expectedAttempt: number; expectedRevision: number;
@@ -1078,16 +1047,11 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
     recipientKeyEnvelopes?: readonly WorkflowRunRecipientKeyEnvelopeV1[];
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
-    teamFirstStart?: TeamWorkflowFirstStart;
 }> & WorkflowLifecyclePoolInput) {
     if (!Number.isSafeInteger(params.expectedAttempt) || params.expectedAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
     const grant = params.restrictedRunGrant;
     if (grant && (grant.accountId !== params.accountId || grant.runId !== params.runId
         || grant.automationId !== params.automationId || grant.machineId !== params.machineId)) throw new WorkflowRunServiceError("run_access_denied");
-    if (params.teamFirstStart && (params.originSessionId !== undefined
-        || params.resultDelivery !== undefined || params.sourceArtifactId != null || params.visibleTeamId != null)) {
-        throw new WorkflowRunServiceError("run_access_denied");
-    }
     return await inTx(async (tx) => {
         // Only unresolved snapshots have a prospective audience. Rejoin keeps
         // the frozen Team even when current grants require a new choice.
@@ -1121,7 +1085,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
         const adopting = predecessor !== null || contributedRecipe !== undefined;
         const bridgeEnvelope = contributedRecipe ? createCanonicalJsonSigningInput(contributedRecipe.template) : undefined;
         if (contributedRecipe) {
-            if (grant || params.teamFirstStart) throw new WorkflowRunServiceError("run_access_denied");
+            if (grant) throw new WorkflowRunServiceError("run_access_denied");
             const validated = validateAutomationRunExecutionRecipeOuterV1({
                 recipe: contributedRecipe, accountCurrentness: params.accountCurrentness,
             });
@@ -1292,14 +1256,10 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
     rootLifecycle?: "running";
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
-    teamFirstStart?: TeamWorkflowFirstStart;
 }>) {
     const grant = params.restrictedRunGrant;
     if (grant && (grant.accountId !== params.accountId || grant.runId !== params.runId
         || grant.machineId !== params.machineId)) {
-        throw new WorkflowRunServiceError("run_access_denied");
-    }
-    if (params.teamFirstStart && params.rootLifecycle !== "running") {
         throw new WorkflowRunServiceError("run_access_denied");
     }
     return await inTx(async (tx) => {
@@ -3235,7 +3195,7 @@ export async function completeWorkflowInvocationReview(input: WorkflowReviewMuta
         const live = current.run.state === "claimed" || current.run.state === "running" || current.run.state === "pause_requested";
         const machineId = run.assignments[0]?.machineId;
         if (machineId && (wake || live)) await publishWorkflowRunMachineWakeInTx(tx, {
-            accountId: current.ownerAccountId, run, cursor, approvedTriggerAdmission,
+            accountId: current.ownerAccountId, run, cursor,
             ...(live ? { workflowControl: "review_resolved" } : {}),
         });
         const invocationAttention = reconciledDelivery?.invocationAttention === undefined

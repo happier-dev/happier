@@ -292,7 +292,6 @@ export function emitAutomationRunUpdatedToMachineOnly(params: {
     managedWakeTargetV1?: ManagedWakeTargetV1;
     requesterScope?: WorkflowRequesterScopeV1;
     workflowAutomationRequesterAccountId?: string;
-    teamArmedFirstStart?: true;
 }): void {
     eventRouter.emitUpdate({
         userId: params.accountId,
@@ -325,7 +324,6 @@ export function buildAutomationRunMachineWakeUpdate(
             ...(params.workflowControl ? { workflowControl: params.workflowControl } : {}),
             ...(params.managedWakeTargetV1 ? { managedWakeTargetV1: params.managedWakeTargetV1 } : {}),
             ...(params.requesterScope ? { requesterScope: params.requesterScope } : {}),
-            ...(params.teamArmedFirstStart ? { teamArmedFirstStart: true } : {}),
             ...(params.workflowAutomationRequesterAccountId
                 ? { workflowAutomationRequesterAccountId: params.workflowAutomationRequesterAccountId } : {}),
         },

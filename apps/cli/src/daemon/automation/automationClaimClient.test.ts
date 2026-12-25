@@ -1,7 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } from '@happier-dev/protocol';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { readRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 
 const { axiosGet, axiosPost, axiosLifecycleGet } = vi.hoisted(() => ({
@@ -308,26 +307,16 @@ describe('createAutomationClaimClient', () => {
     expect(axiosPost).toHaveBeenCalledWith(expect.stringMatching(/\/v3\/automations\/runs\/claim$/), body, expect.anything());
   });
 
-  it.each(['a guest computer', 'a Team controller'] as const)('hands %s the start its Home sent with the Run of an Automation', async recipient => {
+  it('hands a guest computer the start its Home sent with the Run of an Automation', async () => {
     const bytes = (length: number) => Buffer.alloc(length).toString('base64url');
     const arm = { v: 1 as const, homeId: 'srv_home', automationId: 'automation-1', templateVersion: 4,
       armingGrantId: 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7' };
-    const start = recipient === 'a guest computer' ? { restrictedRunGrant: {
+    const start = { restrictedRunGrant: {
       ...arm, accountId: 'account', runId: 'due-run', automationRunId: 'due-run', managedId: 'allocation',
       machineId: 'machine-1', installationId: 'installation', sealedContent: 'sealed',
       originProof: { v: 2, delegateSignature: bytes(3309), delegation: { ...arm, accountId: 'account', presetId: 'preset',
         resources: [], capability: 'restrictedEnrollmentAndFirstRun', accountSignature: bytes(3309),
         delegate: { kind: 'home', keyId: 'key', mlDsa65Pk: bytes(1952) } } },
-    } } : { teamArmedStart: {
-      grant: { ...arm, accountId: 'requester', resources: [], tokenEpoch: 1, recipientBindingDigest: bytes(32), sealedContent: 'sealed' },
-      teamController: { presetId: 'preset',
-        installation: { v: 1, homeId: 'srv_home', accountId: 'controller', machineId: 'machine-1', installationId: 'installation',
-          installationEd25519Pk: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url'), installationXWingPk: bytes(1216) },
-        requesterBinding: { binding: { v: 1, homeId: 'srv_home', accountId: 'requester', ed25519Pk: bytes(32),
-          predecessorInstallations: [], mlDsa65Pk: bytes(1952), xWingDraft11Pk: bytes(1216) },
-        incumbentSignature: bytes(64), possessionSignature: bytes(3309) } },
-      frozenInputs: { runId: 'due-run', automationRunId: 'due-run', definitionEnvelope: 'frozen-input',
-        triggerEvidenceEnvelope: null, triggerDefinitionEnvelope: null, accountCurrentness: CLAIM_CURRENTNESS },
     } };
     axiosPost.mockResolvedValue({ data: {
       run: { id: 'due-run', automationId: 'automation-1', attempt: 1, revision: 0, leaseExpiresAt: CLAIM_LEASE_EXPIRES_AT,

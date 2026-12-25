@@ -45,7 +45,7 @@ import { randomUUID } from '@/platform/randomUUID';
 
 type AccountCustodyFacts = 'randomBytes' | 'signDelegation' | 'requesterBinding' | 'requesterXWingPublicKey';
 
-type DeviceArm = Extract<PrepareAutomationArmingGrantV1Input, { kind: 'personal-device' | 'team-device' }>;
+type DeviceArm = Extract<PrepareAutomationArmingGrantV1Input, { kind: 'personal-device' }>;
 type DeviceController = Pick<DeviceArm['installation'], 'machineId' | 'installationId'>;
 type HostedWorkflowArm = Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>;
 type HostedChannelsArm = Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-channels' }>;

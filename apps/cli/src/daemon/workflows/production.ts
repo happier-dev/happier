@@ -2137,7 +2137,6 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   admission: 'refused';
 }>;
 export type WorkflowClaimCoordinationResult = WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal
-  | Readonly<{ state: 'restricted_started'; run: WorkflowRunSummaryV1 }>
   | Readonly<{ state: 'failed'; reason: 'waiting_for_keys'; preInitializationFailure: true }>
   | Readonly<{ state: 'failed'; reason: 'recipient_key_unavailable'; preInitializationFailure: true;
       recipientReason: AccountRecipientKeyUnavailableError['reason'] }>;
@@ -2200,7 +2199,6 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
  * row sealing, and delegates every leaf effect to the Session executor.
  */
 export function createProductionWorkflowRunCoordinator(params: Readonly<{
-  teamArmedFirstStart?: Readonly<{ runId: string; accountId: string }>;
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   token: string;
   accountId: string;
@@ -2268,11 +2266,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? AbortSignal.any([claim.storageSignal, options.signal]) : claim.storageSignal } : {}),
     }) };
     const restricted = claim.restrictedFirstStart;
-    const teamStart = params.teamArmedFirstStart;
-    if (teamStart ? (!restricted?.teamArmingGrantId || claim.runId !== teamStart.runId
-      || restricted.accountId !== teamStart.accountId) : Boolean(restricted?.teamArmingGrantId)) {
-      return refuseWorkflowTriggerAdmission('content_unavailable');
-    }
     if (restricted && (restricted.runId !== claim.runId
       || restricted.automationRunId !== claim.runId || restricted.automationId !== claim.automationId
       || restricted.accountId !== params.accountId || !sameAutomationAccountContentIdentityV1(restricted.accountCurrentness, claim.accountCurrentness)
@@ -2281,10 +2274,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       || claim.acceptedEnvelope !== undefined || claim.workflowSnapshot !== undefined)) {
       return refuseWorkflowTriggerAdmission('content_unavailable');
     }
-    const startAuthorization = restricted?.teamArmingGrantId
-      ? { teamArmingGrantId: restricted.teamArmingGrantId }
-      : restricted?.grant ? { restrictedRunGrant: restricted.grant }
-        : claim.restrictedRunGrant ? { restrictedRunGrant: claim.restrictedRunGrant } : {};
+    const startAuthorization = restricted?.grant ? { restrictedRunGrant: restricted.grant }
+      : claim.restrictedRunGrant ? { restrictedRunGrant: claim.restrictedRunGrant } : {};
     const initializeFreshRoot = async ({ accepted, encryption, revision, destinations, startsRunning,
       priorAlertConditionStates }: Readonly<{
         accepted: WorkflowAcceptedSnapshotV1;
@@ -3210,21 +3201,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           || exact.state !== 'claimed' || exact.revision !== admissionRevision + 1) {
           return refuse('accepted_snapshot', 'content_unavailable');
         }
-      }
-      // A teammate's armed Workflow still ends after its start: Home accepts nothing more for it from this computer.
-      if (restricted?.teamArmingGrantId) {
-        const exact = WorkflowRunSummaryV1Schema.parse(resolution.run);
-        const accepted = created.snapshot;
-        const destinations = deriveWorkflowDestinationsV1({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
-          materializedLeaves: accepted.materializedLeaves, originSessionId: accepted.origin?.originSessionId }).leaves;
-        const initialized = await initializeFreshRoot({ accepted, revision: exact.revision, destinations, startsRunning: true,
-          encryption: { witness: accountWitness, runCrypto: prepared.runCrypto } });
-        const started = initialized.run;
-        if (started.id !== exact.id || started.ownerAccountId !== exact.ownerAccountId || started.machineId !== exact.machineId
-          || started.state !== 'running' || started.revision !== exact.revision + 1) {
-          return refuse('initialize', 'content_unavailable');
-        }
-        return { state: 'restricted_started', run: started };
       }
       resolvedAcceptedEnvelope = resolution.acceptedEnvelope;
       if (resolution.disposition === 'created') {

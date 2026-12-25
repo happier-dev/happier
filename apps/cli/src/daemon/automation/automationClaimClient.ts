@@ -139,7 +139,6 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.automation.scopeSessionId !== undefined ? { scopeSessionId: response.automation.scopeSessionId } : {}),
     },
     ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
-    ...(response.teamArmedStart ? { teamArmedStart: response.teamArmedStart } : {}),
     ...(response.restrictedRunGrant ? { restrictedRunGrant: response.restrictedRunGrant } : {}),
     ...(response.sealedRunSignIns ? { sealedRunSignIns: response.sealedRunSignIns } : {}),
     accountCurrentness: response.accountCurrentness,
@@ -248,7 +247,6 @@ export function createAutomationClaimClient(params: {
         leaseDurationMs: paramsClaim.leaseDurationMs,
         ...(paramsClaim.scope !== undefined ? { scope: paramsClaim.scope } : {}),
         ...(paramsClaim.restrictedRunGrant ? { restrictedRunGrant: paramsClaim.restrictedRunGrant } : {}),
-        ...(paramsClaim.teamArmedRunId ? { teamArmedRunId: paramsClaim.teamArmedRunId } : {}),
       };
       const headers = await workerHeaders({ method: 'POST', path: '/v3/automations/runs/claim', body });
       const request = { headers: { ...headers, ...requestOriginHeaders({ owner: 'automation-worker', purpose: 'claim-run',

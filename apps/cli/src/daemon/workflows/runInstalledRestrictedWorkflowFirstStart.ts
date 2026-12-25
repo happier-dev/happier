@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import {
   automationRunGrantXWingContextV1,
   type AutomationV3WorkerClaimRequest,
@@ -12,7 +11,7 @@ import { openAutomationRunSignInsV1 } from '@happier-dev/protocol/automations/au
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
@@ -29,7 +28,6 @@ import { startAutomationLeaseHeartbeat } from '../automation/automationLeaseHear
 import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowClaimForCoordination } from './worker';
-import { useTeamArmedWorkflowFirstStart } from './restrictedWorkflowRunClaimPlaintext';
 
 type RunGrant = NonNullable<AutomationV3WorkerClaimRequest['restrictedRunGrant']>;
 type RegisteredInstallation = Readonly<{
@@ -86,15 +84,10 @@ type ManagedFirstStart = Readonly<{
   | Readonly<{ hostedDelegation?: never;
     readGrant: (scope: RegisteredInstallation & Readonly<{ runId: string; automationRunId: string }>) => Promise<RunGrant | null> }>
 );
-type TeamFirstStart = Readonly<{
-  teamArmedRunId: string;
-  loadInstallationEd25519SecretKey: () => Promise<Uint8Array>;
-}>;
 
 /** Runs with the exact installed identity on the private first-claim path. */
-export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFirstStartTransport & (ManagedFirstStart | TeamFirstStart)):
+export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFirstStartTransport & ManagedFirstStart):
   Promise<WorkflowClaimCoordinationResult | null> {
-  if ('teamArmedRunId' in input) return await runInstalledTeamArmedFirstStart(input);
   const hold: RunHold = { lost: new AbortController(), takenAway: new AbortController() };
   let result: WorkflowClaimCoordinationResult | null;
   let brokeOff: StartInterruptedError | undefined;
@@ -237,64 +230,6 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
     heartbeat.stop();
     parsed.runDataKey.fill(0);
   }
-}
-
-async function runInstalledTeamArmedFirstStart(input: PrivateFirstStartTransport & TeamFirstStart):
-  Promise<WorkflowClaimCoordinationResult | null> {
-  const { teamArmedRunId: runId, homeId, accountId, machineId, installationId, signal } = input;
-  signal?.throwIfAborted();
-  const claim = await input.claimRun({ machineId, teamArmedRunId: runId, scope: 'workflow',
-    leaseDurationMs: input.leaseDurationMs }).catch(error => {
-    if (readAxiosResponseErrorCode(error) === rearmRequired.reason) return null;
-    throw error;
-  });
-  if (claim === null) return rearmRequired;
-  const { run, automation } = claim;
-  if (run === null && automation === null) return null;
-  if (!run || !automation || !('teamArmedStart' in claim) || !claim.teamArmedStart) return rearmRequired;
-  const { teamArmedStart: start } = claim;
-  const { frozenInputs, grant, teamController } = start;
-  const { installation } = teamController;
-  const occurrence = frozenInputs.triggerOccurrence;
-  if (installation.homeId !== homeId || installation.accountId !== accountId || installation.machineId !== machineId
-    || installation.installationId !== installationId || run.id !== runId
-    || automation.id !== grant.automationId || automation.scopeSessionId != null
-    || run.automationId !== grant.automationId || grant.accountId === accountId || grant.homeId !== homeId
-    || run.recipeKind !== 'workflow-v2' || run.executionInputEnvelope !== frozenInputs.definitionEnvelope
-    || frozenInputs.runId !== runId || frozenInputs.automationRunId !== runId
-    || run.workflowAcceptedSnapshotEnvelope !== undefined
-    || !sameAutomationAccountContentIdentityV1(claim.accountCurrentness, frozenInputs.accountCurrentness)) return rearmRequired;
-  if (occurrence && (run.cause.kind !== 'trigger' || occurrence.triggerRevision !== run.cause.triggerRevision
-    || occurrence.triggerId !== run.cause.triggerId || occurrence.occurrenceKey !== run.cause.occurrenceKey)) return rearmRequired;
-  if (run.cause.kind !== 'manual' && (run.cause.kind !== 'trigger' || (run.cause.triggerKind !== 'schedule' && !occurrence))) {
-    return rearmRequired;
-  }
-
-  signal?.throwIfAborted();
-  const installationXWingSeed = await input.loadInstallationXWingSeed();
-  let result: WorkflowClaimCoordinationResult | null;
-  try {
-    const installationEd25519SecretKey = await input.loadInstallationEd25519SecretKey();
-    try {
-      result = await useTeamArmedWorkflowFirstStart({ ...start, installationXWingSeed, installationEd25519SecretKey,
-        randomBytes, signal, use: async material => await input.coordinate({ runId, automationId: automation.id,
-          automationName: automation.name, attempt: run.attempt, expectedRevision: run.revision,
-          accountCurrentness: claim.accountCurrentness, definitionEnvelope: run.executionInputEnvelope ?? undefined,
-          automationCause: run.cause, causeWorkDepth: run.causeWorkDepth, workflowDefinitionId: automation.workflowDefinitionId,
-          restrictedFirstStart: { ...material, accountCurrentness: claim.accountCurrentness, teamArmingGrantId: grant.armingGrantId }, signal,
-        }, material),
-      });
-    } finally {
-      installationEd25519SecretKey.fill(0);
-    }
-  } finally {
-    installationXWingSeed.fill(0);
-  }
-  if (result !== null) return result;
-  signal?.throwIfAborted();
-  await input.failRun({ protocol: 'v3', runId, machineId, attempt: run.attempt,
-    accountCurrentness: claim.accountCurrentness, errorCode: rearmRequired.reason, errorDetailEnvelope: null });
-  return rearmRequired;
 }
 
 /** The registered guest receives the exact assignment over its existing Machine socket. */

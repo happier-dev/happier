@@ -96,13 +96,6 @@ export function startAutomationWorker(params: {
   coordinateWorkflowRun?: (claim: WorkflowCoordinatorClaim, runCredentials: AutomationRunCredentials) =>
     ReturnType<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
   finishOwnCreationSetup?: Parameters<typeof executeClaimedRun>[0]['finishOwnCreationSetup'];
-  claimTeamArmedStart?: (input: Readonly<{
-    runId: string;
-    claimRun: ReturnType<typeof createAutomationClaimClient>['claimRun'];
-    failRun: ReturnType<typeof createAutomationClaimClient>['failRun'];
-    leaseDurationMs: number;
-    signal: AbortSignal;
-  }>) => Promise<Awaited<ReturnType<ReturnType<typeof createProductionWorkflowRunCoordinator>>> | null>;
   /** Existing custody reader, woken by control invalidation or release of a Workflow claim. */
   recoverWorkflowRuns?: (runId?: string, requester?: WorkflowRecoveryRequester, signal?: AbortSignal) => Promise<void>;
 }): AutomationWorkerHandle {
@@ -136,11 +129,9 @@ export function startAutomationWorker(params: {
   const attribution = params.requesterWorkAttributionV1
     ? Object.freeze(RequesterWorkAttributionV1Schema.parse(params.requesterWorkAttributionV1)) : { kind: 'unknown' as const };
   const claimClient = createAutomationClaimClient({ token: params.token });
-  const requesterWakes = new Map<string, { key: string; nextClaimAt: number; failedClaims?: number } & (
-    { scope: RequesterScope; runId?: string; teamArmed?: never;
-      /** The first claim can still find the Run held: by a last renewal whose answer was lost, or by this computer's process that died. */
-      mayStillBeHeld?: true } | { teamArmed: true; runId: string }
-  )>();
+  const requesterWakes = new Map<string, { key: string; nextClaimAt: number; failedClaims?: number; scope: RequesterScope; runId?: string;
+    /** The first claim can still find the Run held: by a last renewal whose answer was lost, or by this computer's process that died. */
+    mayStillBeHeld?: true }>();
 
   let stopped = false;
   let requesterCustodyObservation: ReturnType<typeof observeWorkflowRequesterCredentialCustody> | undefined;
@@ -888,18 +879,6 @@ export function startAutomationWorker(params: {
         if (!requesterWake) pendingQueuedWake = true;
         return;
       }
-      if (requesterWake?.teamArmed) {
-        const result = await params.claimTeamArmedStart?.({ runId: requesterWake.runId,
-          claimRun: claimClient.claimRun, failRun: claimClient.failRun,
-          leaseDurationMs: scheduler.leaseDurationMs, signal: workerCancellation.signal });
-        consumeRequesterWake(requesterWake);
-        claimReadFailed = false;
-        claimRetryAfter = 0;
-        if (result?.state === 'failed') logger.warnLocalFile('[Workflow] Team armed first start refused', {
-          runId: requesterWake.runId, reason: result.reason,
-        });
-        return;
-      }
       if (requesterWake) {
         requester = await acquireRequester(requesterWake.scope);
         if (!requester) {
@@ -1339,14 +1318,6 @@ export function startAutomationWorker(params: {
       }
 
       invalidateActiveExecution(update);
-      if (body.t === 'automation-run-updated' && body.teamArmedFirstStart && body.targetMachineId === params.machineId) {
-        if ((body.state === 'queued' || body.state === 'claimed') && params.claimTeamArmedStart) {
-          const key = `team-armed:${body.runId}`;
-          requesterWakes.set(key, { key, teamArmed: true, runId: body.runId, nextClaimAt: Date.now() });
-          scheduleClaimSoon('socket-team-armed-first-start');
-        }
-        return;
-      }
       let requesterScope: RequesterScope | undefined;
       if (body.t === 'automation-run-updated' && body.targetMachineId === params.machineId) {
         if (body.requesterScope?.kind === 'workflow_trigger' && typeof body.requesterScope.id === 'string') {

@@ -3,11 +3,10 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ManagedEnrollmentCorrelationV1Schema, ManagedEnrollmentFullCorrelationV1Schema } from './managed/actionsV1.js';
-import { AccountArmedWorkflowGrantV1Schema, MachineAutomationRunSecretGrantV1Schema } from '../automations/automationApiV3.js';
+import { AccountArmedWorkflowGrantV1Schema, ArmedWorkflowRunFrozenInputsV1Schema, MachineAutomationRunSecretGrantV1Schema } from '../automations/automationApiV3.js';
 import { HostedRestrictedRunGrantOriginV1Schema, HostedRestrictedRunGrantOriginV2Schema } from '../deployments/machineSecretGrantV1.js';
 import { AccountPqEnrollmentBindingV1Schema } from '../crypto/accountPqEnrollment.js';
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
-import { AutomationAccountCurrentnessWitnessV1Schema } from '../automations/automationAccountCurrentnessV1.js';
 import { MachineInstallationBindingV2Schema, MachineInstallationBindingV3Schema, MachineInstallationKeySelfBindingV1Schema, MachineInstallationPublicFactsV1Schema } from './identity/machineInstallationBindingV1.js';
 import { MachinePublishedMetadataV1Schema } from './machinePublishedContentV1.js';
 
@@ -129,11 +128,7 @@ export const ManagedRestrictedEnrollmentContextV1Schema = lazyZodSchema(() => z.
   z.strictObject({ kind: z.literal('machine-plain') }),
   z.strictObject({
     kind: z.literal('restricted'), grant: AccountArmedWorkflowGrantV1Schema, accountBinding: AccountPqCurrentBindingProofSchema,
-    frozenInputs: z.strictObject({
-      runId: id(), automationRunId: id(), definitionEnvelope: id(),
-      triggerEvidenceEnvelope: z.nullable(id()), triggerDefinitionEnvelope: z.nullable(id()),
-      accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
-    }),
+    frozenInputs: ArmedWorkflowRunFrozenInputsV1Schema,
   }),
 ]));
 export const ManagedRestrictedEnrollmentCredentialV1Schema = lazyZodSchema(() => z.strictObject({ token: id() }));

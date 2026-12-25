@@ -1,6 +1,5 @@
 import { ArmedWorkflowCopyV1Schema } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import tweetnacl from 'tweetnacl';
-import { AxiosError, type AxiosResponse } from 'axios';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { admitHeldWorkflowRunEncryptionV1, type HeldWorkflowRunEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -285,29 +284,6 @@ describe('scoped workflow claim admission', () => {
     await expect(run(2, previousRunId, 1_800_000_060_000)).resolves.toMatchObject({ state: 'succeeded' });
     await expect(run(2, '41eacdca-06ca-44e1-b26b-b2c91a005b59', 1_800_000_120_000))
       .resolves.toMatchObject({ state: 'skipped', reason: 'unchanged' });
-  });
-
-  it('surfaces a typed installed Team arm refusal before reading any private material', async () => {
-    const { runInstalledRestrictedWorkflowFirstStart } = await import('./runInstalledRestrictedWorkflowFirstStart');
-    const claimRun = vi.fn(async () => { throw Object.assign(new AxiosError('Home refused the retained arm'), {
-      response: { status: 409, data: { error: 'automation_rearm_required' } } satisfies Partial<AxiosResponse>,
-    }); });
-    const failRun = vi.fn(async () => { throw new Error('unexpected settlement'); });
-    const readGrant = vi.fn(async () => { throw new Error('managed_grant_read'); });
-    const loadInstallationXWingSeed = vi.fn(async () => { throw new Error('private_seed_read'); });
-    const coordinate = vi.fn(async () => { throw new Error('workflow_start'); });
-    const input = { serverId: 'server-1', homeId: 'home', accountId, machineId, installationId: 'installation',
-      teamArmedRunId: runId, leaseDurationMs: 30_000, readGrant, loadInstallationXWingSeed, claimRun, failRun, coordinate,
-      loadInstallationEd25519SecretKey: async () => { throw new Error('installation_key_read'); } };
-    await expect(runInstalledRestrictedWorkflowFirstStart(input)).resolves.toEqual({
-      state: 'failed', reason: 'automation_rearm_required', admission: 'refused',
-    });
-    expect(claimRun).toHaveBeenCalledExactlyOnceWith({ machineId, teamArmedRunId: runId,
-      scope: 'workflow', leaseDurationMs: 30_000 });
-    expect(failRun).not.toHaveBeenCalled();
-    expect(readGrant).not.toHaveBeenCalled();
-    expect(loadInstallationXWingSeed).not.toHaveBeenCalled();
-    expect(coordinate).not.toHaveBeenCalled();
   });
 
   it.each([

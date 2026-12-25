@@ -69,8 +69,6 @@ import type { Fastify } from "../../types";
 import { isRestrictedAuthTokenKind } from "../../utils/apiTokenRouteAdmission";
 import {
     DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
-    readTeamArmedWorkflowRunRequester,
-    resolveExactAutomationWorkerPublisher,
     resolveWorkflowAutomationWorkerPublisher,
     type AutomationWorkerPublisherDependencies,
 } from "./automationWorkerPublisher";
@@ -118,7 +116,6 @@ const InvocationFactOperationSchema = z.strictObject({
 }));
 const PrivateFirstStartShape = {
     restrictedRunGrant: z.optional(MachineAutomationRunClaimGrantV1Schema),
-    teamArmingGrantId: z.optional(z.uuid()),
 };
 const TriggerAdmissionRecordShape = {
     operation: z.literal("invocations.record_admission"), publisherMachineId: z.string().check(z.minLength(1)),
@@ -233,24 +230,7 @@ export function registerWorkflowRunStorageRoutes(
             && isRestrictedAuthTokenKind(request.authTokenKind)) {
             return reply.code(401).send(null);
         }
-        let firstStartAccountId = request.userId;
-        let teamFirstStart: Parameters<typeof initializeWorkflowRunExecution>[0]['teamFirstStart'];
-        if ((body.operation === 'accepted-snapshot.resolve' || body.operation === 'initialize'
-            || body.operation === 'invocations.record_admission' || body.operation === 'invocations.read_admission') && body.teamArmingGrantId) {
-            if (body.restrictedRunGrant || isRestrictedAuthTokenKind(request.authTokenKind)) {
-                return reply.code(403).send({ error: 'run_access_denied' });
-            }
-            const publisher = await resolveExactAutomationWorkerPublisher({
-                dependencies, accountId: request.userId, request, path: PATH, machineId: body.publisherMachineId,
-            });
-            const requester = publisher && await readTeamArmedWorkflowRunRequester(body.runId, publisher);
-            if (!publisher || !requester || requester === request.userId) {
-                return reply.code(403).send({ error: 'run_access_denied' });
-            }
-            firstStartAccountId = requester;
-            teamFirstStart = { armingGrantId: body.teamArmingGrantId,
-                controller: { accountId: request.userId, machineId: publisher.machineId, installationId: publisher.machineInstallationId } };
-        } else if (executorOperation) {
+        if (executorOperation) {
             if (publisherMachineId === undefined) return reply.code(401).send(null);
             const publisher = request.restrictedMachineRunAdmission?.publisher ?? await resolveWorkflowAutomationWorkerPublisher({
                 dependencies,
@@ -306,14 +286,14 @@ export function registerWorkflowRunStorageRoutes(
                     return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, requesterConfirmation, requireOwnedAdmission: !root && !request.restrictedMachineRunAdmission, origin: body.origin, machineId: body.machineId, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), subjectIndex: body.subjectIndex, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, executionAdmission: body.executionAdmission, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
                 }
                 case "invocations.record_admission":
-                    return await recordWorkflowTriggerAdmission({ ...body, accountId: firstStartAccountId,
-                        machineId: body.publisherMachineId, teamFirstStart, lifecyclePoolSelections });
+                    return await recordWorkflowTriggerAdmission({ ...body, accountId: request.userId,
+                        machineId: body.publisherMachineId, lifecyclePoolSelections });
                 case "invocations.read_admission":
-                    return await readPrivateWorkflowTriggerAdmission({ ...body, accountId: firstStartAccountId,
-                        machineId: body.publisherMachineId, teamFirstStart });
-                case "initialize": return await initializeWorkflowRunExecution({ accountId: firstStartAccountId, teamFirstStart, runId: body.runId, machineId: body.publisherMachineId, parentAttempt: body.parentAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, checkpointEnvelope: body.checkpointEnvelope, rootInvocation: body.rootInvocation, restrictedRunGrant: body.restrictedRunGrant, ...(body.rootLifecycle ? { rootLifecycle: body.rootLifecycle } : {}) });
+                    return await readPrivateWorkflowTriggerAdmission({ ...body, accountId: request.userId,
+                        machineId: body.publisherMachineId });
+                case "initialize": return await initializeWorkflowRunExecution({ accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId, parentAttempt: body.parentAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, checkpointEnvelope: body.checkpointEnvelope, rootInvocation: body.rootInvocation, restrictedRunGrant: body.restrictedRunGrant, ...(body.rootLifecycle ? { rootLifecycle: body.rootLifecycle } : {}) });
                 case "accepted-snapshot.resolve":
-                    return await resolveAutomationWorkflowAcceptedSnapshot({ accountId: firstStartAccountId, teamFirstStart, runId: body.runId, automationId: body.automationId, machineId: body.publisherMachineId, originSessionId: body.originSessionId, resultDelivery: body.resultDelivery, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, expectedAttempt: body.expectedAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, definitionEnvelope: body.definitionEnvelope, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, lifecyclePoolSelections, restrictedRunGrant: body.restrictedRunGrant, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}) });
+                    return await resolveAutomationWorkflowAcceptedSnapshot({ accountId: request.userId, runId: body.runId, automationId: body.automationId, machineId: body.publisherMachineId, originSessionId: body.originSessionId, resultDelivery: body.resultDelivery, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, expectedAttempt: body.expectedAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, definitionEnvelope: body.definitionEnvelope, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, lifecyclePoolSelections, restrictedRunGrant: body.restrictedRunGrant, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}) });
                 case "get": {
                     const artifactAuthentication = readArtifactAuthentication();
                     const actor = { accountId: request.userId, runId: body.runId, authentication: artifactAuthentication };

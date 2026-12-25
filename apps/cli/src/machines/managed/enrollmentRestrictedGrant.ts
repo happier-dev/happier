@@ -4,7 +4,7 @@ import { readDueStartSignIns } from '@/daemon/connectedServices/sessionGrants/le
 import { useTeamArmedWorkflowFirstStart } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { randomBytes } from 'node:crypto';
 
-import type { AccountArmedWorkflowGrantV1, AutomationTeamArmedWorkflowStartV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AccountArmedWorkflowGrantV1, ArmedWorkflowRunFrozenInputsV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
@@ -87,7 +87,7 @@ export async function sealManagedEnrollmentRestrictedGrant(input: Readonly<{
   installationXWingSeed: Uint8Array;
   placement: Readonly<{ runId: string; automationRunId: string; managedId: string; machineId: string }>;
   installation: MachineInstallationPublicFactsV1;
-  frozenInputs: AutomationTeamArmedWorkflowStartV1['frozenInputs'];
+  frozenInputs: ArmedWorkflowRunFrozenInputsV1;
   /** This computer's own sign-in, the grant's Account. */
   lender: Omit<Parameters<typeof readDueStartSignIns>[0], 'accountMode'>;
 }>) {

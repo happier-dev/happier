@@ -32,13 +32,8 @@ export type WorkflowClaimForCoordination = Readonly<{
   accountCurrentness: AutomationAccountCurrentnessWitnessV1;
   restrictedFirstStart?: RestrictedWorkflowFirstStart & (Readonly<{
     grant: NonNullable<AutomationV3WorkerClaimRequest['restrictedRunGrant']>;
-    teamArmingGrantId?: never;
   }> | Readonly<{
     grant?: never;
-    teamArmingGrantId: string;
-  }> | Readonly<{
-    grant?: never;
-    teamArmingGrantId?: never;
     /** The person's own schedule on somebody else's computer. Their own sign-in starts it, so it needs no grant. */
     retainedTriggerId: string;
   }>);

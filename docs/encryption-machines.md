@@ -1141,18 +1141,20 @@ a fresh arming ID. Home stores the ciphertext privately with the exact resource
 revisions. Disarming withdraws it. An advanced definition revision, new Account key or credential epoch
 or changed resource revision requires a new arm.
 
-The unreleased Team controller arm uses the same Automation definition write. The
-authoring device seals the Workflow definition, launch facts and Run recipient
-projection to the current Full controller installation's verified X-Wing key.
-That installation attests its per-arm delegate key with its enrolled Ed25519 key.
-The Account signs the exact delegation, including a digest of the sealed content.
-The scoped Account client checks the arm's Home, Account, Automation revision,
-resources and expiry, then verifies any installation attestation against that
-arm's admitted installation before signing. The Account signing callback stays
-on the authoring client. The paired computer attests with its installation key.
-Home checks the current Workflow-purpose Machine grant and selected resource
-consent. The pinned opener checks both installation keys and the current Account
-recipient before releasing the scoped material.
+A trigger can also be held by one of the person's own computers. The authoring
+device seals the Workflow definition, launch facts and Run recipient projection to
+that installation's verified X-Wing key. The installation attests its per-arm
+delegate key with its enrolled Ed25519 key. The Account signs the exact delegation,
+including a digest of the sealed content. The scoped Account client checks the arm's
+Home, Account, Automation revision, resources and expiry, then verifies the
+attestation against that arm's admitted installation before signing. The Account
+signing callback stays on the authoring client. A computer of another Account never
+receives such a start: a Workflow on somebody else's computer runs as a guest Run,
+with the sign-in the guest left there. When the person's own computer makes a cloud
+computer for the due Run, the Home sends it the Run as frozen
+(`ArmedWorkflowRunFrozenInputsV1Schema`). The pinned opener
+(`useTeamArmedWorkflowFirstStart`) checks both installation keys and the current
+Account recipient before it releases the scoped material.
 
 Private trigger evidence can also carry one optional copy for that installation.
 The writer uses the same X-Wing recipient-envelope codec as the arm. The Account's
@@ -1162,8 +1164,7 @@ admission and verifies the Account signature before opening the copy. The copy
 carries the trigger's approval-profile selection. A verified omitted selection
 allows normal Workflow precedence. An explicit null suppresses the fallback for the trigger source.
 Missing or unverifiable evidence requires rearming. Account rejoin continues to
-use the original Account ciphertext. The delegated enrollment and first claim
-are required to complete the Team cold-start path.
+use the original Account ciphertext.
 
 For the first cold Run, the user's Full controller verifies the guest's installation
 keys over its pinned native provider connection and opens the grant with its existing
@@ -1173,7 +1174,7 @@ in this alpha handoff. For a selected resource shared by another Account, arming
 requires automation consent on the applicable Saved Secret share or the pinned
 brokered Team Credential share. Home rechecks that consent before the next start.
 
-For the personal and Team device arming alpha, the captured Account client
+For the device arming alpha, the captured Account client
 reads its current recipient proof and verifies the X-Wing key against local
 custody. The Home returns the selected controller's signed installation and
 current public Account proof only after Workflow-purpose admission. The Account
@@ -1265,7 +1266,7 @@ under the account's name.
 
 The person's defaults and the account of each Pool travel by name in the sealed material
 (`signIns`), as they were at the save, and their accounts are in the same `resources`
-list. A holder that hands no accounts over, such as a Team's computer, starts the Run
+list. A holder that hands no accounts over starts the Run
 with those names only, so a step that needs one stops instead of starting without it.
 Before the save the trigger asks for each missing Allow (`useHeldWorkflowSignIns`, one
 road with `useHomeCloudConsent`) and refuses a step whose account the Home can't hold.

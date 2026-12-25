@@ -29,10 +29,10 @@ import {
     HostedRestrictedRunDeliveryV2Schema,
     createHostedChannelsArmingSigningInputV1,
     type AccountArmedWorkflowGrantV1,
+    type ArmedWorkflowRunFrozenInputsV1,
     type AutomationArmingGrantV1,
     type AutomationCloudDataViewTarget,
     type AutomationDefinitionDetail,
-    type AutomationTeamArmedWorkflowStartV1,
     type HostedRestrictedRunDeliveryV2,
     type MachineAutomationRunSecretGrantV1,
 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -876,18 +876,13 @@ export type AutomationArmingRunPinV1 = Readonly<{
     controllerInstallationId: string;
 }>;
 
-type FrozenArmedWorkflowRunInputs = Readonly<AutomationTeamArmedWorkflowStartV1['frozenInputs']>;
+type FrozenArmedWorkflowRunInputs = Readonly<ArmedWorkflowRunFrozenInputsV1>;
 
 type ArmedWorkflowStartPlacement = Readonly<{
     homeId: string;
     presetId: string | null;
     controllerMachineId: string | null;
     controllerInstallationId: string | null;
-}>;
-export type ArmedWorkflowStartInstalledController = Readonly<{
-    accountId: string;
-    machineId: string;
-    installationId: string;
 }>;
 type ArmedWorkflowRunReplay = Readonly<{
     machineId: string;
@@ -916,11 +911,6 @@ function matchesFirstArmedWorkflowClaim(run: Readonly<{
         && (run.attempt === 1 || run.state === 'running' || run.workflowCheckpointEnvelope === null || hasApprovedArmedOccurrence(run))
         && run.claimedByMachineId === replay.machineId && run.leaseExpiresAt !== null && run.leaseExpiresAt > replay.now;
 }
-type TeamControllerArmedWorkflowStart = Readonly<{
-    presetId: string;
-    installation: MachineInstallationBindingPayloadV1;
-    requesterBinding: AccountPqCurrentBindingProof;
-}>;
 /** No start here now, but the Run keeps waiting: it is another computer's to start, or an account it needs isn't settled. */
 const privateStartRequired = { ...rearmRequired, privateStartRequired: true } as const;
 type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{ privateProvision?: PrivateProvisionBrokerOccurrenceV1 }>;
@@ -928,7 +918,8 @@ type AvailableArmedWorkflowStart = Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
     frozenInputs: FrozenArmedWorkflowRunInputs;
-    teamController?: TeamControllerArmedWorkflowStart;
+    /** The person's own computer that may start the Preset's computer for this Run. */
+    teamController?: Readonly<{ presetId: string; installation: MachineInstallationBindingPayloadV1; requesterBinding: AccountPqCurrentBindingProof }>;
 }>;
 
 /** Currentness for both cold enrollment and an ordinary first claim, against the queued input. */
@@ -936,11 +927,10 @@ export async function readArmedWorkflowStartForRunInTx(
     tx: Tx,
     input: Readonly<{
         accountId: string; runId: string; placedTarget?: ArmedWorkflowStartPlacement;
-        installedController?: ArmedWorkflowStartInstalledController;
     }>,
     replay?: ArmedWorkflowRunReplay,
 ): Promise<typeof rearmRequired | PrivateArmedWorkflowStart | AvailableArmedWorkflowStart | Readonly<{ status: 'no_run' | 'unarmed' }>> {
-    const { accountId, runId, placedTarget, installedController } = input;
+    const { accountId, runId, placedTarget } = input;
     const run = await tx.automationRun.findFirst({
         where: { id: runId, accountId },
         select: {
@@ -964,6 +954,8 @@ export async function readArmedWorkflowStartForRunInTx(
     if (run.state === 'failed' && run.attempt === 0 && run.errorCode === rearmRequired.status) return rearmRequired;
     const row = run.automation;
     if (!row || row.armedWorkflowGrant === null) return { status: 'unarmed' };
+    // Sent to one computer, not to the Preset: the sealed start is for the Preset's computers, so this Run starts without it.
+    if (!placedTarget && hasExplicitAutomationRunTarget(run.admittedPresetPlacement)) return { status: 'unarmed' };
     const approvedOccurrence = hasApprovedArmedOccurrence(run);
     // The computer stopped after taking the Run and before beginning it: the same computer may start it again.
     const expiredFirstClaim = (approvedOccurrence || run.workflowCheckpointEnvelope === null) && replay !== undefined
@@ -984,7 +976,7 @@ export async function readArmedWorkflowStartForRunInTx(
         const arm = grant.brokerArm;
         const scheduledFor = run.causeScheduledFor?.getTime();
         // Keep the admitted occurrence queued for the private worker.
-        return firstStart && !placedTarget && !installedController && scheduledFor !== undefined
+        return firstStart && !placedTarget && scheduledFor !== undefined
             && derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).runId === runId && arm.accountId === accountId && arm.automationId === run.automationId
             && arm.templateVersion === row.templateVersion && arm.triggerId === run.triggerId
             && run.causeKind === 'trigger' && run.causeTriggerKind === 'schedule'
@@ -1005,62 +997,50 @@ export async function readArmedWorkflowStartForRunInTx(
     const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
     if (resourceRefusal) return resourceRefusal.passing ? privateStartRequired : rearmRequired;
 
-    const isTeamArm = grant.issuerMode !== 'hosted_escrow' && grant.armingDelegation?.delegate.kind === 'teamController';
-    if (isTeamArm) {
+    const isControllerArm = grant.issuerMode !== 'hosted_escrow' && grant.armingDelegation?.delegate.kind === 'teamController';
+    if (isControllerArm) {
         if (row.scopeSessionId !== null) return rearmRequired;
         // Acquisition already transferred this admitted Run to its guest.
         // Only an unbound first start still belongs to the private controller.
-        if (!placedTarget && !installedController && run.managedCreationId === null) return privateStartRequired;
+        if (!placedTarget && run.managedCreationId === null) return privateStartRequired;
     }
-    if (installedController && (!isTeamArm || placedTarget)) return rearmRequired;
 
     const placement = readAutomationRunPresetPlacement({ admittedPresetPlacement: run.admittedPresetPlacement });
     if (placement) {
-        if (installedController) return rearmRequired;
         if (placement.homeId !== preset.homeId || placement.presetId !== preset.presetId
             || placement.controllerMachineId !== preset.controllerMachineId
             || placement.templateVersion !== grant.templateVersion) return rearmRequired;
         if (placedTarget && (placedTarget.homeId !== placement.homeId || placedTarget.presetId !== placement.presetId
             || placedTarget.controllerMachineId !== (placement.controllerMachineId ?? null)
             || placedTarget.controllerInstallationId !== (placement.controllerInstallationId ?? null))) return rearmRequired;
-    } else if (placedTarget || !hasExplicitAutomationRunTarget(run.admittedPresetPlacement)) {
+    } else {
         return rearmRequired;
     }
 
-    let teamController: TeamControllerArmedWorkflowStart | undefined;
-    if (isTeamArm) {
+    let teamController: AvailableArmedWorkflowStart['teamController'];
+    if (isControllerArm) {
         if (!preset.controllerMachineId) return rearmRequired;
         const delegation = await readTeamControllerArmingDelegationV1({
             grant, presetId: preset.presetId, machineId: preset.controllerMachineId,
             accountMlDsa65Pk: binding.mlDsa65Pk,
         });
         if (!delegation) return rearmRequired;
-        let installationId = placement?.controllerInstallationId;
-        if (installedController) {
-            if (installedController.accountId !== delegation.delegate.accountId
-                || installedController.machineId !== delegation.delegate.machineId) return rearmRequired;
-            const assignment = await tx.automationRunAssignment.findFirst({ where: {
-                runId, machineId: installedController.machineId, admittedMachineInstallationId: installedController.installationId,
-            }, select: { runId: true } });
-            if (!assignment) return rearmRequired;
-            installationId = installedController.installationId;
-        }
-        if (installationId !== delegation.delegate.installationId) return rearmRequired;
+        if (placement.controllerInstallationId !== delegation.delegate.installationId) return rearmRequired;
         const verified = await readVerifiedTeamControllerArmingInstallationInTx(tx, delegation);
         if (!verified) return rearmRequired;
-        const installation = readMachineInstallationBindingPayloadV1(verified);
-        teamController = { presetId: preset.presetId, installation, requesterBinding: binding.proof };
+        teamController = { presetId: preset.presetId, installation: readMachineInstallationBindingPayloadV1(verified),
+            requesterBinding: binding.proof };
     } else if (grant.issuerMode === 'hosted_escrow') {
         if (!placedTarget) return privateStartRequired;
         if (!grant.armingDelegation || grant.hostedDelivery !== undefined
-            || grant.armingDelegation.presetId !== preset.presetId || !placement
+            || grant.armingDelegation.presetId !== preset.presetId
             || preset.controllerMachineId || placement.controllerInstallationId
             || !await isHostedMachinePresetTargetInTx(tx, { accountId, ...preset })
             || !await isCurrentHostedEscrowScope(grant, { accountId,
                 mlDsa65Pk: binding.mlDsa65Pk })
             || !await allowHostedArmedWorkflowResourcesInTx(tx, grant.resources)) return rearmRequired;
-    } else if (!preset.controllerMachineId || (placement && !placement.controllerInstallationId)
-        || !await hasFullControllerInTx(tx, accountId, preset.controllerMachineId, placement?.controllerInstallationId)) {
+    } else if (!preset.controllerMachineId || !placement.controllerInstallationId
+        || !await hasFullControllerInTx(tx, accountId, preset.controllerMachineId, placement.controllerInstallationId)) {
         return rearmRequired;
     }
 
