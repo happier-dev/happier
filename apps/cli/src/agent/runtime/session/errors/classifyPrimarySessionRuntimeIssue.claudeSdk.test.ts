@@ -59,7 +59,7 @@ describe('Claude SDK quota failure through the primary runtime issue owner', () 
         const native = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId,
           cwd: directory, launchEnvironment: { values: launchEnv, unset: [] } }, {
           services: { exec: exec.service }, session: { services: {
-            activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+            activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} }, models: { bind: () => ({ dispose() {} }) },
           } },
         } as unknown as AgentSessionRuntimeContext);
         const failures: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>[] = [];
@@ -137,7 +137,7 @@ describe('Claude SDK quota failure through the primary runtime issue owner', () 
         if (!nativeHome) throw new Error('Claude native home is unreadable');
         const ctx = { ...base, agentRuntime: { ...base.agentRuntime, nativeHome } };
         const context = { services: { exec: exec.service }, session: { services: {
-          activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+          activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} }, models: { bind: () => ({ dispose() {} }) },
         } } } as unknown as AgentSessionRuntimeContext;
         const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
           ctx, directory: cwd, launchEnv, happierSessionId: sessionId, permissionMode: 'default',
@@ -228,7 +228,7 @@ describe('Claude SDK quota failure through the primary runtime issue owner', () 
       happierSessionId: 'quota-session', permissionMode: 'default' });
     // The host's lifecycle ports are outside the native plugin under test.
     const context = { services: { exec: exec.service }, session: { services: {
-      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+      activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} }, models: { bind: () => ({ dispose() {} }) },
     } } } as unknown as AgentSessionRuntimeContext;
     const native = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId: 'quota-session',
       cwd: '/tmp/claude-quota-issue', launchEnvironment: { values: launchEnv, unset: [] } }, context);

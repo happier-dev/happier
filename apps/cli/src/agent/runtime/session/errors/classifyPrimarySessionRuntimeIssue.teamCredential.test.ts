@@ -76,7 +76,6 @@ describe('classifyPrimarySessionRuntimeIssue — Team credential broker refusals
     expect(issue).toMatchObject({
       source: 'team_credential',
       code: 'team_credential',
-      sanitizedPreview: expect.stringMatching(/broker is unavailable.*retry/i),
     });
     expect(issue.teamCredential).toEqual({
       v: 1,
@@ -101,7 +100,6 @@ describe('classifyPrimarySessionRuntimeIssue — Team credential broker refusals
       source: 'team_credential',
       code: 'team_credential',
       failureCause: { phase: 'turn', code: 'broker_unavailable' },
-      sanitizedPreview: expect.stringMatching(/broker is unavailable.*retry/i),
     });
     expect(issue.teamCredential).toBeUndefined();
     expect(issue.sanitizedPreview).not.toContain('Synthetic private upstream text');

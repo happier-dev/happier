@@ -234,13 +234,16 @@ describe('surfacePrimarySessionRuntimeIssue', () => {
     expect(issue.code).toBe(source);
   });
 
-  it('projects runtime-auth usage-limit classifications into normalized issue details', () => {
+  it.each([
+    ['usage_limit', 'usage_limit'],
+    ['rate_limit', 'agent_status_error'],
+  ] as const)('projects a runtime-auth %s classification into normalized %s issue details', (kind, source) => {
     const issue = classifyPrimarySessionRuntimeIssue({
       provider: 'codex',
       cause: 'status_error',
       error: {
         runtimeAuthClassification: {
-          kind: 'rate_limit',
+          kind,
           serviceId: 'openai-codex',
           profileId: 'work',
           groupId: 'pool',
@@ -259,8 +262,8 @@ describe('surfacePrimarySessionRuntimeIssue', () => {
     });
 
     expect(issue).toMatchObject({
-      source: 'usage_limit',
-      code: 'usage_limit',
+      source,
+      code: source,
       usageLimit: {
         resetAtMs: 1_234_000,
         retryAfterMs: 30_000,
