@@ -33,10 +33,16 @@ import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/bu
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { storage } from '@/sync/domains/state/storage';
 import type { ActionConfirmationReviewInput } from '@/components/approvals/ActionConfirmationReview';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+
+/** A start reads the person's default connected accounts; this person set none. */
+function answerNoDefaultAccounts(serverId: string): void {
+    harness.answer(serverId, `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, { body: { status: 'absent' } });
+}
 
 async function addHomeWithMachineAccessClass(options: Parameters<typeof harness.addHome>[0], restrictedChoice = false): Promise<string> {
     const serverId = await harness.addHome(options);
@@ -47,6 +53,7 @@ async function addHomeWithMachineAccessClass(options: Parameters<typeof harness.
     });
     harness.answer(serverId, '/v1/features', { body: features });
     harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    answerNoDefaultAccounts(serverId);
     return serverId;
 }
 
@@ -985,6 +992,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         harness.answer(serverId, '/v1/features', { body: features });
         harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        answerNoDefaultAccounts(serverId);
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
         harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, scenario === 'rules-unreadable'
@@ -1061,6 +1069,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         harness.answer(serverId, '/v1/features', { body: features });
         harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        answerNoDefaultAccounts(serverId);
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['ui'] },
