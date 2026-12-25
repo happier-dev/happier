@@ -90,7 +90,7 @@ it('prepares saved backup secrets for admitted runtime recipients and opens only
         const prepared = await prepareEnvironmentSecretBindingsV1({ environmentId: request.environmentId,
             bindings: request.bindings, previousBindings: [], runtimeInstallations: [installation, second],
             buildInstallation: { ...installation, machineId: 'builder', installationId: 'builder-installation' },
-            existingGrants: [], assertCurrent: request.assertCurrent, sealGrant: sealMachineSecretGrant,
+            existingGrants: [], assertCurrent: request.assertCurrent, sealGrant: async draft => sealMachineSecretGrant({ ...draft, issuer: machineSecretGrantTestIssuer }),
             resolveSecret: async source => values[roles.findIndex(role => source.ref === formatSharedSavedSecretRefV1(role))]!,
         });
         expect(prepared.grants).toHaveLength(roles.length * 2);

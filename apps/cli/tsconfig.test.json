@@ -3307,7 +3307,6 @@
     "src/deployments/actions/restoreUnavailable.test.ts",
     "src/deployments/actions/teardown.test.ts",
     "src/deployments/admittedCheckoutRepositoryFiles.test.ts",
-    "src/deployments/backupRetention.test.ts",
     "src/deployments/backups/anotherMachineForHost.test.ts",
     "src/deployments/backups/senderIdentityForHost.test.ts",
     "src/deployments/backups/vaultAccess.test.ts",

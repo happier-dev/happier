@@ -24,7 +24,7 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { readArtifactMutationKind, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { StoredCredentials } from '@/persistence';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -41,7 +41,7 @@ import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nat
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from './secrets/prepareEnvironmentSecretBindingsForLaunch';
-import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { machineSecretGrantTestKeys, publishedMachineInstallationRow, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
@@ -171,11 +171,18 @@ else process.exit(23);
                 if (url === `${serverHttpBaseUrl}/v1/artifacts/read`) {
                     return artifactReadResponse(value, id => documents.get(id) ?? null);
                 }
+                if (url === `${serverHttpBaseUrl}/v1/machines/read-batch`) return { status: 200, data: { results: [{
+                    machineId: 'machine-a', status: 'found', machine: publishedMachineInstallationRow({
+                        installation: { machineId: 'machine-a', installationId: 'installation-a',
+                            ...(await machineSecretGrantTestKeys(keyPair.secretKey)).wire },
+                        owner: { accountId: 'owner', displayName: 'Owner' },
+                        boundBy: { homeId: serverIdentityId, accountId: 'owner', contentRoot: deriveAccountContentRootV2(machineKey) } }) }] } };
                 expect(url).toBe(`${serverHttpBaseUrl}/v1/artifacts`);
                 const mutation = readCarrierMutation(value); const id = String(mutation.id);
+                const { kind, kindHint } = readArtifactMutationKind(value, mutation);
                 // Home projects stored fields into the read DTO and omits write-only recipient inputs.
                 documents.set(id, z.object(ArtifactHttpReadV1Schema.shape).parse({
-                    ...mutation, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+                    ...mutation, kind, kindHint, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
                     encryptionMode: mode, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
                 }));
                 return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };

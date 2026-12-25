@@ -10,7 +10,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliDeploymentActionDeps } from './createCliDeploymentActionDeps';
+import { serveHomeIdentity } from './secrets/machineSecretGrant.testkit';
 import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
 import { createPrepareDeploymentBindingsForHost } from './secrets/prepareDeploymentBindingsForHost';
 import { DeploymentPrepareInputV1Schema, DeploymentEnvironmentCreationReviewV1Schema, DeploymentReceiptListResultV1Schema, DeploymentActionOutputSchemasV1,
@@ -22,7 +25,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encryptWithDataKey, encodeBase64 } from '@/api/encryption';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import type { StoredCredentials } from '@/persistence';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions';
 import { DEPLOYMENT_ACTION_IDS_V1, isDeploymentApprovalMetadataPreparationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -72,10 +75,21 @@ it('publishes recovery for failed and unknown receipt-list rows without opening 
     const rows = (['outcome_unknown', 'failed', 'succeeded'] as const).map((state, index) => createDeploymentReceiptHeaderV1({
         id: `receipt-${index}`, state,
     }));
-    const http = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, items: rows, nextCursor: null } });
+    const { environment } = createDeploymentEnvironmentDetailV1();
+    const paths: string[] = [];
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+        const path = new URL(String(request.url)).pathname;
+        paths.push(path);
+        return { status: 200, data: path.endsWith('/deployments') ? { ok: true, items: rows, nextCursor: null }
+            : { ok: true, environment: { ...environment, id: 'environment', serverId: 'home' }, targetLinks: [] } };
+    });
     const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: async () => null,
         resolveRequestHeaders: () => ({}), dispatchReceipt: async () => { throw new Error('A list cannot dispatch a deployment'); } });
-    const result = await deps.deploymentAction!('deployments.receipts.list', { serverId: 'home', environmentId: 'environment' }, {});
+    // The shared Action executor adds the recovery text for every caller; the transport returns the Home's rows.
+    const executed = await createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps }).execute('deployments.receipts.list',
+        { serverId: 'home', environmentId: 'environment' }, { surface: 'cli', authority: 'present_user', serverId: 'home' });
+    if (!executed.ok) throw new Error(executed.errorCode);
+    const result = DeploymentReceiptListResultV1Schema.parse(executed.result);
     expect(result).toMatchObject({ ok: true, items: [
         { state: 'outcome_unknown', requiredFact: 'deploymentActionResult', remedy: expect.stringMatching(/\S/) },
         { state: 'failed', requiredFact: 'deploymentActionResult', remedy: expect.stringMatching(/\S/) },
@@ -83,8 +97,8 @@ it('publishes recovery for failed and unknown receipt-list rows without opening 
     ] });
     if (!('items' in result)) throw new Error('Expected receipt list');
     expect(result.items[2]).not.toHaveProperty('remedy');
-    expect(DeploymentReceiptListResultV1Schema.parse(result)).toEqual(result);
-    expect(http).toHaveBeenCalledTimes(1);
+    // The approval scope reads the Environment; no single receipt or stored content is opened.
+    expect(paths).toEqual(['/v1/deployments/environments/environment', '/v1/deployments/environments/environment/deployments']);
 });
 
 it.each([
@@ -575,11 +589,12 @@ it.each(['plain', 'e2ee'] as const)('admits an ingress-only update against its r
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
     const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
+    serveHomeIdentity('srv_home_test');
+    const currentness = await createAccountSealCurrentnessFixture(credentials, 'srv_home_test');
     const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, key.dataKey));
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
-            data: createAccountEncryptionCurrentnessFixture({ mode }) };
+        if (new URL(url).pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
         return { status: 200, data: { id: detail.environment.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
             publicAudience: 'none', encryptionMode: mode,
@@ -607,6 +622,7 @@ it.each(['plain', 'e2ee'] as const)('admits an ingress-only update against its r
         environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
         contentArtifactId: detail.environment.contentArtifactId, contentHeaderVersion: detail.environment.contentHeaderVersion,
         contentBodyVersion: detail.environment.contentBodyVersion, patch: { ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' } } }, {});
+    expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true });
     const acknowledged = DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(updated);
     expect(privateWrites).toHaveBeenCalledTimes(1);
     const writes = requests.mock.calls.filter(([request]) => request.method === 'PATCH');
@@ -627,13 +643,14 @@ it.each(['plain', 'e2ee'] as const)('shares the admitted %s Environment and cont
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
     const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
+    serveHomeIdentity('srv_home_test');
+    const currentness = await createAccountSealCurrentnessFixture(credentials, 'srv_home_test');
     const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, key.dataKey));
     const candidateArtifacts = new Map<string, ReturnType<typeof ArtifactJsonCreateHttpInputV1Schema.parse>>();
     const artifactReads: string[] = [];
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
-            data: createAccountEncryptionCurrentnessFixture({ mode }) };
+        if (new URL(url).pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
         const artifactId = new URL(url).pathname.split('/').at(-1)!;
         artifactReads.push(artifactId);
@@ -669,6 +686,7 @@ it.each(['plain', 'e2ee'] as const)('shares the admitted %s Environment and cont
         environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
         contentArtifactId: detail.environment.contentArtifactId, contentHeaderVersion: detail.environment.contentHeaderVersion,
         contentBodyVersion: detail.environment.contentBodyVersion, patch: { bindings: { set: [], remove: [] } } }, {});
+    expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true });
     const acknowledged = DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(updated);
     expect(privateWrites).toHaveBeenCalledTimes(1);
     expect(acknowledged).toMatchObject({ ok: true, revision: detail.environment.revision + 1 });
