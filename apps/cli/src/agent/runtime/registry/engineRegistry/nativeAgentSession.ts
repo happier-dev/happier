@@ -2815,7 +2815,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             };
             let readActiveTurnAdmissionWitness = ():
                 NativeAgentNewTurnAdmissionWitness | null => null;
-            // Owner facts a protected runner sends to its daemon once this Open is recorded
+            // Owner facts a Session runner sends to its daemon once this Open is recorded
             // (permission mode, terminal binding, work state, rollback ranges).
             let deferredForkAttestation: ReturnType<typeof Promise.withResolvers<boolean>> | undefined;
             const publishOwnerRuntimeFactsAfterOpen: PublishSessionOwnerRuntimeFacts | undefined = params.attestSessionOpen
@@ -3705,6 +3705,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
             const protectedRunner = readProtectedSessionDataKeyScope(params.sessionInput.credentials)
                 ?.requesterSession?.sessionId === sessionId;
+            const lacksOwnerMetadataAuthority = hostRuntimeParams.session.hasOwnerMetadataAuthority?.() === false;
             const daemonOpenIdentityPublication: DaemonOpenIdentityPublication | undefined = protectedRunner && params.attestSessionOpen
                 ? (openRequest.kind === 'create' ? 'create' : 'descriptor')
                 : undefined;
@@ -3761,7 +3762,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
             const openedRequest = openRequest;
             const daemonKeepsConversation = !protectedRunner && openRequest.kind === 'create' && params.attestSessionOpen !== undefined
-                && hostRuntimeParams.session.hasOwnerMetadataAuthority?.() === false;
+                && lacksOwnerMetadataAuthority;
             if (daemonKeepsConversation) {
                 // This runner can't save the conversation on the Session, so only the daemon's record can reopen it.
                 const observeExternalIdentity = observeProviderSessionId;
@@ -3778,7 +3779,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 };
             }
             if (openRequest.kind === 'resume' && params.attestSessionOpen
-                && (protectedRunner || hostRuntimeParams.session.hasOwnerMetadataAuthority?.() === false)) {
+                && (protectedRunner || lacksOwnerMetadataAuthority)) {
                 // This runner can't save that the resumed conversation went on under a new id; the daemon can.
                 const resumedId = openRequest.providerSessionId;
                 const observeExternalIdentity = observeProviderSessionId;
@@ -4211,10 +4212,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ...(session.runtimeDescriptorV1
                     ? { runtimeDescriptorV1: session.runtimeDescriptorV1 }
                     : {}),
-                ...(daemonOpenIdentityPublication && publishOwnerRuntimeFactsAfterOpen ? {
-                    daemonOpenIdentityPublication,
-                    publishOwnerRuntimeFacts: publishOwnerRuntimeFactsAfterOpen,
-                } : {}),
+                ...(daemonOpenIdentityPublication ? { daemonOpenIdentityPublication } : {}),
+                ...(publishOwnerRuntimeFactsAfterOpen && (daemonOpenIdentityPublication || lacksOwnerMetadataAuthority)
+                    ? { publishOwnerRuntimeFacts: publishOwnerRuntimeFactsAfterOpen }
+                    : {}),
                 ...(session.runtimeCapabilities || rollbackControl || sessionCapabilities.conversationRollback === true
                     ? { runtimeCapabilities: {
                         ...session.runtimeCapabilities,

@@ -3,10 +3,34 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import type { SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { createNativeAgentRuntimeSessionPlan } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import {
+    createExternalContributionFixtures,
+    createLease,
+    createNativeAgentRuntimeSessionPlanFixture,
+    createNativeSessionClientTestPort,
+    createSessionHostServiceOwners,
+} from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
+import { runHostSessionRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
+import { ApiClient } from '@/api/api';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
-import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
+import type { StoredCredentials } from '@/persistence';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import {
+    createApiSessionSocketStub,
+    createSessionRuntimeActivityHomeStub,
+    createSessionTranscriptHomeStub,
+    createSessionTurnMutationAppliedSocketAck,
+} from '@/testkit/backends/apiSessionSocketHarness';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { createAccountEncryptionCurrentnessFixture, createMockSession, createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '../encryption';
 
 const {
@@ -97,6 +121,33 @@ const cases: readonly GuestCase[] = [
     },
 ];
 
+type NativePlanInput = Parameters<typeof createNativeAgentRuntimeSessionPlan>[0];
+
+function createNativeChoicesFixture(directory: string, credentials: StoredCredentials,
+    attestSessionOpen: NonNullable<NativePlanInput['attestSessionOpen']>) {
+    const open = vi.fn(async () => ({
+        send: async () => ({ status: 'admitted' as const }),
+        watch: () => ({ dispose() {} }),
+        dispose() {},
+    }));
+    const agentId = 'acme-native-guest-choices';
+    const input = {
+        ...createExternalContributionFixtures(agentId),
+        lease: createLease(agentId),
+        sessionInput: buildPluginSessionBindingInput({
+            credentials, directory, backendTarget: { kind: 'backend', backendId: agentId },
+        }),
+        sessionCapabilities: {
+            open: ['create', 'resume'], delivery: ['newTurn'], cancel: false,
+            configuration: false, workspaceWrites: 'deny',
+        },
+        createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+        runtime: { sessions: { open } },
+        attestSessionOpen,
+    } satisfies NativePlanInput;
+    return { input, open };
+}
+
 describe('permission mode of a guest whose settings do not open on this computer', () => {
     const clients = new Set<ApiSessionClient>();
 
@@ -118,19 +169,33 @@ describe('permission mode of a guest whose settings do not open on this computer
         vi.restoreAllMocks();
     });
 
-    function createGuestClient(guest: GuestCase, answers: ReadonlyArray<unknown | (() => unknown)>) {
+    function createGuestClient(guest: GuestCase, answers: ReadonlyArray<unknown | (() => unknown)>,
+        activity?: ReturnType<typeof createSessionRuntimeActivityHomeStub>) {
         const pending = [...answers];
-        const emitWithAck = vi.fn((event: string, _payload: unknown) => {
-            if (event !== 'update-state') return { result: 'success' };
+        const transcript = activity ? createSessionTranscriptHomeStub() : undefined;
+        const emitWithAck = vi.fn((event: string, payload: unknown) => {
+            if (event === 'session-turn-mutation' && activity) {
+                return createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(payload));
+            }
+            if (event !== 'update-state') {
+                return activity?.answer(event, payload) ?? transcript?.answer(event, payload) ?? { result: 'success' };
+            }
             const next = pending.shift();
             return typeof next === 'function' ? (next as () => unknown)() : next;
         });
         mockIo.mockImplementation(() => createApiSessionSocketStub({ connected: true, emitWithAck }));
+        const transport = createAccountSessionClientTransport(MACHINE_BEARER);
+        const connectedSocket = activity ? createApiSessionSocketStub({ emitWithAck }) : undefined;
         const getAccountEncryptionCurrentness = vi.fn(async () =>
             createAccountEncryptionCurrentnessFixture({ mode: guest.machineAccountMode }));
         const client = createTestApiSessionClient(ApiSessionClient, MACHINE_BEARER, guest.session(), {
-            transport: { ...createAccountSessionClientTransport(MACHINE_BEARER), sessionDetailProof: DETAIL_PROOF },
+            transport: { ...transport, sessionDetailProof: DETAIL_PROOF,
+                ...(connectedSocket ? { createSessionSocketTransport: () => ({ socket: connectedSocket as never,
+                    transport: createSocketTransportAdapter(connectedSocket as never) }) } : {}) },
             metadataAuthority: { kind: 'shared_editor' },
+            ...(activity ? { localMachineId: 'machine', durableMutationDeliveryInitiallyActive: false,
+                initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({ sessionId: SESSION_ID,
+                    agentRuntimeApplicability: 'not_applicable' })] } : {}),
             getAccountEncryptionCurrentness,
             getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: HOME_ID } } }) }),
         });
@@ -202,13 +267,105 @@ describe('permission mode of a guest whose settings do not open on this computer
             expect(await modeAfterRefresh(client)).toBe('read-only');
         });
 
-        it('hands their Off and Ask choices to its daemon, and says so when it can not', async () => {
-            const { client } = createGuestClient(guest, []);
-            expect(await tell(client, { actionChoices })).toMatchObject({ ok: false });
-            const publish = vi.fn(async () => undefined);
-            client.bindOwnerRuntimeFactsPublisher(publish);
-            expect(await tell(client, { actionChoices })).toEqual({ ok: true });
-            expect(publish.mock.calls).toEqual([[{ actionChoices }]]);
-        });
+        it('follows Off, Ask, and Role through a native open and a replacement Session client', async () =>
+            withTempDir('happier-guest-choices-', async directory => {
+                const features = FeaturesResponseSchema.parse({ features: {
+                    sharing: { pendingQueueV2: { enabled: true } },
+                }, capabilities: { session: {
+                    runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 5 },
+                    publisherAuthority: { protocolVersion: 1 },
+                } } });
+                const credentials: StoredCredentials = { token: 'guest-session-sign-in', encryption: null };
+                const api = await ApiClient.create(credentials);
+                const runtimeGuest = { ...guest, session: () => {
+                    const row = guest.session();
+                    return { ...row, metadata: createTestMetadata({ ...row.metadata, path: directory }) };
+                } };
+                const activity = createSessionRuntimeActivityHomeStub({ machineId: 'machine' });
+                const homeFeatures = createSessionHostHomeFeatures();
+                const { serverId, serverUrl } = createAccountSessionClientTransport(MACHINE_BEARER);
+                homeFeatures.hold(serverId, new AbortController().signal)(features);
+                const connect = () => homeFeatures.run(serverId, serverUrl, () => createGuestClient(runtimeGuest, [written], activity).client);
+                const client = connect();
+                const facts: SessionOwnerRuntimeFacts[] = [];
+                const { input, open } = createNativeChoicesFixture(directory, credentials, async ({ ownerRuntimeFacts }) => {
+                    if (ownerRuntimeFacts?.actionChoices || ownerRuntimeFacts?.sessionRoles) facts.push(ownerRuntimeFacts);
+                });
+                const plan = await createNativeAgentRuntimeSessionPlan(input);
+                const choices = (settingsVersion: number, setting: 'disabledSurfaces' | 'approvalRequiredSurfaces') => ({
+                    settingsVersion,
+                    settings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.title.set': { [setting]: ['agent'] } } }),
+                });
+                const initialOff = choices(8, 'disabledSurfaces');
+                const initialAsk = choices(9, 'approvalRequiredSurfaces');
+                const replacementOff = choices(10, 'disabledSurfaces');
+                const replacementAsk = choices(11, 'approvalRequiredSurfaces');
+                const chooseRole = (target: ApiSessionClient, roleId: string, observedAt: number) =>
+                    target.enqueueRegisteredSessionStateFieldMutation({ v: 1, sessionId: SESSION_ID,
+                        mutationId: `role-${observedAt}`, fieldId: 'intent.role', deliveryClass: 'durable_required',
+                        op: { kind: 'set', value: roleId }, source: 'ui', observedAt });
+                const roleFacts = (roleId: string) => ({
+                    sessionRoles: { edit: { actionId: 'session.role.set', input: { sessionId: SESSION_ID, roleId } } },
+                });
+                const finished = new Error('Observed both Session clients');
+                let swapClient: ((session: ApiSessionClient) => Promise<void>) | undefined;
+                await expect(runHostSessionRuntime({ credentials, directory, startedBy: 'daemon', accountSettingsContext: null }, {
+                    ...plan.config,
+                    runtimeAuthority: { scope: 'session', sessionCredentials: credentials, accountCredentials: null },
+                    processLifecycleOwnership: 'caller', runtimeActivityApplicability: 'not_applicable',
+                    machineMetadata: { host: 'test', platform: process.platform, happyCliVersion: 'test',
+                        homeDir: directory, happyHomeDir: directory, happyLibDir: directory },
+                    loadTerminalDisplay: async () => () => null, shouldRenderTerminalDisplay: () => false,
+                    startRuntimeBeforeFirstPrompt: true,
+                    onAfterStart: async ({ session }) => {
+                        expect(open).toHaveBeenCalledOnce();
+                        expect(await tell(session, { actionChoices: initialOff })).toEqual({ ok: true });
+                        expect(await tell(session, { actionChoices: initialAsk })).toEqual({ ok: true });
+                        await expect(chooseRole(session, 'builder', 1)).rejects.toMatchObject({ code: 'session_role_saved_by_requester' });
+                        expect(session.getMetadataSnapshot()?.work?.sessionRolesV1?.roleId).toBe('builder');
+                        if (!swapClient) throw new Error('Missing host Session swap');
+                        const replacement = connect();
+                        await swapClient(replacement);
+                        expect(await tell(replacement, { actionChoices: replacementOff })).toEqual({ ok: true });
+                        expect(await tell(replacement, { actionChoices: replacementAsk })).toEqual({ ok: true });
+                        await expect(chooseRole(replacement, 'reviewer', 2)).rejects.toMatchObject({ code: 'session_role_saved_by_requester' });
+                        expect(replacement.getMetadataSnapshot()?.work?.sessionRolesV1?.roleId).toBe('reviewer');
+                        expect(facts).toEqual([
+                            { actionChoices: initialOff }, { actionChoices: initialAsk }, roleFacts('builder'),
+                            { actionChoices: replacementOff }, { actionChoices: replacementAsk }, roleFacts('reviewer'),
+                        ]);
+                        throw finished;
+                    },
+                }, {
+                    initializeBackendApiContextFn: async () => ({ api, machineId: 'machine' }),
+                    initializeBackendRunSessionFn: async ({ onSessionSwap }) => {
+                        swapClient = onSessionSwap;
+                        return { session: client, reconnectionHandle: null,
+                            reportedSessionId: SESSION_ID, attachedToExistingSession: false };
+                    },
+                })).rejects.toBe(finished);
+            }));
     });
+
+    it('keeps owner-key facts on the native Session metadata path', async () =>
+        withTempDir('happier-owner-choices-', async directory => {
+            const credentials: StoredCredentials = {
+                token: 'owner-session-sign-in', encryption: { type: 'legacy', secret: new Uint8Array(32) },
+            };
+            const { input, open } = createNativeChoicesFixture(directory, credentials, async () => {});
+            const plan = await createNativeAgentRuntimeSessionPlanFixture(input);
+            const runtime = await plan.config.createSessionRuntime({
+                directory, metadata: {}, machineId: 'machine',
+                session: createNativeSessionClientTestPort('owner-session'),
+                transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+                getPermissionMode: () => 'default', memoryRecallGuidanceEnabled: false,
+            } as never);
+            try {
+                expect(open).toHaveBeenCalledOnce();
+                expect(runtime.publishOwnerRuntimeFacts).toBeUndefined();
+                expect(runtime.daemonOpenIdentityPublication).toBeUndefined();
+            } finally {
+                await runtime.operations.resetOrDisposeRuntime('session_closed');
+            }
+        }));
 });
