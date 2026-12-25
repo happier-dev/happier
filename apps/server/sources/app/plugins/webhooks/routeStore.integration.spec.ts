@@ -1,3 +1,4 @@
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
@@ -7,6 +8,7 @@ import {
     findActivePluginWebhookRouteV1,
     resolveActivePluginWebhookEndpointV1,
 } from "./routeStore";
+import { DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1 } from "./routingKind";
 
 describe("plugin webhook route custody", () => {
     let harness: LightSqliteHarness | undefined;
@@ -157,6 +159,40 @@ describe("plugin webhook route custody", () => {
             routingKind: "providerInstallation",
             providerInstallationId: "123",
         })).resolves.toMatchObject({ endpointId: endpoint.id, accountId: account.id });
+    });
+
+    it("keeps an exact Discord thread binding authoritative over its parent", async () => {
+        const account = await db.account.create({ data: { id: "account-discord", publicKey: null, encryptionMode: "plain" } });
+        const pluginId = "happier.channel.discord";
+        const webhookContributionId = "discord/home-gateway";
+        const route = await db.pluginWebhookRoute.create({
+            data: {
+                opaqueRouteId: "opaque-discord",
+                verifierKind: DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1,
+                routingKind: "providerInstallation",
+                operatorPluginId: pluginId,
+                operatorWebhookContributionId: webhookContributionId,
+            },
+        });
+        const bind = (id: string, providerInstallationId: string) => db.pluginWebhookEndpoint.create({
+            data: {
+                id, providerInstallationId, accountId: account.id, pluginId, webhookContributionId,
+                handlerActionId: "receive", sourceInstanceId: id, setupKind: DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1,
+                routeId: route.id, routingKind: "providerInstallation", targetMachineId: "machine-1",
+                targetMachineInstallationId: "installation-1", targetMaterializationId: "materialization-1",
+                targetPluginVersion: "1.0.0",
+            },
+        });
+        const parent = await bind("wh_ep_AAECAwQFBgcICQoLDA0ODw", "parent");
+        const resolve = () => resolveActivePluginWebhookEndpointV1({
+            routeId: route.id, routingKind: "providerInstallation",
+            providerInstallationId: "child", providerParentInstallationId: "parent",
+        });
+        await expect(resolve()).resolves.toMatchObject({ endpointId: parent.id });
+        const child = await bind("wh_ep_AAECAwQFBgcICQoLDA0ODA", "child");
+        await expect(resolve()).resolves.toMatchObject({ endpointId: child.id });
+        await db.pluginWebhookEndpoint.update({ where: { id: child.id }, data: { enabled: false } });
+        await expect(resolve()).resolves.toBeNull();
     });
 
 });

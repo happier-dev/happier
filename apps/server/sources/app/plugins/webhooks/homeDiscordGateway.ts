@@ -84,12 +84,18 @@ export function startHomeDiscordGateway(params: Readonly<{
                 async admit(dispatch, deliverySignal) {
                     const scope = PluginWebhookDiscordInstallationScopeV1Schema.safeParse(dispatch.scope);
                     if (!scope.success) return;
+                    const parentScope = scope.data.kind === 'guildChannel' && dispatch.parentChannelId !== undefined
+                        ? PluginWebhookDiscordInstallationScopeV1Schema.safeParse({ ...scope.data, channelId: dispatch.parentChannelId })
+                        : undefined;
                     const admission = await admitVerifiedPluginWebhookV1({
                         verification: {
                             route,
                             providerDeliveryId: dispatch.providerDeliveryId,
                             sender: { kind: 'discordSenderAllowListV1', senderId: dispatch.senderId },
                             installation: { installationId: discordProviderInstallationIdV1(configuration.applicationId, scope.data) },
+                            ...(parentScope?.success ? {
+                                providerParentInstallationId: discordProviderInstallationIdV1(configuration.applicationId, parentScope.data),
+                            } : {}),
                         },
                         rawBody: UTF8_ENCODER.encode(JSON.stringify(dispatch.observation)),
                         headers: { 'content-type': 'application/json' },

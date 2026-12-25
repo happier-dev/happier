@@ -53,6 +53,7 @@ export type PluginWebhookIngestDependenciesV1 = Readonly<{
         routeId: string;
         routingKind: "accountEndpoint" | "providerInstallation";
         providerInstallationId?: string;
+        providerParentInstallationId?: string;
     }>) => Promise<ActivePluginWebhookEndpointV1 | null>;
     readSealRecipient: (accountId: string) => Promise<AccountSealRecipient>;
     admitDelivery: (params: Readonly<{
@@ -124,6 +125,7 @@ export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     credentialVersionId?: string;
     privateCredential?: PrivateWebhookBrokerReferenceV1;
     installation?: VerifiedBodyInstallationV1;
+    providerParentInstallationId?: string;
     sender?: VerifiedPluginWebhookSenderV1;
     telegramStatusNoticeChatId?: string;
 }>;
@@ -309,10 +311,12 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
         });
         return { kind: "receiptAccepted" };
     }
+    const { providerParentInstallationId } = params.verification;
     const endpoint = await dependencies.resolveEndpoint({
         routeId: route.routeId,
         routingKind: route.routingKind,
         ...(providerInstallationId ? { providerInstallationId } : {}),
+        ...(providerParentInstallationId === undefined ? {} : { providerParentInstallationId }),
     });
     const afterEndpoint = unavailableIfAborted();
     if (afterEndpoint) return afterEndpoint;

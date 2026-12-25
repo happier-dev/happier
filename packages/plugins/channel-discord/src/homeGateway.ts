@@ -15,6 +15,7 @@ export const DISCORD_HOME_GATEWAY_CONTRIBUTION = Object.freeze({ pluginId: DISCO
 
 export type DiscordHomeGatewayDispatch = Readonly<{
   scope: DiscordHomeInstallationScope;
+  parentChannelId?: string;
   providerDeliveryId: string;
   senderId: string;
   observation: ConversationNormalizedIngressV1;
@@ -60,6 +61,7 @@ export async function runDiscordHomeGateway(input: Readonly<{
       }
       if (channel.guildId && guildJoinedAtMs !== undefined && shell.message.addressingEvidence === 'directIntegrationMention') {
         await input.admit({ scope: { kind: 'guildChannel', guildId: channel.guildId, channelId: channel.channelId, guildJoinedAtMs },
+          ...(channel.kind === 'thread' ? { parentChannelId: channel.parentChannelId } : {}),
           providerDeliveryId, senderId, observation }, signal);
       }
     },

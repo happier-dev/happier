@@ -259,7 +259,13 @@ function projectActiveEndpointV1(
     };
 }
 
-async function readEndpointForRouteV1(routeId: string, routingKind: PluginWebhookRoutingKindV1, providerInstallationId?: string) {
+async function readEndpointForRouteV1(params: Readonly<{
+    routeId: string;
+    routingKind: PluginWebhookRoutingKindV1;
+    providerInstallationId?: string;
+    providerParentInstallationId?: string;
+}>) {
+    const { routeId, routingKind, providerInstallationId, providerParentInstallationId } = params;
     const baseSelect = {
         enabled: true,
         revokedAt: true,
@@ -300,7 +306,11 @@ async function readEndpointForRouteV1(routeId: string, routingKind: PluginWebhoo
         select: {
             ...baseSelect,
             endpoints: {
-                where: { providerInstallationId: providerInstallationId ?? null },
+                where: {
+                    providerInstallationId: providerInstallationId !== undefined && providerParentInstallationId !== undefined
+                        ? { in: [providerInstallationId, providerParentInstallationId] }
+                        : providerInstallationId ?? null,
+                },
                 take: 2,
                 select: ENDPOINT_ROUTE_SELECT_V1,
             },
@@ -317,14 +327,18 @@ async function readEndpointForRouteV1(routeId: string, routingKind: PluginWebhoo
         || route.accountEndpointId !== null
         || route.operatorPluginId === null
         || route.operatorWebhookContributionId === null
-        || route.endpoints.length !== 1
+        || (providerParentInstallationId === undefined && route.endpoints.length !== 1)
     ) {
         return null;
     }
-    const endpoint = route.endpoints[0];
+    // A stored exact binding owns the thread even when it cannot admit delivery.
+    const endpoint = route.endpoints.find(candidate => candidate.providerInstallationId === providerInstallationId)
+        ?? (route.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1
+            ? route.endpoints.find(candidate => candidate.providerInstallationId === providerParentInstallationId)
+            : undefined);
     if (
-        endpoint.routeId !== routeId
-        || endpoint.providerInstallationId !== providerInstallationId
+        !endpoint
+        || endpoint.routeId !== routeId
         || endpoint.pluginId !== route.operatorPluginId
         || endpoint.webhookContributionId !== route.operatorWebhookContributionId
     ) {
@@ -333,15 +347,9 @@ async function readEndpointForRouteV1(routeId: string, routingKind: PluginWebhoo
     return { endpoint, verifierKind: route.verifierKind } as const;
 }
 
-export async function resolveActivePluginWebhookEndpointV1(params: Readonly<{
-    routeId: string;
-    routingKind: PluginWebhookRoutingKindV1;
-    providerInstallationId?: string;
-}>): Promise<ActivePluginWebhookEndpointV1 | null> {
-    const endpoint = await readEndpointForRouteV1(
-        params.routeId,
-        params.routingKind,
-        params.providerInstallationId,
-    );
+export async function resolveActivePluginWebhookEndpointV1(
+    params: Parameters<typeof readEndpointForRouteV1>[0],
+): Promise<ActivePluginWebhookEndpointV1 | null> {
+    const endpoint = await readEndpointForRouteV1(params);
     return projectActiveEndpointV1(endpoint, params.routingKind);
 }
