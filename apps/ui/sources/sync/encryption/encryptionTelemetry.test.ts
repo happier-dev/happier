@@ -186,6 +186,8 @@ describe('encryption telemetry', () => {
 
     it('routes account data-key envelope decrypts through the configured native worker', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
+        // The worker's own answer differs from the wrapped key, so only the native route can give it.
+        const wrapped = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(5), { suite: 'legacy', purpose: 'session' }), 'base64');
         const nativeDataKey = new Uint8Array(32).fill(99);
         const worker: NativeCryptoWorker = {
             async probe() {
@@ -225,7 +227,7 @@ describe('encryption telemetry', () => {
             },
         });
 
-        await expect(encryption.decryptEncryptionKey('not-reference-decodable', { dataKeyPurpose: undefined })).resolves.toEqual(nativeDataKey);
+        await expect(encryption.decryptEncryptionKey(wrapped, { dataKeyPurpose: undefined })).resolves.toEqual(nativeDataKey);
         expect(findEvent('sync.crypto.worker.bridgeSerialize')).toMatchObject({
             fields: expect.objectContaining({
                 operation: 1,
@@ -527,6 +529,8 @@ describe('encryption telemetry', () => {
 
     it('reuses diagnostic warmup capability for account data-key native decrypt routing', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(21));
+        // The worker's own answer differs from the wrapped key, so only the native route can give it.
+        const wrapped = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(5), { suite: 'legacy', purpose: 'session' }), 'base64');
         const nativeDataKey = new Uint8Array(32).fill(42);
         let probeCount = 0;
         const worker: NativeCryptoWorker = {
@@ -573,7 +577,7 @@ describe('encryption telemetry', () => {
         }).warmNativeCryptoWorkerForDiagnostics;
 
         await warmup!.call(encryption);
-        await expect(encryption.decryptEncryptionKey('not-reference-decodable', { dataKeyPurpose: undefined })).resolves.toEqual(nativeDataKey);
+        await expect(encryption.decryptEncryptionKey(wrapped, { dataKeyPurpose: undefined })).resolves.toEqual(nativeDataKey);
 
         expect(probeCount).toBe(1);
     });

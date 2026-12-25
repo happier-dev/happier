@@ -1239,10 +1239,13 @@ describe('active Account Collection direct client', () => {
                 const address = { ownerAccountId: accountId, rowId: retained.rowId };
                 const value = { id: retained.rowId, ...retained.projection, privateNote: retained.rowId };
                 await expect(collection.sharing.get(address)).resolves.toEqual({ ...address, access: 'owner', revision: 1, value });
+                // A write first renews the owner's own key copy, and this Home offers no proof of that key:
+                // nothing is written.
                 await expect.soft(collection.sharing.put({ ownerAccountId: accountId, value, expectedRevision: 1 }))
-                    .rejects.toMatchObject({ code: 'collection_content_unavailable' });
+                    .rejects.toMatchObject({ code: 'recipient_key_unavailable' });
                 const sharingRequests = harness.transport.mock.calls.map(([path]) => path).filter(path => path.includes('/sharing/'));
-                expect.soft(sharingRequests).toEqual([PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get, PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get]);
+                expect.soft(sharingRequests).toEqual([PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get, PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get,
+                    PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.census]);
                 await expect.soft(collection.mutate([{ kind: 'put', value, expectedRevision: 1 }]))
                     .resolves.toMatchObject({ status: 'unavailable', reason: 'account-content-mismatch' });
                 const migration = { id: 'retain-private-note', fromSchemaVersion: 1, toSchemaVersion: 2 };

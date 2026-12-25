@@ -83,20 +83,15 @@ const settingsState = vi.hoisted(() => ({
 const shareState = vi.hoisted(() => ({
     shown: [] as Array<{ chrome?: { testID?: string }; props?: Record<string, unknown> }>,
     alerts: [] as unknown[][],
+    modalModule: null as null | Promise<ReturnType<typeof import('@/dev/testkit/mocks/modal')['createModalModuleMock']>['module']>,
     calls: [] as Array<{ actionId: string; input: unknown; context: unknown }>,
 
     savedFiles: [] as Array<{ fileName: string; json: string }>,
 }));
 
-installProfilesCommonModuleMocks({
-    reactNative: async () => {
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
-        Platform: { OS: 'web' },
-    });
-    },
-    // The modal host is the presentation boundary: the test reads what the page asked it to show.
-    modal: async () => {
+/** The modal host is the presentation boundary: the test reads what the page asked it to show. */
+function presentedModalModule() {
+    return shareState.modalModule ??= (async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         const mock = createModalModuleMock({ confirmResult: true, spies: { alert: answerModalAlert } });
         const present = mock.spies.show.getMockImplementation();
@@ -106,8 +101,19 @@ installProfilesCommonModuleMocks({
             return present(config);
         });
         return mock.module;
-    },
+    })();
+}
+// The static imports above already load the Preset editor, so it must meet this modal from the start.
+vi.mock('@/modal', () => presentedModalModule());
 
+installProfilesCommonModuleMocks({
+    reactNative: async () => {
+        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        return createReactNativeWebMock({
+        Platform: { OS: 'web' },
+    });
+    },
+    modal: presentedModalModule,
 });
 // Keep deterministic internal settings and scoped Profile readers real.
 vi.doUnmock('@/sync/domains/state/storage');

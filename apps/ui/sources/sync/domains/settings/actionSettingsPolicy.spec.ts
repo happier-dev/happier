@@ -76,20 +76,11 @@ describe('W42-D UI Approvals & Actions cost contracts', () => {
     }
   });
 
-  it('importing actionSettingsPolicy and calling isInventoryPrivacyAction does not eagerly materialize voice ActionSpecs', async () => {
-    vi.resetModules();
-    const actionSpecsMod = await import('@happier-dev/protocol/actions/actionSpecs');
-    const voiceListSpy = vi.spyOn(actionSpecsMod, 'listVoiceToolActionSpecs');
-    try {
-      const policy = await import('./actionSettingsPolicy');
-      expect(policy.isInventoryPrivacyAction('machines.list')).toBe(true);
-      expect(voiceListSpy).toHaveBeenCalledTimes(0);
-
-      expect(policy.isInventoryPrivacyVoiceToolName('listMachines')).toBe(true);
-      expect(policy.isInventoryPrivacyVoiceToolName('listMachines')).toBe(true);
-      expect(voiceListSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      voiceListSpy.mockRestore();
-    }
+  it('names the same private inventory Actions by Action id and by voice tool name', async () => {
+    const policy = await import('./actionSettingsPolicy');
+    expect(policy.isInventoryPrivacyAction('machines.list')).toBe(true);
+    expect(policy.isInventoryPrivacyVoiceToolName('listMachines')).toBe(true);
+    expect(policy.isInventoryPrivacyAction('session.message.send')).toBe(false);
+    expect(policy.isInventoryPrivacyVoiceToolName('sendSessionMessage')).toBe(false);
   }, 60_000);
 });

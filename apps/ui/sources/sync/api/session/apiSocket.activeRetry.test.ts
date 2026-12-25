@@ -91,21 +91,23 @@ describe('active socket managed retry', () => {
             heldResponse.resolve(new Response('previous Account response'));
             await expect(read).resolves.toMatchObject({ name: 'StaleServerGenerationError' });
             await expect(apiSocket.request('/current-bearer')).rejects.toMatchObject({ code: 'not_authenticated' });
-            expect(sockets[0]?.socket.connected).toBe(false);
+            // A dropped socket is dialled again at once, so its replacement leaves with the Account too.
+            const dialled = state === 'retrying' ? 2 : 1;
+            expect(sockets.map(({ socket }) => socket.connected)).toEqual(Array(dialled).fill(false));
 
-            // Neither the scheduled retry nor an explicit reconnect may keep the old demand.
+            // Neither a retry nor an explicit reconnect may keep the old demand.
             apiSocket.connect();
             await vi.advanceTimersByTimeAsync(0);
             expect(pool.peekServerReachabilityState(endpoint, credentials.token)).toBeNull();
             await vi.advanceTimersByTimeAsync(250);
-            expect(sockets).toHaveLength(1);
+            expect(sockets).toHaveLength(dialled);
 
             if (state === 'connected') {
                 expect(await TokenStorage.setCredentialsForServerUrl(endpoint, scope, replacement)).toBe(true);
             }
             apiSocket.initialize({ ...target, token: replacement.token, credentials: replacement }, null);
-            await vi.waitFor(() => expect(sockets[1]?.socket.connected).toBe(true));
-            expect(sockets).toHaveLength(2);
+            await vi.waitFor(() => expect(sockets[dialled]?.socket.connected).toBe(true));
+            expect(sockets).toHaveLength(dialled + 1);
             expect(await (await apiSocket.request('/current-bearer', { cache: 'no-store' }, { retry: 'none' })).text())
                 .toBe(`Bearer ${replacement.token}`);
         } finally {
@@ -147,7 +149,7 @@ describe('active socket managed retry', () => {
 
     it('retains escalating failed-dial demand while HTTP stays ready, then resets after a real connection', async () => {
         const endpoint = 'https://active-retry.example.test';
-        const token = 'active-retry-token';
+        const token = createAccountTokenForTests('active-retry-account');
         const issued: string[] = [];
         setRuntimeFetch(async (url, init) => {
             issued.push(`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`);
@@ -176,8 +178,7 @@ describe('active socket managed retry', () => {
             expect(statuses.at(-1)).not.toBe('connecting');
             expect(pool.peekServerReachabilityState(endpoint, token)?.phase).toBe('online');
             expect(sockets).toHaveLength(1);
-            await vi.advanceTimersByTimeAsync(249);
-            expect(sockets).toHaveLength(1);
+            // The one fast retry starts at once and fails like the first dial.
             await vi.advanceTimersByTimeAsync(26);
             expect(sockets).toHaveLength(2);
             // A second failure uses the policy's 2s backoff, not another fast
@@ -216,10 +217,10 @@ describe('active socket managed retry', () => {
             expect(statuses.at(-1)).toBe('connected');
             expect(pool.peekServerReachabilityState(endpoint, token)?.phase).toBe('online');
             sockets.at(-1)!.trigger('disconnect', 'transport close');
-            await vi.advanceTimersByTimeAsync(249);
-            expect(sockets).toHaveLength(7);
             await vi.advanceTimersByTimeAsync(1);
             expect(sockets).toHaveLength(8);
+            await vi.advanceTimersByTimeAsync(25);
+            await vi.advanceTimersByTimeAsync(5_000);
             expect(statuses.at(-1)).toBe('connected');
             await vi.advanceTimersByTimeAsync(60_000);
             expect(sockets).toHaveLength(8);
