@@ -14,7 +14,7 @@ import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/
 
 import { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } from '../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture, selectWorkflowAutomationDetailsFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1, HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture, createWorkflowAutomationLastRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationDefinitionPatchRequestSchema,
@@ -248,14 +248,16 @@ describe('Account trigger reads through real Action and Automation owners', () =
         });
         const key = healthResultCheckpointKey(sourceInstanceId);
         const kvPath = `/v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`;
-        let status: 'down' | 'up' = 'down';
+        let status: 'down' | 'up' | 'unknown' = 'down';
         home.answer(serverId, `GET ${kvPath}`, { select: () => {
             const row = createEmptyPluginAccountKvRowV1();
             const current = healthResultProjectionStoredSchema.parse({
                 v: 1,
                 members: [{ automationId: saved.id, triggerId, triggerRevision: saved.triggers[0].revision,
                     sourceSelectorId: '00000000-0000-4000-8000-000000000001' }],
-                checks: [{ checkId: 'app-http', result: { status, observedAt: Date.now(), evidence: { v: 1, items: [{
+                checks: [{ checkId: 'app-http', result: { status, observedAt: Date.now(),
+                    ...(status === 'unknown' ? { cause: { kind: 'http', vantage: 'outside', observerMachineId: 'alternate',
+                        reason: HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1 } } : {}), evidence: { v: 1, items: [{
                     source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'HTTP probe completed',
                 }] } } }],
             });
@@ -327,6 +329,15 @@ describe('Account trigger reads through real Action and Automation owners', () =
         expect(home.requests.filter(request => request.path.startsWith('/v3/automations'))).toMatchObject([
             { path: '/v3/automations/query?hostedWorkflowSite=1', input: { healthCheckSources: { environmentId } } },
         ]);
+
+        status = 'unknown';
+        await act(async () => push(3, key));
+        await waitForHomeGovernance(() => expect(checkText()).toContain('This address was removed'));
+        expect(checkText()).not.toContain(serviceCheckStatusWord('up'));
+        expect(checkText()).not.toContain(serviceCheckStatusWord('unknown'));
+        status = 'up';
+        await act(async () => push(4, key));
+        await waitForHomeGovernance(() => expect(checkText()).toContain(serviceCheckStatusWord('up')));
 
         // The computer that runs the check goes offline: its last answer is no longer today's (live, 25 December).
         const { storage } = await import('@/sync/domains/state/storage');

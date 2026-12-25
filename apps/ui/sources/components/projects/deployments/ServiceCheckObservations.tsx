@@ -30,6 +30,7 @@ import {
   serviceCheckMeasurementWord,
   serviceCheckRecentBars,
   serviceCheckStatusTone,
+  serviceCheckDisclosure,
   serviceCheckStatusWord,
   serviceCheckTodayUptime,
   serviceCheckUptimeText,
@@ -170,9 +171,7 @@ export function ServiceCheckObservations(props: Readonly<{
               <Text variant="meta" style={styles.captionText}>
                 {stale
                   ? t(`${m}.staleState`, { time: formatServiceCheckMoment(shown.result.observedAt, nowMs) })
-                  : shown.result.status === 'unknown' && shown.result.cause?.disclosure
-                    ? shown.result.cause.disclosure
-                    : [statusText, t(`${m}.checkedAt`, { time: formatServiceCheckMoment(shown.result.observedAt) })].join(' · ')}
+                  : serviceCheckDisclosure(shown.result) ?? [statusText, t(`${m}.checkedAt`, { time: formatServiceCheckMoment(shown.result.observedAt) })].join(' · ')}
               </Text>
             </View>
           </View>

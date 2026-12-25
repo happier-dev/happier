@@ -1,5 +1,5 @@
 import { readPrimaryDeploymentSavedCheckV1, type DeploymentSavedCheckObservationV1 } from '@happier-dev/deployments';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { isWorkflowTriggerHealthSourceMemberV1, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { healthResultCheckpointKey, readHealthResultProjectionsForSources } from '@happier-dev/plugins-machine-services/health-results';
@@ -17,7 +17,8 @@ type Result = NonNullable<ReturnType<Awaited<ReturnType<typeof readHealthResultP
 type History = NonNullable<Result['projection']['checks'][number]['history']>;
 type StatusProjection = Readonly<{
     members: Result['projection']['members'];
-    checks: readonly Readonly<{ checkId: string; status: DeploymentSavedCheckObservationV1['status']; observedAt: number }>[];
+    checks: readonly Readonly<{ checkId: string; status: DeploymentSavedCheckObservationV1['status']; observedAt: number;
+        addressRemoved?: true }>[];
 }>;
 type Source = WorkflowTriggerHealthSourceV1;
 type SharedResult = Awaited<ReturnType<typeof readSharedEnvironmentSavedHealth>>;
@@ -258,7 +259,8 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                     if (!lifetime.isCurrent() || signal.aborted || targets.get(id) !== target || dirty.has(id)) continue;
                     target.memberBasis = basis;
                     const statusProjection = { members: basis,
-                        checks: result.projection.checks.map(({ checkId, result }) => ({ checkId, status: result.status, observedAt: result.observedAt })) };
+                        checks: result.projection.checks.map(({ checkId, result }) => ({ checkId, status: result.status, observedAt: result.observedAt,
+                            ...(result.cause?.reason === HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1 ? { addressRemoved: true as const } : {}) })) };
                     const observations = target.snapshot.definitions.sources.flatMap(source => {
                         if (source.sourceInstanceId !== id || source.source.subject.kind !== 'environment'
                             || source.source.subject.environmentId !== target.environmentId) return [];

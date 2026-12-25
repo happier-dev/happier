@@ -1640,7 +1640,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const prepareContributedDomain = createContributedDomainActionsForHost({ ...domainHost, artifacts,
         readEnvironmentMetadata, target: contributedTarget });
     const domainDnsActions = createDomainDnsActionsForHost(domainHost);
-    const domainActions = createOwnServerDomainActions({ ...domainHost, retireProviderDomain: prepareContributedDomain.retire,
+    // Its check can't read a removed address any more, so no later reading closes its alert.
+    const settleRemovedDomain = (domain: Readonly<{ id: string; environmentId: string }>, signal: AbortSignal | undefined) =>
+        closeRemovedEnvironmentNoticesForHost(host, domain.environmentId, signal, domain.id);
+    const domainActions = createOwnServerDomainActions({ ...domainHost, retireProviderDomain: prepareContributedDomain.retire, settleRemovedDomain,
         settleProviderDomain: createDeploymentProviderDomainSettlementForHost({ ...domainHost, artifacts }) });
     const readRepositoryWorkspaceRows: CliAdmittedProjectRowsReader = (selection, signal, context, effectActionId) => atHome(() =>
         readProjectAccountRows(context?.externalActionExecutionAuthorization
@@ -2966,6 +2969,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const activeLease = lease;
         await settleDeploymentCleanup('plugin_runtime_registry_lease', activeLease ? () => activeLease.release() : undefined, 'deployment.registry_lease.cleanup');
     }
+                    if (result.domain.deletedAtMs !== undefined) await settleRemovedDomain(result.domain, context.signal);
                 }
                 return result;
             }

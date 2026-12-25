@@ -12,7 +12,7 @@ import { readExternalActionBindingAuthority } from '@happier-dev/protocol/action
 import { MachineServicesDetailResultV1Schema, type AccountSettings, type ActionExecutorContext } from '@happier-dev/protocol';
 import { dispatchOriginalAccountAction, projectChildExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, type EnvironmentSavedHealthReadInputV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1, type EnvironmentSavedHealthReadInputV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readSavedHealthCheckSourceForHost, type SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
 import { HealthCheckSetupPreviewResultV1Schema, type HealthCheckSetupPreviewInputV1, type HealthCheckSetupPreviewResultV1, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -71,6 +71,8 @@ function missingDomainServingAddress(cause?: unknown): never {
             remedy: 'Deploy the app successfully, then add its Domain before setting up this health check.' },
     }, { cause }), 'deployment.health_check.domain.serving_address', 'binding_missing', cause);
 }
+
+type RefusedDomain = Readonly<{ reason: string; refuse(): never }>;
 
 export type SavedDomainMemberResult = Readonly<{
     machineId: string; installationId: string; serviceId: string;
@@ -169,26 +171,28 @@ export function createSavedHealthChecksHost(input: Readonly<{
                 if (!detail.environment.capabilities.manage) return unavailable('deployment_access_denied');
                 return detail;
             };
+            /** What each binding resolves to; one that is gone or unreadable says so for itself, so its siblings stay readable. */
             const readDomains = async (environment: Awaited<ReturnType<typeof readEnvironment>>,
                 bindings: readonly Readonly<{ domainId: string; targetLinkId: string }>[], signal: AbortSignal,
                 requester?: ExternalActionExecutionAuthorizationV1) => {
                 const requested = new Map<string, Readonly<{
                     domainId: string; targetLinkId: string; targetLink: DeploymentTargetLinkHeaderV1;
                 }>>();
+                const results = new Map<string, Readonly<{
+                    domain: DeploymentDomainHeaderV1;
+                    targetLink: DeploymentTargetLinkHeaderV1;
+                    content: Extract<ReturnType<typeof readDeploymentDomainArtifactV1>, { ok: true }>['content'];
+                }> | RefusedDomain>();
                 for (const binding of bindings) {
                     const key = `${binding.targetLinkId}:${binding.domainId}`;
                     if (requested.has(key)) continue;
                     const targetLink = environment.targetLinks.find(link => link.id === binding.targetLinkId);
                     if (!targetLink || targetLink.environmentId !== environment.environment.id || targetLink.deletedAtMs !== undefined) {
-                        return unavailable('health_check_subject_mismatch');
+                        results.set(key, { reason: HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1, refuse: () => unavailable('health_check_subject_mismatch') });
+                        continue;
                     }
                     requested.set(key, { ...binding, targetLink });
                 }
-                const results = new Map<string, Readonly<{
-                    domain: DeploymentDomainHeaderV1;
-                    targetLink: DeploymentTargetLinkHeaderV1;
-                    content: Extract<ReturnType<typeof readDeploymentDomainArtifactV1>, { ok: true }>['content'];
-                }>>();
                 if (requested.size === 0) return results;
 
                 const listedDomains = new Map<string, DeploymentDomainHeaderV1>();
@@ -219,16 +223,22 @@ export function createSavedHealthChecksHost(input: Readonly<{
                 }>[] = [];
                 for (const [key, entry] of requested) {
                     const domain = listedDomains.get(entry.domainId);
-                    if (!domain) return missingDomainServingAddress();
+                    if (!domain) {
+                        results.set(key, { reason: HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1, refuse: () => missingDomainServingAddress() });
+                        continue;
+                    }
                     if (domain.id !== entry.domainId || domain.environmentId !== environment.environment.id
                         || domain.targetLinkId !== entry.targetLinkId || domain.deletedAtMs !== undefined) {
-                        return unavailable('health_check_subject_mismatch');
+                        results.set(key, { reason: domain.deletedAtMs === undefined ? 'health_check_subject_mismatch' : HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1,
+                            refuse: () => unavailable('health_check_subject_mismatch') });
+                        continue;
                     }
                     matched.push({ key, domain, targetLink: entry.targetLink });
                 }
 
                 const artifactIds = [...new Set(matched.map(entry => entry.domain.contentArtifactId))];
                 const documentsById = new Map<string, DeploymentArtifactDocumentV1 | null>();
+                const unopened = new Map<string, unknown>();
                 if (input.openDomainArtifacts) {
                     for (let offset = 0; offset < artifactIds.length; offset += ARTIFACT_LIST_PAGE_MAX_ITEMS_V1) {
                         signal.throwIfAborted();
@@ -241,8 +251,8 @@ export function createSavedHealthChecksHost(input: Readonly<{
                                 documentsById.set(id, null);
                                 continue;
                             }
-                            if (result.status === 'rejected') throw result.reason;
-                            documentsById.set(id, result.value);
+                            if (result.status === 'rejected') unopened.set(id, result.reason);
+                            else documentsById.set(id, result.value);
                         }
                     }
                 } else if (input.openDomainArtifact) {
@@ -253,9 +263,16 @@ export function createSavedHealthChecksHost(input: Readonly<{
                 }
 
                 for (const entry of matched) {
-                    const opened = readDeploymentDomainArtifactV1(entry.domain, documentsById.get(entry.domain.contentArtifactId) ?? null);
-                    if (!opened.ok) return refuseDeploymentArtifactRead(opened);
-                    results.set(entry.key, { domain: entry.domain, targetLink: entry.targetLink, content: opened.content });
+                    const { contentArtifactId } = entry.domain;
+                    if (unopened.has(contentArtifactId)) {
+                        const error = unopened.get(contentArtifactId);
+                        results.set(entry.key, { reason: readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'deployment_content_unavailable',
+                            refuse: () => { throw error; } });
+                        continue;
+                    }
+                    const opened = readDeploymentDomainArtifactV1(entry.domain, documentsById.get(contentArtifactId) ?? null);
+                    results.set(entry.key, opened.ok ? { domain: entry.domain, targetLink: entry.targetLink, content: opened.content }
+                        : { reason: opened.error, refuse: () => refuseDeploymentArtifactRead(opened) });
                 }
                 return results;
             };
@@ -351,7 +368,9 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             }
                             if (environment) domainBindings.push({ domainId: check.binding.domainId, targetLinkId: check.binding.targetLinkId });
                         }
-                        if (environment) await readDomains(environment, domainBindings, signal);
+                        if (environment) {
+                            for (const read of (await readDomains(environment, domainBindings, signal)).values()) if ('refuse' in read) read.refuse();
+                        }
                         if (environment && sourceConfig.alerts === undefined) {
                             const retained = await readSetupSource(request.sourceInstanceId, environment.environment, signal);
                             const alerts = await resolveSetupAlerts(environment.environment, retained?.source, signal);
@@ -506,11 +525,31 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     const subject = batch.source.subject;
                     const kinds = input.readKinds?.() ?? [];
                     const contributions = new Map<string, HealthCheckKindCatalogV1[number]>();
-                    const checks = selectors.map(selector => {
+                    /** Checks whose own address or settings can't be read. Each answers for itself; the others are read as usual. */
+                    const unread = new Map<string, Readonly<{ checkId: string; result: HealthCheckResultV1 }>>();
+                    // The basis carries the reason to the App. "outside" adds no claim about where a reading came from.
+                    const unreadResult = (check: HealthCheckDefinitionV1, reason: string) => ({ checkId: check.checkId,
+                        result: finiteHealthCheckResult({ observer, vantage: 'outside' },
+                            builtin(check) ? check.kind.localId as (typeof HEALTH_CHECK_KINDS_V1)[number] : check.kind,
+                            (input.now ?? Date.now)(), undefined, 'unknown', { reason }) });
+                    const leaveUnread = (check: HealthCheckDefinitionV1, reason: string): [] => {
+                        unread.set(check.checkId, unreadResult(check, reason));
+                        return [];
+                    };
+                    const admitAlone = <T>(check: HealthCheckDefinitionV1, admit: () => T): T | [] => {
+                        try { return admit(); } catch (error) {
+                            if (!isPluginError(error)) throw error;
+                            return leaveUnread(check, error.code);
+                        }
+                    };
+                    const checks = selectors.flatMap(selector => {
                         const check = batch.source.checks.find(candidate => candidate.checkId === selector.checkId);
                         if (!check) return unavailable('health_check_kind_unavailable');
-                        if (!builtin(check)) contributions.set(check.checkId, contributed(check, kinds));
-                        if (seed.contribution.id.startsWith('health/') && builtin(check)
+                        if (!builtin(check)) return admitAlone(check, () => {
+                            contributions.set(check.checkId, contributed(check, kinds));
+                            return check;
+                        });
+                        if (seed.contribution.id.startsWith('health/')
                             && seed.contribution.id !== `health/${check.kind.localId}`) {
                             return unavailable('health_check_kind_unavailable');
                         }
@@ -550,6 +589,14 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         return { checkId, ...readHeartbeatHealthCheckV1({ ...value,
                             lastAcceptedAt: receipt.lastAcceptedAt }, observedAt) };
                     };
+                    const readEndpoint = async (check: HealthCheckDefinitionV1, value: ReturnType<typeof admitSavedEndpointCheck>,
+                        context: HealthCheckFiniteLeafContextV1) => {
+                        try { return await readSavedEndpointCheck(value, context, readHeartbeat); } catch (error) {
+                            signal.throwIfAborted();
+                            if (!isPluginError(error)) throw error;
+                            return unreadResult(check, readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'transport_incomplete');
+                        }
+                    };
                     if (subject.kind === 'environment') {
                         const observationKey = (checkId: string) => JSON.stringify([seed.occurrenceId,
                             requesterAccountId ?? null, request.sourceInstanceId, checkId]);
@@ -566,25 +613,28 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         for (const check of checks) {
                             if (check.binding.kind === 'healthCheck') continue;
                             if (!contributions.has(check.checkId) && check.kind.localId !== 'http' && check.kind.localId !== 'certificate') {
-                                return unavailable('health_check_subject_unavailable');
+                                leaveUnread(check, 'health_check_subject_unavailable');
+                                continue;
                             }
                             domainBindings.push({ domainId: check.binding.domainId, targetLinkId: check.binding.targetLinkId });
                         }
                         const domains = await readDomains(environment, domainBindings, signal,
                             requesterChecks?.authorization);
-                        const admitted = checks.map(check => {
+                        const admitted = checks.flatMap(check => {
+                            if (unread.has(check.checkId)) return [];
                             if (check.binding.kind === 'healthCheck') {
                                 if (contributions.has(check.checkId)) return { kind: 'contributed' as const, check };
-                                return { kind: 'endpoint' as const, check, value: admitSavedEndpointCheck({
+                                return admitAlone(check, () => ({ kind: 'endpoint' as const, check, value: admitSavedEndpointCheck({
                                     sourceInstanceId: request.sourceInstanceId, check, subject, observer, vantage: 'sameMachine',
-                                }) };
+                                }) }));
                             }
                             const key = `${check.binding.targetLinkId}:${check.binding.domainId}`;
                             const current = domains.get(key)!;
+                            if ('refuse' in current) return leaveUnread(check, current.reason);
                             if (contributions.has(check.checkId)) return { kind: 'contributed' as const, check };
-                            if (!current.content.hostname) return unavailable('health_check_subject_unavailable');
+                            if (!current.content.hostname) return leaveUnread(check, 'health_check_subject_unavailable');
                             const config = HealthCheckDomainHttpConfigV1Schema.safeParse(check.config);
-                            if (!config.success) return unavailable('source_config_invalid');
+                            if (!config.success) return leaveUnread(check, 'source_config_invalid');
                             const service = 'service' in current.content.target ? current.content.target.service : undefined;
                             const memberTargets = service && check.kind.localId === 'http' && check.binding.kind === 'environmentHealth'
                                 && current.targetLink.targetKind === 'ownServer'
@@ -620,14 +670,14 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         const admittedActions = bindAdmittedActions(environment.environment);
                         const results = await Promise.all(admitted.map(async item => {
                             if (item.kind === 'contributed') return readContributed(item.check, admittedActions);
-                            if (item.kind === 'endpoint') return readSavedEndpointCheck(item.value, context, readHeartbeat);
+                            if (item.kind === 'endpoint') return readEndpoint(item.check, item.value, context);
                             const kind = item.check.kind.localId as 'http' | 'certificate';
                             const readOutside = async () => {
                                 try {
                                     return await (kind === 'http' ? readHttpHealthCheckV1 : readCertificateHealthCheckV1)(item.value, context);
                                 } catch (error) {
                                     signal.throwIfAborted();
-                                    if (!item.memberTargets.length || !isPluginError(error)) throw error;
+                                    if (!isPluginError(error)) throw error;
                                     return finiteHealthCheckResult(item.value, kind, context.now(), undefined, 'unknown', {
                                         reason: readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'transport_incomplete',
                                     });
@@ -717,7 +767,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             }
                         }));
                         signal.throwIfAborted();
-                        return results;
+                        return [...unread.values(), ...results];
                     }
                     const admittedActions = bindAdmittedActions();
                     const externalAuthorization = seed.externalActionContext?.externalActionExecutionAuthorization
@@ -799,18 +849,19 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             retryable: false, ...(detail.service.failureCause ? { failureCause: detail.service.failureCause } : {}) });
                     }
                     const vantage = observer.machineId === subject.machineId ? 'sameMachine' as const : 'outside' as const;
-                    const admitted = checks.map(check => contributions.has(check.checkId)
+                    const admitted = checks.flatMap(check => contributions.has(check.checkId)
                         ? { kind: 'contributed' as const, check }
-                        : admitSavedEndpointCheck({ sourceInstanceId: request.sourceInstanceId, check, subject, observer, vantage }));
+                        : admitAlone(check, () => ({ kind: 'endpoint' as const, check,
+                            value: admitSavedEndpointCheck({ sourceInstanceId: request.sourceInstanceId, check, subject, observer, vantage }) })));
                     // Assignment/source edits are adopted at the next finite
                     // boundary. Cancellation remains live through the body.
                     const context = { signal, http: services.http, now: input.now ?? Date.now };
-                    const results = await Promise.all(admitted.map(check => check.kind === 'contributed'
-                        ? readContributed(check.check, admittedActions) : readSavedEndpointCheck(check, context, readHeartbeat)));
+                    const results = [...unread.values(), ...await Promise.all(admitted.map(item => item.kind === 'contributed'
+                        ? readContributed(item.check, admittedActions) : readEndpoint(item.check, item.value, context)))];
                     signal.throwIfAborted();
                     if (input.onServiceResult) {
                         const onServiceResult = input.onServiceResult;
-                        const checksById = new Map(checks.map(check => [check.checkId, check]));
+                        const checksById = new Map(batch.source.checks.map(check => [check.checkId, check]));
                         await Promise.all(results.map(observation => {
                             signal.throwIfAborted();
                             return onServiceResult({ serverId: input.serverId, sourceInstanceId: request.sourceInstanceId,

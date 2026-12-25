@@ -87,10 +87,10 @@ export async function publishDeploymentComparisonNoticeForHost(
     }, await readEnvironmentAlertDeliveryForHost(host, environment.id, signal));
 }
 
-/** A removed Environment has nothing left to recover, restart or roll back. The removal stands whether or not this succeeds. */
+/** A removed Environment, or one removed address of it, has nothing left to recover. The removal stands whether or not this succeeds. */
 export async function closeRemovedEnvironmentNoticesForHost(
     host: Readonly<{ credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string }>,
-    environmentId: string, signal?: AbortSignal,
+    environmentId: string, signal?: AbortSignal, removedDomainId?: string,
 ): Promise<void> {
     const accountId = readAccountIdFromToken(host.credentials.token);
     if (!accountId) return;
@@ -99,7 +99,8 @@ export async function closeRemovedEnvironmentNoticesForHost(
         const header = readAccountNoticeArtifactHeaderV1(value);
         if (header?.source.kind !== 'host' || header.source.topic !== 'service_health' || header.healthPhase !== 'open') return null;
         const subject = header.source.subject.kind === 'healthCheck' ? header.source.subject.subject : header.source.subject;
-        return 'environmentId' in subject && subject.environmentId === environmentId ? { ...header, source: header.source } : null;
+        return 'environmentId' in subject && subject.environmentId === environmentId
+            && (removedDomainId === undefined || subject.kind === 'domain' && subject.domainId === removedDomainId) ? { ...header, source: header.source } : null;
     };
     await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
         let cursor: string | undefined;
@@ -112,9 +113,10 @@ export async function closeRemovedEnvironmentNoticesForHost(
         } while (cursor);
         for (const { source, page, title } of open) {
             await store.writeNotice({ accountId, source, ...(page ? { page } : {}), title, type: 'update',
-                healthPhase: 'recovered', resolved: true, body: 'The Environment was removed.', ...(signal ? { signal } : {}) });
+                healthPhase: 'recovered', resolved: true,
+                body: removedDomainId === undefined ? 'The Environment was removed.' : 'The address was removed.', ...(signal ? { signal } : {}) });
         }
-    }).catch(error => logger.warnLocalFile('[deploymentHealth] Alerts of a removed Environment stay open', {
+    }).catch(error => logger.warnLocalFile('[deploymentHealth] Alerts of a removed Environment or address stay open', {
         failureCause: projectActionFailureCauseV1(error, 'deployment.notice.environment_removed', { allowUnknownErrorCode: false }),
     }));
 }

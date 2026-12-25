@@ -17,6 +17,7 @@ export type DeploymentSavedCheck = Readonly<{
     targetLabel: string | null;
     healthStatus: NonNullable<ReturnType<typeof observedSavedCheck>>['status'] | null;
     observedAt: number | null;
+    addressRemoved: boolean;
     href: string;
 }>;
 
@@ -34,7 +35,8 @@ export function useDeploymentSavedChecks(
             const observed = observedSavedCheck(result, source, check.checkId);
             return { source, check, title: serviceCheckTitle(definition, names).title, targetLabel: definition.targetLabel,
                 href: buildServiceCheckHref({ automationId: source.automationId, triggerId: source.triggerId, checkId: check.checkId }),
-                healthStatus: observed?.status ?? null, observedAt: observed?.observedAt ?? null };
+                healthStatus: observed?.status ?? null, observedAt: observed?.observedAt ?? null,
+                addressRemoved: observed?.addressRemoved === true };
         })) ?? [];
     }, [sources, environmentId, environmentName, result]);
     return { status: snapshot?.definitions.status ?? 'loading', failure: snapshot?.definitions.failure, rows, retry };

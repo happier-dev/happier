@@ -729,7 +729,7 @@ function EnvironmentCheckRows(props: SectionProps) {
  * and a colleague's say alike when they are paused or when the computer that runs them has stopped checking.
  */
 function EnvironmentCheckRow(props: Readonly<{ testID: string; title: string; status: ServiceCheckStatus | null; observedAt: number | null;
-  row: WatchedServiceCheck; scope: ServerAccountScope | null; detail: string | null; href: string }>) {
+  addressRemoved?: boolean; row: WatchedServiceCheck; scope: ServerAccountScope | null; detail: string | null; href: string }>) {
   const router = useRouter();
   const { theme } = useUnistyles();
   const { row, status } = props;
@@ -740,7 +740,8 @@ function EnvironmentCheckRow(props: Readonly<{ testID: string; title: string; st
   const tone = row.native.enabled && !stale && status ? serviceCheckStatusTone(status) : null;
   const meta = [
     !row.native.enabled ? t('projects.deployments.services.paused') : stale && moment ? t(`${k}.staleState`, { time: moment })
-      : status === 'notChecked' ? t(`${k}.waiting`) : status ? serviceCheckStatusWord(status) : null,
+      : status === 'notChecked' ? t(`${k}.waiting`)
+      : props.addressRemoved ? t('projects.deployments.services.causeAddressRemoved') : status ? serviceCheckStatusWord(status) : null,
     stale || !moment ? null : t(`${k}.checkedAt`, { time: moment }),
     props.detail,
   ].filter(Boolean).join(' · ');
@@ -783,7 +784,7 @@ function SavedCheckRow({ saved, scope, testID }: Readonly<{ saved: DeploymentSav
   const row = React.useMemo(() => ({ native: { enabled },
     definitionFacts: { kind: 'available' as const, observerMachineId, checks: [] } }), [enabled, observerMachineId]);
   return <EnvironmentCheckRow testID={testID} title={saved.title} href={saved.href} row={row} scope={scope}
-    status={saved.healthStatus} observedAt={saved.observedAt} detail={saved.targetLabel} />;
+    status={saved.healthStatus} observedAt={saved.observedAt} addressRemoved={saved.addressRemoved} detail={saved.targetLabel} />;
 }
 
 function ChecksRows(props: SectionProps) {
