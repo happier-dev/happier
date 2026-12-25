@@ -86,11 +86,12 @@ export function createUiSessionAwarenessInput(
         ? source ? source.metadata : hydrated ? presentationMetadata : session.metadata
         : null;
     const pendingSource = source ?? (!('agentState' in session) ? createSessionListPresentationSource(session) : undefined);
-    const pending = pendingSource ? readSessionListPresentationPendingFlags(pendingSource) : derivePendingRequestFlagsFromSession(session as Session, []);
-    const hasPendingPermissionRequests = options.hasPendingPermissionRequests ?? pending.hasPendingPermissionRequests;
-    const hasPendingUserActionRequests = options.hasPendingUserActionRequests ?? pending.hasPendingUserActionRequests;
     const hasPendingOptionsEvidence = options.hasPendingPermissionRequests !== undefined
         && options.hasPendingUserActionRequests !== undefined;
+    const pending = hasPendingOptionsEvidence ? null
+        : pendingSource ? readSessionListPresentationPendingFlags(pendingSource) : derivePendingRequestFlagsFromSession(session as Session, []);
+    const hasPendingPermissionRequests = options.hasPendingPermissionRequests ?? pending?.hasPendingPermissionRequests ?? false;
+    const hasPendingUserActionRequests = options.hasPendingUserActionRequests ?? pending?.hasPendingUserActionRequests ?? false;
     const hasPendingProjectionEvidence = source ? source.pendingObserved : hydrated
         ? (
             typeof session.pendingPermissionRequestCount === 'number'
@@ -117,8 +118,9 @@ export function createUiSessionAwarenessInput(
         hasPendingUserMessages: options.hasPendingUserMessages ?? (source?.lifecycle.pendingCount ?? session.pendingCount ?? 0) > 0,
         optimisticThinkingAt: session.optimisticThinkingAt ?? options.optimisticPendingUserMessageAt,
         controlServiceability: controlState === 'unknown' ? null : controlState,
-        pendingRequestObservedAt: options.pendingRequestObservedAt ?? (pendingSource ? readSessionListPresentationPendingObservedAt(pendingSource)
-            : deriveLatestPendingRequestObservedAtFromSession(session as Session, [])),
+        pendingRequestObservedAt: options.pendingRequestObservedAt !== undefined ? options.pendingRequestObservedAt
+            : pendingSource ? readSessionListPresentationPendingObservedAt(pendingSource)
+                : deriveLatestPendingRequestObservedAtFromSession(session as Session, []),
     });
     const lifecycle = { ...components.lifecycle,
         latestReadyEventAtMs: source?.lifecycle.latestReadyEventAt ?? session.latestReadyEventAt,

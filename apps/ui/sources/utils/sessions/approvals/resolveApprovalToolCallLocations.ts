@@ -37,26 +37,16 @@ function hasExactOriginAnchor(origin: ApprovalRequest['origin']): boolean {
     return Boolean(origin?.messageId || origin?.parentMessageId || origin?.toolCallId);
 }
 
-function createLocation(params: Readonly<{
-    message: ToolCallMessage;
-    routeMessageId: string;
-    parentRouteMessageId: string | null;
-}>): PermissionToolCallMessageLocation {
-    const seq = normalizeSeq((params.message as any).seq);
-    if (params.parentRouteMessageId) {
-        return {
-            kind: 'nested',
-            parentMessageId: params.parentRouteMessageId,
-            messageId: params.routeMessageId,
-            seq,
-        };
-    }
+type LocatedToolCall = Readonly<{ message: ToolCallMessage; root: ToolCallMessage | null }>;
 
-    return {
-        kind: 'top',
-        messageId: params.routeMessageId,
-        seq,
-    };
+function* nestedToolCallsNewestFirst(parent: ToolCallMessage, root: ToolCallMessage): Generator<LocatedToolCall> {
+    const children = parent.children ?? [];
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+        const message = children[index];
+        if (!isToolCallMessage(message)) continue;
+        yield { message, root };
+        yield* nestedToolCallsNewestFirst(message, root);
+    }
 }
 
 export function resolveApprovalToolCallLocations(params: Readonly<{
@@ -75,30 +65,43 @@ export function resolveApprovalToolCallLocations(params: Readonly<{
         return params.resolveRouteMessageId?.(messageId, message) ?? messageId;
     };
 
-    const locationsByMessageId = new Map<string, PermissionToolCallMessageLocation>();
-    const locationsByToolCallId = new Map<string, PermissionToolCallMessageLocation>();
-    const toolMessages: ToolCallMessage[] = [];
-
-    const visit = (message: ToolCallMessage, parentRouteMessageId: string | null): void => {
-        const routeMessageId = resolveRouteMessageId(message.id, message);
-        const location = createLocation({ message, routeMessageId, parentRouteMessageId });
-        locationsByMessageId.set(message.id, location);
-        locationsByMessageId.set(routeMessageId, location);
-        if (typeof message.tool?.id === 'string' && message.tool.id.trim()) {
-            locationsByToolCallId.set(message.tool.id, location);
-        }
-        toolMessages.push(message);
-
-        const nextParentRouteMessageId = parentRouteMessageId ?? routeMessageId;
-        for (const child of message.children ?? []) {
-            if (isToolCallMessage(child)) visit(child, nextParentRouteMessageId);
-        }
+    const locate = ({ message, root }: LocatedToolCall): PermissionToolCallMessageLocation => {
+        const messageId = resolveRouteMessageId(message.id, message);
+        const seq = normalizeSeq(message.seq);
+        return root
+            ? { kind: 'nested', parentMessageId: resolveRouteMessageId(root.id, root), messageId, seq }
+            : { kind: 'top', messageId, seq };
     };
 
-    for (const messageId of params.messageIdsOldestFirst) {
-        const message = params.messagesById[messageId];
-        if (isToolCallMessage(message)) visit(message, null);
+    // An open approval waits at the end of the transcript, so the search starts there and stops at the first match.
+    function* toolCallsNewestFirst(): Generator<LocatedToolCall> {
+        for (let index = params.messageIdsOldestFirst.length - 1; index >= 0; index -= 1) {
+            const message = params.messagesById[params.messageIdsOldestFirst[index]!];
+            if (!isToolCallMessage(message)) continue;
+            yield { message, root: null };
+            yield* nestedToolCallsNewestFirst(message, message);
+        }
     }
+    const find = (matches: (message: ToolCallMessage) => boolean): LocatedToolCall | null => {
+        for (const candidate of toolCallsNewestFirst()) if (matches(candidate.message)) return candidate;
+        return null;
+    };
+    let toolCallsByRouteId: Map<string, LocatedToolCall> | null = null;
+    const findByRouteId = (messageId: string): LocatedToolCall | null => {
+        if (!toolCallsByRouteId) {
+            toolCallsByRouteId = new Map();
+            for (const candidate of toolCallsNewestFirst()) {
+                const routeId = resolveRouteMessageId(candidate.message.id, candidate.message);
+                if (!toolCallsByRouteId.has(routeId)) toolCallsByRouteId.set(routeId, candidate);
+            }
+        }
+        return toolCallsByRouteId.get(messageId) ?? null;
+    };
+    const findByMessageId = (messageId: string): LocatedToolCall | null => {
+        const top = params.messageIdsOldestFirst.includes(messageId) ? params.messagesById[messageId] : null;
+        if (isToolCallMessage(top)) return { message: top, root: null };
+        return find((message) => message.id === messageId) ?? findByRouteId(messageId);
+    };
 
     for (const entry of approvals) {
         const origin = entry.approval.origin;
@@ -107,41 +110,23 @@ export function resolveApprovalToolCallLocations(params: Readonly<{
             continue;
         }
 
-        const byMessageId = origin.messageId ? locationsByMessageId.get(origin.messageId) : null;
-        if (byMessageId) {
-            out.set(entry.artifactId, byMessageId);
-            continue;
-        }
-
-        const byParentMessageId =
-            origin.parentMessageId && !origin.messageId
-                ? locationsByMessageId.get(origin.parentMessageId)
-                : null;
-        if (byParentMessageId) {
-            out.set(entry.artifactId, byParentMessageId);
-            continue;
-        }
-
-        const byToolCallId = origin.toolCallId ? locationsByToolCallId.get(origin.toolCallId) : null;
-        if (byToolCallId) {
-            out.set(entry.artifactId, byToolCallId);
-            continue;
-        }
-
         if (hasExactOriginAnchor(origin)) {
-            out.set(entry.artifactId, null);
+            const messageId = origin.messageId || origin.parentMessageId;
+            const anchored = (messageId ? findByMessageId(messageId) : null)
+                ?? (origin.toolCallId ? find((message) => message.tool?.id === origin.toolCallId) : null);
+            out.set(entry.artifactId, anchored && locate(anchored));
             continue;
         }
 
         const originToolInput = stableSerialize(origin.toolInput);
-        const matches = toolMessages.filter((message) => {
+        const matches = [...toolCallsNewestFirst()].filter(({ message }) => {
             if (!origin.toolName || message.tool?.name !== origin.toolName) return false;
             if (origin.toolInputDigest) return digestApprovalTranscriptToolInputV1(message.tool?.input) === origin.toolInputDigest;
             if (originToolInput == null) return true;
             return stableSerialize(message.tool?.input) === originToolInput;
         });
 
-        out.set(entry.artifactId, matches.length === 1 ? locationsByMessageId.get(matches[0]!.id) ?? null : null);
+        out.set(entry.artifactId, matches.length === 1 ? locate(matches[0]!) : null);
     }
 
     return out;
