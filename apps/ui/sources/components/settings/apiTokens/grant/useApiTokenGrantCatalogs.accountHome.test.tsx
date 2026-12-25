@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
     DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
@@ -15,6 +15,9 @@ import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/provid
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 import { setApiTokenGrantAnyModel } from './apiTokenGrantDraft';
 
+// The recycler needs a measured viewport; this boundary draws the rows it is handed.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, memoizeItems: true }));
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
@@ -22,17 +25,40 @@ const account = createProviderSettingsAccountHarness();
 beforeAll(async () => { await loadSyncSingletonForTests(); });
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
 
-function catalog(modelId: string, displayName: string) {
+function catalog(modelId: string, displayName: string, more: readonly string[] = []) {
     const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
         name: displayName, baseUrl: 'https://grant-models.test/v1', requiresApiKey: false });
     return ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
         connections: [{ v: 1, id: 'pc_account', source: { kind: 'custom', template }, role: 'named',
             displayName, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
-        manualModelsByConnectionId: { pc_account: [{ id: modelId, addedAt: 1 }] },
+        manualModelsByConnectionId: { pc_account: [modelId, ...more].map(id => ({ id, addedAt: 1 })) },
     });
 }
 
 describe('API token public model picker addressed Account', () => {
+    it('finds one of several hundred models by search, its rows held by the virtualized list', async () => {
+        const { serverId } = await account.restore({
+            catalog: catalog('wanted-model', 'Large source', Array.from({ length: 400 }, (_, index) => `bulk-model-${index}`)),
+            serverIdentityId: 'srv_api_grant_large', machines: [] });
+        const { useProviderCatalogForServer } = await import('@/sync/store/useProviderCatalog');
+        const activeCatalog = await renderHook(() => useProviderCatalogForServer(serverId));
+        await waitForHomeGovernance(() => expect(activeCatalog.getCurrent()).toMatchObject({ status: 'ready', revision: 1 }));
+        await account.selectMachine(serverId, null);
+        const { ApiTokenGrantModelsPicker } = await import('./ApiTokenGrantEditor');
+        const changes: ReturnType<typeof setApiTokenGrantAnyModel>[] = [];
+        const screen = await renderScreen(<ApiTokenGrantModelsPicker value={setApiTokenGrantAnyModel(API_TOKEN_FULL_GRANT_V1, false)}
+            onChange={next => { changes.push(next); }} />);
+        const rows = () => new Set(screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('api-token-grant-model:'))
+            .map(node => node.props.testID as string));
+        await waitForHomeGovernance(() => expect(rows().size).toBeGreaterThan(0));
+        expect(screen.findAll(node => Array.isArray(node.props.data) && node.props.data.length > 400).length).toBeGreaterThan(0);
+        await React.act(async () => { screen.changeTextByTestId('api-token-grant-models-search', 'wanted-model'); });
+        await waitForHomeGovernance(() => expect([...rows()]).toEqual(['api-token-grant-model:wanted-model']));
+        await React.act(async () => {
+            screen.findAllByTestId('api-token-grant-model:wanted-model').find(node => typeof node.props.onPress === 'function')!.props.onPress();
+        });
+        expect(changes.at(-1)?.models).toEqual([{ agentTargetKey: expect.any(String), providerConnectionId: 'pc_account', modelId: 'wanted-model' }]);
+    });
     it.each(['unselected', 'peer then removed'] as const)('reads %s Account models without a Machine or wrong-Home writes', async selection => {
         const { serverId } = await account.restore({ catalog: catalog('private-active-model', 'Private active source'),
             serverIdentityId: 'srv_api_grant_active', machines: [] });

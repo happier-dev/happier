@@ -6,7 +6,7 @@ import { deriveEmbedAccessFromGrantV1 } from '@happier-dev/protocol/embed';
 import { HAPPIER_PAGE_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { useGlobalSearchParams, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { ApiTokenGrantModelsPicker, ApiTokenGrantTargetsPicker } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
+import { ApiTokenGrantModelsPicker, ApiTokenGrantTargetsPicker, doesApiTokenGrantPickerFill } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
 import { showApiTokenCreateModal } from '@/components/settings/apiTokens/showApiTokenCreateModal';
 import type { ApiTokenExpiryPreset, ApiTokenSettingsController, ApiTokenSettingsState } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import {
@@ -474,6 +474,8 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         </>
     );
 
+    // The model list scrolls itself, so the page holds still around it.
+    const pickerFills = step === 'models' && doesApiTokenGrantPickerFill('models', grantPart.value);
     const picker = step === 'targets' ? (
         <ApiTokenGrantTargetsPicker {...grantPart} />
     ) : step === 'models' ? (
@@ -502,11 +504,13 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
                         {picker}
                     </ScrollView>
                 ) : (
-                    <ItemList testID="settings-embed-detail">
+                    <ItemList testID="settings-embed-detail" fill={pickerFills} scrollEnabled={!pickerFills}>
                         {header}
                         <StepTransitionFrame
                             transitionKey={step}
                             direction={step === 'settings' ? 'backward' : 'forward'}
+                            style={pickerFills ? styles.previewPage : undefined}
+                            contentStyle={pickerFills ? styles.previewPage : undefined}
                         >
                             {picker ?? settings}
                         </StepTransitionFrame>

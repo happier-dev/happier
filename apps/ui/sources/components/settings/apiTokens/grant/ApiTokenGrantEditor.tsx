@@ -6,7 +6,6 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isApiTokenGrantRestrictedV1, readApiTokenDeployChoiceV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
-import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { ActionPicker, ActionPickerFact } from '@/components/settings/actions/picker/ActionPicker';
 import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
 import { useActionPolicyWriter } from '@/components/settings/actions/useActionPolicyWriter';
@@ -21,10 +20,12 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { StepTransitionFrame } from '@/components/ui/motion';
+import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
 import { SelectionListBackChip } from '@/components/ui/selectionList/SelectionListBackChip';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -68,7 +69,7 @@ import { ApiTokenGrantActionsChooser, type ApiTokenGrantProfileSource } from './
 import { ActionPickerAccountAnswers } from '@/components/settings/actions/picker/ActionPickerAccountAnswers';
 import { useActionSettingsContributions } from '@/components/settings/actions/useActionSettingsContributions';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
-import { buildApiTokenGrantActionCatalog, buildApiTokenGrantModelOptions, readApiTokenGrantActionCatalog, readApiTokenGrantSelectedActions } from './apiTokenGrantCatalog';
+import { buildApiTokenGrantActionCatalog, buildApiTokenGrantModelOptions, readApiTokenGrantActionCatalog, readApiTokenGrantSelectedActions, type ApiTokenGrantModelOption } from './apiTokenGrantCatalog';
 import {
     useApiTokenGrantEnvironmentName,
     useApiTokenGrantModelAgents,
@@ -146,10 +147,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     search: {
         marginBottom: theme.space.s10,
     },
-    // The Action picker scrolls itself: it takes the height left under the Back chip and the scope choice.
+    // The Action and model lists scroll themselves: each takes the height left under the Back chip and the scope choice.
     filling: {
         flex: 1,
         minHeight: 0,
+    },
+    pageColumn: {
+        width: '100%',
+        alignSelf: 'center',
     },
 }));
 
@@ -167,7 +172,7 @@ export function ApiTokenGrantPickerDone(props: Readonly<{ onPress: () => void }>
 
 /** Whether the open picker scrolls itself: its container then gives it the body's height instead of scrolling around it. */
 export function doesApiTokenGrantPickerFill(picker: ApiTokenGrantPicker | null, grant: ApiTokenGrantV1): boolean {
-    return picker === 'actionList' && grant.actions !== null;
+    return picker === 'actionList' && grant.actions !== null || picker === 'models' && grant.models !== null;
 }
 
 export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props: ApiTokenGrantEditorProps) {
@@ -570,6 +575,7 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     allTitle: string;
     onlyTitle: string;
     onlySubtitle: string | null;
+    description?: string;
     all: boolean;
     disabled?: boolean;
     onChange: (all: boolean) => void;
@@ -577,7 +583,7 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     const { theme } = useUnistyles();
     const selectedMark = <Icon name="check" size={16} color={theme.colors.text.primary} />;
     return (
-        <ItemGroup accessibilityRole="radiogroup" accessibilityLabel={props.onlyTitle}>
+        <ItemGroup accessibilityRole="radiogroup" accessibilityLabel={props.onlyTitle} description={props.description}>
             <Item
                 testID={`${props.testIDPrefix}-all`}
                 title={props.allTitle}
@@ -960,99 +966,125 @@ function ApiTokenGrantEnvironmentRow(props: Readonly<{
     );
 }
 
+const NOOP = () => {};
+
+/** The models this credential may use. Their list searches and scrolls itself: it fills the height its container gives it. */
 export const ApiTokenGrantModelsPicker = React.memo(function ApiTokenGrantModelsPicker(props: GrantPartProps) {
-    const models = props.value.models;
+    const styles = stylesheet;
+    const column = useLayoutMaxWidthStyle();
+    const { value, onChange, disabled } = props;
+    const models = value.models;
     const agents = useApiTokenGrantModelAgents(models);
-    const machine = useApiTokenGrantModelMachine(props.value.create?.machineId ?? null);
-    const selected = React.useMemo(() => new Set((models ?? []).map(apiTokenGrantModelKey)), [models]);
+    const machine = useApiTokenGrantModelMachine(value.create?.machineId ?? null);
+    const [optionsByAgent, setOptionsByAgent] = React.useState<ReadonlyMap<string, readonly ApiTokenGrantModelOption[]>>(() => new Map());
+    const publishOptions = React.useCallback((agentTargetKey: string, options: readonly ApiTokenGrantModelOption[]) => {
+        setOptionsByAgent((current) => new Map(current).set(agentTargetKey, options));
+    }, []);
+    const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set((models ?? []).map(apiTokenGrantModelKey)) }), [models]);
+    const refsByKey = React.useMemo(() => new Map(
+        [...optionsByAgent.values()].flatMap((options) => options.map((model) => [model.key, model.ref] as const)),
+    ), [optionsByAgent]);
+    const rootStep = React.useMemo<SelectionListStep>(() => ({
+        id: 'models',
+        inputPlaceholder: t('modelPickerOverlay.searchPlaceholder'),
+        ...(refsByKey.size === 0 ? { emptyStateLabel: t('settingsApiTokens.grant.models.noModels') } : {}),
+        virtualization: 'force',
+        sections: agents.flatMap((agent) => {
+            const options = optionsByAgent.get(agent.agentTargetKey) ?? [];
+            return options.length === 0 ? [] : [{
+                kind: 'static' as const,
+                id: agent.agentTargetKey,
+                title: agent.title,
+                options: options.map((model) => ({
+                    id: model.key,
+                    testID: `api-token-grant-model:${model.ref.modelId}`,
+                    label: model.name,
+                    subtitle: model.description ?? undefined,
+                    searchText: model.ref.modelId,
+                    disabled,
+                })),
+            }];
+        }),
+    }), [agents, disabled, optionsByAgent, refsByKey]);
+    const toggle = useEventCallback((key: string) => {
+        const ref = refsByKey.get(key);
+        if (ref && !disabled) onChange(toggleApiTokenGrantModel(value, ref));
+    });
 
     return (
-        <>
+        <View style={models ? styles.filling : undefined}>
             <ScopeChoice
                 testIDPrefix="api-token-grant-models-scope"
                 allTitle={t('settingsApiTokens.grant.models.any')}
                 onlyTitle={t('settingsApiTokens.grant.models.onlyThese')}
                 onlySubtitle={models ? t('settingsApiTokens.grant.selectedCount', { count: models.length }) : null}
+                description={models ? t('settingsApiTokens.grant.models.pickerDescription') : undefined}
                 all={models === null}
-                disabled={props.disabled}
-                onChange={(any) => props.onChange(setApiTokenGrantAnyModel(props.value, any))}
+                disabled={disabled}
+                onChange={(any) => onChange(setApiTokenGrantAnyModel(value, any))}
             />
             {models ? (
-                agents.length === 0 ? (
-                    <ItemGroup>
-                        <Item title={t('settingsApiTokens.grant.models.noModels')} mode="info" showChevron={false} />
-                    </ItemGroup>
-                ) : agents.map((agent) => (
-                    <ApiTokenGrantAgentModels
-                        key={agent.agentTargetKey}
-                        agent={agent}
-                        machineId={machine.machineId}
-                        serverId={machine.serverId}
-                        accountAddressAvailable={machine.accountAddressAvailable}
-                        selected={selected}
-                        {...props}
-                    />
-                ))
+                <>
+                    {agents.map((agent) => (
+                        <ApiTokenGrantAgentModelsReader
+                            key={agent.agentTargetKey}
+                            agent={agent}
+                            machineId={machine.machineId}
+                            serverId={machine.serverId}
+                            accountAddressAvailable={machine.accountAddressAvailable}
+                            granted={models}
+                            onOptions={publishOptions}
+                        />
+                    ))}
+                    <View style={[styles.filling, styles.pageColumn, column]}>
+                        <SelectionList
+                            testID="api-token-grant-models-list"
+                            inputTestID="api-token-grant-models-search"
+                            rootStep={rootStep}
+                            selection={selection}
+                            selectionMark="checkbox"
+                            onSelect={toggle}
+                            onRequestClose={NOOP}
+                            fillAvailableSpace
+                            keyboardHintsEnabled={false}
+                            autoFocusInputOnWeb={false}
+                            listAccessibilityLabel={t('settingsApiTokens.grant.models.title')}
+                        />
+                    </View>
+                </>
             ) : null}
-        </>
+        </View>
     );
 });
 
 /**
- * One Agent's choosable models: its native catalog models and the provider-connected models the
- * provider-model projection reports for it (full provider-bound refs). Mounted only while the
- * models picker is open, so the projection is read on demand.
+ * Reads one Agent's choosable models for the list: its native catalog models and the provider-connected models the
+ * provider-model projection reports for it (full provider-bound refs). Mounted only while the list is open, so the
+ * projection is read on demand.
  */
-function ApiTokenGrantAgentModels(props: GrantPartProps & Readonly<{
+function ApiTokenGrantAgentModelsReader(props: Readonly<{
     agent: ApiTokenGrantModelAgent;
     machineId: string | null;
     serverId: string | null;
     accountAddressAvailable: boolean;
-    selected: ReadonlySet<string>;
+    granted: ApiTokenGrantV1['models'];
+    onOptions: (agentTargetKey: string, options: readonly ApiTokenGrantModelOption[]) => void;
 }>) {
-    const { theme } = useUnistyles();
-    const providerGroups = useApiTokenGrantProviderModelGroups({
-        agentTargetKey: props.agent.agentTargetKey,
-        machineId: props.agent.entry ? props.machineId : null,
+    const { agent, granted, onOptions } = props;
+    const source = {
+        agentTargetKey: agent.agentTargetKey,
+        machineId: agent.entry ? props.machineId : null,
         serverId: props.serverId,
         accountAddressAvailable: props.accountAddressAvailable,
-    });
-    const resolvedNativeModels = useApiTokenGrantNativeModels({
-        agentTargetKey: props.agent.agentTargetKey,
-        machineId: props.agent.entry ? props.machineId : null,
-        serverId: props.serverId,
-        accountAddressAvailable: props.accountAddressAvailable,
-    });
+    };
+    const providerGroups = useApiTokenGrantProviderModelGroups(source);
+    const resolvedNativeModels = useApiTokenGrantNativeModels(source);
     const options = React.useMemo(() => buildApiTokenGrantModelOptions({
-        agentTargetKey: props.agent.agentTargetKey,
-        nativeModels: resolvedNativeModels ?? props.agent.nativeModels,
+        agentTargetKey: agent.agentTargetKey,
+        nativeModels: resolvedNativeModels ?? agent.nativeModels,
         providerGroups,
-        granted: props.value.models,
-    }), [props.agent, providerGroups, props.value.models, resolvedNativeModels]);
-    if (options.length === 0) return null;
-    return (
-        <ItemGroup title={props.agent.title} description={t('settingsApiTokens.grant.models.pickerDescription')}>
-            {options.map((model) => (
-                <CheckRow
-                    key={model.key}
-                    testID={`api-token-grant-model:${model.ref.modelId}`}
-                    title={model.name}
-                    subtitle={model.description}
-                    icon={props.agent.entry ? (
-                        <AgentCatalogIdentityIcon
-                            entry={props.agent.entry.agentCatalogEntry}
-                            machineId={null}
-                            serverId={null}
-                            current={false}
-                            size={18}
-                            color={theme.colors.text.secondary}
-                        />
-                    ) : undefined}
-                    checked={props.selected.has(model.key)}
-                    disabled={props.disabled}
-                    onToggle={() => props.onChange(toggleApiTokenGrantModel(props.value, model.ref))}
-                />
-            ))}
-        </ItemGroup>
-    );
+        granted,
+    }), [agent, granted, providerGroups, resolvedNativeModels]);
+    React.useLayoutEffect(() => onOptions(agent.agentTargetKey, options), [agent.agentTargetKey, onOptions, options]);
+    return null;
 }
