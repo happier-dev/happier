@@ -467,7 +467,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
         if (teamInvitationAdmission && !await isTeamMembershipAdmissionEnabled({ env: requestHomeEnv })) {
             return reply.code(403).send({ error: "signup-disabled" });
         }
-        if (purpose.tokenKind === "account" && !await isEffectiveHomeAuthMethodActionEnabled({
+        if ((purpose.tokenKind === "account" || !existingAccount) && !await isEffectiveHomeAuthMethodActionEnabled({
             env: requestHomeEnv,
             methodId: "key_challenge",
             actionId: existingAccount ? "login" : "provision",
@@ -532,82 +532,70 @@ function registerKeyChallengeAuthRoutesForPurpose(
         if (!existingAccount) {
             try {
                 ({ token, teamId: admittedTeamId } = await inTx(async (tx): Promise<{ token: string; teamId?: string | null }> => {
-                    if (purpose.tokenKind === "account") {
-                        if (!teamInvitationAdmission && (shouldDenyPublicSignupProvisioningAction({
-                            env: requestHomeEnv,
-                            requestIp: request.ip,
-                            methodId: "key_challenge",
-                            mode: "keyed",
-                        }) || !resolveAuthPolicyFromEnv(requestHomeEnv).anonymousSignupEnabled)) {
-                            throw new Error("signup-disabled");
-                        }
-                        // Read Home governance policy once inside this Serializable
-                        // transaction and pass it into both effective-method admission
-                        // and the recommended provisioning protection mode.
-                        const homeAuthenticationPolicy = await readHomeGovernancePolicyInTx(tx);
-                        const effectiveMethods = await resolveEffectiveHomeAuthMethodsInTx(tx, {
-                            env: requestHomeEnv,
-                            homeGovernancePolicy: homeAuthenticationPolicy,
-                            ...(teamInvitationAdmission ? { admission: { kind: "team_invitation" as const } } : {}),
-                        });
-                        const keyChallengeDecision = effectiveMethods.status === "ready"
-                            ? effectiveMethods.decisions.find((decision) => decision.id === "key_challenge")
-                            : null;
-                        const provisionAction = keyChallengeDecision?.actions.find((action) => action.id === "provision");
-                        if (!provisionAction?.enabled || provisionAction.mode !== "keyed") {
-                            throw new Error("signup-disabled");
-                        }
-                        // The effective decision that admitted this request also says which mode the
-                        // Home wants. The deployment default stands only where the Home names no mode
-                        // and permits that default.
-                        const homePolicy = homeAuthenticationPolicy.authentication;
-                        const homeDecidesMode = (homePolicy.status === "narrowed"
-                                && homePolicy.policy.recommendedProvisioningMode !== undefined)
-                            || !isAccountProvisionModePermittedByHomePolicy(homePolicy, effectiveDefaultEncryptionMode);
-                        const freshEncryptionMode = (homeDecidesMode ? keyChallengeDecision?.recommendedProvisionMode : null)
-                            ?? effectiveDefaultEncryptionMode;
-                        if (freshEncryptionMode === "e2ee" && !contentKeyBinding) {
-                            throw new Error("content_public_key_required");
-                        }
-                        const invitation = teamInvitationAdmission
-                            ? await resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, teamInvitationAdmission)
-                            : null;
-                        if (teamInvitationAdmission && !invitation) throw new TeamInvitationFreshAccountAdmissionAbort();
-                        const account = await provisionFreshAccountInTx(tx, {
-                            insertSemantics: {
-                                kind: "idempotent_verified_signing_identity",
-                                publicKey: publicKeyHex,
-                            },
-                            encryptionMode: freshEncryptionMode,
-                            termsAcceptance: authRequest.termsAcceptance,
-                            contentKeyBinding,
-                            directoryPreparation: sameServiceBootstrapPreparation,
-                            ...(invitation ? { teamInvitationTeamId: invitation.teamId } : {}),
-                        });
-                        await claimAccountProofInTx(tx, account.id);
-                        const accepted = teamInvitationAdmission
-                            ? await requireTeamInvitationFreshAccountAdmissionInTx(tx, {
-                                token: teamInvitationAdmission.token,
-                                accountId: account.id,
-                            })
-                            : null;
-                        return {
-                            token: await mintSignInInTx(tx, account.id),
-                            ...(accepted ? { teamId: readAdmittedTeamId(accepted) } : {}),
-                        };
+                    // A key signing in through the account service gets an ordinary Account of this Home,
+                    // so the Home's rules for new Accounts hold for both purposes.
+                    if (!teamInvitationAdmission && (shouldDenyPublicSignupProvisioningAction({
+                        env: requestHomeEnv,
+                        requestIp: request.ip,
+                        methodId: "key_challenge",
+                        mode: "keyed",
+                    }) || !resolveAuthPolicyFromEnv(requestHomeEnv).anonymousSignupEnabled)) {
+                        throw new Error("signup-disabled");
                     }
+                    // Read Home governance policy once inside this Serializable
+                    // transaction and pass it into both effective-method admission
+                    // and the recommended provisioning protection mode.
+                    const homeAuthenticationPolicy = await readHomeGovernancePolicyInTx(tx);
+                    const effectiveMethods = await resolveEffectiveHomeAuthMethodsInTx(tx, {
+                        env: requestHomeEnv,
+                        homeGovernancePolicy: homeAuthenticationPolicy,
+                        ...(teamInvitationAdmission ? { admission: { kind: "team_invitation" as const } } : {}),
+                    });
+                    const keyChallengeDecision = effectiveMethods.status === "ready"
+                        ? effectiveMethods.decisions.find((decision) => decision.id === "key_challenge")
+                        : null;
+                    const provisionAction = keyChallengeDecision?.actions.find((action) => action.id === "provision");
+                    if (!provisionAction?.enabled || provisionAction.mode !== "keyed") {
+                        throw new Error("signup-disabled");
+                    }
+                    // The effective decision that admitted this request also says which mode the
+                    // Home wants. The deployment default stands only where the Home names no mode
+                    // and permits that default.
+                    const homePolicy = homeAuthenticationPolicy.authentication;
+                    const homeDecidesMode = (homePolicy.status === "narrowed"
+                            && homePolicy.policy.recommendedProvisioningMode !== undefined)
+                        || !isAccountProvisionModePermittedByHomePolicy(homePolicy, effectiveDefaultEncryptionMode);
+                    const freshEncryptionMode = (homeDecidesMode ? keyChallengeDecision?.recommendedProvisionMode : null)
+                        ?? effectiveDefaultEncryptionMode;
+                    if (freshEncryptionMode === "e2ee" && !contentKeyBinding) {
+                        throw new Error("content_public_key_required");
+                    }
+                    const invitation = teamInvitationAdmission
+                        ? await resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, teamInvitationAdmission)
+                        : null;
+                    if (teamInvitationAdmission && !invitation) throw new TeamInvitationFreshAccountAdmissionAbort();
                     const account = await provisionFreshAccountInTx(tx, {
                         insertSemantics: {
                             kind: "idempotent_verified_signing_identity",
                             publicKey: publicKeyHex,
                         },
-                        encryptionMode: effectiveDefaultEncryptionMode,
+                        encryptionMode: freshEncryptionMode,
                         termsAcceptance: authRequest.termsAcceptance,
                         contentKeyBinding,
                         directoryPreparation: sameServiceBootstrapPreparation,
+                        ...(invitation ? { teamInvitationTeamId: invitation.teamId } : {}),
                     });
                     await claimAccountProofInTx(tx, account.id);
-                    return { token: await mintSignInInTx(tx, account.id) };
+                    const accepted = teamInvitationAdmission
+                        ? await requireTeamInvitationFreshAccountAdmissionInTx(tx, {
+                            token: teamInvitationAdmission.token,
+                            accountId: account.id,
+                        })
+                        : null;
+                    return {
+                        token: await mintSignInInTx(tx, account.id),
+                        ...(accepted ? { teamId: readAdmittedTeamId(accepted) } : {}),
+                    };
                 }, { isolationLevel: "Serializable" /* Account provisioning composes Home policy, invitation/Team admission and directory preferences. */ }));
             } catch (error) {
                 if (error instanceof FreshAccountProvisionAbort && error.code === 'terms_acceptance_required') {

@@ -4,6 +4,7 @@ import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryMeResponseV1Schema }
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthSuccessResponseSchema, ExternalOAuthParamsResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3, type KeyChallengeContinuationV1, type KeyChallengeProofSuite, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -246,6 +247,12 @@ export async function authenticateCliAccountService(
       const keyPair = rotatedKey ? null : tweetnacl.sign.keyPair.fromSeed(key);
       const locator = rotatedKey?.locator ?? keyPair?.publicKey;
       if (!locator) return { kind: 'key_required' };
+      // A Home that makes this key's Account encrypted needs its content key, vouched for by the key itself.
+      const contentPublicKey = keyPair && tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(key)).publicKey;
+      const contentBinding = keyPair && contentPublicKey ? {
+        contentPublicKey: encodeBase64(contentPublicKey),
+        contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: keyPair.secretKey, contentPublicKey })),
+      } : {};
       const redeem = async (proofSuite: KeyChallengeProofSuite) => {
         input.signal?.throwIfAborted();
         const issue = KeyChallengeV2IssueResponseSchema.safeParse(await readJson(await request(
@@ -265,7 +272,7 @@ export async function authenticateCliAccountService(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: input.signal,
-          body: JSON.stringify(proof),
+          body: JSON.stringify({ ...proof, ...contentBinding }),
         });
         return { kind: 'response' as const, response };
       };

@@ -7,6 +7,7 @@ import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/aut
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -311,7 +312,8 @@ describe('CLI Account Service authentication', () => {
 
   it('provisions a new key Account through the exact Directory purpose and returns generated recovery material', async () => {
     const generatedRecoveryKey = new Uint8Array(32).fill(13);
-    const request = vi.fn(async (path: string) => {
+    let proof: Record<string, string> = {};
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
       if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount());
       if (path.endsWith('/challenge')) return new Response(JSON.stringify({
         challengeId: 'challenge_new_account',
@@ -320,6 +322,7 @@ describe('CLI Account Service authentication', () => {
         issuedAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       }), { status: 200 });
+      proof = JSON.parse(String(init?.body));
       return new Response(JSON.stringify({ token: 'new-restricted-directory-token' }), { status: 200 });
     });
 
@@ -338,6 +341,11 @@ describe('CLI Account Service authentication', () => {
       },
       recoveryKey: generatedRecoveryKey,
     });
+    // The Home makes an encrypted Account only with the content key the new key itself vouches for.
+    const contentPublicKey = decodeBase64(proof.contentPublicKey ?? '');
+    expect(contentPublicKey).toEqual(tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(generatedRecoveryKey)).publicKey);
+    expect(verifyAccountContentKeyBindingV1({ accountSigningPublicKey: tweetnacl.sign.keyPair.fromSeed(generatedRecoveryKey).publicKey,
+      contentPublicKey, signature: decodeBase64(proof.contentPublicKeySig ?? '') })).not.toBeNull();
   });
 
   it('finalizes provider OAuth only after the loopback callback repeats the exact Account Service binding', async () => {

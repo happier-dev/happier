@@ -218,6 +218,43 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
         }
     });
 
+    it.each([
+        { home: "permits only encrypted Accounts", policy: { permittedAccountModes: ["e2ee"] }, born: "e2ee" },
+        { home: "admits new Accounts only by invitation", policy: { admission: "invitation_only" }, born: null },
+        { home: "names no rule", policy: null, born: "plain" },
+    ])("applies the Home's rules to a new Account asked for through the account service when the Home $home", async ({ policy, born }) => {
+        harness.resetEnv({
+            AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+        });
+        await db.homeGovernancePolicy.deleteMany({});
+        if (policy) await db.homeGovernancePolicy.create({ data: { id: "home", authenticationPolicy: { v: 1, ...policy } } });
+        const signing = tweetnacl.sign.keyPair();
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const contentPublicKeySig = signAccountContentKeyBindingV1({
+            accountSigningSecretKey: new Uint8Array(signing.secretKey), contentPublicKey,
+        });
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+        try {
+            const response = await app.inject({
+                method: "POST", url: "/v1/auth/account-directory",
+                payload: await createHomeKeySignIn(app, { signing, purpose: "account_directory", contentPublicKey, contentPublicKeySig }),
+            });
+            expect(response.statusCode, response.body).toBe(born ? 200 : 403);
+            const persisted = await db.account.findUnique({
+                where: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)) },
+                select: { encryptionMode: true },
+            });
+            expect(persisted?.encryptionMode ?? null).toBe(born);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("forwards the retryable upstream failure to an incumbent device instead of an opaque invalid token", async () => {
         // An already-proven device signing for its own expected Account must be
         // told to retry when the provider catalog is temporarily unreachable;
