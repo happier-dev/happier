@@ -1213,7 +1213,7 @@ it.each([
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode,
-      contentKeyFingerprint: keySnapshot ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+      contentKeyFingerprint: keySnapshot?.contentPublicKeyFingerprint ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         keySnapshot.contentPublicKeyFingerprint) : null }) };
     if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [rule] } };
     if (path === '/v2/account/session-follow-preferences') return { status: 200, data: { assigned: false, direct: false, team: false, group: false } };

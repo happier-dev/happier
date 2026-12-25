@@ -301,7 +301,6 @@ describe('createSessionConfigOptionOverrideSynchronizer', () => {
       publisher?.dispose();
       await metadataSession?.close();
       await native.dispose();
-      await factory.dispose?.();
     }
   });
 

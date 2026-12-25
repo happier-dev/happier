@@ -12,11 +12,15 @@ export function createWorkflowDataPluginRuntimeFixture(
 ) {
     return createAuthoredAdmittedPluginRuntimeFixture({
         ...(runtimeOptions ? { runtimeOptions } : {}),
-        plugins: [neon, supabase].map(plugin => ({
-            manifest: plugin.manifest,
-            files: { [plugin.manifest.entrypoints!.daemon]: 'export function activate() {}' },
-            instantiateCommittedModule: () => ({ activate: plugin.activate }),
-        })),
+        plugins: [neon, supabase].map(plugin => {
+            const daemonEntrypoint = plugin.manifest.entrypoints?.daemon;
+            if (typeof daemonEntrypoint !== 'string') throw new Error('Expected the daemon entrypoint of the workflow data plugin');
+            return {
+                manifest: plugin.manifest,
+                files: { [daemonEntrypoint]: 'export function activate() {}' },
+                instantiateCommittedModule: () => ({ activate: plugin.activate }),
+            };
+        }),
         resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
         })),

@@ -56,7 +56,7 @@ it.each([
             contribution: { id: 'deepsec', qualifiedId: `${PLUGIN_MANIFEST.id}/agents/deepsec` },
             surface: 'agent', signal, services, agent: { id: 'deepsec' }, protocols: { acp: { open: unused } },
             ui: { present: unused, notify: unused, status: { set: unused }, widget: { set: unused },
-                title: { set: unused }, composer: { replace: unused } } };
+                composer: { replace: unused } } };
         const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
         try {
             const factory = plugin.registration('agents', 'deepsec')?.factory;

@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import credentialAxios from '@/api/client/credentialAxios';
@@ -167,8 +168,8 @@ describe('native Setup reviewed child admission', () => {
       } catch (error) { boundaryFailure = error; throw error; }
     });
     try {
-      const result = await invokeHostReviewedChildV1({ parent: { actionId: 'machines.setup.apply', input: parentInput },
-        child: { action: 'machines.setup.apply', role: 'setup-1', input }, context, approvedBy: { accountId: 'alice' },
+      const result = await invokeHostReviewedChildV1({ parent: { actionId: 'machines.setup.apply', input: z.record(z.string(), StrictJsonValueSchema).parse(parentInput) },
+        child: { action: 'machines.setup.apply', role: 'setup-1', input: StrictJsonValueSchema.parse(input) }, context, approvedBy: { accountId: 'alice' },
         admittedReview: { action: 'machines.setup.apply', role: 'setup-1', surface: 'ui' },
         execute: (_input, issued) => dispatchOriginalAccountAction({ actionId: 'machines.setup.apply', input,
           requestId, target, credentials: fixture.credentials, serverHttpBaseUrl: 'https://home.test', serverIdentityId: 'srv_home',

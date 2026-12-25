@@ -168,7 +168,7 @@ async function writeGrokUnifiedSession(home: string, id: string, journal: string
 
 it('admits a unified Grok Connected Account Resume only for the selected vendor Session', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-grok-unified-resume-'));
-  const cleanups: Array<() => Promise<void>> = [];
+  const cleanups: Array<() => void | Promise<void>> = [];
   try {
     const native = join(root, 'machine');
     const id = 'selected-session';
@@ -313,7 +313,7 @@ it.each(['subscription', 'api-key'] as const)('launches selected Grok %s B over 
   const root = await mkdtemp(join(tmpdir(), 'happier-selected-grok-'));
   const native = join(root, 'native');
   const leases: Array<{ dispose(): void }> = [];
-  const cleanups: Array<() => Promise<void>> = [];
+  const cleanups: Array<() => void | Promise<void>> = [];
   try {
     const agentId = grokAgentId;
     const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId, contributions: runtime.registry.contributes });

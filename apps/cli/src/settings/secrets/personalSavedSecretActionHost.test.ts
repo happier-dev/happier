@@ -221,6 +221,7 @@ describe('personal Saved Secret key rotation', () => {
         const fixture = await finiteFixture();
         let writes = 0;
         const source = await createSecretSourceHostFixture({ runtime: {
+            async acquire() { throw new Error('An export never reads the target secret source'); },
             async store(input) { writes += 1; return { ok: true, account: input.account, reference: 'fixture://stored' }; },
         } });
         try {
@@ -230,8 +231,10 @@ describe('personal Saved Secret key rotation', () => {
                     isCurrent: async () => true, secretSources: source.host }),
                 home: async ({ input }) => {
                     const request = SharedSavedSecretUpdateInputV1Schema.parse(input);
-                    const resource = fixture.resources.find(row => 'resourceId' in row && row.resourceId === request.resourceId)!;
-                    resource.entry = { ...resource.entry, revision: 8 };
+                    const index = fixture.resources.findIndex(row => 'resourceId' in row && row.resourceId === request.resourceId);
+                    const resource = fixture.resources[index];
+                    if (!resource || !('resourceId' in resource)) throw new Error('Expected the exported resource');
+                    fixture.resources[index] = { ...resource, entry: { ...resource.entry, revision: 8 } };
                     return { resourceId: request.resourceId, revision: 8 };
                 } });
             const result = await execute({ actionId: 'secrets.export', input: {

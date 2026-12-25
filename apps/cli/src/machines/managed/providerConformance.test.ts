@@ -101,7 +101,8 @@ for (const leaf of leaves) {
     const accountPlaced = new Set(accountExecution.kind === 'available' ? projectAccountManagedProvisioners([accountExecution])
         .filter(entry => entry.acquireExecutionTarget === 'account').map(entry => entry.contribution.localId) : []);
     const hostAccessOf = (actionId: string) => {
-        const declared = manifest.contributes.actions?.find(action => action.id === actionId)?.hostAccess ?? [];
+        const hostAccess = manifest.contributes.actions?.find(action => action.id === actionId)?.hostAccess;
+        const declared: readonly unknown[] = Array.isArray(hostAccess) ? hostAccess : [];
         return [...manifest.hostAccess.required, ...manifest.hostAccess.optional].filter(access => declared.includes(access.id));
     };
     for (const declared of manifest.contributes.machineProvisioners ?? []) {

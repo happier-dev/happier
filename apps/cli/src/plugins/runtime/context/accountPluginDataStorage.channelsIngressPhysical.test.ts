@@ -424,7 +424,7 @@ describe('Channels C3 physical E2EE ingress batches', () => {
                 ...unavailableServices,
                 storage: { ...unavailableServices.storage, account },
                 // Notification delivery is a separate host boundary from Data custody.
-                notifications: { send: async () => ({ deliveries: [], replayed: false }) },
+                notifications: { ...unavailableServices.notifications, send: async () => ({ deliveries: [], replayed: false }) },
             },
         } satisfies PluginInvocationContext;
         const now = Date.now();
@@ -527,9 +527,9 @@ describe('Channels C3 physical E2EE ingress batches', () => {
             const readsBefore = boundary.capturedReadPaths.length;
             const queriesBefore = boundary.capturedQueryRequests.length;
             const dueContext: PluginInvocationContext = { ...context, services: { ...context.services,
-                actions: { getCurrentExecutionRouting: async () => ({ serverIdentityId: 'srv_account_one',
+                actions: { ...unavailableServices.actions, getCurrentExecutionRouting: async () => ({ serverIdentityId: 'srv_account_one',
                     machineId: 'machine-1', pluginId: CHANNELS_PLUGIN_ID }) },
-            } as PluginServices };
+            } };
             const nextDue = await channels.nextDue(dueContext);
             const queries = boundary.capturedQueryRequests.slice(queriesBefore);
             const connectionQueries = queries.filter(request => request.indexId === 'by-kind');

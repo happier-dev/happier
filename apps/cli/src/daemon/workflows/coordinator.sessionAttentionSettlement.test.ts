@@ -8,9 +8,8 @@ import {
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
-import { setWorkflowStepExecutionField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, withoutWorkflowStepRole } from './workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from './workflowActionContext';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
@@ -220,8 +219,8 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     { decision: 'error', expected: null },
   ] as const)('FD3-2: uses the triggering question in the gallery starter ($decision)', async ({ decision, expected }) => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
-    const { name: _starterName, ...definition } = setWorkflowStepExecutionField(
-      { ...starter.definition, name: starter.key, defaults: { ...starter.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined,
+    const definition = withoutWorkflowStepRole(
+      { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, 'triage',
     );
     const triggeringRequest = { requestId: 'req-1', turnId: 'turn-1', kind: 'user_action' as const, tool: 'AskUserQuestion', arguments: { question: 'Continue?' } };
     const answers: unknown[] = [];
@@ -354,8 +353,8 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     { pendingRequests: null, reason: 'source_unavailable' },
   ] as const)('W4: settles $reason without entering the classifier when status has no triggering request', async ({ pendingRequests, reason }) => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
-    const { name: _starterName, ...definition } = setWorkflowStepExecutionField(
-      { ...starter.definition, name: starter.key, defaults: { ...starter.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined,
+    const definition = withoutWorkflowStepRole(
+      { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, 'triage',
     );
     const session = projectSessionSummaryV1({ row: { id: 'sess-1', active: true, activeAt: 2000, createdAt: 1000, updatedAt: 2000 }, metadata: null, encryption: null });
     const store = createInMemoryWorkflowCoordinatorStore();

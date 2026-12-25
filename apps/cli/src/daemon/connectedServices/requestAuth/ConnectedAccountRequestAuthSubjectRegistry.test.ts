@@ -168,7 +168,7 @@ describe('ConnectedAccountRequestAuthSubjectRegistry', () => {
             subjectId: unionLease.subjectId,
             uses: [use],
             legacyServiceKeyedCompatibility: true,
-            registerRedaction: (values) => agentRedactions.push([...values]),
+            registerRedaction: (values) => { agentRedactions.push([...values]); },
         });
         const managedSubject = scopeConnectedAccountSessionPurposeBindingLease({
             lease: unionLease,

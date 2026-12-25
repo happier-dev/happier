@@ -50,7 +50,7 @@ describe('createNativeAgentSessionPublications', () => {
         endpoint: { mode: 'managed-spawn' }, models: publications.services.models,
         ...(source === 'provider' ? { env } : {}),
         request: { kind: 'create', cwd: '/repo', sessionId: 'catalog-session',
-          configuration: { model: { value: model.id, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 0 }, options: {} },
+          configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: model.id, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 0 }, options: {} },
           ...(source === 'provider' ? { providerBinding: { connectionId, model,
             materialization: { v: 1 as const, kind: 'spawnEnv' as const } } } : {}),
         },

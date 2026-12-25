@@ -1,3 +1,4 @@
+import type { ProviderBrokerExternalRequestPolicySnapshot } from './providerBrokerRequestHandler';
 import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import type { ProviderBrokerRequestPolicyProjectionV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { once } from 'node:events';
@@ -299,7 +300,6 @@ describe('createProviderBrokerRequestHandler', () => {
             resourceRevision: 7,
             source: providerSource,
             policy: null,
-            modelCatalog: modelCatalog((candidate) => candidate === modelId ? modelId : null, [modelId]),
         } satisfies ProviderBrokerRequestPolicyProjectionV1;
         const handle = createProviderBrokerRequestHandler({
             shareAdmission: plainShareAdmission(), ...handlerSecurity,
@@ -308,6 +308,7 @@ describe('createProviderBrokerRequestHandler', () => {
             resolveRequestPolicy: async ({ authorizedResource }) => ({
                 ...await handlerSecurity.resolveRequestPolicy(),
                 ...(authorizedResource ?? requestPolicySnapshot),
+                modelCatalog: modelCatalog((candidate) => candidate === modelId ? modelId : null, [modelId]),
             }),
         });
         const endpointRequest = (headers: Record<string, string>) => handle({
@@ -693,13 +694,13 @@ describe('createProviderBrokerRequestHandler', () => {
             admit: vi.fn(),
             admitExternal: vi.fn(),
             authorizeModelCatalog,
-            resolveExternalRequestPolicy: async () => ({
-                kind: 'model_catalog' as const,
+            resolveExternalRequestPolicy: async (): Promise<ProviderBrokerExternalRequestPolicySnapshot> => ({
+                kind: 'model_catalog',
                 resourceRevision: 7,
                 applications: [
-                    { protocol: 'openai_chat_completions' as const, agentTargetKey: 'codex' },
-                    { protocol: 'openai_responses' as const, agentTargetKey: 'codex' },
-                    { protocol: 'anthropic_messages' as const, agentTargetKey: 'claude' },
+                    { implementationIdentity: payload.application.implementationIdentity, endpointTemplateId: payload.application.endpointTemplateId, protocol: 'openai-chat', agentTargetKey: 'codex' },
+                    { implementationIdentity: payload.application.implementationIdentity, endpointTemplateId: payload.application.endpointTemplateId, protocol: 'openai-responses', agentTargetKey: 'codex' },
+                    { implementationIdentity: payload.application.implementationIdentity, endpointTemplateId: payload.application.endpointTemplateId, protocol: 'anthropic', agentTargetKey: 'claude' },
                 ],
                 policy: {
                     allowedProtocolKinds: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'],
@@ -714,6 +715,7 @@ describe('createProviderBrokerRequestHandler', () => {
             context: {
                 kind: 'external',
                 binding: {
+                    v: 1,
                     kind: 'external_api_key',
                     requestId: 'req-1',
                     teamId: 'team-1',
@@ -724,6 +726,7 @@ describe('createProviderBrokerRequestHandler', () => {
                 },
             },
             carrierRequest: {
+                v: 1,
                 requestId: 'req-1',
                 teamId: 'team-1',
                 resourceId: 'resource-1',

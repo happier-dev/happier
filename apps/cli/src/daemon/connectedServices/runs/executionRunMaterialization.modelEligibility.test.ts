@@ -1245,9 +1245,9 @@ describe('composed finite Run model recovery', () => {
                   activeProfileId: group.activeConnectedAccountId,
                   generation: group.generation,
                   displayName: group.displayName,
-                  memberProfileIds: group.members.map(
-                    (member) => member.connectedAccountId,
-                  ),
+                  memberProfileIds: group.members
+                    .filter(isOwnedQualifiedConnectedAccountGroupMemberV4)
+                    .map((member) => member.connectedAccountId),
                 },
               ],
             },

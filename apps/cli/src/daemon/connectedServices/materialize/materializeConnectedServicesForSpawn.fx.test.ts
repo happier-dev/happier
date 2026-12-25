@@ -1,3 +1,4 @@
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,7 @@ import { materializeConnectedServicesForSpawn } from './materializeConnectedServ
 let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => {
   const assets = Object.fromEntries(await Promise.all((FX_PLUGIN.manifest.contributes.resources ?? []).flatMap(resource =>
-    resource.kind === 'asset' ? [readFile(join(import.meta.dirname, '../../../../../../packages/plugins/fx', resource.path)).then(contents => [resource.path, contents] as const)] : [])));
+    resource.kind === 'asset' && typeof resource.path === 'string' ? [readFile(join(import.meta.dirname, '../../../../../../packages/plugins/fx', resource.path)).then(contents => [resource.path, contents] as const)] : [])));
   runtime = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     plugins: [{ manifest: FX_PLUGIN.manifest, replaceExisting: true,
       files: { '.happier-plugin-build/daemon.js': 'export function activate() {}',
@@ -81,8 +82,7 @@ it('prepares a private FX HOME for a selected environment-only key before native
     const selectedEnvironment = result.env;
     const parsed = parsePluginManifest(FX_PLUGIN.manifest);
     if (!parsed.ok) throw new Error('Invalid FX source declaration');
-    const agent = parsed.manifest.contributes.agents?.find(agent => agent.id === 'fx');
-    if (!agent) throw new Error('Missing FX source Agent');
+    const agent = PluginAgentContributionV2Schema.parse(parsed.manifest.contributes.agents?.find(agent => agent.id === 'fx'));
     childFixture = createAcpMcpPolicyFixture({ agent, pluginId: FX_PLUGIN.manifest.id,
       models: { currentModelId: 'selected-model', availableModels: [{ modelId: 'selected-model', name: 'Selected model' }] },
       async factory(context) {

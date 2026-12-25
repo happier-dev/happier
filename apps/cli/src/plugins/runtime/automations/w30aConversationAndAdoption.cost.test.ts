@@ -93,6 +93,7 @@ describe('W30-A CLI Conversation Admission, Watcher Broker & Webhook Delivery Co
       resultDelivery: { kind: 'none' as const },
     };
     const caller = {
+      kind: 'plugin' as const,
       pluginId: 'happier.channels',
       contributionLocalId: 'ingress-v1',
       occurrenceId: 'occ-1',

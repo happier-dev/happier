@@ -1,3 +1,4 @@
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -325,13 +326,14 @@ describe('listExecutionRuns', () => {
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Work', permissionMode: 'read_only',
             retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
         }, undefined, requester('run-requester'));
+        const backendTarget = readBackendTargetRefV2({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' });
         // Real stored markers: the published marker carries no attribution, so the scope must come from the store.
-        await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-marker', status: 'succeeded', startedAtMs: 3 }),
+        await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-marker', status: 'succeeded', startedAtMs: 3 }), backendTarget,
             pid: process.pid, updatedAtMs: 4, happySessionId: sessionId, requesterWorkAttributionV1: requester('run-requester') });
-        await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-unattributed', status: 'succeeded', startedAtMs: 4 }),
+        await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-unattributed', status: 'succeeded', startedAtMs: 4 }), backendTarget,
             pid: process.pid, updatedAtMs: 5, happySessionId: sessionId });
         // The Machine owner's own Run beside the requester's: a fallback to the installed Account would show it.
-        await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-owner', status: 'succeeded', startedAtMs: 5 }),
+        await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-owner', status: 'succeeded', startedAtMs: 5 }), backendTarget,
             pid: process.pid, updatedAtMs: 6, happySessionId: sessionId, requesterWorkAttributionV1: requester('machine-owner') });
         listExecutionRunMarkers.mockImplementation(registry.listExecutionRunMarkers);
         readRawSessionHistoryRows.mockResolvedValue([]);

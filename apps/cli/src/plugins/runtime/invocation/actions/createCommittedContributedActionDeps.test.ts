@@ -404,6 +404,7 @@ it('forwards requesterAccountId and requesterContext.approvalContext when readin
           kindVersion: 1 as const,
           id: 'project-choice',
           title: 'Project',
+          semantic: 'project',
           valueSchema: { type: 'string' },
           options: { resource: 'target-options' },
         },

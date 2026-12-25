@@ -263,7 +263,7 @@ describe('foreground Connected Account custody through real authored Agent activ
             teamResourceSelections,
             // The Home catalog is the network projection boundary; its
             // canonical defaults owner resolves these values into slot intent.
-            resolveTeamCredentialResourceCatalog: async () => ({ serverId: 'home-a', accountId: 'recipient', resources }),
+            resolveTeamCredentialResourceCatalog: async () => ({ serverId: 'home-a', accountId: 'recipient', resources: [...resources] }),
           }),
         } : {}),
       });

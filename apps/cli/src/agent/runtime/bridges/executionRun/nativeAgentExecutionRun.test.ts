@@ -78,6 +78,7 @@ it('keeps finite native cleanup and its credentials alive after host terminal re
     const effects: string[] = [];
     const runtime: AgentRuntime = { executionRuns: {
         open(request, context) {
+            if (request.kind !== 'create') throw new Error('Expected a new Run');
             return createFiniteExecutionRunHostRuntime({
                 request, signal: context.signal,
                 unsupportedSendDiagnostic: { code: 'unsupported', severity: 'error' },

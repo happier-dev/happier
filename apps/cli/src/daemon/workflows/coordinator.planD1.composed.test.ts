@@ -7,13 +7,12 @@ import { ActionsSettingsV1Schema, createActionExecutor } from '@happier-dev/prot
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
-import { setWorkflowStepExecutionField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { buildCheckFirstSugar } from '../../../../ui/sources/components/workflows/editor/checkFirstSugar';
-import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, withoutWorkflowStepRole } from './workflowCoordinator.testkit';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 
@@ -72,8 +71,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     });
     const conversations: unknown[] = [];
     const store = createInMemoryWorkflowCoordinatorStore();
-    const definition = setWorkflowStepExecutionField(
-      { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, 'investigate-ci', 'roleId', undefined,
+    const definition = withoutWorkflowStepRole(
+      { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, 'investigate-ci',
     );
     const coordinator = createTestWorkflowCoordinator({
       store,

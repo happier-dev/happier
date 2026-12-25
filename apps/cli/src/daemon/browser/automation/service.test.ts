@@ -3,6 +3,7 @@ import {
   BrowserAutomationTimelineV1Schema,
   type BrowserAutomationActionRequestV1,
 } from '@happier-dev/protocol/browser/automation/v1';
+import type { BrowserCommandDispatchResultV1 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createBrowserAutomationDaemonService } from './service';
@@ -150,7 +151,7 @@ describe('browser automation daemon service', () => {
   it('gives control to the screen that types an address, also from the screen that had it', async () => {
     const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
     const [anna, ben] = [{ ...view, viewerId: 'anna' }, { ...view, viewerId: 'ben' }];
-    const dispatched = { v: 1, commandId: 'go', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] } as const;
+    const dispatched: BrowserCommandDispatchResultV1 = { v: 1, commandId: 'go', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
     try {
       service.registerViewer(anna);
       service.registerViewer(ben);

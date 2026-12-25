@@ -1,4 +1,5 @@
-import type { WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowDefinitionV1, WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows';
+import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { mergeWorkflowResultProvenanceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowCoordinator, workflowInvocationKey, type WorkflowCoordinatorInvocation, type WorkflowCoordinatorStore } from './coordinator';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -11,6 +12,15 @@ import { materializeWorkflowContainerResult } from './workflowContainerResult';
 
 type FrozenCoordinatorFields = 'authoredDefinition' | 'materializedLeaves' | 'frozenChildren' | 'workDepth';
 type CoordinatorRunInput = Parameters<ReturnType<typeof createWorkflowCoordinator>['run']>[0];
+
+/** A gallery starter whose step keeps the definition's Agent instead of the Role it names. */
+export function withoutWorkflowStepRole(definition: WorkflowDefinitionV1, blockId: string): WorkflowDefinitionV1 {
+  return updateWorkflowBlock(definition, blockId, block => {
+    if (block.kind !== 'step' || block.execution?.roleId === undefined) throw new Error(`Expected the starter step ${blockId} to name a Role`);
+    const { roleId: _roleId, ...execution } = block.execution;
+    return { ...block, execution };
+  });
+}
 
 /** Unit fixtures enter the real coordinator with the same frozen fields as production admission. */
 export function createTestWorkflowCoordinator(deps: Parameters<typeof createWorkflowCoordinator>[0],

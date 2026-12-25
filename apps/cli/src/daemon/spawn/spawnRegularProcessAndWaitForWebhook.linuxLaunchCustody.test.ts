@@ -216,7 +216,7 @@ describe('fresh Linux launch custody', () => {
     const exercise = async () => {
       const shared = {
         args: ['codex'], directory, options: { directory }, trackedSpawnOptions: { directory },
-        normalizedExistingSessionId: existingSessionId, effectiveResume: '', directoryCreated: false,
+        normalizedExistingSessionId: existingSessionId, effectiveResume: '', directoryCreated: false, withholdsHostEnvironment: false,
         extraEnvForChildWithMessage: { HAPPIER_PROCESS_OWNER: 'forged-target-owner' },
         processEnv: { ...process.env, PATH: directory, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/fixture/bus', HAPPIER_HOME_DIR: configuration.happyHomeDir, HAPPIER_PROCESS_OWNER: daemonOwner },
         runnerLaunchOptions: { runtimeDecision: { runtime: 'node', argvPrefix: [osBoundary.runnerPath] } },
@@ -230,7 +230,6 @@ describe('fresh Linux launch custody', () => {
       const pending = host === 'regular' ? spawnRegularProcessAndWaitForWebhook(shared)
         : host === 'tmux' ? spawnTmuxHostedSessionAndWaitForWebhook({
           ...shared,
-          withholdsHostEnvironment: false,
           terminalRequest: { requested: 'tmux', tmux: { sessionName: 'fixture', isolated: true, tmpDir: null, source: 'typed' } },
           effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
           sessionControlArgs: [],

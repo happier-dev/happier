@@ -79,12 +79,12 @@ describe('the setup a Review takes from its Session', () => {
       expect(host.asked).toEqual([]);
     }
   });
-  it.each([
+  it.each<[string, ActionExecutorContext]>([
     ['a computer request', { ...own, machineAdmission: { ...machine, actorAccountId: 'other-account' } }],
     ['a Workflow', { ...own, admittedHostWorkflowRequester: { ...machine, actorAccountId: 'other-account' } }],
-  ] as const)("reads nothing for another person's start through %s", async (_name, context) => {
+  ])("reads nothing for another person's start through %s", async (_name, context) => {
     const host = createSessionHost();
-    await expect(host.read({ sessionId, reviewers: [{ agentTargetKey: CODEX }] }, context as ActionExecutorContext)).resolves.toBeNull();
+    await expect(host.read({ sessionId, reviewers: [{ agentTargetKey: CODEX }] }, context)).resolves.toBeNull();
     expect(host.resolveTransportForSession).not.toHaveBeenCalled();
   });
   it('reads nothing from a Session shared by another person', async () => {

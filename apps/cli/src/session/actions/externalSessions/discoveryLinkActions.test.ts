@@ -520,7 +520,12 @@ describe('host-synthesized external session candidate deletion', () => {
         }, {
             cloudRead: {
                 credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+                serverHttpBaseUrl: 'https://home.test',
                 accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'plain', updatedAt: 1 }),
+                linkedSessionId: undefined,
+                signal: new AbortController().signal,
+                select: async () => { throw new Error('Listing candidates selects no connected Account'); },
+                dispose: async () => {},
             },
         });
 

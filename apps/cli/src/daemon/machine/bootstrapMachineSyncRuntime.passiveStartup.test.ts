@@ -1,4 +1,5 @@
 import '@/testkit/async/mockNodeTimers';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -62,7 +63,7 @@ it('waits for the existing online feature refresh before the one-shot Workflow r
   const featureStarted = createDeferred<void>();
   const featureRead = createDeferred<void>();
   const ready = { status: 'ready' as const, provenance: 'authenticated' as const,
-    features: { features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} } };
+    features: FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) };
   const featureStore = createServerFeaturesSnapshotStore({ fetchSnapshot: async () => {
     featureStarted.resolve();
     await featureRead.promise;
@@ -356,9 +357,9 @@ it('applies Agent Account settings after startup and reconnect, and retires its 
       .toEqual({ cleanupPeriodDays: 365, theme: 'dark' }));
     expect(state.providerSettingsSourceV1?.pid).toBe(process.pid);
     expect(state.providerSettingsSourceV1?.startedAt).toBe(100);
-    expect(state.providerSettingsV1?.claude?.targets).toEqual(expect.arrayContaining([
+    expect(state.providerSettingsV1?.claude).toMatchObject({ targets: expect.arrayContaining([
       expect.objectContaining({ id: 'native', status: 'applied', currentDays: 365 }),
-    ]));
+    ]) });
 
     // A missed Account push is reconciled by the existing reconnect edge.
     policy = { mode: 'days', days: 36500 };

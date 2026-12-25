@@ -60,7 +60,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
       await app.ready();
       const restoreHttp = installAxiosFastifyAdapter({ app, origin: new URL(resolveServerHttpBaseUrl()).origin });
       const transfer = createDaemonTransferRuntimeStatePublisher({ initialTransferState: createDaemonTransferRuntimeState({
-        directPeer: { featureEnabled: false, serverEnabled: false, bindHost: '127.0.0.1', bindPort: 0, advertisedHosts: [] },
+        directPeer: { featureEnabled: false, serverEnabled: false },
       }) });
       type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
       let publishOnline: (() => void) | undefined;

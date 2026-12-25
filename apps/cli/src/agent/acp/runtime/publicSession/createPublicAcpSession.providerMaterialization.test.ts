@@ -1,3 +1,4 @@
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -120,8 +121,7 @@ describe('ACP Provider files in a member launch', () => {
           const opening = placement === 'native-root' ? (async () => {
             const parsed = parsePluginManifest(KIMI_PLUGIN.manifest);
             if (!parsed.ok) throw new Error('Invalid Kimi manifest');
-            const agent = parsed.manifest.contributes.agents?.find(agent => agent.id === 'kimi');
-            if (!agent) throw new Error('Missing Kimi Agent');
+            const agent = PluginAgentContributionV2Schema.parse(parsed.manifest.contributes.agents?.find(agent => agent.id === 'kimi'));
             const fixture = createAcpSessionRuntimeContextFixture({ agent, pluginId: parsed.manifest.id,
               sessionId: request.sessionId, directory: root, signal: controller.signal,
               protocols: { acp: { open: (request, options) => createPublicAcpSession(request, options, dependencies),

@@ -585,7 +585,7 @@ describe('openProject with a subfolder the repository lacks', () => {
       source: { kind: 'repository', selector: {
         provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'team/app' }, protocol: 'https' } },
-      materialization: { kind: 'clone', destinationParentPath: root } },
+      materialization: { kind: 'clone', destinationParentPath: root, destinationDirectoryName: 'app' } },
     { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account',
       registry: createScmBackendRegistry([]), readCredentials: async () => { throw new Error('Never the owner\'s sign-in'); } },
     { signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization: authorization,
@@ -824,7 +824,7 @@ describe('openProject with a subfolder the repository lacks', () => {
       hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(
         makeProviderRegistry(makeCloneTargetDescription(remote))),
     })]);
-    const rows: unknown[] = [];
+    const rows: ProjectAccountRowV1[] = [];
     vi.spyOn(axios, 'get').mockImplementation(plainAccountRead);
     vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary(rows));
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;

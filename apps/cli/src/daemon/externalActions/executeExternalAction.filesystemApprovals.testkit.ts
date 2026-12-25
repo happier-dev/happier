@@ -391,7 +391,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     const recipientPublicKey = new Uint8Array(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     protectedMoveCredentials = { token: credentials.token, encryption: { ...material, publicKey: recipientPublicKey } };
     // The computer of an encrypted Account holds the Account's key itself; a request only proves it.
-    credentials.encryption = protectedMoveCredentials.encryption;
+    Object.assign(credentials, { encryption: protectedMoveCredentials.encryption });
     await writeStoredCredentialsForServerId('srv_n2', credentials);
     const sealMachineKey = () => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
       recipientPublicKey, randomBytes: tweetnacl.randomBytes })).toString('base64');

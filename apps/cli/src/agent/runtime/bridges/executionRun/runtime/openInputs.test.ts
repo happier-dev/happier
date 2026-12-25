@@ -229,7 +229,8 @@ describe('resolveExecutionRunChildSelection', () => {
             backendTarget: codexTarget, lifecycle: 'attached', parent: appliedParent, connectedServices: null,
         });
         expect(resolved).toMatchObject({ modelId: 'applied-model', connectedServices: null });
-        expect(resolved.modelSelection?.providerConnectionId ?? null).toBeNull();
+        const selection = resolved.modelSelection;
+        expect(selection && 'providerConnectionId' in selection ? selection.providerConnectionId : null).toBeNull();
     });
 
     it.each(['independent', 'retained'] as const)('keeps %s choices independent of live parent edits', (lifecycle) => {

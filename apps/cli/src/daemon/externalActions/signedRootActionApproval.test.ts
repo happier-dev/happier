@@ -1,3 +1,4 @@
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { expect, it } from 'vitest';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import { createSignedRootActionApprovalAcknowledgement } from './signedRootActionApproval';
@@ -34,7 +35,7 @@ it.each(['teams.invitations.create', 'teams.invitations.reissue', 'connectedServ
     homeDomainAction: async () => output,
     connectedServiceAction: async () => output,
     // A typed command is the person's yes; this person chose to be asked.
-    readActionsSettings: () => ({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
+    readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
     approvalsCreate: async ({ request }) => {
       stored = ApprovalRequestV2Schema.parse(request);
       persisted.push(stored);

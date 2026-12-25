@@ -94,7 +94,7 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
               contributionQualifiedId: buildQualifiedPluginContributionKey(identity), operationId: 'fixture' },
             connectedAccountsOwner: {
               async getBinding({ purpose }) {
-                return { purpose, service, account: selected, target: { kind: 'account', displayName: 'Selected' } };
+                return { purpose: purpose.purpose, service, account: selected, target: { kind: 'account', displayName: 'Selected' } };
               },
               async materialize({ request, expectedAccount }) {
                 expect(expectedAccount).toEqual(selected);

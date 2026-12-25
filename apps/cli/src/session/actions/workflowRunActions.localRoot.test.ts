@@ -34,6 +34,7 @@ describe('local root Review requester', () => {
         resolveAccountId: async () => 'account-1',
         storage: { execute: async operation => {
           if (!storage && operation.operation === 'admit') {
+            if (typeof operation.runId !== 'string') throw new Error('Expected the admitted child Run id');
             childRunId = operation.runId;
             storage = createWorkflowRunStorageTestkit({ runId: childRunId, machineId: 'machine-local', origin: { kind: 'direct' } });
           }
@@ -71,7 +72,7 @@ describe('local root Review requester', () => {
         stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'session' }),
         requestShutdown: () => {}, onHappySessionWebhook: () => {},
         externalActionApi: { currentServerId: 'profile', currentAccountId: 'account-1',
-          verifyPat: async () => null,
+          verifyPat: async () => ({ ok: false, code: 'invalid_token' }),
           resolveTarget: async ({ target }) => scenario === 'nonlocal-session' ? null : target ?? { kind: 'machine', machineId: 'machine-local' },
           ...(scenario === 'missing-custody' ? {} : {
             resolvePluginExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine-local' }),

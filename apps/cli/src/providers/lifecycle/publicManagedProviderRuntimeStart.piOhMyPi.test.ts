@@ -1,3 +1,4 @@
+import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema } from '@happier-dev/protocol';
@@ -53,8 +54,7 @@ describe('Muse managed source to native configurations', () => {
     });
     if (resolved.status !== 'resolved') throw new Error(`Managed source resolution failed: ${resolved.status}${'reason' in resolved ? `/${resolved.reason}` : ''}`);
     const facts = resolveProviderSourceFacts(resolved.record);
-    const requirements = agent.manifest.contributes.agents?.[0]?.providerRequirements;
-    if (!requirements) throw new Error('Public Agent requirements missing');
+    const requirements = AgentProviderRequirementsV1Schema.parse(agent.manifest.contributes.agents?.[0]?.providerRequirements);
     const admission = resolveProviderBindingCompatibilityWithFingerprintV1({
       agentTargetKey: `${agent.manifest.id}/${agent.id}`, adapterVersion: adapter.adapterVersion,
       agent: requirements, endpoints: facts.endpointTemplates, credential: facts.credential, model,

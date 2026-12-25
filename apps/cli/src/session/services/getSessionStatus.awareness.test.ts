@@ -29,9 +29,8 @@ import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/tu
 import { AutomationRunCauseSchema, createActionExecutor } from '@happier-dev/protocol';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
-import { setWorkflowStepExecutionField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
-import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, withoutWorkflowStepRole } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -134,7 +133,7 @@ describe('getSessionStatus awareness acquisition', () => {
     const encryption = ownerCredentials.encryption;
     const accountMode = encryption ? 'e2ee' : 'plain';
     const material = encryption?.type === 'legacy' ? { type: 'legacy' as const, secret: encryption.secret }
-      : encryption ? { type: 'dataKey' as const, machineKey: encryption.machineKey } : undefined;
+      : encryption?.type === 'dataKey' ? { type: 'dataKey' as const, machineKey: encryption.machineKey } : undefined;
     const currentness = material ? createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
@@ -604,9 +603,9 @@ describe('getSessionStatus awareness acquisition', () => {
       throw new Error(`Unexpected request: ${path}`);
     });
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
-    const { name: _starterName, ...definition } = setWorkflowStepExecutionField(
-      { ...starter.definition, name: starter.key, defaults: { ...starter.definition.defaults,
-        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } } }, 'triage', 'roleId', undefined,
+    const definition = withoutWorkflowStepRole(
+      { ...starter.definition, defaults: { ...starter.definition.defaults,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } } }, 'triage',
     );
     const sessionStatusGet = createCliActionDeps({
       credentials: selectedCredentials, token: selectedCredentials.token, sessionId,

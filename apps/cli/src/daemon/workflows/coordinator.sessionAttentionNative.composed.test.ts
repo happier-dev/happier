@@ -8,7 +8,6 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { encodeBase64 } from '@/api/encryption';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
-import { setWorkflowStepExecutionField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
@@ -21,7 +20,7 @@ import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivit
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, withoutWorkflowStepRole } from './workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowDetachedExecutionRunStepExecutor } from './executionRunStepExecutor';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
@@ -141,8 +140,8 @@ async function createPendingNativeRequest(kind: 'user_action' | 'permission', mo
 }
 
 const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
-const questionDefinition = setWorkflowStepExecutionField({ ...starter.definition,
-  defaults: { ...starter.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined);
+const questionDefinition = withoutWorkflowStepRole({ ...starter.definition,
+  defaults: { ...starter.definition.defaults, agentTarget } }, 'triage');
 
 function createCoordinator(native: Awaited<ReturnType<typeof createPendingNativeRequest>>,
   executeStep: Parameters<typeof createTestWorkflowCoordinator>[0]['executeStep']) {

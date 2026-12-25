@@ -920,7 +920,7 @@ describe('executeExternalAction', () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
     const target = { kind: 'machine' as const, machineId: 'browser-machine' };
     const actionId = 'browser.diagnostics.snapshot';
-    const authentication = { kind, tokenEpoch: 3 };
+    const authentication = kind === 'account' ? { kind, tokenEpoch: 3 } : { kind, tokenEpoch: 3 };
     const binding = { serverIdentityId: 'srv_browser', accountId, authentication, actionId,
       requestId: `browser-own-${kind}`, target };
     const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: tweetnacl.randomBytes,
@@ -958,8 +958,8 @@ describe('executeExternalAction', () => {
     try {
       const executor = createActionExecutor(createUnavailableHostActionDeps());
       const pending = executeExternalAction({ actionId, envelope, ...(homeBusy ? { signal: new AbortController().signal } : {}),
-        principal: { accountId, authentication,
-        authority: kind === 'account' ? 'present_user' : 'account_automation' }, executionAuthorization: authorization,
+        principal: authentication.kind === 'account' ? { accountId, authentication, authority: 'present_user' }
+          : { accountId, authentication, authority: 'account_automation' }, executionAuthorization: authorization,
         currentMachineId: target.machineId, currentServerId: 'browser-profile', currentInstallationId: 'browser-installation',
         externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => true,
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
@@ -2703,8 +2703,9 @@ describe('executeExternalAction', () => {
     ['terminal', 'cli'],
     ['account', 'ui'],
   ] as const)('resolves a UI claim from %s authentication to %s at Account ingress', async (kind, expectedSurface) => {
-    const accountPrincipal = { accountId: 'requester', authority: 'account_automation' as const,
-      authentication: { kind, tokenEpoch: 7 } };
+    const principal = { accountId: 'requester', authority: 'account_automation' as const };
+    const accountPrincipal = kind === 'account' ? { ...principal, authentication: { kind, tokenEpoch: 7 } }
+      : { ...principal, authentication: { kind, tokenEpoch: 7 } };
     const target = { kind: 'machine' as const, machineId: 'controller' };
     const envelope = { v: 1 as const, requestId: 'surface-claim', target, input: { homeId: 'srv_home' } };
     let servedContext: ActionExecutorContext | undefined;

@@ -1,3 +1,4 @@
+import { resolveExecutionRunRuntimeBackendTarget } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -243,9 +244,11 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       }),
     });
     const resolveRuntime = vi.fn(async (_ingress: { signal: AbortSignal }) => null);
+    const backendTarget = resolveExecutionRunRuntimeBackendTarget({ kind: 'agent', identity }, engineRegistry.contributions);
+    if (!backendTarget) throw new Error('Expected the fixture Agent target');
     try {
       const started = await bridge.start({ sessionId: null, cwd: directory, intent: 'agent',
-        backendTarget: { kind: 'agent', identity },
+        backendTarget,
         signal: startRequest.signal, modelSelection: null, instructions: 'Inspect the Project.',
         permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
         projectLaunchContext: { ingress: { signal: startRequest.signal }, isCurrent: () => true, resolveRuntime },
@@ -377,6 +380,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       nativeAgentRuntimeIdentity: { pluginId: identity.pluginId, localAgentId: identity.localId, agentId: agent.id, pluginVersion: '1.0.0',
         occurrenceId: 'finite-review-occurrence', isCurrent: () => true },
       nativeAgentRuntime: { executionRuns: { open(request, context) {
+        if (request.kind !== 'create') throw new Error('Expected a new Run');
         return createFiniteExecutionRunHostRuntime({
           request, signal: context.signal,
           unsupportedSendDiagnostic: { code: 'unsupported', severity: 'error' },
@@ -536,7 +540,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
               nativeChoice: { requirementId: nativeChoices.requirementId, choiceId },
             }, {
               surface: 'agent', authority: 'account_automation', serverId: 'home-a', defaultSessionId: parent.sessionId,
-              machineId: 'machine-a', actionRequestId: `approval-stage-${sourceIndex}`, signal: parentTurn.signal,
+              actionRequestId: `approval-stage-${sourceIndex}`, signal: parentTurn.signal,
               actionCaller: { kind: 'session', sessionId: parent.sessionId, starterDepth: 0, turnDepth: 0 },
             });
             expect(receipt, JSON.stringify({ sourceIndex, receipt })).toMatchObject({ ok: true, result: { ok: true } });

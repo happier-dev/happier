@@ -143,7 +143,7 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
           }) ?? false;
           processRequesters.push({
             accountId: requester.accountId,
-            isCustodian: requester.isCustodian,
+            isCustodian: requester.accountId === requester.custodianAccountId,
             envReadable,
           });
           return createFakeProcessesAnswer(params.machineId);
@@ -300,6 +300,7 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
             accountId: args.accountId,
             principalId: `principal-${args.accountId}`,
             credentialId,
+            authority: 'account_automation',
             grant: API_TOKEN_FULL_GRANT_V1,
           },
           currentServerHttpBaseUrl: serverHttpBaseUrl,
@@ -315,7 +316,6 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
             actorAccountId: args.accountId,
             custodianAccountId: 'owner',
             role: args.role,
-            serverId: homeId,
           },
           verifyExecutionAuthorization: async () => true,
           isInstallationCurrent: () => true,
@@ -445,7 +445,6 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
           actorAccountId: 'other-account',
           custodianAccountId: 'owner',
           role: 'use',
-          serverId: homeId,
         },
         verifyExecutionAuthorization: async () => true,
         isInstallationCurrent: () => true,
@@ -480,7 +479,6 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
           actorAccountId: 'foreign-account',
           custodianAccountId: 'owner',
           role: 'use',
-          serverId: homeId,
         },
         verifyExecutionAuthorization: async () => false,
         isInstallationCurrent: () => true,

@@ -160,7 +160,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     let occurrence = createPluginRuntimeOccurrenceId('declaration');
     const enrichedRevision = 'csr_1123456789ABCDEFGHJKMNPQRS';
     // Only status is exercised; the remaining runtime surface refuses so an unexpected call is loud.
-    const runtime: ConnectedAccountRuntime = { status: async () => ({ status: 'connected' }),
+    const runtime: HostConnectedAccountRuntime = { status: async () => ({ status: 'connected' }),
       refresh: async () => { throw new Error('Unexpected refresh'); },
       revoke: async () => ({ status: 'remoteUnsupported' }),
       materialize: async () => { throw new Error('Unexpected materialization'); },
@@ -277,6 +277,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       mutateCredentialHealth: async input => {
         const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(input.patch);
         expect(patch.expectedCredentialRevision).toBe(requestAuthCredentialRevision);
+        if (patch.expectedCredentialRevision === null) throw new Error('Expected a revisioned credential patch');
         expect(patch.health).toEqual(stored.health);
         publications += 1;
         stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...stored, exportProjection: patch.exportProjection });

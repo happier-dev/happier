@@ -1,3 +1,5 @@
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isRecord } from '@/plugins/runtime/lifecycle/utils';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { z } from 'zod';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
@@ -320,7 +322,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
     await expect(isCurrent({ origin: executionOrigin })).resolves.toBe(false);
   });
 
-  it.each<Readonly<{ name: string; actionId: string; input?: Record<string, unknown>; children?: string[]; current: boolean }>>([
+  it.each<Readonly<{ name: string; actionId: ActionId; input?: Record<string, unknown>; children?: ActionId[]; current: boolean }>>([
     { name: 'opens a plain terminal', actionId: 'machines.terminal.open', current: true },
     { name: 'changes a file', actionId: 'files.save', current: true },
     { name: 'opens the screen of an Agent', actionId: 'machines.terminal.open', input: { launch: { kind: 'happier_cli', args: ['claude'] } }, current: false },
@@ -383,7 +385,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
     // Only Home HTTP is substituted; schema, signature and root binding stay real.
     const verify = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       expect(url).toBe('https://home.example/v1/actions/machines.guard.activity.undo/execution-authorization/verify');
-      const admitted = homeCurrent && sameStrictJsonValue(body.binding, authorization.binding);
+      const admitted = homeCurrent && isRecord(body) && sameStrictJsonValue(body.binding, authorization.binding);
       return { status: admitted ? 200 : 403, data: admitted ? { ok: true }
         : { error: 'credential_scope_denied', authorizationRefusal: 'effect_family' } };
     });
