@@ -32,6 +32,14 @@ export const RestrictedSessionBirthPublishedSchema = z.strictObject({
 });
 export type RestrictedSessionBirthPublished = Readonly<z.infer<typeof RestrictedSessionBirthPublishedSchema>>;
 
+export const ConnectedServiceSessionGrantContentV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('connectedService'),
+    authenticationModeId: z.string().check(z.minLength(1), z.maxLength(256)),
+    /** The Account credential revision this content was read from. */
+    credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+    payload: QualifiedConnectedAccountCredentialPayloadV1Schema,
+}).check(z.refine(content => content.payload.secretRefs === undefined)));
+
 /**
  * Session grant content. A connected service carries its whole inline credential,
  * including a refresh token when the service refreshes. Saved Secret references
@@ -40,13 +48,7 @@ export type RestrictedSessionBirthPublished = Readonly<z.infer<typeof Restricted
 /** Deferred: the Team credential schemas it reads reach this module again through their own imports. */
 export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('savedSecret'), value: z.string() }),
-    z.strictObject({
-        kind: z.literal('connectedService'),
-        authenticationModeId: z.string().check(z.minLength(1), z.maxLength(256)),
-        /** The Account credential revision this content was read from. */
-        credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
-        payload: QualifiedConnectedAccountCredentialPayloadV1Schema,
-    }).check(z.refine(content => content.payload.secretRefs === undefined)),
+    ConnectedServiceSessionGrantContentV1Schema,
     /** Direct Team material already opened and checked by the member's own device; never brokered. */
     z.strictObject({ kind: z.literal('teamCredential'), payload: TeamCredentialDirectMaterialPayloadV1Schema }),
     /** Secret values with no resource of their own: typed into the Preset or Agent, or inside a longer value. */

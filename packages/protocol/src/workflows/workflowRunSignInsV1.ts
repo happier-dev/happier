@@ -6,7 +6,7 @@ import { QualifiedConnectedAccountGroupRefSchema } from '../connect/qualifiedCon
 import { readRecord } from '../inputs/inputRecords.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
-import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
+import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -27,7 +27,7 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   accounts: z.array(z.strictObject({
     account: asProtocolZod(QualifiedConnectedAccountRefSchema),
     content: z.union([
-      MachineSessionSecretGrantContentV1Schema.check(z.refine(content => content.kind === 'connectedService')),
+      ConnectedServiceSessionGrantContentV1Schema,
       z.strictObject({ refusal: refusalSchema }),
     ]),
   })),
