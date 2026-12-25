@@ -133,9 +133,9 @@ describe('sessionControl.sessionsHttp lookup by tags', () => {
       deadlineAtMs: Date.now() + 500,
     });
 
+    await vi.waitFor(() => expect(observedSignal).toBe(controller.signal));
     controller.abort();
 
-    expect(observedSignal).toBe(controller.signal);
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 });

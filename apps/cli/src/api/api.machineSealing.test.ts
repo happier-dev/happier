@@ -337,7 +337,12 @@ it('requires re-linking when an enrolled Full Machine has no current root at fir
 
   const contentRoot = deriveAccountContentRootV2(f.secret);
   expect(await commitMachineContentRootToCredentials(configuration.activeServerId, predecessor, contentRoot)).toBe(true);
-  const machine = await register();
+  // A running daemon keeps the sign-in it started with; the next start uses the saved Account key.
+  await expect(register()).rejects.toMatchObject({ code: PAIRING_CONTENT_RELINK_REQUIRED });
+  const relinked = await readStoredCredentialCustodyForServerId(configuration.activeServerId);
+  if (!relinked) throw new Error('Expected the stored sign-in with the Account key');
+  const restarted = await ApiClient.create(relinked);
+  const machine = await f.run(() => restarted.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }));
   const { dataEncryptionKey } = f.registration() as { dataEncryptionKey: string };
   expect(openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(dataEncryptionKey, 'base64'),
     purpose: 'machine', contentRoot })).toEqual(machine.encryptionKey);

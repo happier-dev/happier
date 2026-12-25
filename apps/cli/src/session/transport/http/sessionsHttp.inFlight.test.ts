@@ -31,7 +31,7 @@ describe('sessionControl.sessionsHttp in-flight session detail coalescing', () =
     const first = fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' });
     const second = fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' });
 
-    expect(getSpy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
 
     resolveResponse?.({
       status: 200,
@@ -88,7 +88,7 @@ describe('sessionControl.sessionsHttp in-flight session detail coalescing', () =
 
     const requests = [fetchWithTimeout('1100'), fetchWithTimeout('2200'), fetchWithTimeout('1100')];
     try {
-      expect(getSpy.mock.calls.map(([, options]) => options?.timeout)).toEqual([1100, 2200]);
+      await vi.waitFor(() => expect(getSpy.mock.calls.map(([, options]) => options?.timeout)).toEqual([1100, 2200]));
     } finally {
       releaseResponse();
     }
@@ -120,7 +120,7 @@ describe('sessionControl.sessionsHttp in-flight session detail coalescing', () =
     const query = fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' });
 
     try {
-      expect(getSpy).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
       expect(getSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
         headers: expect.objectContaining({ 'X-Happier-Request-Purpose': 'session-detail:requester-binding' }),
       }));

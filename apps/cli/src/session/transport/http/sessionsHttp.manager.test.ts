@@ -3,7 +3,7 @@ import axios from 'axios';
 import * as sessionsHttp from './sessionsHttp';
 
 // The credential-scoped client installs a request interceptor and reads instance defaults.
-vi.mock('axios', () => ({ default: { post: vi.fn(), put: vi.fn(), request: vi.fn(), defaults: {},
+vi.mock('axios', () => ({ default: { post: vi.fn(), put: vi.fn(), request: vi.fn(), defaults: {}, getUri: (config?: { url?: string }) => config?.url ?? '',
   interceptors: { request: { use: vi.fn() } } } }));
 
 describe('manager HTTP mutation', () => {
@@ -21,7 +21,7 @@ describe('manager HTTP mutation', () => {
       .resolves.toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
   });
   it.each([
-    { error: 'credential_scope_denied', details: { sessionId: 'private' } },
+    { error: 'credential_scope_denied', sessionId: 'private' },
     { error: 'unknown_denial' },
   ])('keeps malformed or unknown 403s closed', async (data) => {
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 403, data });

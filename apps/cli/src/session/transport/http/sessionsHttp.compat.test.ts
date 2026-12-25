@@ -260,7 +260,7 @@ describe('sessionControl.sessionsHttp.fetchSessionByIdCompat', () => {
     const follow = fetchSessionById({ token: 'shared-label-token', sessionId: 's1', reason: 'follow-occurrence' });
     const connect = fetchSessionById({ token: 'shared-label-token', sessionId: 's1', reason: 'connect' });
     const reconnect = fetchSessionById({ token: 'shared-label-token', sessionId: 's1', reason: 'reconnect' });
-    expect(getSpy).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(getSpy).toHaveBeenCalledTimes(3));
     expect(getSpy.mock.calls[0]?.[1]?.headers).toMatchObject({
       'X-Happier-Request-Purpose': 'session-detail:memory-change',
     });
