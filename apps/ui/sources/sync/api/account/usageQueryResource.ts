@@ -1,5 +1,6 @@
 import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
+import { withoutUsageCoach } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
 import { projectUsageAnalyticsResponseDemand } from '@happier-dev/protocol/usage/usageLeaderProjection';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -380,8 +381,12 @@ export function isMountedUsageQuotaCaller(context: ActionExecutorContext | undef
 
 /** An explicit Action may join a presentation read without inheriting its quota disclosure. */
 export function projectUsageResultForAction(batch: UsageQueryBatchResult, context: ActionExecutorContext): UsageQueryBatchResult {
-    if (isMountedUsageQuotaCaller(context)) return batch;
-    const results = batch.results.map(withoutUsageSharedQuota);
+    const mounted = isMountedUsageQuotaCaller(context);
+    const results = batch.results.map(slice => {
+        // Unread dismissals take Coach away; a comparison that only Coach dated goes with it.
+        const dated = slice.coach || !slice.comparison ? slice : withoutUsageCoach(slice);
+        return mounted ? dated : withoutUsageSharedQuota(dated);
+    });
     return results.some((slice, index) => slice !== batch.results[index]) ? { ...batch, results } : batch;
 }
 

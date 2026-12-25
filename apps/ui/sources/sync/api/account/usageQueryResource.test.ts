@@ -2873,6 +2873,33 @@ describe('usage query captured Resource adapter', () => {
     expect(count('/v1/account/encryption/currentness') - before, 'Coach should reuse admitted Home currentness').toBe(0);
   });
 
+  it.each(['today', 'year'] as const)('names the failure of a %s Action read while the Home fails accounting and Coach dismissals alike', async relative => {
+    const id = 'read-session';
+    const now = Date.now();
+    const captured = await context(async request => {
+      if (request.path === '/v2/usage/query-batch') return Response.json({ error: 'usage_query_failed' }, { status: 503 });
+      if (request.path === '/v1/kv/bulk'
+        && (request.body as { keys?: string[] } | undefined)?.keys?.includes(USAGE_COACH_SUPPRESSIONS_KV_KEY)) {
+        return Response.json({ error: 'unavailable' }, { status: 503 });
+      }
+      // The Session itself is readable, so Coach has a dated answer without accounting.
+      if (request.path === `/v2/sessions/${id}`) return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id,
+        createdAt: now, updatedAt: now, seq: 1, active: false, activeAt: now, metadataVersion: 1, agentStateVersion: 1,
+        metadata: { name: 'Read', path: '/workspace/project', host: 'host' } }) });
+      if (request.path === `/v1/sessions/${id}/turns`) return Response.json({ v: 1, sessionId: id, updatedAt: now, turns: [] });
+      if (request.path === `/v1/sessions/${id}/messages`) return Response.json({ messages: [], hasMore: false });
+      return undefined;
+    });
+    storage.setState({ sessions: { [id]: createSessionFixture({ id, seq: 1, serverId: captured.accountLifetime.scope.serverId, encryptionMode: 'plain' }) } });
+    const account = await captureLazyActionAccountContext(captured.accountLifetime.scope.serverId);
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ usageActions: createUiUsageActionPorts(account) }));
+    const result = await executor.execute('usage.query', { queries: [{ session: [id], period: { relative }, includeQuota: false, includeWorkEvidence: false }] },
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(result).toMatchObject({ ok: true, result: { results: [{ sources: expect.arrayContaining([
+      expect.objectContaining({ source: 'accounting', status: 'error', errorCode: 'usage_query_failed' }),
+    ]) }] } });
+  });
+
   it('issues allowance and Coach reads while the initial Account cursor holds Accounting', async () => {
     const release = createDeferred<void>();
     const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' };
