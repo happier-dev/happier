@@ -2168,7 +2168,7 @@ describe('Machine current access (real SQLite)', () => {
                 const result = await access.listScopedTeamMachineCandidatesInTx(observed.tx, t.member.id, t.team.id);
                 return { result, count: observed.reads.filter(read => read === 'managedMachine.findMany').length };
             });
-            expect(reads.result).toEqual(new Map([[t.f.machine.id, scope(true, true)], [guest.id, scope(true, true)]].sort(([a], [b]) => a.localeCompare(b))));
+            expect(reads.result).toEqual(new Map([t.f.machine.id, guest.id].sort((a, b) => a.localeCompare(b)).map(id => [id, scope(true, true)] as const)));
             // One read finds the guest, one confirms the guest has no guests of its own.
             expect(reads.count).toBe(2);
         });
