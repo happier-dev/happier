@@ -55,6 +55,7 @@ import { requiresReviewWorkflowCompositionV1, readReviewSessionScopeAddressesV1 
 import { ReviewSessionInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
 import type { ReviewNewRoundScopeV1 } from '../reviews/reviewNewRoundScopeV1.js';
 import type { AutomationRunCause } from '../automations/automationRunCause.js';
+import { buildSessionConfigOptionOverridesFromServerStart } from '../sessions/metadata/metadataOverridesV1.js';
 import { isKeepGoingTriggerTargetV1 } from './triggers/triggerTargetV1.js';
 
 export type WorkflowMaterializationContextV1 = Readonly<{
@@ -886,7 +887,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   };
   const resolveProfileSelection = async (profileId: string | undefined, selection: WorkflowResolvedStepSelectionV1,
     target: WorkflowRunExecutionTargetV1, blockId: string, workflowRoles: WorkflowDefinitionV1['roles'],
-    existingRole?: ResolvedRoleV1, options?: { roleSuppliedEngine?: boolean; completeParticipant?: boolean; suppressInheritedAutomations?: boolean; secretReferenceOverlay?: SecretReferenceOverlayV1 },
+    existingRole?: ResolvedRoleV1, options?: { roleSuppliedEngine?: boolean; completeParticipant?: boolean; agentStep?: boolean; suppressInheritedAutomations?: boolean; secretReferenceOverlay?: SecretReferenceOverlayV1 },
   ): Promise<WorkflowMaterializationFailure | { ok: true; selection: WorkflowResolvedStepSelectionV1; role?: ResolvedRoleV1;
     configuration?: SessionSpawnNewSelectionV2['configuration'];
     admittedPresetSecretBindingsV1?: AdmittedPresetSecretBindingsV1; initialTriggers?: WorkflowMaterializedLeafV1['initialTriggers'] }> => {
@@ -939,9 +940,16 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     const { modelSelection: authoredModelField, sessionConfigOptionOverrides: config, ...remaining } = selection;
     const model = fields.modelSelection === authoredModel && authoredModel !== authoredModelField
       ? authoredModelField : fields.modelSelection;
-    const selectedConfig = options?.roleSuppliedEngine && !roleEffort && config
+    const stepConfig = options?.roleSuppliedEngine && !roleEffort && config
       ? { ...config, overrides: (({ [PROVIDER_REASONING_EFFORT_OPTION_ID]: _roleEffort, ...other }) => other)(config.overrides) }
       : config;
+    // A participant's launch carries the Preset's configuration whole; a step takes from it what it leaves open.
+    const setUp = options?.completeParticipant ? undefined : fields.configuration;
+    const presetConfig = setUp && options?.agentStep ? buildSessionConfigOptionOverridesFromServerStart(setUp) : null;
+    const selectedConfig = presetConfig ? { ...presetConfig, ...stepConfig,
+      overrides: { ...presetConfig.overrides, ...stepConfig?.overrides } } : stepConfig;
+    const permissionMode = fields.permissionMode ?? setUp?.permissionIntent.value ?? undefined;
+    const namesTools = selection.allowedTools !== undefined || selection.unlistedTools !== undefined;
     return { ok: true, role, admittedPresetSecretBindingsV1, initialTriggers: fields.initialTriggers,
       configuration: fields.configuration ?? undefined, selection: {
       ...remaining,
@@ -951,7 +959,11 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       }) } : {}),
       agentTarget: fields.agentTarget,
       ...(model !== undefined ? { modelSelection: model } : {}),
-      ...(fields.permissionMode !== undefined ? { permissionMode: fields.permissionMode } : {}),
+      ...(permissionMode !== undefined ? { permissionMode } : {}),
+      ...(!namesTools && setUp?.allowedTools ? { allowedTools: setUp.allowedTools } : {}),
+      ...(!namesTools && setUp?.unlistedTools ? { unlistedTools: setUp.unlistedTools } : {}),
+      ...(options?.agentStep && target.kind === 'session' && selection.acpSessionModeId === undefined && setUp?.mode.value
+        ? { acpSessionModeId: setUp.mode.value } : {}),
       ...(fields.approvalProfileId !== undefined ? { approvalProfileId: fields.approvalProfileId } : {}),
       ...(fields.capabilitySelection != null ? { capabilitySelection: fields.capabilitySelection } : {}),
       ...(target.kind === 'session' ? {
@@ -1186,7 +1198,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                     admittedPresetSecretBindingsV1 = portable.admittedPresetSecretBindingsV1;
                     initialTriggers = portable.initialTriggers;
                     const effective = portable.selection;
-                    projected = { ...current, permissionMode: effective.permissionMode ?? 'default',
+                    // A launch that brings no configuration of its own takes the Preset's, before what its Role adds.
+                    const setUp = chosenLaunch.configuration ? undefined : portable.configuration;
+                    projected = { ...current,
+                      ...(setUp ? { configuration: { ...current.configuration, ...setUp,
+                        options: { ...current.configuration?.options, ...setUp.options } } } : {}),
+                      permissionMode: effective.permissionMode ?? 'default',
                       ...(effective.approvalProfileId !== undefined ? { approvalProfileId: effective.approvalProfileId } : {}),
                       ...(effective.connectedServices != null ? { connectedServices: effective.connectedServices } : {}),
                       ...(effective.teamCredentialBindings ? { teamCredentialBindings: effective.teamCredentialBindings } : {}),
@@ -1400,7 +1417,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         for (const bound of boundEngines.selections) {
           if (bound.selection.profileId && !frozen && !writesIntoExistingSession(bound.selection)) {
             const portable = await resolveProfileSelection(bound.selection.profileId, bound.selection, bound.executionTarget,
-              leaf.id, definition.roles, bound.role, { roleSuppliedEngine: bound.role !== undefined });
+              leaf.id, definition.roles, bound.role, { roleSuppliedEngine: bound.role !== undefined, agentStep: leaf.kind === 'step' });
             if (!portable.ok) return portable;
             bound.selection = portable.selection;
             if (portable.role) bound.role = portable.role;
@@ -1423,7 +1440,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         initialTriggers = boundEngines.selections[0]?.initialTriggers;
       } else if (!boundParticipants && !frozen && selection.profileId && !writesIntoExistingSession(selection)) {
         const portable = await resolveProfileSelection(selection.profileId, selection, executionTarget,
-          leaf.id, definition.roles, selectedRole, { roleSuppliedEngine: selectedRole !== undefined });
+          leaf.id, definition.roles, selectedRole, { roleSuppliedEngine: selectedRole !== undefined, agentStep: leaf.kind === 'step' });
         if (!portable.ok) return portable;
         selection = portable.selection;
         selectedRole = portable.role;

@@ -42,8 +42,8 @@ describe('Session start from a Preset', () => {
             createdAt: 1, updatedAt: 1, preferredAgentTargetKey: presetKey,
             preferredModelSelection: { v: 1, ref: { agentTargetKey: preferredKey, providerConnectionId: null,
                 modelId: 'preset-model' }, updatedAt: 1 },
-            configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
-                permissionIntent: { value: null, updatedAtMs: 1 }, options: { reasoning_effort: { value: 'low', updatedAtMs: 1 } } },
+            configuration: { mode: { value: 'plan', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 }, allowedTools: ['Read'], unlistedTools: 'deny',
+                permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: { reasoning_effort: { value: 'low', updatedAtMs: 1 } } },
         });
         const start = resolveSessionStartV1({ preset, account: {}, composer: { target: { target: authored, key: authoredKey } },
             routingFor: candidate => routing.find(entry => entry.key === resolveBackendTargetKeyV2(candidate)),
@@ -53,7 +53,9 @@ describe('Session start from a Preset', () => {
         expect(start).toMatchObject({ ok: true, fields: { agentTarget: authored, permissionMode: 'read-only' },
             provenance: { target: 'composer', permission: 'policy' } });
         if (start.ok) expect(start.fields.modelSelection?.ref.modelId).toBe(modelId);
-        // The thinking level belongs to the Preset's Agent, like its model.
+        // The mode and thinking level belong to the Preset's Agent, like its model; its limits hold for every Agent.
+        if (start.ok) expect(start.fields.configuration).toMatchObject({ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: 'read-only' },
+            mode: { value: modelId ? 'plan' : null }, options: modelId ? { reasoning_effort: { value: 'low' } } : {} });
         if (start.ok) expect(start.fields.configuration?.options.reasoning_effort?.value).toBe(modelId && 'low');
     });
 

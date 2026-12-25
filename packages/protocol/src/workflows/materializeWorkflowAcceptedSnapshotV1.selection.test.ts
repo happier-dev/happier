@@ -518,6 +518,79 @@ describe('accepted Workflow selection bindings', () => {
     expect(reads).toEqual([]);
   });
 
+  describe('what a Preset sets up for an Agent step', () => {
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const limited = LaunchProfileV2Schema.parse({ ...emptyProfile('only-read'), preferredAgentTargetKey: agentTargetKey, configuration: {
+      allowedTools: ['Read'], unlistedTools: 'deny', mode: { value: 'plan', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: null, updatedAtMs: 1 }, options: { reasoning_effort: { value: 'low', updatedAtMs: 1 } },
+    } });
+    const effects = { resolveTargetAvailability: available, readLaunchProfile: async () => limited };
+    const setUp = { allowedTools: ['Read'], unlistedTools: 'deny',
+      sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'low' } } } };
+
+    it('keeps its tool list, mode and options in a Session step', async () => {
+      const result = await materialize({ definition: { ...definition, defaults: { agentTarget, profileId: limited.id } }, effects });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
+        selection: { ...setUp, acpSessionModeId: 'plan' } }] } });
+    });
+
+    it('keeps its tool list and options in a background step', async () => {
+      const result = await materialize({ definition: { ...definition, blocks: [{ ...definition.blocks[0],
+        execution: { profileId: limited.id, executionTarget: { kind: 'detached_run' } } }] }, effects });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: setUp }] } });
+    });
+
+    it('lets the step choose its own tools, mode and options', async () => {
+      const own = { allowedTools: ['Grep'], acpSessionModeId: 'build',
+        sessionConfigOptionOverrides: { v: 1, updatedAt: 2, overrides: { reasoning_effort: { value: 'high', updatedAt: 2 } } } };
+      const result = await materialize({ definition: { ...definition, blocks: [{ ...definition.blocks[0],
+        execution: { profileId: limited.id, ...own } }] }, effects });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: own }] } });
+      if (result.ok) expect(result.snapshot.materializedLeaves[0]!.selection.unlistedTools).toBeUndefined();
+    });
+
+    it('keeps its tool list, not its mode and options, when the step names another Agent', async () => {
+      const other = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+      const result = await materialize({ definition: { ...definition, defaults: {}, blocks: [{ ...definition.blocks[0],
+        execution: { profileId: limited.id, agentTarget: other } }] }, effects });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
+        selection: { agentTarget: other, allowedTools: ['Read'], unlistedTools: 'deny' } }] } });
+      if (!result.ok) return;
+      const { selection } = result.snapshot.materializedLeaves[0]!;
+      expect([selection.acpSessionModeId, selection.sessionConfigOptionOverrides]).toEqual([undefined, undefined]);
+    });
+
+    it('holds the permission it saved to the ceiling of an Agent that starts the Workflow', async () => {
+      const wide = LaunchProfileV2Schema.parse({ ...limited, configuration: { ...limited.configuration,
+        mode: { value: null, updatedAtMs: 1 }, options: {}, permissionIntent: { value: 'yolo', updatedAtMs: 1 } } });
+      const start = { definition: { ...definition, defaults: { agentTarget, profileId: wide.id } },
+        effects: { ...effects, readLaunchProfile: async () => wide } };
+      expect(await materialize(start)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { permissionMode: 'yolo' } }] } });
+      expect(await materialize({ ...start, admission: { kind: 'agent', admitLeaf: async leaf => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        { kind: 'workflow_run_leaf', leaf }, { caller: { kind: 'session', sessionId: 'origin', starterDepth: 1, turnDepth: 1 },
+          baseline: { machineId: 'machine', directory: '/project', configuration: { agentTarget, permissionMode: 'default' } },
+          ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only' }) } }))
+        .toMatchObject({ ok: false, error: { code: 'definition_exceeds_authority', cause: { code: 'permission_exceeds_ceiling' } } });
+    });
+
+    it.each([false, true])('keeps its tool list for a chosen participant (with a Role that sets the effort: %s)', async withRole => {
+      const roleId = 'careful';
+      const role = RoleArtifactV1Schema.parse({ name: 'Careful', instructions: roleInstructionsFromTextV1('Role'),
+        engine: { agentTargetKey, modelId: 'model-a', effort: 'high' }, runsAs: { kind: 'session' }, workspaceWrites: 'allow',
+        secondOpinion: 'off', enabled: true });
+      const authored = { version: 1, defaults: {}, inputs: [{ name: 'chosen', valueType: 'json', required: true,
+        inputType: { hostType: 'agentParticipant' } }],
+        blocks: [{ ...definition.blocks[0], execution: { participant: { kind: 'input', name: 'chosen' } } }] };
+      const launch = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/project' },
+        agentTarget, profileId: limited.id, ...(withRole ? { roleId } : {}) };
+      const result = await materialize({ definition: authored, context: { ...context, inputs: { chosen: { kind: 'model', launch } } },
+        effects: { ...effects, readRoleSelection: async (id?: string) => id === roleId ? { settingsRoles: { [roleId]: role } } : {} } });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ participant: { launch: {
+        configuration: { allowedTools: ['Read'], unlistedTools: 'deny', mode: { value: 'plan' }, options: { reasoning_effort: { value: 'low' } } },
+      } } }] } });
+    });
+  });
+
   it('inherits the ambient launch Profile when a named Role consumes origin defaults', async () => {
     const authored = { ...definition, defaults: { roleId: 'scout' } };
     const result = await materialize({ definition: authored, effects: {

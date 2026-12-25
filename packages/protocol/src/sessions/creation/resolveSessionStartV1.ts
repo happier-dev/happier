@@ -244,6 +244,16 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const key = target.key;
     const sameParentTarget = parent?.target?.key === key;
     const namesTarget = (setup: Setup) => setup.preferredAgentTargetKey === undefined || routingFor(setup.preferredAgentTargetKey)?.key === key;
+    /** A setup's limits hold for every Agent; its mode, model and options belong to the Agent it names. */
+    const setUpConfiguration = (setup: Setup | undefined) => {
+      const configuration = setup?.configuration;
+      if (!setup || !configuration || namesTarget(setup)) return configuration;
+      const { allowedTools, unlistedTools, permissionIntent, workspaceWrites } = configuration;
+      if (!allowedTools && !unlistedTools && !workspaceWrites && permissionIntent.value === null) return undefined;
+      return { ...(allowedTools ? { allowedTools } : {}), ...(unlistedTools ? { unlistedTools } : {}),
+        ...(workspaceWrites ? { workspaceWrites } : {}), permissionIntent, options: {},
+        mode: { value: null, updatedAtMs: configuration.mode.updatedAtMs }, model: { value: null, updatedAtMs: configuration.model.updatedAtMs } };
+    };
     const eligibleSetupModel = (setup: Setup | undefined) => setup?.preferredModelSelection === null
       ? namesTarget(setup) ? null : undefined
       : setup?.preferredModelSelection && routingFor(setup.preferredModelSelection.ref.agentTargetKey)?.key === key
@@ -293,8 +303,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       ?? resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement) ?? (startsOnParentMachine ? parent?.directory : undefined) ?? account.directory;
     // Only what the start itself asks for: its Machine refuses that when it can't, and follows a saved choice when it can.
     const { transcriptStorage } = composer;
-    const configuration = choice(['composer', composer.configuration], ['preset', preset && namesTarget(preset) ? preset.configuration : undefined],
-      ['row', row && namesTarget(row) ? row.configuration : undefined],
+    const configuration = choice(['composer', composer.configuration], ['preset', setUpConfiguration(preset)], ['row', setUpConfiguration(row)],
       ['parent', sameParentTarget ? parent?.configuration : undefined], ['account', account.configuration]);
     return { ok: true as const, role, provenance, managed: active, connected, fields: {
       agentTarget: target.target, modelSelection: active.model.value === undefined ? account.modelSelection : active.model.value,
