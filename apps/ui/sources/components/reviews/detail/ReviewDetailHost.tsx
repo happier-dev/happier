@@ -356,9 +356,9 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   const context = React.useMemo(() => props.serverId
     ? { reviewId: props.reviewId, commentId: row.rowId, serverId: props.serverId } : undefined,
   [props.reviewId, props.serverId, row.rowId]);
-  const facts = React.useMemo(() => [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded,
+  const facts = React.useMemo(() => [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed,
     roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution }), ...props.historyFacts],
-  [row.appearance, row.reworded, props.roundOrdinal, props.scopeAttribution, props.historyFacts]);
+  [row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.historyFacts]);
   return <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
     reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
     original={row.original} density="page" divided={props.divided} decision={row.decision}
@@ -1018,7 +1018,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A finding's standing words: its round status and captured scope, then (a Hunt's) its standing across runs.
   const findingFacts = (row: (typeof findings.rows)[number]) => {
     const comment = commentById.get(row.rowId);
-    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution }),
+    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution }),
       ...(comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? [] : [])];
   };
   if (pushedFindingId) {

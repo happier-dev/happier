@@ -543,7 +543,7 @@ it('reopens the Review and GitHub preview with B5 finding history and range qual
                         try {
                             await vi.waitFor(() => {
                                 // A fix an Agent recorded was wrong: open work again.
-                                expect(row(repaired.id)).toContain(otherWords);
+                                expect(row(repaired.id)).toContain(t('reviewWalkthrough.detail.findingFoundAgain'));
                                 expect(row(repaired.id)).not.toContain(fixed);
                                 // What the person marked fixed stays so, says it was found again and shows what the reviewer wrote this time.
                                 expect(row(firstRecurring.id)).toContain(otherWords);

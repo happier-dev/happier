@@ -12,7 +12,7 @@ import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestio
 import { isReviewFindingFixedV1, readReviewFindingFixCommitV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
-import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1,
+import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1, reviewFindingFoundAgainReasonV1,
     type ReviewFindingRoundContextV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -610,6 +610,9 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             appearance: projectReviewFindingRoundStatusV1(row.comment, record.round),
             reworded: (threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD).some(entry => entry.kind === 'comment'
                 && isReviewFindingFoundAgainReplyV1(entry.comment, record.round.roundOrdinal)),
+            // The round that opens a fixed finding again names itself as the reason.
+            reopened: row.comment.state === 'open' && row.comment.transitions.some(transition => transition.fromState === 'resolved'
+                && transition.toState === 'open' && transition.reason === reviewFindingFoundAgainReasonV1(record.round.roundOrdinal)),
         };
     }) : rows.map(row => {
         const rowMembers = row.sources.map(source => memberByRunId.get(source.member.runId)!);
@@ -639,6 +642,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             } satisfies ReviewFindingAskContext : null,
             appearance: noAppearance,
             reworded: false,
+            reopened: false,
         };
     });
     }, [accountLifetime, askContextOf, canAct, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, sealedRows, serverId, threadEntriesByRowId]);

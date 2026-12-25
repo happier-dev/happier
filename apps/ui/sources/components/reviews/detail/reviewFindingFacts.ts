@@ -19,12 +19,15 @@ export function reviewFindingFacts(input: Readonly<{
     appearance: ReviewFindingRoundStatusV1 | null | undefined;
     /** The opened round's reviewer found it again in other words, which are in its conversation. */
     reworded?: boolean;
+    /** The opened round's reviewer found it again after an Agent had fixed it, so it is open work once more. */
+    reopened?: boolean;
     scopeAttribution: ReviewFindingScopeAttribution | undefined;
     roundOrdinal: number;
 }>): string[] {
     const facts: string[] = [];
     if (input.appearance === 'new' && input.roundOrdinal > 1) facts.push(t('reviewWalkthrough.detail.newInRound', { round: input.roundOrdinal }));
-    if (input.appearance === 'still_there') facts.push(t(input.reworded ? 'reviewWalkthrough.detail.stillThereReworded' : 'reviewWalkthrough.detail.stillThere'));
+    if (input.appearance === 'still_there') facts.push(t(input.reopened ? 'reviewWalkthrough.detail.findingFoundAgain'
+        : input.reworded ? 'reviewWalkthrough.detail.stillThereReworded' : 'reviewWalkthrough.detail.stillThere'));
     if (input.appearance === 'looks_addressed') facts.push(t('reviewWalkthrough.detail.notFoundInRound', { round: input.roundOrdinal }));
     if (input.appearance === 'not_rechecked') facts.push(t('reviewWalkthrough.detail.notRecheckedInRound', { round: input.roundOrdinal }));
     if (input.scopeAttribution === 'pre_existing') facts.push(t('reviewWalkthrough.detail.preExisting'));

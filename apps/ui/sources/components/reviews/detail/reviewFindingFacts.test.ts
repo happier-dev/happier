@@ -21,6 +21,9 @@ describe('Review finding facts', () => {
     // Other words than before are worth reading, so the row says so.
     expect(reviewFindingFacts({ appearance: 'still_there', reworded: true, scopeAttribution: undefined, roundOrdinal: 2 }))
       .toEqual(['reviewWalkthrough.detail.stillThereReworded']);
+    // It had been fixed in between, so "Still there" would hide that the fix did not hold.
+    expect(reviewFindingFacts({ appearance: 'still_there', reworded: true, reopened: true, scopeAttribution: undefined, roundOrdinal: 2 }))
+      .toEqual(['reviewWalkthrough.detail.findingFoundAgain']);
     // Unknown stays unknown: no word is drawn for it.
     expect(reviewFindingFacts({ appearance: 'unknown', scopeAttribution: 'in_selected_changes', roundOrdinal: 2 })).toEqual([]);
   });
