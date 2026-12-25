@@ -3,8 +3,6 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildManagedPnpmEnvironment, ensureManagedPnpmCommand, managedPnpmBinPath } from '@/packagedRuntime/managedTools/pnpm/managedPnpm';
@@ -74,11 +72,12 @@ describe('prepublication author store', () => {
         },
       });
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-      const authorRequire = createRequire(join(projectRoot, 'package.json'));
       // Follow Node's actual entrypoint resolution through pnpm's physical
       // package graph, including the UI dependency and its SDK peer import.
-      expect((await import(pathToFileURL(authorRequire.resolve('@happier-dev/triage-sources')).href)).installed).toBe(true);
-      expect(() => authorRequire.resolve('@happier-dev/channels-protocol')).toThrow();
+      // A Node of its own: this process would load the repository's packages instead.
+      const inProject = (script: string) => execFileAsync(process.execPath, ['--input-type=module', '--eval', script], { cwd: projectRoot });
+      expect((await inProject("console.log((await import('@happier-dev/triage-sources')).installed)")).stdout.trim()).toBe('true');
+      await expect(inProject("await import('@happier-dev/channels-protocol')")).rejects.toThrow('ERR_MODULE_NOT_FOUND');
       await expect(lstat(join(projectRoot, 'pnpm-workspace.yaml'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await rm(root, { recursive: true, force: true });
