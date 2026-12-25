@@ -571,8 +571,9 @@ describe('accounting fold compatibility', () => {
             bytes.update(JSON.stringify([scalar, rich.results, compact.results],
                 (key, value) => key === 'priceCatalog' ? undefined : value));
         }
-        // Round 17 before normalizing overlapping parts in the mixed fold.
-        expect(bytes.digest('hex')).toBe('e814330d91436d5bd089344db457944de1cf567bc973d7bc72886e3be3e19495');
+        // Round 17 before normalizing overlapping parts in the mixed fold. Since 0b2898a80c8 money whose tokens have no
+        // known split counts as complete; with that rule set back the bytes were e814330d.
+        expect(bytes.digest('hex')).toBe('78f4c68498a2b456059f093857b95501070f2f5b8c8a442dd4ed159f17971d16');
     });
 
     it('retains HEAD source witnesses and range completeness across keyed replay histories in every mode', async () => {
