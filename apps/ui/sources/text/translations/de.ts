@@ -17480,6 +17480,8 @@ settingsSession: {
         encryptionCloudComputersBlock: "Lösche zuerst die Cloud-Computer, die dieses Home bezahlt, bevor du die Verschlüsselung deines Kontos änderst. Um einen verschlüsselten kann sich das Home nicht kümmern.",
         encryptionCloudDeleteTitle: "Deine Cloud-Computer löschen?",
         encryptionCloudDeleteMessage: "Dieses Home kann sich nicht um einen Cloud-Computer für ein verschlüsseltes Konto kümmern. Diese werden mit allen Dateien darauf gelöscht. Danach wird dein Konto verschlüsselt.",
+        encryptionCloudRunsStop: "Geplante Läufe auf Cloud-Rechnern stoppen, bis du sie wieder erlaubst.",
+        encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Cloud-Läufe mit ${presets} sind gestoppt. Erlaube sie in der Vorlage wieder und speichere danach ihre Zeitpläne erneut.`,
         encryptionCloudDeleteConfirm: "Löschen und umstellen",
         encryptionCloudDeletingTitle: "Dein Konto wird verschlüsselt, sobald diese Cloud-Computer gelöscht sind",
         encryptionCloudDeletingHint: "Bleib auf dieser Seite. Wenn du sie vorher verlässt, schalte die Verschlüsselung noch einmal ein.",

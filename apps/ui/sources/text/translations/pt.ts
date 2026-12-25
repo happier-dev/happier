@@ -17509,6 +17509,8 @@ settingsSession: {
     encryptionCloudComputersBlock: "Exclua os computadores na nuvem pagos por este Home antes de mudar a criptografia da sua conta. O Home não consegue cuidar de um computador criptografado.",
     encryptionCloudDeleteTitle: "Excluir seus computadores na nuvem?",
     encryptionCloudDeleteMessage: "Este Home não consegue cuidar de um computador na nuvem para uma conta criptografada. Estes são excluídos com todos os arquivos. Depois disso, sua conta é criptografada.",
+    encryptionCloudRunsStop: "As execuções agendadas em máquinas na nuvem param até você permiti-las novamente.",
+    encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `As execuções na nuvem de ${presets} pararam. Permita-as novamente na predefinição e depois salve de novo os agendamentos dela.`,
     encryptionCloudDeleteConfirm: "Excluir e criptografar",
     encryptionCloudDeletingTitle: "Sua conta será criptografada assim que estes computadores na nuvem forem excluídos",
     encryptionCloudDeletingHint: "Fique nesta página. Se sair antes, ative a criptografia de novo.",

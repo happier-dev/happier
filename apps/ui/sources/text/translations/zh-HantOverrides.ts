@@ -14440,6 +14440,8 @@ settingsSession: {
         encryptionCloudComputersBlock: "變更帳戶加密之前，請先刪除由此 Home 付費的雲端電腦。Home 無法管理已加密的雲端電腦。",
         encryptionCloudDeleteTitle: "刪除你的雲端電腦？",
         encryptionCloudDeleteMessage: "此 Home 無法為加密帳戶管理雲端電腦。以下雲端電腦及其中的所有檔案都會被刪除，隨後你的帳戶將被加密。",
+        encryptionCloudRunsStop: "雲端機器上的排程執行會停止，直到你重新允許。",
+        encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `${presets} 的雲端執行已停止。請在預設中重新允許，然後重新儲存它的排程。`,
         encryptionCloudDeleteConfirm: "刪除並切換",
         encryptionCloudDeletingTitle: "這些雲端電腦刪除後，你的帳戶就會加密",
         encryptionCloudDeletingHint: "請留在此頁面。如果提前離開，請重新開啟加密。",

@@ -7,7 +7,8 @@ import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
-import { presentSharedReadersEncryptionNotice } from './presentSharedReadersEncryptionNotice';
+import { presentEncryptionOnNotice } from './presentSharedReadersEncryptionNotice';
+import { MACHINE_PRESETS_ROUTE, machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { t } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
@@ -57,12 +58,12 @@ function encryptionRefusalTitle(error: unknown): string {
     return error instanceof HappyError && error.code === 'plugin_collections_not_empty'
         ? t('settingsAccount.encryptionPluginDataBlocksTitle') : t('common.error');
 }
-function presentConversionNoticeForFocusedAccount(scope: AccountSettingsScope | null): boolean {
+function presentConversionNoticeForFocusedAccount(scope: AccountSettingsScope | null, notice: Parameters<typeof presentEncryptionOnNotice>[0]): boolean {
     // Committing credentials temporarily retires the sync scope. The focused
     // Home and its authenticated Account determine who sees the settled notice.
     const focusedAccount = homeAccountCredentialScope(getActiveServerSnapshot().serverId, getCurrentAuth()?.credentials?.token);
     if (!scope || !areAccountSettingsScopesEqual(scope, focusedAccount)) return false;
-    presentSharedReadersEncryptionNotice();
+    presentEncryptionOnNotice(notice);
     return true;
 }
 
@@ -235,7 +236,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                         });
                     if (!replayed) return;
                     if (replayed.sharedReadersAwaitingEncryption) {
-                        presentConversionNoticeForFocusedAccount(homeAccountCredentialScope(activeServer.serverId, credentials.token));
+                        presentConversionNoticeForFocusedAccount(homeAccountCredentialScope(activeServer.serverId, credentials.token), { sharedReadersAwaitingEncryption: true });
                     }
                     if (cancelled) return;
                     publishAccountEncryptionPresentation(
@@ -436,8 +437,12 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                 throw new Error('Invalid Account conversion Action result');
                                             }
                                             publishAccountEncryptionPresentation(presentationScope, converted.data.mode);
-                                            if (!converted.data.sharedReadersAwaitingEncryption
-                                                || !presentConversionNoticeForFocusedAccount(settingsScope)) {
+                                            const { sharedReadersAwaitingEncryption } = converted.data;
+                                            const presets = enabled ? cloudComputers.cloudRunsPresets.current : [];
+                                            if (!sharedReadersAwaitingEncryption && presets.length === 0
+                                                || !presentConversionNoticeForFocusedAccount(settingsScope, { sharedReadersAwaitingEncryption,
+                                                    ...(presets.length > 0 ? { cloudRuns: { presets, open: () => router.push(presets.length === 1
+                                                        ? machinePresetCollectionHref({ serverId: settingsScope.serverId, presetId: presets[0]!.id }) : MACHINE_PRESETS_ROUTE) } } : {}) })) {
                                                 announceAccessibilityMessage(t('common.success'));
                                             }
                                         } catch (e) {

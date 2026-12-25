@@ -17689,6 +17689,8 @@ settingsSession: {
     encryptionCloudComputersBlock: "アカウントの暗号化を変更する前に、このHomeが支払っているクラウドコンピューターを削除してください。暗号化されたものはHomeで管理できません。",
     encryptionCloudDeleteTitle: "クラウドコンピューターを削除しますか？",
     encryptionCloudDeleteMessage: "この Home は、暗号化されたアカウントのクラウドコンピューターを管理できません。次のコンピューターは、中のファイルもすべて含めて削除されます。その後、アカウントが暗号化されます。",
+    encryptionCloudRunsStop: "クラウドマシンでのスケジュール実行は、もう一度許可するまで停止します。",
+    encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `${presets} のクラウド実行は停止しました。プリセットでもう一度許可してから、そのスケジュールを保存し直してください。`,
     encryptionCloudDeleteConfirm: "削除して切り替える",
     encryptionCloudDeletingTitle: "これらのクラウドコンピューターが削除されると、アカウントが暗号化されます",
     encryptionCloudDeletingHint: "このページを開いたままにしてください。先に離れた場合は、もう一度暗号化をオンにしてください。",

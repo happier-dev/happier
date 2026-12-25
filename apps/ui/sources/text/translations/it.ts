@@ -17627,6 +17627,8 @@ settingsSession: {
     encryptionCloudComputersBlock: "Elimina i computer cloud pagati da questo Home prima di cambiare la crittografia del tuo account. L’Home non può gestirne uno crittografato.",
     encryptionCloudDeleteTitle: "Eliminare i tuoi computer cloud?",
     encryptionCloudDeleteMessage: "Questo Home non può occuparsi di un computer cloud per un account crittografato. Questi vengono eliminati con tutti i loro file. Poi il tuo account viene crittografato.",
+    encryptionCloudRunsStop: "Le esecuzioni pianificate su macchine cloud si fermano finché non le consenti di nuovo.",
+    encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Le esecuzioni nel cloud di ${presets} si sono fermate. Consentile di nuovo nel preset, poi salva di nuovo le sue pianificazioni.`,
     encryptionCloudDeleteConfirm: "Eliminali e attiva",
     encryptionCloudDeletingTitle: "Il tuo account verrà crittografato appena questi computer cloud saranno eliminati",
     encryptionCloudDeletingHint: "Resta su questa pagina. Se esci prima, attiva di nuovo la crittografia.",

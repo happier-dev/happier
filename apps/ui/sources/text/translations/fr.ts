@@ -17259,6 +17259,8 @@ settingsSession: {
     encryptionCloudComputersBlock: "Supprimez les ordinateurs cloud payés par ce Home avant de changer le chiffrement de votre compte. Un Home ne peut pas gérer un ordinateur chiffré.",
     encryptionCloudDeleteTitle: "Supprimer vos ordinateurs cloud ?",
     encryptionCloudDeleteMessage: "Ce Home ne peut pas s’occuper d’un ordinateur cloud pour un compte chiffré. Ceux-ci sont supprimés avec tous leurs fichiers. Votre compte est ensuite chiffré.",
+    encryptionCloudRunsStop: "Les exécutions planifiées sur des machines cloud s’arrêtent jusqu’à ce que vous les autorisiez de nouveau.",
+    encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Les exécutions dans le cloud de ${presets} sont arrêtées. Autorisez-les de nouveau dans le préréglage, puis enregistrez de nouveau ses planifications.`,
     encryptionCloudDeleteConfirm: "Les supprimer et chiffrer",
     encryptionCloudDeletingTitle: "Votre compte sera chiffré dès que ces ordinateurs cloud seront supprimés",
     encryptionCloudDeletingHint: "Restez sur cette page. Si vous la quittez avant, activez de nouveau le chiffrement.",

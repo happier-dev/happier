@@ -16923,6 +16923,8 @@ settingsSession: {
     encryptionCloudComputersBlock: "更改账户加密之前，请先删除由此 Home 付费的云电脑。Home 无法管理已加密的云电脑。",
     encryptionCloudDeleteTitle: "删除你的云电脑？",
     encryptionCloudDeleteMessage: "此 Home 无法为加密账户管理云电脑。以下云电脑及其中的所有文件都会被删除，随后你的账户将被加密。",
+    encryptionCloudRunsStop: "云端机器上的计划运行会停止，直到你重新允许。",
+    encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `${presets} 的云端运行已停止。请在预设中重新允许，然后重新保存它的计划。`,
     encryptionCloudDeleteConfirm: "删除并切换",
     encryptionCloudDeletingTitle: "这些云电脑删除后，你的账户就会加密",
     encryptionCloudDeletingHint: "请留在此页面。如果提前离开，请重新开启加密。",

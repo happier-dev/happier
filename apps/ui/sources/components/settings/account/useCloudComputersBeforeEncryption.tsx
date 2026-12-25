@@ -14,6 +14,7 @@ import { managedSizeDimensions } from '@/components/settings/machines/managed/ma
 import { ManagedMachineReadError, readManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
 import { buildManagedMachineDeleteInput, readManagedMachineDeleteRefusal, readManagedMachineDeleteSubject, sendAnsweredManagedMachineDelete,
 } from '@/components/settings/machines/managed/managedMachineDeleteReview';
+import { readPresetsAllowingCloudRuns, type CloudRunsPreset } from '@/components/settings/machines/managed/machinePresetCloudRuns';
 import { retainManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { Modal } from '@/modal';
 import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
@@ -37,18 +38,24 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
     const work = React.useRef<AbortController | null>(null);
     /** The computers the last yes was for, as they were then. */
     const answers = React.useRef<ReadonlyMap<string, DeleteAnswer>>(new Map());
+    /** The presets whose cloud runs the last question said would stop. */
+    const cloudRunsPresets = React.useRef<readonly CloudRunsPreset[]>([]);
     React.useEffect(() => {
         const leave = () => { work.current?.abort(); };
         const unsubscribe = presented.subscribe(() => { if (!presented.get()) leave(); });
         return () => { unsubscribe(); leave(); };
     }, [presented]);
 
-    /** The question of turning encryption on. Without computers, or when they can't be read, it is the Action's ordinary one. */
+    /** The question of turning encryption on. Without computers or cloud runs, or when they can't be read, it is the Action's ordinary one. */
     const confirmSwitch = React.useCallback<ConfirmationPresenter>(async question => {
         answers.current = new Map();
-        const computers = await readComputersToDelete();
+        cloudRunsPresets.current = [];
+        const scope = captureActiveServerAccountScopeLifetime()?.scope;
+        const [computers, presets] = await Promise.all([readComputersToDelete(),
+            scope ? readPresetsAllowingCloudRuns(scope, question.context.signal).catch(() => []) : []]);
         if (question.context.signal?.aborted) return false;
-        const confirmed = await confirmEncryptionSwitch(question, computers.map(({ machine }) => readFacts(machine)));
+        cloudRunsPresets.current = presets;
+        const confirmed = await confirmEncryptionSwitch(question, computers.map(({ machine }) => readFacts(machine)), presets.length > 0);
         if (confirmed) answers.current = new Map(computers.map(({ machine, answered }) => [machine.id, answered]));
         return confirmed;
     }, []);
@@ -118,7 +125,7 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
         }
     }, [execute]);
 
-    return { state, clear, confirmSwitch };
+    return { state, clear, confirmSwitch, cloudRunsPresets };
 }
 
 type ConfirmationPresenter = NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
@@ -157,15 +164,16 @@ function readFacts(machine: InventoryMachine): CloudComputerFacts {
 
 const sizeText = (size: HomeComputeSizeV1 | undefined) => size ? managedSizeDimensions(cloudComputerSizeFacts(size)).join(' · ') : '';
 
-/** One wish, one question: with cloud computers it also says which ones go, and its button says so. */
-export function confirmEncryptionSwitch({ actionId, input, preview, context }: Parameters<ConfirmationPresenter>[0], computers: readonly CloudComputerFacts[]): Promise<boolean> {
+/** One wish, one question: it also says when scheduled cloud runs stop, and with cloud computers which ones go, which its button says too. */
+export function confirmEncryptionSwitch({ actionId, input, preview, context }: Parameters<ConfirmationPresenter>[0], computers: readonly CloudComputerFacts[],
+    cloudRunsStop: boolean): Promise<boolean> {
     const serverId = context.serverId ?? null;
     const { title, summary, confirmLabel } = presentActionApproval({ actionId, actionArgs: input, preview, serverId, kind: 'confirmation' });
     const deletes = computers.length > 0;
     return confirmActionReview({
         actionId, actionArgs: input, preview, summaryPlacement: 'host',
         title: title ?? t('approvals.untitled'),
-        summary: [summary, ...(deletes ? [t('settingsAccount.encryptionCloudDeleteMessage'),
+        summary: [summary, ...(cloudRunsStop ? [t('settingsAccount.encryptionCloudRunsStop')] : []), ...(deletes ? [t('settingsAccount.encryptionCloudDeleteMessage'),
             computers.map(({ name, size }) => [name, sizeText(size)].filter(Boolean).join(' · ')).join('\n')] : [])].filter(Boolean).join('\n\n') || null,
         confirmLabel: deletes ? t('settingsAccount.encryptionCloudDeleteConfirm') : confirmLabel ?? t('approvals.approve'),
         irreversible: false, destructive: deletes, serverId, ...(context.signal ? { signal: context.signal } : {}),

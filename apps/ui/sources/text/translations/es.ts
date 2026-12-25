@@ -17404,6 +17404,8 @@ settingsSession: {
     encryptionCloudComputersBlock: "Elimina los ordenadores en la nube que paga este Home antes de cambiar el cifrado de tu cuenta. El Home no puede ocuparse de uno cifrado.",
     encryptionCloudDeleteTitle: "¿Eliminar tus ordenadores en la nube?",
     encryptionCloudDeleteMessage: "Este Home no puede ocuparse de un ordenador en la nube para una cuenta cifrada. Estos se eliminan con todos sus archivos. Después, tu cuenta se cifra.",
+    encryptionCloudRunsStop: "Las ejecuciones programadas en máquinas en la nube se detienen hasta que vuelvas a permitirlas.",
+    encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Las ejecuciones en la nube de ${presets} se han detenido. Vuelve a permitirlas en el preajuste y después guarda de nuevo sus programaciones.`,
     encryptionCloudDeleteConfirm: "Eliminarlos y cifrar",
     encryptionCloudDeletingTitle: "Tu cuenta se cifrará en cuanto se eliminen estos ordenadores en la nube",
     encryptionCloudDeletingHint: "Quédate en esta página. Si sales antes, vuelve a activar el cifrado.",

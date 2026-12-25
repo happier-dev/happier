@@ -48,7 +48,7 @@ import { parseTokenPayload } from '@/utils/auth/parseToken';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
-import { installAccountSettingsRouteModuleMocks } from '@/__tests__/routes/(app)/settings/accountSettingsRouteTestHelpers';
+import { getAccountSettingsRouteRouterMockRef, installAccountSettingsRouteModuleMocks } from '@/__tests__/routes/(app)/settings/accountSettingsRouteTestHelpers';
 import { createResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
 import { createClientActionReverseDispatcher } from '../../../../../cli/src/session/actions/clientActionReverseDispatch';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -72,6 +72,8 @@ import { createAutomationWorkflowRecipeFixture } from '../../../../../server/sou
 import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../../server/sources/testkit/workflowAcceptedSnapshot';
 import { encodeAutomationRunCause } from '../../../../../server/sources/app/automations/automationRunCauseCodec';
 import { claimAutomationRun } from '../../../../../server/sources/app/automations/automationClaimService';
+import { runAutomationScheduleWorkerPass } from '../../../../../server/sources/app/automations/automationScheduleWorker';
+import { issueHostedPresetControllerJobCapabilityInTx } from '../../../../../server/sources/app/machines/managed/hostedPresetController';
 import { runAutomationNow } from '../../../../../server/sources/app/automations/automationCrudService';
 import { encodeStoredText } from '../../../../../server/sources/storage/storedContent';
 import { encryptLegacy } from '../../../../../cli/src/api/encryption';
@@ -138,6 +140,9 @@ const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/s
 const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
 const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { t } = await import('@/text');
+const { createSavedSecretResource } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+const { readHostedWorkerSecretChoices } = await import('@/sync/api/account/apiSavedSecretCatalog');
+const { parseSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
 const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
 
 const homeUrl = 'https://encryption-settings.test';
@@ -1396,6 +1401,76 @@ it('says in the one question which cloud computers go, and one yes deletes them 
         expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([400, 200, 200]);
         expect(await mode()).toBe('plain');
     });
+});
+
+const CLOUD_RUNS = { service: 'always_on', purpose: 'cloud_machine_wake' } as const;
+
+/** A readable Account's own cloud presets, each with the key its "Allow cloud runs" names. */
+async function addCloudPreset(accountId: string, name: string, resourceId: string) {
+    const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+    const presetId = randomUUID();
+    await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: accountId, name: '',
+        launch: { contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: { v: 1, name,
+            hostedProviderSecretRef: { resourceId, resourceRevision: 1 }, launch: { provider, schemaVersion: 1, name, choices: {} } } } } } });
+    return presetId;
+}
+
+it('says before turning encryption on that scheduled cloud runs stop, and afterwards which preset has to allow them again', async () => {
+    await withCurrentAccount(async fixture => {
+        const { scope } = fixture;
+        const { accountId } = scope;
+        const secret = await createSavedSecretResource({ scope, name: 'E2B key', kind: 'token', value: 'provider-key',
+            accountGrants: [], teamGrants: [], groupGrants: [], hostedWorkerConsents: [CLOUD_RUNS] });
+        const ref = secret.ok ? parseSavedSecretRefV1(secret.resourceRef) : null;
+        if (ref?.kind !== 'shared_resource') throw new Error(`Key was not saved: ${JSON.stringify(secret)}`);
+        const presetId = await addCloudPreset(accountId, 'Nightly box', ref.resourceId);
+        await addCloudPreset(accountId, 'Forgotten box', randomUUID());
+        const nextRunAt = new Date(Date.now() + 60 * 60_000);
+        const automation = await db.automation.create({ data: { accountId, name: 'Nightly checks', enabled: true, targetType: null, templateVersion: 1,
+            templateCiphertext: JSON.stringify({ ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Check' }),
+                presetTarget: { homeId, presetId } }),
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'interval', everyMs: 24 * 60 * 60_000, nextRunAt } } } });
+        const mayStart = (requestId: string) => inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, { homeId, presetId, requesterAccountId: accountId, requestId }));
+        const allowed = async () => {
+            const read = await readHostedWorkerSecretChoices(scope, CLOUD_RUNS);
+            return read.ok ? read.choices.map(choice => choice.resourceId) : read;
+        };
+        await expect(mayStart(randomUUID())).resolves.toMatchObject({ presetId });
+        expect(await allowed()).toEqual([ref.resourceId]);
+
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(true, { inspectReview: summary => {
+                expect(summary).toContain('settingsAccount.encryptionCloudRunsStop');
+                expect(migrations).toEqual([]);
+            } });
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            // What stopped: the Home can't read the key any more, and it refuses the schedule, which is still on.
+            expect(await allowed()).toEqual([]);
+            await runAutomationScheduleWorkerPass({ now: nextRunAt });
+            expect(await db.automationTrigger.findFirstOrThrow({ where: { automationId: automation.id } })).toMatchObject({ enabled: true });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id } });
+            await expect(mayStart(run.id)).rejects.toMatchObject({ code: 'automation_rearm_required' });
+
+            expect(alert).toHaveBeenCalledTimes(1);
+            const [title, message, buttons] = alert.mock.calls[0]!;
+            expect(title).toBe('common.success');
+            expect(message).toBe(t('settingsAccount.encryptionCloudRunsStopped', { presets: 'Nightly box' }));
+            const open = buttons?.find(button => button.text === 'machinePresets.openPreset');
+            await act(async () => { open?.onPress?.(); });
+            expect(getAccountSettingsRouteRouterMockRef().current.spies.push).toHaveBeenCalledWith(`/settings/machines/presets/${presetId}?serverId=${encodeURIComponent(scope.serverId)}`);
+        });
+    }, 'plain-created');
+});
+
+it('says nothing about cloud runs when no preset allows them now', async () => {
+    await withCurrentAccount(async fixture => {
+        await addCloudPreset(fixture.scope.accountId, 'Forgotten box', randomUUID());
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(true, { inspectReview: summary => { expect(summary).not.toContain('encryptionCloudRunsStop'); } });
+            expect(migrations).toEqual([200]);
+            expect(alert).not.toHaveBeenCalled();
+        });
+    }, 'plain-created');
 });
 
 it('leaves everything as it is when the person keeps their cloud computers', async () => {

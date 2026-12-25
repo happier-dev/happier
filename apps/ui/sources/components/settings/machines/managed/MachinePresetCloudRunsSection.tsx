@@ -13,10 +13,10 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
+import { CLOUD_RUNS_CONSENT, isCloudRunsKeyListed } from './machinePresetCloudRuns';
 import { ManagedFlowSwitchLine } from './ManagedFlowSwitchLine';
 import { useCloudRunsEndedByEncryption } from './usePresetsWithoutCloudRuns';
 
-const CLOUD_RUNS_CONSENT = { service: 'always_on', purpose: 'cloud_machine_wake' } as const;
 const NOTHING_CHOSEN = () => undefined;
 
 /** The permission a form's switch asked for, made when that form is saved. `keep` is the one its preset already names. */
@@ -63,8 +63,7 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
     });
     const { binding } = useServerCredentialAccountScopeBinding(props.lifetime.scope.serverId);
     const signInEnds = useSignInNeedingDevices(binding, sessionsEndToEndEncrypted ? props.account : null);
-    // The Home uses that key as it is saved now, also under a new name or value; only one its own list no longer has is lost.
-    const lost = value !== null && read.status === 'ready' && !read.choices.some(choice => choice.resourceId === value.resourceId);
+    const lost = value !== null && read.status === 'ready' && !isCloudRunsKeyListed(value, read.choices);
     const allowed = (atSave ? atSave.wanted : value !== null) && !lost;
     const endedByEncryption = useCloudRunsEndedByEncryption(props.lifetime.scope, lost ? value : null);
     const title = t('machinePresets.cloudRuns');

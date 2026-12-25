@@ -17230,6 +17230,8 @@ settingsSession: {
     encryptionCloudComputersBlock: "Zanim zmienisz szyfrowanie konta, usuń komputery w chmurze opłacane przez ten Home. Home nie może zajmować się zaszyfrowanym komputerem.",
     encryptionCloudDeleteTitle: "Usunąć twoje komputery w chmurze?",
     encryptionCloudDeleteMessage: "Ten Home nie może zajmować się komputerem w chmurze dla zaszyfrowanego konta. Te komputery zostaną usunięte razem ze wszystkimi plikami. Potem twoje konto zostanie zaszyfrowane.",
+    encryptionCloudRunsStop: "Zaplanowane uruchomienia na maszynach w chmurze zatrzymają się, dopóki ponownie na nie nie zezwolisz.",
+    encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Uruchomienia w chmurze dla ${presets} zostały zatrzymane. Zezwól na nie ponownie w szablonie, a potem jeszcze raz zapisz jego harmonogramy.`,
     encryptionCloudDeleteConfirm: "Usuń je i przełącz",
     encryptionCloudDeletingTitle: "Twoje konto zostanie zaszyfrowane, gdy te komputery w chmurze będą usunięte",
     encryptionCloudDeletingHint: "Zostań na tej stronie. Jeśli wyjdziesz wcześniej, włącz szyfrowanie jeszcze raz.",
