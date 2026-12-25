@@ -761,6 +761,10 @@ describe('presentExternalSessionOperationProgress', () => {
                 code: 'spawn_failed',
                 retryable: true,
                 occurredAtMs: 1_700_000_000_000,
+                runtimeIssueV1: {
+                    v: 1, scope: 'primary_session', status: 'failed', source: 'unknown', occurredAt: 1_700_000_000_000,
+                    code: 'agent_resume_session_in_use',
+                },
             },
         });
 
@@ -771,6 +775,7 @@ describe('presentExternalSessionOperationProgress', () => {
 
         expect(presentation.summaryKey)
             .toBe('externalSessions.operationStatusSpawnFailedAfterImport');
+        expect(presentation.detailKey).toBe('session.startFailure.cause.agent_resume_session_in_use');
         expect(presentation.actions).toEqual([
             expect.objectContaining({
                 kind: 'retry_start',

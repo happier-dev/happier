@@ -351,11 +351,14 @@ describe('strict persisted takeover /session-started admission', () => {
     }
   });
 
-  it('commits the chosen workspace as part of retiring the linked Session, before the runner publishes metadata', async () => {
+  it('commits the chosen workspace and how the import starts the Agent as part of retiring the linked Session, before the runner publishes metadata', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-admission-workspace-'));
     const waiter = createPersistedTakeoverAdmissionWaiter();
     const record = admittingRecord();
-    waiter.register(persistedAdmissionWaiterCorrelation({ operationId: record.operationId, attemptId: 'attempt-1' }));
+    const descriptor = (appServerTransport?: string) => ({ v: 1 as const, agentId: 'codex',
+      agent: { backendMode: 'appServer', providerSessionId: 'remote-1', ...(appServerTransport ? { appServerTransport } : {}) } });
+    waiter.register(persistedAdmissionWaiterCorrelation({ operationId: record.operationId, attemptId: 'attempt-1' }),
+      { context: { launchRuntimeDescriptorV1: descriptor() } });
     const sendHistoricalCommand = vi.fn(async (command: ExternalSessionOperationSocketCommandV1) => ({
       v: 1 as const, kind: 'takeover_admitted' as const, mode: 'persisted' as const,
       claim: command.claim, revision: command.expectedRevision, attemptId: 'attempt-1',
@@ -365,7 +368,8 @@ describe('strict persisted takeover /session-started admission', () => {
       suspendFollow: async () => undefined, resolveSpawnOptions: async () => resolvedSpawn(),
       loadCurrent: async () => currentSource({
         metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
-        ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: 'C:\\work', host: 'workspace-host' } } },
+        ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: 'C:\\work', host: 'workspace-host' },
+          nativeSession: { runtimeDescriptorV1: descriptor('daemonProxy') } } },
         agentState: null, agentStateVersion: 0, encryptionMode: 'plain', dataEncryptionKey: null,
       }),
       sendHistoricalCommand,
@@ -379,6 +383,7 @@ describe('strict persisted takeover /session-started admission', () => {
         kind: 'admit_persisted_takeover', mode: 'persisted', metadataPatch: expect.objectContaining({
           ownerMetadata: { t: 'plain', v: expect.objectContaining({
             workspace: expect.objectContaining({ path: '/local/selected/workspace', host: 'workspace-host' }),
+            nativeSession: expect.objectContaining({ runtimeDescriptorV1: descriptor() }),
           }) },
         }),
       }));

@@ -3524,7 +3524,7 @@ These rows describe registered source capabilities, not a promise that the Agent
 | Agent | Six source operations | Observation mode | Takeover launch hints | Session hooks |
 | --- | --- | --- | --- | --- |
 | Claude | Supported | `watch_file_changes` | Supported | Supported |
-| Codex | Supported | `watch_file_changes` | Persisted takeover is supported. Linked takeover is supported only when the session is loaded in Codex's shared app-server daemon; Happier attaches through the official daemon proxy. | Supported |
+| Codex | Supported | `watch_file_changes` | Persisted takeover is supported. Linked takeover is supported only when the session is loaded in Codex's shared app-server daemon; Happier attaches through the official daemon proxy. An imported conversation always runs in the app-server that Happier starts. | Supported |
 | OpenCode | Supported | `observe_resource` | Supported | Not registered |
 | Oh My Pi | Supported | `reconcile_only`; no live follow | Supported | Not registered |
 | Pi | Supported | `reconcile_only`; no live follow | Supported | Not registered |

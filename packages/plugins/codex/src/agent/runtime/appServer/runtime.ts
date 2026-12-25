@@ -98,7 +98,7 @@ import {
   readCodexAppServerResumeRecoveryTimeoutMs,
   readCodexAppServerRpcTimeoutMs,
 } from './client/timeout.js';
-import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexShellSessionConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
+import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { isFirstPartyHappierMcpBridgeServerName } from '../../mcp/serverKeys.js';
@@ -2769,11 +2769,10 @@ export function createCodexAppServerRuntime(
       });
       // The restricted server and its model probe need process-level confinement.
       // MCP values are thread-scoped even for that process. An existing daemon
-      // proxy retains its own configuration; only the Session's name goes to the
-      // conversation's shell.
+      // proxy retains its own configuration.
       const bindsOverridesPerThread = params.toolRestriction?.unlistedTools !== 'deny'
         && params.appServerTransport !== 'daemonProxy';
-      clientThreadConfig = params.appServerTransport === 'daemonProxy' ? buildCodexShellSessionConfig(processEnv) : {
+      clientThreadConfig = params.appServerTransport === 'daemonProxy' ? {} : {
         ...(bindsOverridesPerThread ? { ...buildCodexUserMcpServerDisableConfig(processEnv), ...processConfig } : {}),
         ...mcpConfig,
       };
@@ -3121,7 +3120,7 @@ export function createCodexAppServerRuntime(
           const code = 'agent_resume_session_in_use';
           throw new PluginError({
             code,
-            message: 'This native Session is open in another process. Close it there, then resume here.',
+            message: 'This conversation is still open in Codex. Close it there and try again.',
             retryable: false,
             details: { failureCause: {
               code, phase: 'thread_open', failureReason: 'unclassified_provider_error',

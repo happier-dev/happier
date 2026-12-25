@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { ExternalSessionOperationResumeInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { isRetryablePersistedTakeoverAdmissionFailureV1, projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { ActionExecutorContext, ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { resolveSessionResumeControlIntent } from '@/session/services/sessionExplicitStopIntent';
 import type { ExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
@@ -34,6 +33,7 @@ import {
   recoverExternalSessionTakeoverPrecommitAdmission,
 } from './takeoverPrecommitAdmissionRecovery';
 import { logExternalSessionsInternalError } from './responseErrors';
+import { projectTakeoverSpawnFailure, type TakeoverStartFailureCause } from './takeoverSpawnFailure';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
   ExternalSessionPersistedTakeoverSourceAdvancedError,
@@ -69,7 +69,7 @@ type TakeoverAdmissionActionDependencies = Readonly<{
     operationId: string;
     attemptId: string;
     context?: PersistedTakeoverAdmissionContext;
-  }>, failureCause?: ActionFailureCauseV1): Promise<ExternalSessionOperationRecordV1 | null>;
+  }>, cause?: TakeoverStartFailureCause): Promise<ExternalSessionOperationRecordV1 | null>;
   spawnSession(options: SpawnSessionOptions): Promise<SpawnSessionResult>;
   spawnResolvedTakeoverSession(input: Readonly<{
     resolved: ResolvedExternalTakeoverSpawn;
@@ -468,7 +468,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
           mode: 'persisted',
           operationId: activeRecord.operationId,
           attemptId,
-        }, { context });
+        }, { context: { ...context, launchRuntimeDescriptorV1: preparedSpawn.options.runtimeDescriptorV1 } });
         admissionWait = exactWait;
         admissionStage = 'spawn';
         const fencedSpawn = await dependencies.spawnResolvedTakeoverSession({
@@ -550,7 +550,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
           operationId: activeRecord.operationId,
           attemptId,
           context,
-        });
+        }, spawnResult.type === 'error' ? projectTakeoverSpawnFailure(spawnResult, nowMs()) : undefined);
         if (reconciled) {
           const published = await publishBestEffort(reconciled, context);
           return success(published);
@@ -592,7 +592,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
                 operationId: activeRecord.operationId,
                 attemptId,
                 context,
-              }, launchRefusal?.failureCause)
+              }, launchRefusal)
             : null;
           if (reconciled) {
             const published = await publishBestEffort(reconciled, context);

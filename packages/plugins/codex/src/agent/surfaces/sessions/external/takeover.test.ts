@@ -302,7 +302,7 @@ describe('Codex External Sessions takeover launch derivation', () => {
     )).resolves.toEqual({ ok: false, code: 'unavailable' });
   });
 
-  it('adopts daemon-loaded sessions independently of transcript storage and keeps native auth', async () => {
+  it('keeps a linked conversation in the running background server and starts an imported one in a server of its own', async () => {
     const base = {
       signal: new AbortController().signal,
       deadlineAtMs: Date.now() + 15_000,
@@ -355,9 +355,10 @@ describe('Codex External Sessions takeover launch derivation', () => {
     );
     expect(persisted).toMatchObject({ ok: true });
     if (!persisted.ok) throw new Error('expected persisted takeover plan');
-    expect(persisted.value.runtimeDescriptorV1?.agent)
-      .toMatchObject({ appServerTransport: 'daemonProxy' });
-    expect(persisted.value).not.toHaveProperty('applyConnectedAccountDefaults');
+    // An imported conversation runs in the Codex that Happier starts, with the Session's own sign-in.
+    expect(persisted.value.runtimeDescriptorV1?.agent).toMatchObject({ providerSessionId: 'thread-381' });
+    expect(persisted.value.runtimeDescriptorV1?.agent).not.toHaveProperty('appServerTransport');
+    expect(persisted.value).toMatchObject({ applyConnectedAccountDefaults: true });
 
     await expect(Promise.resolve(
       codexExternalSessionTakeoverContribution.resolveLaunch({

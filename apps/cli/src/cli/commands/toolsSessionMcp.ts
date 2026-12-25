@@ -9,7 +9,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
 import { logger } from '@/ui/logger';
 import type { connectSessionMcpClient } from '@/mcp/runtime/sessionMcpLocalClient';
-import { sessionActionTransportUnavailable, SessionMcpUnavailableError, type SessionMcpAgentContext,
+import { AGENT_SHELL_SESSION_UNANSWERED, hasSessionMcpContext, sessionActionTransportUnavailable, SessionMcpUnavailableError, type SessionMcpAgentContext,
   SESSION_MCP_ACTION_REQUEST_ID_META_KEY, SESSION_MCP_TOOL_SOURCES_META_KEY,
   SESSION_MCP_ACCOUNT_CAPABILITY, SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_GUEST_TURN_CAPABILITY, SESSION_MCP_TOOL_SOURCE_META_KEY, SESSION_MCP_TOOL_WARNINGS_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
 import type { ScriptToolOperation } from './toolsRun';
@@ -73,12 +73,12 @@ function transportFailure(error: unknown, ProtocolErrorClass?: McpSdkTypesModule
       ok: false, errorCode: code,
       error: reason === 'socket_denied'
         ? "The Agent's sandbox blocked the Session connection, so use the Agent's native Happier tool or run the Action from a shell without the sandbox."
-        : code,
+        : AGENT_SHELL_SESSION_UNANSWERED,
       failureCause: { phase: 'session_mcp.connect', errorClass: 'Error', errorCode: errno,
         nativeErrorReason: reason, httpStatus: null },
     };
   }
-  return { ok: false, errorCode: code, error: code };
+  return { ok: false, errorCode: code, error: error instanceof SessionMcpUnavailableError ? AGENT_SHELL_SESSION_UNANSWERED : code };
 }
 
 async function withSessionMcp<Result>(operation: (connection: Awaited<ReturnType<typeof connectSessionMcpClient>>) => Promise<Result>, signal?: AbortSignal, sessionContext?: SessionMcpAgentContext): Promise<Result | ToolFailure> {
@@ -88,7 +88,10 @@ async function withSessionMcp<Result>(operation: (connection: Awaited<ReturnType
   ]);
   let context = sessionContext;
   try { context ??= await readSessionMcpContextFromEnvironment(); }
-  catch { return sessionActionTransportUnavailable(); }
+  catch {
+    const unavailable = sessionActionTransportUnavailable();
+    return hasSessionMcpContext() ? { ...unavailable, error: AGENT_SHELL_SESSION_UNANSWERED } : unavailable;
+  }
   let connection: Awaited<ReturnType<typeof connectSessionMcpClient>> | undefined;
   try {
     connection = await connectSessionMcpClient(context, signal);

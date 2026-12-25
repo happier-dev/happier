@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
@@ -29,6 +29,7 @@ import { resolveProviderCliDependencies } from './providers/deps';
 import { handleProvidersCliCommand } from './providers';
 import { handleSessionCommand } from './session/handleSessionCommand';
 import { openSessionMcpBoundary } from './sessionMcpBoundary.testkit';
+import { executeSessionMcpAction } from './toolsSessionMcp';
 
 const TOKEN_ID = '12345678-1234-4234-8234-123456789abc';
 const OTHER_SESSION_ID = 'cmvbeu0ig0041m203zcysq5v9';
@@ -191,6 +192,28 @@ describe.skipIf(!supportsSessionMcpLocalTransport())("a `happier` command in an 
       .execute('session.spawn_new', { executionTarget: { machineId: 'another-computer' } }, { surface: 'cli' });
     expect(received.map(call => call.actionId), JSON.stringify({ cancelled, created }))
       .toEqual(['connectedServices.authentication.cancel', 'session.spawn_new']);
+  }, 60_000);
+
+  it.each(['a Session that refuses', 'a Session that ended'])('says in a sentence why a reading command stops: %s', async kind => {
+    const sentAsPerson = await signInPerson();
+    const { boundary } = await openAgentShell();
+    if (kind === 'a Session that refuses') {
+      await writeFile(boundary.contextPath, JSON.stringify({ v: 1, socketPath: boundary.socketPath }));
+    } else await rm(boundary.contextPath);
+    const printed = await runJson(() => handleActionsCommand(['invoke', 'machines.list', '--input-json', '{}', '--json']));
+    expect(printed).toMatchObject({ ok: false, error: { message: expect.stringContaining("the Agent's Session doesn't answer") } });
+    expect(sentAsPerson).toEqual([]);
+  }, 60_000);
+
+  it('keeps a call that was cancelled apart from a Session that is gone', async () => {
+    const cancel = new AbortController();
+    const boundary = await openSessionMcpBoundary(false, { execute: async () => {
+      cancel.abort();
+      return { ok: true, result: {} };
+    } });
+    cleanups.push(() => boundary.close());
+    expect(await executeSessionMcpAction('machines.list', {}, { signal: cancel.signal }))
+      .toMatchObject({ ok: false, error: 'mcp_socket_access_unavailable' });
   }, 60_000);
 
   it('leaves a command the person types, and an API token that somebody named, on their own road', async () => {

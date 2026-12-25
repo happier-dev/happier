@@ -68,6 +68,9 @@ export class SessionMcpUnavailableError extends Error {
     }
 }
 
+/** What a person reads when a command in an Agent's shell can't reach the Agent's Session. */
+export const AGENT_SHELL_SESSION_UNANSWERED = "This runs in an Agent's shell, but the Agent's Session doesn't answer, so Happier can't tell who asked for it. If you typed it yourself, use a new terminal.";
+
 /** No Session MCP transport reaches this caller (a detached run, a process outside a Session); not an authentication verdict. */
 export function sessionActionTransportUnavailable(): Readonly<{ ok: false; errorCode: 'action_transport_unavailable'; error: string }> {
     return { ok: false, errorCode: 'action_transport_unavailable', error: 'No Session Action transport is available for this caller.' };

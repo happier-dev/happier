@@ -1,7 +1,7 @@
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
+import { AGENT_SHELL_SESSION_UNANSWERED, hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 import type { StoredCredentials } from '@/persistence';
 
 /** A computer named beside the input changes nothing when it's this one, or the one the input names already. */
@@ -42,7 +42,7 @@ export async function readAgentShellSignInRefusal(credentials?: Pick<StoredCrede
   if (!hasSessionMcpContext()) return null;
   const { readSessionAsker } = await import('@/cli/commands/toolsSessionMcp');
   const asker = await readSessionAsker();
-  if (!asker) return "This runs in an Agent's shell, but the Agent's Session doesn't answer, so Happier can't tell who asked for it. If you typed it yourself, use a new terminal.";
+  if (!asker) return AGENT_SHELL_SESSION_UNANSWERED;
   if (asker.guestTurn) return "A guest asked for this turn, so this can't act with the owner's sign-in.";
   const [{ configuration }, { readStoredCredentials }] = await Promise.all([import('@/configuration'), import('@/persistence')]);
   // The Session of another Home says nothing about the sign-in this command uses.

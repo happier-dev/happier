@@ -8484,7 +8484,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               agent_session_fork_unavailable: '無法從此處建立原生工作階段分支。請選擇其他位置或開始新的工作階段。',
               agent_cli_update_required: '此工作階段需要更新版本的代理程式 CLI。請更新代理程式 CLI 後重試。',
               AGENT_RESUME_PROVIDER_STATE_MISSING: "缺少繼續所需的代理程式原生狀態。請開始新的工作階段以繼續。",
-              agent_resume_session_in_use: "此原生工作階段已在另一個程序中開啟。請先在該程序中關閉，再回到這裡繼續。",
+              agent_resume_session_in_use: "此對話仍在其他程式中開啟。請在那裡關閉，然後再試一次。",
               cloud_permission_policy_unsupported: "此雲端 Agent 無法遵守為此訊息選擇的權限。請選擇其他權限並編輯訊息以重新傳送，或在你自己的電腦上開始新的工作階段。",
               agent_tool_list_unsupported: "在目前的設定下，此 Agent 無法只使用清單中的工具。請選擇其他權限模式或其他 Agent，或不帶清單開始。",
               acp_permission_intent_unsupported: "此 Agent 無法在此權限模式下運作。請選擇其他模式或其他 Agent。",

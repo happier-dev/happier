@@ -4,6 +4,8 @@ import type { LoadedLinkedExternalSession } from '@/api/session/external/takeove
 import type { ExternalSessionOperationAccountScope } from '@/session/actions/externalSessions/operationRecordStore';
 import type { ExternalSessionPersistedTakeoverPreflightError } from '@/session/actions/externalSessions/persistedTakeoverPreflightError';
 
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+
 import type { SessionTrackingKey } from '../sessions/sessionTrackingKey';
 
 export const HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY =
@@ -46,6 +48,8 @@ export type PersistedTakeoverAdmissionContext = Readonly<{
   credentials?: StoredCredentials;
   accountScope?: ExternalSessionOperationAccountScope;
   linked?: LoadedLinkedExternalSession;
+  /** How this attempt starts the Agent; the imported Session keeps it, so later starts run the same way. */
+  launchRuntimeDescriptorV1?: SpawnSessionOptions['runtimeDescriptorV1'];
 }>;
 
 export type PersistedTakeoverAdmissionWaiter = Readonly<{

@@ -654,7 +654,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
     if (rejection?.method === 'session/resume' && rejection.providerErrorCode === -32021) {
       const code = 'agent_resume_session_in_use';
       throw new PluginError({ code, retryable: false,
-        message: 'This native Session is open in another process. Close it there, then resume here.',
+        message: 'This conversation is still open in another program. Close it there and try again.',
         details: { failureCause: { code, phase: 'thread_open', failureReason: 'unclassified_provider_error',
           providerErrorCode: rejection.providerErrorCode, retryable: false } },
       });

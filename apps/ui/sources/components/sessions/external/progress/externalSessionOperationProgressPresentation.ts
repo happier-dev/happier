@@ -40,6 +40,7 @@ export type ExternalSessionOperationActionKind =
 
 export type ExternalSessionOperationTranslationKey =
     | 'externalSessions.transcriptLoadFailed'
+    | 'session.startFailure.cause.agent_resume_session_in_use'
     | 'externalSessions.operationTitleMaterialize'
     | 'externalSessions.operationTitleContinuedInNewSession'
     | 'externalSessions.operationTitleTakeoverLinked'
@@ -276,8 +277,10 @@ function resolveErrorDetailKey(
         }
     }
     switch (progress.error?.code) {
-        case undefined:
         case 'spawn_failed':
+            return progress.error.runtimeIssueV1?.code === 'agent_resume_session_in_use'
+                ? 'session.startFailure.cause.agent_resume_session_in_use' : null;
+        case undefined:
         case 'reconciliation_required':
             return null;
         case 'external_writer_conflict':

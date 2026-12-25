@@ -412,6 +412,16 @@ describe('external-session persisted takeover admission action', () => {
       await rm(activeServerDir, { recursive: true, force: true });
     }
   });
+  it('keeps in an imported Session how its import starts the Agent', () => {
+    const descriptor = (appServerTransport?: string) => ({ v: 1 as const, agentId: 'codex',
+      agent: { backendMode: 'appServer', providerSessionId: 'remote-1', ...(appServerTransport ? { appServerTransport } : {}) } });
+    const retired = buildPersistedTakeoverRetiredMetadata({
+      metadata: { runtimeDescriptorV1: descriptor('daemonProxy') },
+      linked: { agentId: 'codex', remoteSessionId: 'remote-1', source: { kind: 'codexHome', home: 'user' } },
+      targetDirectory: '/local/selected/workspace', importedAtMs: 100, launchRuntimeDescriptorV1: descriptor(),
+    });
+    expect(retired.runtimeDescriptorV1).toEqual(descriptor());
+  });
   it('writes the canonical agentId-only conversion tombstone', () => {
     expect(buildPersistedTakeoverRetiredMetadata({
       metadata: {
@@ -1510,7 +1520,10 @@ describe('external-session persisted takeover admission action', () => {
     }
   });
 
-  it('retains the native launch refusal when retrying an already hosted takeover', async () => {
+  it.each([
+    ['the launch', { ok: false as const, code: 'agent_error' as const }, { failureCause: { phase: 'external_session.takeover_launch', nativeErrorCode: 'agent_error' } }],
+    ['the Agent', undefined, { runtimeIssueV1: { failureCause: { code: 'agent_resume_session_in_use' } } }],
+  ])('retains why %s refused when retrying an already hosted takeover', async (_who, launchRefusal, cause) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-hosted-takeover-launch-refusal-'));
     const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
     const initial: ExternalSessionOperationRecordV1 = {
@@ -1536,9 +1549,15 @@ describe('external-session persisted takeover admission action', () => {
           remoteSessionId: initial.request.source.remoteSessionId,
           linkGeneration: initial.request.source.linkGeneration,
         }) as never,
-        resolveSpawnOptions: async () => ({ ok: false, code: 'agent_error' }),
+        resolveSpawnOptions: async () => launchRefusal ?? { ok: true, value: {
+          options: { directory: '/tmp/session' }, remoteSessionId: initial.request.source.remoteSessionId,
+          origin: { agentId: 'codex', pluginId: 'happier.agent.codex', occurrenceId: exampleOccurrenceId },
+        } },
       });
-      const spawnSession = vi.fn();
+      const code = 'agent_resume_session_in_use';
+      const spawnSession = vi.fn(async () => ({ type: 'error' as const, errorCode: 'SPAWN_FAILED' as const, errorMessage: 'private',
+        errorDetail: { kind: 'launch_error' as const, code, message: 'private',
+          failureCause: { code, phase: 'thread_open' as const, failureReason: 'unclassified_provider_error' as const, retryable: false } } }));
       const executor = createExternalSessionTakeoverAdmissionActionExecutor({
         activeServerDir,
         operationExclusion: createExternalSessionOperationExclusion({
@@ -1558,12 +1577,11 @@ describe('external-session persisted takeover admission action', () => {
         progress: {
           status: 'failed', phase: 'spawning', currentStorageState: 'hosted', retryTargetPhase: 'spawning',
           error: {
-            code: 'spawn_failed', retryable: true,
-            failureCause: { phase: 'external_session.takeover_launch', nativeErrorCode: 'agent_error' },
+            code: 'spawn_failed', retryable: true, ...cause,
           },
         },
       });
-      expect(spawnSession).not.toHaveBeenCalled();
+      expect(spawnSession).toHaveBeenCalledTimes(launchRefusal ? 0 : 1);
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });
     }

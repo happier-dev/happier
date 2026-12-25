@@ -1,6 +1,7 @@
 import { ExternalHistoryImportV1Schema, removeLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { SessionMetadataOwnerPatchV1, ExternalSessionOperationRecordV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import type { TakeoverStartFailureCause } from './takeoverSpawnFailure';
 
 import type {
   PersistedTakeoverAdmissionWaiter,
@@ -134,6 +135,7 @@ type PersistedTakeoverAdmissionOwnerDependencies = Readonly<{
     targetDirectory: string;
     importedAtMs: number;
     credentials?: PersistedTakeoverAdmissionContext['credentials'];
+    launchRuntimeDescriptorV1?: PersistedTakeoverAdmissionContext['launchRuntimeDescriptorV1'];
   }>): Promise<PersistedTakeoverMetadataPatch>;
   resolveSpawnOptions?: typeof resolveExternalTakeoverSpawnOptions;
   nowMs?: () => number;
@@ -147,9 +149,12 @@ export function buildPersistedTakeoverRetiredMetadata(input: Readonly<{
   >;
   targetDirectory: string;
   importedAtMs: number;
+  launchRuntimeDescriptorV1?: PersistedTakeoverAdmissionContext['launchRuntimeDescriptorV1'];
 }>): Record<string, unknown> {
+  const metadata = removeLinkedExternalSessionMetadataV1(input.metadata);
   return {
-    ...removeLinkedExternalSessionMetadataV1(input.metadata),
+    ...(input.launchRuntimeDescriptorV1
+      ? applyRuntimeDescriptorSessionMetadata(metadata, input.launchRuntimeDescriptorV1) : metadata),
     path: input.targetDirectory,
     externalHistoryImportV1: ExternalHistoryImportV1Schema.parse({
       v: 1,
@@ -169,6 +174,7 @@ async function preparePersistedTakeoverLinkRetirementPatch(input: Readonly<{
   targetDirectory: string;
   importedAtMs: number;
   credentials?: PersistedTakeoverAdmissionContext['credentials'];
+  launchRuntimeDescriptorV1?: PersistedTakeoverAdmissionContext['launchRuntimeDescriptorV1'];
 }>): Promise<PersistedTakeoverMetadataPatch> {
   const credentials = input.credentials ?? await readStoredCredentials();
   if (!credentials) {
@@ -186,6 +192,7 @@ async function preparePersistedTakeoverLinkRetirementPatch(input: Readonly<{
       linked: input.linked,
       targetDirectory: input.targetDirectory,
       importedAtMs: input.importedAtMs,
+      launchRuntimeDescriptorV1: input.launchRuntimeDescriptorV1,
     }),
   });
   return patch;
@@ -201,7 +208,7 @@ export type ExternalSessionPersistedTakeoverAdmissionOwner = Readonly<{
   runtimeBound(input: AdmissionCorrelation): Promise<void>;
   reconcileRuntimeBindingFailure(
     input: AdmissionCorrelation,
-    failureCause?: ActionFailureCauseV1,
+    cause?: TakeoverStartFailureCause,
   ): Promise<ExternalSessionOperationRecordV1 | null>;
   reconcileAuthority(
     record: ExternalSessionOperationRecordV1,
@@ -462,7 +469,7 @@ function toPostcommitRecord(
   input: AdmissionCorrelation,
   waiterPending: boolean,
   nowMs: number,
-  failureCause?: ActionFailureCauseV1,
+  cause?: TakeoverStartFailureCause,
 ): ExternalSessionOperationRecordV1 {
   if (!isExactPostcommitCandidate(record, input)) {
     throw new Error('persisted_takeover_admission_local_convergence_conflict');
@@ -501,10 +508,11 @@ function toPostcommitRecord(
         retryTargetPhase: 'spawning',
         error: {
           code: 'spawn_failed',
-          message: failureCause
+          message: cause?.failureCause
             ? TAKEOVER_LAUNCH_REFUSAL_MESSAGE
             : 'Persisted takeover was admitted after its control claim ended.',
-          ...(failureCause ? { failureCause } : {}),
+          ...(cause?.failureCause ? { failureCause: cause.failureCause } : {}),
+          ...(cause?.runtimeIssueV1 ? { runtimeIssueV1: cause.runtimeIssueV1 } : {}),
           retryable: true,
           occurredAtMs: nowMs,
         },
@@ -767,7 +775,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
   };
   const markHostedOffline = async (
     input: AdmissionCorrelation,
-    failureCause?: ActionFailureCauseV1,
+    cause?: TakeoverStartFailureCause,
   ): Promise<void> => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const latest = await readExternalSessionOperationRecord(
@@ -800,7 +808,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
             input,
             false,
             nowMs(),
-            failureCause,
+            cause,
           );
         },
         input.context?.accountScope,
@@ -813,7 +821,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
   };
   const readAfterRuntimeBindingFailure = async (
     input: AdmissionCorrelation,
-    failureCause?: ActionFailureCauseV1,
+    cause?: TakeoverStartFailureCause,
   ): Promise<ExternalSessionOperationRecordV1 | null> => {
     const latest = await readExternalSessionOperationRecord(
       dependencies.activeServerDir,
@@ -828,7 +836,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
     ) {
       return null;
     }
-    await markHostedOffline(input, failureCause);
+    await markHostedOffline(input, cause);
     return await readExternalSessionOperationRecord(
       dependencies.activeServerDir,
       input.operationId,
@@ -1435,6 +1443,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
           targetDirectory: record.request.targetDirectory,
           importedAtMs: nowMs(),
           ...(input.context?.credentials ? { credentials: input.context.credentials } : {}),
+          launchRuntimeDescriptorV1: input.context?.launchRuntimeDescriptorV1,
         });
         const metadataPatch: PersistedTakeoverMetadataPatch = {
           ...preparedMetadataPatch,
@@ -1778,12 +1787,12 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
       }
     },
 
-    async reconcileRuntimeBindingFailure(input, failureCause) {
+    async reconcileRuntimeBindingFailure(input, cause) {
       input = withAttemptContext(input);
       if (input.mode === 'external_linked') {
         return await readAfterExternalLinkedRuntimeBindingFailure(input);
       }
-      return await readAfterRuntimeBindingFailure(input, failureCause);
+      return await readAfterRuntimeBindingFailure(input, cause);
     },
   });
   return owner;

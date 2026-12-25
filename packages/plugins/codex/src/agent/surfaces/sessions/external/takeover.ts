@@ -114,17 +114,17 @@ export function resolveCodexExternalSessionTakeoverPlan(
   }
   // A conversation listed from the Codex files records no mode; search and import name the app server too.
   const backendMode = runtimeDescriptor?.backendMode ?? linkMode ?? 'appServer';
-  // The person's running background server opens the conversation itself, also one it hasn't loaded yet.
-  const appServerTransport = runtimeDescriptor?.appServerTransport
-    ?? (identity.transcriptStorage === 'direct' && backendMode === 'appServer' && options?.backgroundServerRuns
-      ? 'daemonProxy' : undefined);
+  // A linked conversation stays in the person's running background server, which also opens one it hasn't loaded yet.
+  // An imported one runs in Happier's own.
+  const appServerTransport = identity.transcriptStorage === 'direct'
+    ? runtimeDescriptor?.appServerTransport
+      ?? (backendMode === 'appServer' && options?.backgroundServerRuns ? 'daemonProxy' : undefined)
+    : runtimeDescriptor?.appServerTransport === 'daemonProxy' ? undefined : runtimeDescriptor?.appServerTransport;
   if (identity.transcriptStorage === 'direct' && appServerTransport !== 'daemonProxy') {
     return null;
   }
 
-  const applyConnectedAccountDefaults = identity.transcriptStorage === 'persisted'
-    && source.home === 'user'
-    && appServerTransport !== 'daemonProxy';
+  const applyConnectedAccountDefaults = identity.transcriptStorage === 'persisted' && source.home === 'user';
 
   return Object.freeze({
     runtimeDescriptorV1: buildCodexAgentRuntimeDescriptorV1({
