@@ -484,13 +484,14 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
             const hideSteps = params.toolCalls === 'hidden' && !params.shownToolStepsTurnIds?.has(item.id);
             const toolStepsTurnId = hideSteps && contents.some((content) => content.kind === 'tool_calls')
                 ? item.id : undefined;
-            const disclosureMessageId = toolStepsTurnId === undefined ? undefined
+            // Read only where rows are built: an unchanged turn returns its cached rows without looking at its messages.
+            const readDisclosureMessageId = () => toolStepsTurnId === undefined ? undefined
                 : findLastAnswerMessageId(contents, params.getMessageById) ?? item.turn.userMessageId ?? undefined;
             if (params.quietWorkflowTurnIds?.has(item.id)) {
                 output.push(toolStepsTurnId || contents !== item.turn.content ? {
                     ...item,
                     turn: { ...item.turn, content: hideSteps ? contents.filter((content) => content.kind !== 'tool_calls') : contents },
-                    toolStepsMessageId: disclosureMessageId,
+                    toolStepsMessageId: readDisclosureMessageId(),
                 } : item);
                 continue;
             }
@@ -522,6 +523,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                     continue;
                 }
 
+                const disclosureMessageId = readDisclosureMessageId();
                 const turnUnits: TranscriptTurnUnitListItem[] = [];
                 let allCommitted = true;
                 let anchorMessageId: string | null = null;
@@ -593,6 +595,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                 continue;
             }
 
+            const disclosureMessageId = readDisclosureMessageId();
             if (item.turn.userMessageId) {
                 output.push(buildMessageItem({
                     messageId: item.turn.userMessageId,
