@@ -16,7 +16,8 @@ import { parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/a
 import { executeRequesterActionOperationV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { sealManagedControllerActionCodecV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -35,6 +36,7 @@ import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation
 import type { SessionLifecycleActionHandler } from '@/session/actions/lifecycle/sessionLifecycleTypes';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The listener and Home HTTP/socket are boundaries. Ingress, installation
@@ -93,6 +95,7 @@ it.each([
     launches.push(request);
     const authorization = context?.localActionContext?.externalActionExecutionAuthorization;
     received.push(authorization ? readRestrictedSessionBirthCarrier(authorization) ?? 'no sealed part' : 'no admitted start');
+    if (byApiToken) return { type: 'success', sessionId: 'member-session', sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
     return { type: 'error', errorCode: launchBoundary, errorMessage: launchBoundary };
   };
   const transport = createMachineSessionDirectTargetTransport({ machineId: 'machine',
@@ -119,7 +122,13 @@ it.each([
     homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverUrl, revision: 1,
       endpoints: [{ kind: 'https', url: serverUrl }] },
   } } }));
+  const handedToHome: unknown[] = [];
   Reflect.set(h.machine, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
+    if (event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1) {
+      const message = SessionPendingEnqueueByMachineRequestV1Schema.parse(payload);
+      handedToHome.push({ sessionId: message.sessionId, content: message.content, signedBy: message.externalAction?.authorization.token });
+      return { v: 1, result: { status: 'accepted', localId: message.localId } };
+    }
     if (event !== 'machine-update-metadata' || !payload || typeof payload !== 'object'
       || !('metadata' in payload) || !('expectedVersion' in payload) || typeof payload.expectedVersion !== 'number')
       throw new Error(`Unexpected Machine publication ${event}`);
@@ -158,6 +167,15 @@ it.each([
     if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
     return post(...args);
   });
+  const get = vi.mocked(axios.get).getMockImplementation();
+  if (byApiToken) vi.mocked(axios.get).mockImplementation(async (...args) => {
+    if (new URL(String(args[0])).pathname === '/v2/sessions/member-session') return { status: 200, data: {
+      session: createSessionRecordFixture({ id: 'member-session', encryptionMode: 'plain', metadataLayoutVersion: 1, active: true,
+        metadata: JSON.stringify({ v: 1 }), ownerMetadata: { t: 'plain', v: { v: 1 } }, dataEncryptionKey: null, share: null }),
+      restrictedRuntimeAdmission: { v: 1 }, accessKey: { machineEnvelope: null } } };
+    if (!get) throw new Error('Missing Home boundary');
+    return get(...args);
+  });
   // The owner has a Before rule on starts. Reading it at all would decide the member's start with it.
   const ownerRuleReads: string[] = [];
   const request = vi.spyOn(axios, 'request');
@@ -195,11 +213,12 @@ it.each([
   const invocation = { surface: surface === 'api' ? 'ui' as const : surface, authority: 'present_user' as const, caller: { kind: 'host' as const } };
   const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target,
     // A key names the Machine only as the target Home signed.
-    input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget, secretReferenceOverlay: { v: 1, bindings: {
+    input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget, initialInput: { text: 'Start here' }, secretReferenceOverlay: { v: 1, bindings: {
       API_KEY: { ref: 'happier:shared-secret:v1:member-secret', revision: 2 } } } } : input });
   const plainAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-plain-start', binding: {
     ...envelopeBinding, ...(byTerminal ? { authentication: { kind: 'terminal', tokenEpoch: 0 } } : {}),
     ...(byApiToken ? { startedByApiTokenId: 'member-api-token',
+      verifiedPresentSessionSpawnCreationTag: projectPresentSessionSpawnFirstInputCreationTagV1(plainEnvelope.input, requestId),
       startSavedSecrets: [{ resourceId: 'member-secret', resourceRevision: 2 }] } : {}), custodianAccountId: 'requester', admittedMachineRole: 'use',
     accountEncryptionMode: 'plain', machineId: 'machine', installationId,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(plainEnvelope), restrictedTarget: true } });
@@ -260,9 +279,15 @@ it.each([
   if (parsed?.kind !== 'response') throw new Error(JSON.stringify(response));
   const outcome = plain ? parsed.prepared.response : openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
   expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: undefined }], ownerRuleReads: [] });
-  expect(JSON.stringify(outcome)).toContain(launchBoundary);
-  // The launch waits for exactly the secret their key named; Home seals it when this Machine asks.
-  if (byApiToken) expect(JSON.stringify(launches)).toContain('happier:shared-secret:v1:member-secret');
+  if (!byApiToken) expect(JSON.stringify(outcome)).toContain(launchBoundary);
+  else {
+    // The launch waits for exactly the secret their key named; Home seals it when this Machine asks.
+    expect(JSON.stringify(launches)).toContain('happier:shared-secret:v1:member-secret');
+    // Their first message goes into the new Session with the start Home signed.
+    expect(outcome).toMatchObject({ execution: { ok: true, result: { sessionId: 'member-session', initialInput: { status: 'accepted' } } } });
+    expect(handedToHome).toEqual([{ sessionId: 'member-session', signedBy: 'home-admitted-plain-start',
+      content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'Start here' } }) } }]);
+  }
 
   // Their app follows a start they made on somebody else's computer until it ends. That is the only thing they may ask about here.
   const followed = starter === 'member' && await executeRequesterActionOperationV1({ actionId: 'action.operations.get',

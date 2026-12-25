@@ -542,6 +542,10 @@ row for that Machine in the birth itself, with the check a device's own write me
 (`createSessionMachineAccessKeyInTx`). For every other start on another person's Machine
 the person's own device writes that row.
 
+The Home signs the first message of such a start too (`verifiedPresentSessionSpawnCreationTag`),
+so the Machine can hand exactly that message to the new Session and no other. Its receipt
+doesn't call the person present, because a key sent it.
+
 Saved secrets such a start names (`secretReferenceOverlay`) are sealed by the Home too,
 because it can read them in a plain Account. Only the person's own standalone secrets at
 their current revision count; anything else is refused before the start. The Home puts

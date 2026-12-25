@@ -1952,7 +1952,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     deploymentReadAdmission: z.optional(DeploymentReadAdmissionV1Schema),
     /** Home authenticated a present person for this original Session input. */
     verifiedPresentSessionInput: z.optional(z.literal(true)),
-    /** Home authenticated a present person for the first input of this exact Start. */
+    /** Home authenticated a present person for the first input of this exact Start, or their API key (`startedByApiTokenId`). */
     verifiedPresentSessionSpawnCreationTag: z.optional(SessionCreationTagV1Schema),
     /** Home saw the person themself at their own terminal: for their exact database admission, or to open a Session. */
     terminalDatabasePerson: z.optional(z.literal(true)),

@@ -269,7 +269,8 @@ export function registerSessionPendingEnqueueHandler(
             const embedVisitor = verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
                 ? readEmbedVisitorSender(verifiedInvocation.principal) : undefined;
             const result = await enqueuePendingMessageByAuthenticatedMachine({
-                ...(verifiedInvocation
+                // The first message of a start by API key comes from the person, but nobody was present for it.
+                ...(verifiedInvocation && verifiedInvocation.binding.startedByApiTokenId === undefined
                     && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
                         || verifiedInvocation.verifiedPresentSessionInput === true)
                     ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),

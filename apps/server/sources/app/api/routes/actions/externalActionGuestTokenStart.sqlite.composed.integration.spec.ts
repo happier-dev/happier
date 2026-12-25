@@ -1,8 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import type { Socket } from 'socket.io';
 import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMachineInstallationProof } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
+    SessionPendingEnqueueByMachineResponseV1Schema, encodePlainMachineStoredContent, signExternalActionMachineRpcRequestV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -21,7 +24,9 @@ import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionC
 import { auth } from '@/app/auth/auth';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
-import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
+import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
+import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
+import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { db } from '@/storage/db';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -60,7 +65,7 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
-            requesterExecutionIsolation: { protocolVersions: [1] } } } });
+            requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1] } } } });
     if (options.shared !== false && guest !== owner) {
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId,
             principal: { kind: 'account', accountId: guest.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
@@ -127,7 +132,24 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
         if (!signed) throw new Error('The shared computer received no signed start');
         return signed;
     };
-    return { app, owner, guest, machineId, received, createKey, start, installed, sign, machineBearer, readGrants, bear, signedStart };
+    /** The computer hands a message for the new Session to Home, over its own socket and with the start it holds. */
+    const hand = async (signed: ExternalActionExecutionAuthorizationV1, sessionId: string, localId: string, text: string) => {
+        const socket = Object.assign(createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+            data: { clientType: 'machine-scoped', machineId, [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId } }),
+        { handshake: { auth: { token: await machineBearer() } } });
+        machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
+            restrictedInstallationOnly: accessClass === 'restricted', resolveCurrentSessionMachine: async () => machineId });
+        const params = SessionPendingEnqueueByMachineRequestV1Schema.parse({ v: 1, sessionId, targetMachineId: machineId, localId,
+            requestedAction: { v: 1, kind: 'send_now' }, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } });
+        const effect = { effectActionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, installationId, target: { kind: 'session' as const, sessionId } };
+        const event = SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
+        let response: unknown;
+        await getSocketHandler(socket, event)({ ...params, externalAction: { v: 1, authorization: signed, ...effect,
+            machineSignature: signExternalActionMachineRpcRequestV1({ ...effect, authorizationToken: signed.token, requestId: signed.binding.requestId,
+                event, method: event, params, privateKey: keys.secretKey }) } }, (value: unknown) => { response = value; });
+        return SessionPendingEnqueueByMachineResponseV1Schema.parse(response).result;
+    };
+    return { app, hand, owner, guest, machineId, received, createKey, start, installed, sign, machineBearer, readGrants, bear, signedStart };
 }
 
 it.each(['full', 'restricted'] as const)("starts a person's Session on a %s computer shared with them by their own API key", async accessClass => {
@@ -185,6 +207,40 @@ it.each(['full', 'restricted'] as const)("starts a person's Session on a %s comp
             principal: { kind: 'account', accountId: j.guest.id } }))).toMatchObject({ kind: 'removed' });
         expect((await j.installed(signed)('GET', `/v2/sessions/${sessionId}`)).statusCode).toBe(403);
         expect((await j.readGrants(signed, sessionId)).statusCode).toBe(403);
+    } finally { await j.app.close(); }
+});
+
+it.each(['full', 'restricted'] as const)('brings the first message of a start by key into its Session on a %s shared computer', async accessClass => {
+    const j = await createGuestJourney(accessClass);
+    try {
+        const key = await j.createKey();
+        const begin = async (input: Readonly<Record<string, unknown>>) => {
+            expect((await j.start(key.token, input)).json()).toMatchObject({ execution: { ok: true } });
+            const signed = j.signedStart();
+            const born = await j.bear(signed);
+            expect(born.statusCode, born.body).toBe(200);
+            const sessionId: string = born.json().session.id;
+            return { signed, sessionId };
+        };
+        const { signed, sessionId } = await begin({ initialInput: { text: 'Start here' } });
+        const other = await begin({ initialInput: { text: 'Something else' } });
+        const silent = await begin({});
+
+        const tag = signed.binding.verifiedPresentSessionSpawnCreationTag;
+        if (!tag) throw new Error('Home signed the start without its first message');
+        const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: tag });
+        // Only this one message of this one start. The computer can't say anything else in the person's name.
+        expect(await j.hand(signed, sessionId, 'a-later-message', 'Start here')).toMatchObject({ status: 'rejected' });
+        expect(await j.hand(signed, other.sessionId, localId, 'Start here')).toMatchObject({ status: 'rejected' });
+        expect(silent.signed.binding.verifiedPresentSessionSpawnCreationTag).toBeUndefined();
+        expect(await j.hand(silent.signed, silent.sessionId, localId, 'Start here')).toMatchObject({ status: 'rejected' });
+        expect(await db.sessionPendingMessage.count({ where: { session: { accountId: j.guest.id } } })).toBe(0);
+
+        expect(await j.hand(signed, sessionId, localId, 'Start here')).toEqual({ status: 'accepted', localId });
+        const { inputAdmissionReceipt } = await db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId, localId } }, select: { inputAdmissionReceipt: true } });
+        // A key sent it: nobody confirmed anything at a screen.
+        expect(inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
     } finally { await j.app.close(); }
 });
 
