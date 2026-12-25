@@ -69,16 +69,16 @@ describe('daemon machine RPC route attachments', () => {
     try {
       cache.attachDevicesRoleRoutes({ resolveComputer: () => current });
       const first = attach();
-      // No native process is launched for an unsupported display; real routes return a typed refusal.
-      expect(await list(first, 'present_user')).toMatchObject({ ok: false, errorCode: 'target_unsupported' });
+      // No native process is launched without an installed Computer provider; real routes return a typed refusal.
+      expect(await list(first, 'present_user')).toMatchObject({ ok: false, errorCode: 'computer_provider_unavailable' });
       expect(await list(first, 'account_automation')).toMatchObject({ ok: false, errorCode: 'approval_required' });
       const replacement = attach();
-      expect(await list(replacement, 'present_user')).toMatchObject({ ok: false, errorCode: 'target_unsupported' });
+      expect(await list(replacement, 'present_user')).toMatchObject({ ok: false, errorCode: 'computer_provider_unavailable' });
       current = null;
       expect(await list(replacement, 'present_user')).toEqual({ ok: false, errorCode: 'computer_unavailable', error: 'computer_unavailable' });
       // Owner publication after the transport already exists follows the same attachment path.
       cache.attachDevicesRoleRoutes({ resolveComputer: () => routes });
-      expect(await list(replacement, 'present_user')).toMatchObject({ ok: false, errorCode: 'target_unsupported' });
+      expect(await list(replacement, 'present_user')).toMatchObject({ ok: false, errorCode: 'computer_provider_unavailable' });
       // The devices role's families are one owned set: the native-view browser imports ride with it.
       expect(replacement.hasHandler(RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES)).toBe(true);
       // Stopping the role withdraws the whole set from the live transport and from later replays.
@@ -161,7 +161,7 @@ describe('daemon machine RPC route attachments', () => {
         { kind: 'detail', serverId: 'home', machineId, sessionId: 'session', cursor: scopedAfter.cursor }, context());
       await vi.waitFor(() => expect(watcherCount()).toBe(beforeParking + 1));
       view.dispose();
-      await expect(parked).resolves.toEqual({ changed: false });
+      await expect(parked).rejects.toMatchObject({ rpcErrorCode: 'RPC_CLIENT_NOT_AVAILABLE' });
       expect(watcherCount()).toBe(beforeParking);
       await expect(replacement.handlers.get(RPC_METHODS.MACHINES_PROCESSES_LIST)!({ machineId: 'first-machine' }, context()))
         .rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });

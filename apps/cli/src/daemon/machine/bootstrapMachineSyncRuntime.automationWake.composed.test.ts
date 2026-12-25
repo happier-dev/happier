@@ -299,6 +299,12 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                         revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
                         readStoredDefinitions: async request => { try { return await storedTransport.read(request); }
                             catch (error) { readErrors.push(error instanceof Error ? error.message : 'unknown stored read'); throw error; } } });
+                    // The plugin runtime marks each adopted list stale on this hint, before any observer reads it.
+                    const staleMark = broker.subscribeHost({
+                        target: { eventId: '@happier/automation/event-sources-invalidated', scope: { kind: 'account' } },
+                        listener: event => { if (!('definitionsChanged' in event.payload) || event.payload.definitionsChanged !== false) owner.invalidate(); },
+                        isCurrent: () => !observerLifetime.signal.aborted,
+                    });
                     const observedRevisions: number[] = [];
                     // The SDK host boundary uses the real broker and adopted reader; HTTP below remains the system boundary.
                     const context = { plugin: { id: materialization.pluginId, version: '1.0.0' }, materialization,
@@ -346,7 +352,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                         await vi.waitFor(() => expect(sourceHints.some(event => 'reason' in event.payload && event.payload.reason === 'reconnect')).toBe(true));
                         await vi.waitFor(() => expect(storedReads).toBe(3));
                         expect(owner.readPublicProjection()).toMatchObject({ kind: 'available', revision: '3', definitions: [] });
-                    } finally { observerLifetime.abort(); await running; }
+                    } finally { observerLifetime.abort(); await running; await staleMark.dispose(); }
                     return;
                 }
                 if (mode === 'heartbeat receipt') {

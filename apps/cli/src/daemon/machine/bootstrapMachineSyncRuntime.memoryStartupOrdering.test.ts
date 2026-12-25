@@ -51,11 +51,11 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
     };
     let deletedListener: ((change: { sessionId: string }) => void | Promise<void>) | null = null;
     let revokedListener: ((change: { sessionId: string }) => void | Promise<void>) | null = null;
-    let resetListener: ((change: { cursor: number }) => void | Promise<void>) | null = null;
+    const resetListeners = new Set<(change: { cursor: number }) => void | Promise<void>>();
     type PageListener = Parameters<ConnectedApiMachine['onSessionChangePage']>[0];
     const changedListeners = new Set<PageListener>();
     const connect = vi.fn(() => {
-      if (!deletedListener || !revokedListener || !resetListener || changedListeners.size === 0) {
+      if (!deletedListener || !revokedListener || resetListeners.size === 0 || changedListeners.size === 0) {
         throw new Error('changes carrier connected before memory purge subscriptions');
       }
     });
@@ -71,9 +71,9 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
         revokedListener = listener;
         return () => { revokedListener = null; };
       }),
-      onSessionAccessReset: vi.fn((listener: NonNullable<typeof resetListener>) => {
-        resetListener = listener;
-        return () => { resetListener = null; };
+      onSessionAccessReset: vi.fn((listener: (change: { cursor: number }) => void | Promise<void>) => {
+        resetListeners.add(listener);
+        return () => { resetListeners.delete(listener); };
       }),
       onSessionChangePage: vi.fn((listener: PageListener) => {
         changedListeners.add(listener);
@@ -144,7 +144,7 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
     // The Memory reset, revocation and eligibility subscriptions wait for its owner.
     expect(deletedListener).not.toBeNull();
     expect(revokedListener).toBeNull();
-    expect(resetListener).toBeNull();
+    expect(resetListeners.size).toBe(0);
     expect(changedListeners.size).toBe(0);
     expect(removeSessions).not.toHaveBeenCalled();
 
@@ -154,13 +154,13 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
     expect(connect).toHaveBeenCalledOnce();
     expect(deletedListener).not.toBeNull();
     expect(revokedListener).not.toBeNull();
-    expect(resetListener).not.toBeNull();
+    expect(resetListeners.size).toBeGreaterThan(0);
     const emitDeleted = deletedListener as unknown as (change: { sessionId: string }) => void | Promise<void>;
     const emitRevoked = revokedListener as unknown as (change: { sessionId: string }) => void | Promise<void>;
-    const emitReset = resetListener as unknown as (change: { cursor: number }) => void | Promise<void>;
     await emitDeleted({ sessionId: 'deleted-before-worker-start' });
     await emitRevoked({ sessionId: 'revoked-before-worker-start' });
-    await emitReset({ cursor: 11 });
+    // One of these looks for waiting messages at the Home, which this test doesn't run.
+    await Promise.allSettled([...resetListeners].map(listener => listener({ cursor: 11 })));
     expect(removeSessions.mock.calls).toEqual([
       [['deleted-before-worker-start']],
       [['revoked-before-worker-start']],
