@@ -22,7 +22,7 @@ import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '@happier-dev/protocol/loca
 import { assertLocalServiceReadCustody } from '@/daemon/local/services/credentialAdmission';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
 import { createLocalServiceLauncherSnapshotReader } from '@/daemon/local/services/launch/snapshotReader';
-import { canExecuteRequesterWorkspaceOnDaemonForHost, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRequesterSessionPlacement } from '@/daemon/sessionRegistry';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
@@ -47,7 +47,7 @@ export type DaemonLocalServicesMachineRpcRoutes = Pick<DaemonLocalServicePreview
     sessionAccounts?: Pick<RequesterSessionAccountContextCustody, 'resolveSessionAccountContext' | 'releaseSessionAccountContext'>;
     /** This Machine's Home and Agent placement: whose work may use its folders directly (see readLauncher). */
     readHomeServerIdentityId?: () => string | null | undefined;
-    readAgentIsolation?: Parameters<typeof canExecuteRequesterWorkspaceOnDaemonForHost>[1];
+    readAgentIsolation?: Parameters<typeof isRequesterOwnWorkPlacedOnDaemonForHost>[1];
 }>;
 
 type LocalServiceStartReview = Awaited<ReturnType<NonNullable<LocalServiceLauncherRoutes['prepareStartApproval']>>>;
@@ -141,14 +141,17 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
     }, 'machine_inventory');
     const guestSessionRpc: RpcHandlerRegistrar = { registerHandler: (method, handler) => rpc.registerHandler(method,
         (raw, context) => withGuestSession(options.sessionAccounts, raw, context, handler)) };
+    const readsOwnProjectFolder = (ingress: RpcHandlerContext) => {
+        const identity = selectHostRequesterExecutionIdentity({ rpcContext: ingress, hostHomeServerIdentityId: options.readHomeServerIdentityId?.() ?? null });
+        return isHostRequesterUnrestrictedOwner(identity) || isRequesterOwnWorkPlacedOnDaemonForHost(identity, options.readAgentIsolation);
+    };
     const readLauncher = (ingress?: RpcHandlerContext, requesterOnly?: true,
         request?: Pick<DaemonLocalServiceLauncherSnapshotRequestV1, 'scope' | 'sessionId' | 'workspaceRoot' | 'workspaceRef'>) => createLocalServiceLauncherSnapshotReader({
         feed: requireLauncherRoutes(options), accountId: options.accountId, machineId: options.machineId ?? '',
         serverId: options.serverId, ingress, ...(requesterOnly ? { readScope: 'requester_managed_services' as const } : {}),
-        // On their own Project's page a guest who may run commands in this Machine's folders reads what its files declare.
+        // On their own Project's page a guest whose own work runs in this Machine's folders reads what its files declare.
         ...(ingress && request?.workspaceRef && request.workspaceRoot && !request.sessionId && request.scope !== 'machine'
-            && canExecuteRequesterWorkspaceOnDaemonForHost(selectHostRequesterExecutionIdentity({ rpcContext: ingress,
-                hostHomeServerIdentityId: options.readHomeServerIdentityId?.() ?? null }), options.readAgentIsolation)
+            && readsOwnProjectFolder(ingress)
             ? { ownProjectRoot: request.workspaceRoot } : {}),
     });
     if (options.projectManagedServices && options.machineId && options.serverId && options.resolveLauncherActionExecutor) {

@@ -2435,7 +2435,8 @@ id of the person's own Project for its folder (`workspaceRef`); the Machine take
 the folder from the Session's record and answers without the commands. A service
 that is only in the saved Project setup, not in the folder's files, isn't listed.
 On the page of the person's own Project no Session is named. The folder then comes from
-the request, and only somebody with Full access to the Machine gets the list.
+the request. The person gets the list when they can manage the Machine, or when
+they can use it and it has no separate users, so their own work runs in its folders.
 
 A Workflow Run needs a key and account choices that the Machine doesn't have
 either. When the person's Agent there starts a Workflow, the Machine signs

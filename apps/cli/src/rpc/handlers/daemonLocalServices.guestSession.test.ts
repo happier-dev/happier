@@ -169,7 +169,7 @@ describe("Services ingress read of a guest's own Session", () => {
   const dirs: string[] = [];
   afterEach(async () => { await removeSessionMarker(legacyPidSessionTrackingKey(4102)); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 
-  const setup = async (withoutSignIn?: Readonly<{ managedTargetPlacement?: Readonly<{ managedId: string; workspaceRoot: string }> }>, settingsWithheld?: true) => {
+  const setup = async (withoutSignIn?: Readonly<{ managedTargetPlacement?: Readonly<{ managedId: string; workspaceRoot: string }> }>, settingsWithheld?: true, separateUsers = false) => {
     const definitionAccounts: unknown[] = [];
     const base = await mkdtemp(join(tmpdir(), 'guest-services-read-'));
     dirs.push(base);
@@ -241,16 +241,17 @@ describe("Services ingress read of a guest's own Session", () => {
     });
     registerDaemonLocalServicesMachineRpcHandlers(rpc, {
       machineId: 'machine_1', serverId: 'home-a', accountId: 'custodian', sessionAccounts,
-      readHomeServerIdentityId: () => 'home-identity', readAgentIsolation: () => ({ enabled: false }),
+      readHomeServerIdentityId: () => 'home-identity', readAgentIsolation: () => ({ enabled: separateUsers }),
       localServicesLauncher: createLocalServiceLauncherRoutes({ feed,
         resolveStartTarget: async () => ({ ok: false, reasonCode: 'launcher_target_unknown' }) as const }),
     });
-    const snapshot = async (params: Record<string, unknown>, actorAccountId = 'guest', role: 'use' | 'manage' = 'use'): Promise<string> => JSON.stringify(
+    const snapshot = async (params: Record<string, unknown>, actorAccountId = 'guest', role: 'use' | 'manage' = 'use',
+      encryptionMode: 'plain' | 'e2ee' = 'plain'): Promise<string> => JSON.stringify(
       await rpc.handleRequest({
         method: `machine_1:${RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT}`,
         params: { machineId: 'machine_1', ...params },
         machineAdmission: { actorAccountId, custodianAccountId: 'custodian', machineId: 'machine_1',
-          installationId: 'installation_1', role, encryptionMode: 'plain' },
+          installationId: 'installation_1', role, encryptionMode },
       }));
     return { snapshot, guestRoot, ownerRoot, definitionAccounts };
   };
@@ -308,21 +309,31 @@ describe("Services ingress read of a guest's own Session", () => {
     expect(await snapshot({ sessionId: 'guest-session' })).not.toContain('guest-api');
   });
 
-  it("lists what their own Project's folder declares to a guest with Full access, and nothing that runs there for somebody else", async () => {
-    const { snapshot, guestRoot, definitionAccounts } = await setup();
+  it.each([
+    ['who can manage the Machine', 'manage', 'plain', false],
+    ['who can use a Machine without separate users', 'use', 'plain', false],
+    ['with an encrypted Account who can use a Machine without separate users', 'use', 'e2ee', false],
+    ['who can manage a Machine with separate users', 'manage', 'plain', true],
+  ] as const)("lists what their own Project's folder declares to a guest %s, and nothing that runs there for somebody else", async (_label, role, mode, separateUsers) => {
+    const { snapshot, guestRoot, definitionAccounts } = await setup(undefined, undefined, separateUsers);
     await mkdir(join(guestRoot, '.happier'), { recursive: true });
     await writeFile(join(guestRoot, '.happier', 'project.json'), JSON.stringify({ version: 1, services: {
       'guest-api': { source: { kind: 'command', command: 'guest-api-command --token hidden' }, port: 4400 } } }));
     const page = { scope: 'workspace', workspaceRoot: guestRoot, workspaceRef: { id: 'guest-folder', serverId: 'home-identity' } };
-    const read = await snapshot(page, 'guest', 'manage');
+    const read = await snapshot(page, 'guest', role, mode);
     type Listed = { snapshot: { targets: { title: string; actions: string[] }[] } };
     expect((JSON.parse(read) as Listed).snapshot.targets.find(target => target.title === 'guest-api')).toMatchObject({
       declaration: { workspaceRefId: 'guest-folder' }, serviceState: 'stopped', actions: ['start'] });
     expect(read).toContain('guest-app:dev');
     for (const fact of ['guest-api-command', 'hidden', 'starting-here', '4321', ...otherPersonsFacts]) expect(read).not.toContain(fact);
     expect(definitionAccounts).toEqual([null]);
-    // Without the id of a Project of theirs, or with less than Full access, as before.
-    expect(await snapshot({ ...page, workspaceRef: undefined }, 'guest', 'manage')).not.toMatch(/guest-api|guest-app/u);
+    // Without the id of a Project of theirs, as before.
+    expect(await snapshot({ ...page, workspaceRef: undefined }, 'guest', role, mode)).not.toMatch(/guest-api|guest-app/u);
+  });
+
+  it("shows a guest who can only use a Machine with separate users nothing of a folder they name", async () => {
+    const { snapshot, guestRoot } = await setup(undefined, undefined, true);
+    const page = { scope: 'workspace', workspaceRoot: guestRoot, workspaceRef: { id: 'guest-folder', serverId: 'home-identity' } };
     expect(await snapshot(page)).not.toMatch(/guest-api|guest-app/u);
   });
 
