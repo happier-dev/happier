@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import fs, { existsSync } from 'node:fs';
 import { chmod, link, mkdir, open, readFile, readlink, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
@@ -609,29 +609,30 @@ test('publication releases custody before process scans and recursive retirement
     await writeFile(join(partialRetirement, 'remaining.mjs'), 'export const abandoned = true;');
     await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
     const lockPath = join(stacksRoot, 'source-bundles/publication.lock');
-    const rmSync = fs.rmSync;
     const linkSync = fs.linkSync;
     const unlinkSync = fs.unlinkSync;
+    const retired = () => fs.readdirSync(dirname(lockPath)).filter(name => name.startsWith('.retired-')).length;
     const started = performance.now();
     const acquisitions = [];
     let held;
     let publishStarted;
     let publishFinished;
     let processScans = 0;
-    let recursiveRetirements = 0;
     let scanHeldCustody = false;
-    let retirementHeldCustody = false;
     t.mock.method(fs, 'linkSync', (from, to) => {
       const result = linkSync(from, to);
       if (String(to) === lockPath) {
         held = performance.now();
-        acquisitions.push({ acquiredAtMs: held - started });
+        acquisitions.push({ acquiredAtMs: held - started, retired: [retired()] });
       }
       return result;
     });
     t.mock.method(fs, 'unlinkSync', path => {
       const result = unlinkSync(path);
-      if (String(path) === lockPath && held !== undefined) acquisitions.at(-1).holdMs = performance.now() - held;
+      if (String(path) === lockPath && held !== undefined) {
+        acquisitions.at(-1).holdMs = performance.now() - held;
+        acquisitions.at(-1).retired.push(retired());
+      }
       return result;
     });
     // The cost of the process census must never consume the publication
@@ -640,13 +641,6 @@ test('publication releases custody before process scans and recursive retirement
       processScans++;
       scanHeldCustody ||= existsSync(lockPath);
       return { paths: [], identities: [] };
-    });
-    t.mock.method(fs, 'rmSync', (path, ...args) => {
-      if (resolve(String(path)).startsWith(resolve(stacksRoot) + '/') && args[0]?.recursive) {
-        recursiveRetirements++;
-        retirementHeldCustody ||= existsSync(lockPath);
-      }
-      return rmSync(path, ...args);
     });
     syncBuiltinESMExports();
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
@@ -659,9 +653,9 @@ test('publication releases custody before process scans and recursive retirement
     t.diagnostic(JSON.stringify({ acquisitions, recordMs: 0, reusedCompletion: true,
       publishMs: publishFinished - publishStarted, retainMs: performance.now() - publishFinished }));
     assert.equal(scanHeldCustody, false, 'process census runs after publication release');
-    assert.equal(retirementHeldCustody, false, 'recursive retirement runs after publication release');
+    assert.deepEqual(acquisitions.map(entry => entry.retired), [[2, 2], [2, 3], [0, 0]],
+      'retired products are on disk until custody is released and gone before the next one');
     assert.equal(processScans, 1);
-    assert.equal(recursiveRetirements, 3);
     assert.equal(existsSync(obsolete.directory), false);
     assert.equal(existsSync(retiredDirectory), false, 'ordinary retention finishes an interrupted retirement without making it newest');
     assert.equal(existsSync(partialRetirement), false, 'retirement recovery does not require an already-removed completion record');

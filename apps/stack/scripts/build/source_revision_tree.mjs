@@ -15,7 +15,7 @@ import { isPidAlive } from '../utils/proc/pids.mjs';
 import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { assertSourceBundleWriteBudget, setBundleReadOnly } from './build_source_runtime.mjs';
 import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
-import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
+import { removeOwnedDirectory } from '../utils/fs/remove_owned_directory.mjs';
 import { shareRevisionPayload } from './source_immutable_payload.mjs';
 import { readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment, sourceGuestPayloadRetainedRoot } from './source_guest_payload.mjs';
 import { SOURCE_GUEST_PACKAGE_ENV, SOURCE_GUEST_PACKAGE_WORKER, sourceGuestPackageWorkerArgs } from './source_guest_package.mjs';
@@ -254,7 +254,7 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, components, pre
     let staged;
     try {
       staged = await stageRevisionBase({ repoDir, baseDir, staging, descriptor, marker, installPins, env, signal, requestBaseArchive, reportTiming });
-      removeOwnedDirectorySync(baseDir);
+      if (existsSync(baseDir)) await retirePublishedRevision(baseDir);
       await rename(staging, baseDir);
     } catch (error) {
       await rm(staging, { recursive: true, force: true });
@@ -403,7 +403,7 @@ async function sweepUnreferencedSupport({ treesRoot }) {
     if (keep.has(name)) continue;
     // The support owner's own artifact lock: never delete one it is publishing.
     await withWorkspaceBundleLock(async () => {
-      removeOwnedDirectorySync(join(supportDir, name));
+      await retirePublishedRevision(join(supportDir, name), join(treesRoot, name));
     }, { lockPath: `${join(supportDir, name)}.lock`, errorLabel: 'daemon support artifact build lock' });
     deleted.push(name);
   }
@@ -648,10 +648,9 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
             if (canonical === tree || canonical?.startsWith(tree + sep)) return false;
           }
         }
-        for (const tree of clonePaths) removeOwnedDirectorySync(tree);
-        if (payloadDir) removeOwnedDirectorySync(payloadDir);
-        if (/^[a-f0-9]{40,64}$/.test(basename(dir))) await retirePublishedRevision(dir);
-        else removeOwnedDirectorySync(dir);
+        for (const path of paths) if (existsSync(path)) await retirePublishedRevision(path, dir);
+        if (dir.includes('.tmp-')) await removeOwnedDirectory(dir);
+        else await retirePublishedRevision(dir, dir.replace(/\.guest-payload$/, ''));
         return true;
       };
       try { if (!await removeUnderStartLocks(0)) return false; }
@@ -916,7 +915,10 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   await writeOwnFile(join(treeDir, TREE_MARKER), JSON.stringify({ baseDir: base.baseDir,
     revision: identity.revision, supportFingerprint }));
   // A new base, or a Stack that moved to another base, can leave an unreferenced one.
-  await measureTreePhase(reportTiming, 'tree-retention', () => sweepSourceRevisionBases({ treesRoot, repoDir, signal }));
+  await measureTreePhase(reportTiming, 'tree-retention', () => sweepSourceRevisionBases({ treesRoot, repoDir, signal }).catch(error => {
+    signal?.throwIfAborted();
+    console.error(`[source-revision] cleanup failed, the next one tries again: ${error.stack}`);
+  }));
   return { baseDir: base.baseDir, treeDir, baseBuilt: base.built, overlaid, ...identity, base: descriptor.revision, pluginPublication,
     installIdentity, supportFingerprint };
 }

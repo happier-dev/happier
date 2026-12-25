@@ -954,6 +954,95 @@ test('the base sweep retires unpublished bases and staging that no live builder 
   assert.equal(await exists(building), true, 'a live builder keeps its unpublished base');
 });
 
+// The launcher that prepares a tree forwards its Stack's connections in the same thread.
+test('the base sweep withdraws a name at once and lets the launcher work while the files go', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-revision-sweep-' });
+  const treesRoot = fixture.path('trees');
+  const abandoned = join(treesRoot, 'a'.repeat(40));
+  for (let folder = 0; folder < 40; folder++) {
+    await mkdir(join(abandoned, `folder-${folder}`), { recursive: true });
+    for (let file = 0; file < 100; file++) fs.writeFileSync(join(abandoned, `folder-${folder}`, `file-${file}`), '');
+  }
+  let turns = 0;
+  let turning;
+  const look = () => {
+    if (!fs.existsSync(abandoned) && fs.readdirSync(treesRoot).some(name => name.startsWith(`${basename(abandoned)}.tmp-`))) turns++;
+    turning = setImmediate(look);
+  };
+  look();
+  await sweepSourceRevisionBases({ treesRoot });
+  clearImmediate(turning);
+  assert.deepEqual(fs.readdirSync(treesRoot).filter(name => !name.includes('.lock')), []);
+  assert.ok(turns > 5, `${turns} turns while the files went`);
+});
+
+test('what a launcher that ends in the middle leaves of a base, its guest payload and native support goes with the next sweep',
+  { skip: process.platform === 'win32' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-revision-interrupted-' });
+    const treesRoot = fixture.path('trees');
+    const base = join(treesRoot, 'a'.repeat(40));
+    const support = name => join(treesRoot, 'daemon-support-store', 'artifacts', 'daemon-support', name.repeat(64));
+    for (const dir of [base, `${base}.guest-payload`, support('b'), support('c')]) {
+      for (let folder = 0; folder < 20; folder++) {
+        await mkdir(join(dir, `folder-${folder}`), { recursive: true });
+        for (let file = 0; file < 100; file++) fs.writeFileSync(join(dir, `folder-${folder}`, `file-${file}`), '');
+      }
+    }
+    await fs.promises.utimes(support('b'), 1, 1); // the newest one stays
+    const code = name => `import { readdirSync } from 'node:fs';
+      const { sweepSourceRevisionBases } = await import(${JSON.stringify(new URL('./source_revision_tree.mjs', import.meta.url).href)});
+      const look = () => {
+        if (readdirSync(${JSON.stringify(treesRoot)}).some(name => name.startsWith(${JSON.stringify(`${name}.tmp-`)}))) process.kill(process.pid, 'SIGKILL');
+        setImmediate(look);
+      };
+      look();
+      await sweepSourceRevisionBases({ treesRoot: ${JSON.stringify(treesRoot)} });`;
+    const left = () => fs.readdirSync(treesRoot).filter(name => name.includes('.tmp-'));
+    // The payload goes first, then the base, then native support that no tree names. The second run also clears up after the first.
+    for (const [name, gone] of [['a'.repeat(40), `${base}.guest-payload`], ['b'.repeat(64), support('b')]]) {
+      const run = childProcess.spawnSync(process.execPath, ['--input-type=module', '-e', code(name)], { encoding: 'utf8', timeout: 60_000 });
+      assert.equal(run.signal, 'SIGKILL', run.stderr);
+      assert.deepEqual([fs.existsSync(gone), left().length], [false, 1], 'its name is free and its files are still there');
+    }
+    await sweepSourceRevisionBases({ treesRoot });
+    assert.deepEqual([left(), fs.existsSync(base), fs.existsSync(support('c'))], [[], false, true]);
+  });
+
+test('a clone on another disk than the trees goes where it is, and the sweep goes on', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-revision-disk-' });
+  const treesRoot = fixture.path('source-revision-trees');
+  const bases = ['a', 'b'].map(name => join(treesRoot, name.repeat(40)));
+  const clones = bases.map((base, index) => fixture.path(`stack-${index}/source-runtime/tree-server`));
+  for (const [index, baseDir] of bases.entries()) {
+    for (const dir of [baseDir, `${baseDir}.refs`, clones[index]]) await mkdir(dir, { recursive: true });
+    await writeFile(join(`${baseDir}.refs`, 'stack.json'), JSON.stringify({ treeDir: clones[index] }));
+    await writeFile(join(clones[index], SOURCE_REVISION_TREE_MARKER), JSON.stringify({ baseDir, revision: basename(baseDir) }));
+  }
+  const { rename } = fs.promises;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (clones.includes(from)) throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' });
+    return await rename(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  await sweepSourceRevisionBases({ treesRoot, stackCloneIsStopped: async () => true });
+  assert.deepEqual([...clones, ...bases].filter(path => fs.existsSync(path)), []);
+});
+
+test('a cleanup that fails is reported and does not stop the preparation', async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t, { dirty: false });
+  const treesRoot = fixture.path('trees');
+  const abandoned = join(treesRoot, 'a'.repeat(40));
+  for (const path of [abandoned, `${abandoned}.refs`]) await mkdir(path, { recursive: true });
+  await writeFile(join(`${abandoned}.refs`, 'stack.json'), '{');
+  const said = [];
+  t.mock.method(console, 'error', (...message) => { said.push(message.join(' ')); });
+  const revision = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: 'HEAD', overlay: [], outputDir: fixture.path('descriptor') });
+  const { treeDir } = await prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir: fixture.path('stacks/a/tree'), descriptorPath: revision.descriptorPath });
+  assert.equal(fs.existsSync(join(treeDir, SOURCE_REVISION_TREE_MARKER)), true);
+  assert.match(said.join('\n'), /\[source-revision\] cleanup failed, the next one tries again: /u);
+});
+
 // nl3 2026-11-15 (P03-INFRA-OPS run 1): a mirror host has no Git objects. Its base
 // copied the moving mirror and refused BUILD_INPUTS_CHANGED when another lane edited
 // a tracked file the description shipped no bytes for. A base takes every tracked

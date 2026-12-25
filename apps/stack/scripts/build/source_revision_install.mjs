@@ -8,7 +8,7 @@ import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRun
 import { INSTALLS, INSTALL_MARKER, isRevisionInstallComplete, revisionInstallDir, revisionInstallDiskDemand, sourceRevisionTreesRoot } from './source_revision_install_disk.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { run } from '../utils/proc/proc.mjs';
-import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
+import { removeOwnedDirectory } from '../utils/fs/remove_owned_directory.mjs';
 import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { dependencyInputsIdentity, inspectDependencyInputs, inspectDependencyRefresh, inspectDependencyTreeInputs, installInputFingerprints, resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { isYarnWorkspace } from '../utils/proc/workspace_package_manifests.mjs';
@@ -383,11 +383,16 @@ export async function revisionReclaimableBytes(dir, linkedRemovals = [], { valid
 }
 
 /** Withdraw the published name before deleting: an interrupted removal must never
- * leave a marked but incomplete tree. The sweeps already collect staging names. */
-export async function retirePublishedRevision(dir) {
-  const retired = `${dir}.tmp-${randomUUID()}`;
-  await rename(dir, retired);
-  removeOwnedDirectorySync(retired);
+ * leave a marked but incomplete tree. The sweeps already collect staging names;
+ * what goes together with a base takes the staging name of that base (`owner`), and goes where it is when it lies
+ * on another disk than the base. */
+export async function retirePublishedRevision(dir, owner = dir) {
+  let retired = `${owner}.tmp-${randomUUID()}`;
+  await rename(dir, retired).catch(error => {
+    if (error.code !== 'EXDEV') throw error;
+    retired = dir;
+  });
+  await removeOwnedDirectory(retired);
 }
 
 /** Installations follow their retained base/bundle mounts, active consumers and

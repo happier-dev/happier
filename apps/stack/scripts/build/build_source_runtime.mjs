@@ -1,5 +1,6 @@
 import { captureRuntimeDependencies } from './captured_runtime_dependencies.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
+import { removeOwnedDirectory } from '../utils/fs/remove_owned_directory.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolveStackSourceRuntimeDir, sourceBundleBuildLockPath, sourceRuntimeProducerBuildLockPath } from '../runtime/shared/runtime_paths.mjs';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
@@ -744,7 +745,7 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
   else await withSourceBundlePublicationCustody({ bundleRoot, signal, operation: 'retirement' }, qualify);
   for (const candidate of retired) {
     try {
-      removeOwnedDirectorySync(candidate.directory);
+      await removeOwnedDirectory(candidate.directory);
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (candidate.result) {
       candidate.result.reclaimedRoots++;
