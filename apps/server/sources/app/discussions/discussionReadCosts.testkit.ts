@@ -1470,7 +1470,7 @@ export function discussionReadCostContracts() {
             const accepted = [{ kind: 'home_method', methodId: 'key_challenge' }];
             await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: 'restricted', accepted } } });
 
-            const filter = selector === 'anchor kind' ? { anchorKinds: 'session' } : { anchorSessionId: session.id };
+            const filter: Record<string, string> = selector === 'anchor kind' ? { anchorKinds: 'session' } : { anchorSessionId: session.id };
             const read = async ({ presence, state }: { presence?: boolean; state?: 'archived' } = {}) => {
                 const { result, statements } = await sqlProfile.measure(() => app.inject({
                     method: 'GET', url: DISCUSSION_HTTP_PATHS_V1.collection, query: { ...filter, ...(state ? { state } : {}) },

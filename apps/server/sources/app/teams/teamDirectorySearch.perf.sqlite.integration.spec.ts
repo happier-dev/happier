@@ -157,7 +157,8 @@ describe('Team directory member search SQL plan & parity (SQLite)', () => {
                 expect(page1.result.ok).toBe(true);
                 if (!page1.result.ok) throw new Error('Expected page1 ok');
                 expect(page1.result.page.items.map(team => team.id)).toEqual([memberAlpha.id]);
-                expect(page1.result.page.nextCursor).toBeTruthy();
+                const { nextCursor } = page1.result.page;
+                expect(nextCursor).toBeTruthy();
                 await verifyMemberSearchPlan(`${phase}:page1`, page1.statements);
 
                 const page2 = await capture(() => observed.$transaction(tx => listTeamsForActorInTx(tx, {
@@ -166,7 +167,7 @@ describe('Team directory member search SQL plan & parity (SQLite)', () => {
                     scope: 'member',
                     archived: 'active',
                     query: 'hOrizon',
-                    cursor: page1.result.page.nextCursor!,
+                    cursor: nextCursor!,
                     limit: 1,
                 })));
                 expect(page2.result.ok).toBe(true);

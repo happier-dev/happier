@@ -375,7 +375,7 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         const source = createHolderWorkspaceSource({ id: 'target:dropped', rootPath: root,
             holder: workspaceHolder, helperPath: helperExecutable! });
         const attached = Promise.withResolvers<void>();
-        let failure: Error | undefined;
+        let failure: unknown;
         const dispose = source.watchTree([{ directory: root, onStructuralChange() {} }],
             { onReady: attached.resolve, onUnavailable: error => { failure = error; } });
         try {

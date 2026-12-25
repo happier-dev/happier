@@ -774,7 +774,7 @@ describe('Discussion quote admission and storage inventory batching SQL cost & p
             ));
             expect(result).not.toBeNull();
             if (result && 'page' in result) {
-                expect(result.page.items.map(item => item.id)).toEqual([visibleBlobId]);
+                expect(result.page?.items.map(item => item.id)).toEqual([visibleBlobId]);
             }
             // Passing discussionRow through readDiscussionStorageInventoryInTx avoids redundant Discussion table SELECTs.
             const discussionSelects = statements.filter(s => isTopLevelTableSelect(s.query, 'Discussion'));

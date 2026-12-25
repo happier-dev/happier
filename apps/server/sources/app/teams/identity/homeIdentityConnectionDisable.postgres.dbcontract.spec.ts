@@ -138,6 +138,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
       await peerFenced;
 
       const disable = setTeamIdentityConnectionEnabledForActor({
+        v: 1,
         actorAccountId: owner.id,
         teamId: null,
         connectionId: connection.id,

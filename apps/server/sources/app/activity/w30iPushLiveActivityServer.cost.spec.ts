@@ -15,7 +15,11 @@ const {
     expoSendPushNotificationsAsyncSpy,
     expoChunkPushNotificationsSpy,
 } = vi.hoisted(() => ({
-    sendAccountExpoPushMessagesSpy: vi.fn(async () => ({
+    sendAccountExpoPushMessagesSpy: vi.fn(async (_deliveries: ReadonlyArray<{
+        accountId: string;
+        token: string;
+        message: { data: Record<string, unknown> };
+    }>) => ({
         acceptedCount: 0,
         failedCount: 0,
         invalidCredentials: false,
@@ -205,11 +209,7 @@ describe("W30-I server push, remote alerts & Live Activity cost contracts", () =
 
         expect(alerted).toHaveLength(accountCount);
         expect(sendAccountExpoPushMessagesSpy).toHaveBeenCalledTimes(1);
-        const sentDeliveries = sendAccountExpoPushMessagesSpy.mock.calls[0]?.[0] as Array<{
-            accountId: string;
-            token: string;
-            message: { data: Record<string, unknown> };
-        }>;
+        const sentDeliveries = sendAccountExpoPushMessagesSpy.mock.calls[0]![0];
         expect(sentDeliveries).toHaveLength(accountCount * devicesPerAccount);
         expect(sentDeliveries[0]?.message.data).toMatchObject({
             type: "activity_alert",

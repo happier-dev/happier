@@ -86,7 +86,7 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
             operationId,
             operationClaimId: `claim_${randomUUID().slice(0, 12)}`,
         };
-        const limits = { maxBatchItems: 100, maxSerializedBytes: 1_000_000 };
+        const limits = { maxItems: 100, maxSerializedBytes: 1_000_000 };
 
         const begun = await executeExternalSessionHistoricalImportCommand({
             actorUserId: owner.id,
@@ -189,7 +189,7 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
             await executeExternalSessionHistoricalImportCommand({
                 actorUserId: owner.id,
                 transportMachineId: machineId,
-                limits: { maxBatchItems: 100, maxSerializedBytes: 1_000_000 },
+                limits: { maxItems: 100, maxSerializedBytes: 1_000_000 },
                 command: {
                     v: 1,
                     kind: 'admit_persisted_takeover',

@@ -243,7 +243,7 @@ export async function verifySparseSessionListing(provider: "sqlite" | "postgres"
         db.sessionGrant.createMany({ data: (inBaseFalseAttention.map((session) => ({
             sessionId: session.id,
             teamId: team.id,
-            accessLevel: "view",
+            accessLevel: "view" as const,
             requiredByTeamPolicy: true,
             effectiveAt: new Date(0),
         }))).map(data => ({ ...data, principalKind: 'team' as const })) }),

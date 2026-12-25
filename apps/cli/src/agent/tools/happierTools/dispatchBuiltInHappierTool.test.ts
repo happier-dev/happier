@@ -586,7 +586,7 @@ describe('built-in Happier tools', () => {
 
   it('dispatches action-backed tools through the shared action executor hook on external MCP', async () => {
     const executeActionByToolName = vi.fn(
-      async (toolName: string, args: unknown, defaultSessionId: string): Promise<HappierBuiltInToolDispatchResult> =>
+      async (toolName: string, args: unknown, defaultSessionId: string | undefined): Promise<HappierBuiltInToolDispatchResult> =>
         ok({ toolName, args, defaultSessionId }),
     );
 
@@ -694,7 +694,7 @@ describe('built-in Happier tools', () => {
 
   it('dispatches action_execute through the shared action executor hook', async () => {
     const executeActionByToolName = vi.fn(
-      async (toolName: string, args: unknown, defaultSessionId: string): Promise<HappierBuiltInToolDispatchResult> =>
+      async (toolName: string, args: unknown, defaultSessionId: string | undefined): Promise<HappierBuiltInToolDispatchResult> =>
         ok({ toolName, args, defaultSessionId }),
     );
 
@@ -785,7 +785,7 @@ describe('built-in Happier tools', () => {
 
   it('dispatches execution_run_start through the shared action executor hook on external MCP', async () => {
     const executeActionByToolName = vi.fn(
-      async (toolName: string, args: unknown, defaultSessionId: string): Promise<HappierBuiltInToolDispatchResult> =>
+      async (toolName: string, args: unknown, defaultSessionId: string | undefined): Promise<HappierBuiltInToolDispatchResult> =>
         ok({ toolName, args, defaultSessionId }),
     );
 
@@ -834,7 +834,7 @@ describe('built-in Happier tools', () => {
 
   it('routes delegate execution_run_start through the shared action executor on external MCP', async () => {
     const executeActionByToolName = vi.fn(
-      async (toolName: string, args: unknown, defaultSessionId: string): Promise<HappierBuiltInToolDispatchResult> =>
+      async (toolName: string, args: unknown, defaultSessionId: string | undefined): Promise<HappierBuiltInToolDispatchResult> =>
         ok({ toolName, args, defaultSessionId }),
     );
 
@@ -871,7 +871,7 @@ describe('built-in Happier tools', () => {
 
   it('routes voice_agent execution_run_start through the shared action executor on external MCP', async () => {
     const executeActionByToolName = vi.fn(
-      async (toolName: string, args: unknown, defaultSessionId: string): Promise<HappierBuiltInToolDispatchResult> =>
+      async (toolName: string, args: unknown, defaultSessionId: string | undefined): Promise<HappierBuiltInToolDispatchResult> =>
         ok({ toolName, args, defaultSessionId }),
     );
 
@@ -908,7 +908,7 @@ describe('built-in Happier tools', () => {
 
   it('routes plan execution_run_start through the shared action executor on external MCP', async () => {
     const executeActionByToolName = vi.fn(
-      async (toolName: string, args: unknown, defaultSessionId: string): Promise<HappierBuiltInToolDispatchResult> =>
+      async (toolName: string, args: unknown, defaultSessionId: string | undefined): Promise<HappierBuiltInToolDispatchResult> =>
         ok({ toolName, args, defaultSessionId }),
     );
 
