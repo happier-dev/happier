@@ -156,7 +156,8 @@ export function diagnostics(output, folder) {
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
 const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
-const SLOWEST = 'apps/cli';
+const SLOWEST = ['apps/cli', 'apps/server'];
+const EVERY = 120; // minutes between two readings of each of the slowest
 const FIRST = ['packages/protocol', 'apps/cli', 'apps/server', 'apps/ui'];
 
 /** The packages whose types can differ after a change, `changed` missing means all. A source file reaches what imports it,
@@ -221,6 +222,7 @@ async function types({ entry, sha, tell }) {
   let due = [];
   for (const [folder, one] of Object.entries(entry.packages)) {
     if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
+    else if (SLOWEST.includes(folder) && one.sha && !one.reason && Date.now() < one.began + EVERY * MINUTE) one.next = one.began + EVERY * MINUTE;
     else if (one.tried !== sha) due.push({ folder, changed: Boolean((one.sha ?? before) && since(one.sha ?? before).own.has(folder)) });
   }
   if (!due.length) return;
@@ -248,20 +250,21 @@ async function types({ entry, sha, tell }) {
     for (const failure of found.values()) Object.assign(failure, { folder, from });
     // Without the packages it reads, a check reports the gap a thousand times. That is no result.
     if (unbuilt) found.clear();
+    const before = perLane(entry, folder);
     const events = compare(entry, { failures: found, keep: failure => !complete || failure.folder !== folder }, sha, 'types');
-    entry.packages[folder] = { tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, seconds: Math.round((Date.now() - started) / 1000), load: Math.round(Math.max(load, loadavg()[2])), processors: availableParallelism(),
+    const change = complete && from ? { before, fresh: perLane(entry, folder, failure => failure.known && failure.since === sha) } : entry.packages[folder].change;
+    entry.packages[folder] = { began: started, change, tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, seconds: Math.round((Date.now() - started) / 1000), load: Math.round(Math.max(load, loadavg()[2])), processors: availableParallelism(),
       projects: [...run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/gmu)]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
     active.delete(folder);
     tell({ events, now: [...active] });
   };
-  // Those with a change of their own come first. The others fill the time while the slowest runs, and a little more:
+  // Those with a change of their own come first. The others fill the time while the slowest run, and a little more:
   // something lands every minute, so without that they would never be read.
-  const waiting = folder => due.filter(one => one.folder === folder);
-  for (const { folder } of waiting(FIRST[0])) await read(folder);
-  const others = due.filter(({ folder }) => folder !== SLOWEST && folder !== FIRST[0]);
+  for (const { folder } of due.filter(one => one.folder === FIRST[0])) await read(folder);
+  const others = due.filter(({ folder }) => !SLOWEST.includes(folder) && folder !== FIRST[0]);
   let until = Infinity;
-  const slowest = (async () => { for (const { folder } of waiting(SLOWEST)) await read(folder); until = Date.now() + FILL * MINUTE; })();
+  const slowest = Promise.all(due.filter(({ folder }) => SLOWEST.includes(folder)).map(({ folder }) => read(folder))).then(() => { until = Date.now() + FILL * MINUTE; });
   const line = async () => { for (let one = others.shift(); one; one = others.shift()) if (one.changed || Date.now() < until) await read(one.folder); };
   await Promise.all([slowest, line(), line()]);
 }
@@ -381,6 +384,17 @@ function lastChange(file) {
   return sha ? { sha, subject, lane, why: `last changed this file, before ${FIRST_LOOK}`, before: true } : undefined;
 }
 
+const laneOf = ({ by: commit }) => commit && !commit.before ? commit.lane || 'no Lane' : undefined;
+/** How many errors one package's check found, per Lane: [in product code, in tests]. */
+function perLane(entry, folder, chosen = () => true) {
+  const lanes = {};
+  for (const failure of Object.values(entry.failures)) {
+    const lane = laneOf(failure);
+    if (lane && failure.folder === folder && chosen(failure)) (lanes[lane] ??= [0, 0])[Number(inTests(failure))] += 1;
+  }
+  return lanes;
+}
+
 /** Replaces the failures of an entry by those of a new run and returns what changed. `keep` names those the run could not see. */
 export function compare(entry, { failures, keep }, sha, name) {
   const before = entry.failures;
@@ -491,7 +505,7 @@ export function render(state, { running = {}, landing, restart }) {
     if (shown.length) out.push('', '| package | different errors in product code | in tests | seconds | memory and time of its compiler runs, load of the worker | read at |', '|---|---|---|---|---|---|');
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
     for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || sum(b[0], false) - sum(a[0], false) || sum(b[0], true) - sum(a[0], true))) {
-      const now = running[name]?.now?.has(folder) ? `running since ${clock(running[name].now.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? one.sha.slice(0, 11) : 'not run yet';
+      const now = running[name]?.now?.has(folder) ? `running since ${clock(running[name].now.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? `${one.sha.slice(0, 11)}${one.next > Date.now() ? `, next reading after ${clock(one.next)}` : ''}` : 'not run yet';
       const counts = one.sha ? `${told(folder, false)} | ${told(folder, true)}` : ' | ';
       out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${took(one)} | ${now} |`);
     }
@@ -510,10 +524,21 @@ export function render(state, { running = {}, landing, restart }) {
   byLane('New at this revision', all.filter(failure => failure.fresh));
   if (gaps.flat().length) out.push('', '## Not run', ...gaps.flat().map(gap => `- not run: ${gap}`));
   const older = all.filter(failure => !failure.fresh);
-  const near = older.filter(({ by: commit }) => commit && !commit.before);
-  const lanes = [...Map.groupBy(near, ({ by: commit }) => commit.lane || 'no Lane')].map(([lane, own]) => [lane, own.filter(one => !inTests(one)).length, own.filter(inTests).length]);
-  if (lanes.length) out.push('', `## Open by Lane: the file or one it imports changed since ${FIRST_LOOK}`, 'Nobody read the types in between, so the commit is the nearest change, not proof. Those in tests are only in the complete lists.', '',
-    '| Lane | in product code | in tests |', '|---|---|---|', ...lanes.sort((a, b) => b[1] - a[1] || b[2] - a[2]).map(([lane, product, tests]) => `| ${lane} | ${product} | ${tests} |`));
+  const near = older.filter(laneOf);
+  // What the last reading of each package changed. A Lane without errors stays for as long as it has a change to show.
+  const changes = Object.entries(state.types?.packages ?? {}).filter(([, { change }]) => change).map(([folder, { change }]) => ({ ...change, now: perLane(state.types, folder) }));
+  const open = Map.groupBy(all.filter(laneOf), laneOf);
+  const total = (lane, key, i) => changes.reduce((sum, one) => sum + (one[key][lane]?.[i] ?? 0), 0);
+  const count = (lane, i) => (open.get(lane) ?? []).filter(one => Number(inTests(one)) === i).length;
+  const told = (lane, i) => {
+    const now = count(lane, i);
+    const before = now - total(lane, 'now', i) + total(lane, 'before', i);
+    const fresh = total(lane, 'fresh', i);
+    return `${before === now ? '' : `${before} → `}${now}${fresh ? `, new ${fresh}` : ''}`;
+  };
+  const lanes = [...new Set([...open.keys(), ...changes.flatMap(({ before }) => Object.keys(before))])];
+  if (lanes.length) out.push('', `## Open by Lane: the file or one it imports changed since ${FIRST_LOOK}`, 'The commit is the nearest change, not proof. 57 → 41, new 2: before and after the last reading, and how many of the 41 are new. Those in tests are only in the complete lists.', '',
+    '| Lane | in product code | in tests |', '|---|---|---|', ...lanes.sort((a, b) => count(b, 0) - count(a, 0) || count(b, 1) - count(a, 1)).map(lane => `| ${lane} | ${told(lane, 0)} | ${told(lane, 1)} |`));
   byLane('Open in product code, by Lane', near.filter(one => !inTests(one)));
   const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
   if (rest.size) out.push('', `## Open, with no change near them since ${FIRST_LOOK}: number per folder`, ...[...rest].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));

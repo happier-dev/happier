@@ -82,6 +82,7 @@ test('names new type errors with the commit that made them, and never calls an u
   const repaired = types();
   assert.deepEqual([repaired.failures, repaired.packages['packages/b'].reason], [{}, undefined]);
   assert.match(repaired.events[0], /^GONE types /u);
+  assert.match(render({ types: repaired }, { restart: 'R' }), /\| TWO \| 1 → 0 \| 0 \|/u, 'a Lane sees what its repairs did');
 
   write('packages/a/src/value.ts', 'export const value = 2;\n');
   write('packages/c/src/own.ts', 'export const own = 2;\n');
@@ -92,10 +93,30 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'test -e ../../node_modules/go || sleep 60' } }));
   commit('chore: interrupted while the second package runs', 'SEVEN');
   const interrupted = spawn(process.execPath, command, { cwd: repo, stdio: ['ignore', 'pipe', 'ignore'] });
-  for await (const line of createInterface({ input: interrupted.stdout })) if (/"now":\["packages\/b"\]/u.test(line) && /"packages\/a":\{"tried"/u.test(line) && JSON.parse(line).events) break;
+  for await (const line of createInterface({ input: interrupted.stdout })) if (/"now":\["packages\/b"\]/u.test(line) && JSON.parse(line).events) break;
   write('node_modules/go', '');
   const resumed = types();
   assert.deepEqual([resumed.checked, Object.keys(resumed.failures).length], [['packages/b'], 1], 'the finished package stays, the interrupted one runs again');
+});
+
+test('reads the slowest packages every two hours, the others whenever they change', { skip }, t => {
+  const { repo, write, commit, start } = repository(t);
+  for (const folder of ['apps/cli', 'packages/a']) {
+    write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
+    write(`${folder}/src/own.ts`, 'export const own = 1;\n');
+  }
+  start();
+  const types = () => {
+    const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'types'], { cwd: repo, encoding: 'utf8' });
+    const messages = run.stdout.trim().split('\n').map(line => JSON.parse(line));
+    return { ...messages.at(-1).state.types, checked: [...new Set(messages.flatMap(({ now }) => now ?? []))].sort() };
+  };
+  assert.deepEqual(types().checked, ['apps/cli', 'packages/a']);
+  for (const folder of ['apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, 'export const own = 2;\n');
+  commit('feat: change both', 'ONE');
+  const second = types();
+  assert.deepEqual(second.checked, ['packages/a']);
+  assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/cli \|.*next reading after/u);
 });
 
 test('without the generated clients it needs a package is not run, whatever its compiler would say', { skip }, t => {
@@ -271,6 +292,8 @@ test('counts an error at the package its file lives in, and sorts what is open b
   assert.match(page, /\| apps\/server \| 1 \| 0 \| 900 \|  \|/u);
   const unread = { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': {} }, failures: { c: at('apps/server/sources/s.ts', 'TWO', 1) } };
   assert.match(render({ types: unread }, { restart: 'R' }), /\| apps\/server \|  \|  \|/u, 'what another check found there is not its result');
+  const changed = { sha: 'new', failures: { a: at('apps/cli/src/a.ts', 'ONE') }, packages: { 'apps/cli': { sha: 'new', change: { before: { ONE: [5, 0], TWO: [0, 2] }, fresh: { ONE: [1, 0] } } } } };
+  assert.match(render({ types: changed }, { restart: 'R' }), /\| ONE \| 5 → 1, new 1 \| 0 \|\n\| TWO \| 0 \| 2 → 0 \|/u);
   assert.match(page, /\| Lane \| in product code \| in tests \|\n\|---\|---\|---\|\n\| (?:ONE \| 1 \| 0|TWO \| 1 \| 1) \|/u);
   assert.match(page, /### ONE \(1\)\n- apps\/cli\/src\/a\.ts/u);
   assert.doesNotMatch(page, /- apps\/cli\/src\/a\.test\.ts/u);
