@@ -140,4 +140,10 @@ export async function runOrganizationPolicyCli(argv: readonly string[]): Promise
   }
   if (json) await printJsonEnvelope({ ok: true, kind, data: result });
   else console.log(JSON.stringify(result, null, 2));
+  if (actionId === ORGANIZATION_POLICY_SHOW_ACTION_ID && 'policy' in result && result.policy.plugins?.required?.length) {
+    const [{ readMissingRequiredPluginIds }, { configuration }] = await Promise.all([
+      import('@/plugins/daemon/requiredPlugins'), import('@/configuration')]);
+    const missing = await readMissingRequiredPluginIds(loadCliOrganizationPolicy(), configuration.happyHomeDir);
+    if (missing.length > 0) process.stderr.write(`Required plugins not installed on this computer: ${missing.join(', ')}. The daemon log says why.\n`);
+  }
 }

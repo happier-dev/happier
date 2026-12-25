@@ -132,7 +132,7 @@ The App, the CLI and Agents get the same answer, and the App shows **Managed by 
 
 The packages in your catalog can come from npm or from your own npm registry. A registry that needs a sign-in needs a profile on each computer first. Run `happier plugins registry add https://npm.example.com --id company`, then `happier plugins registry login company`. A registry that only has an address on your internal network works the same way.
 
-If a required plugin can't be installed, for example because the catalog is unreachable, the daemon writes a warning to its log and tries again at the next Session start.
+If a required plugin can't be installed, for example because the catalog is unreachable, the daemon writes a warning to its log and tries again at the next Session start. `happier policy show` on that computer names the required plugins that are missing.
 
 These rules choose what Happier installs and loads. They aren't a sandbox: someone with administrator access can change the file.
 

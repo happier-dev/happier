@@ -46,7 +46,7 @@ import { createDaemonNpmPluginChangePreparer } from './npmChangePreparer';
 import { createRegistryHostV1 } from '@happier-dev/protocol/registries';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createRegistryHttpV1 } from '@/registries/registryHttp';
-import { createRequiredPluginInstaller } from './requiredPlugins';
+import { createRequiredPluginInstaller, readMissingRequiredPluginIds } from './requiredPlugins';
 import { createDaemonPathPluginChangePreparer } from './pathChangePreparer';
 import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
 import { projectPluginListDisplay } from '@/plugins/projection/introspection/catalogSnapshot';
@@ -554,7 +554,9 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       expect(await row()).toBeUndefined();
 
       writePolicy({ required: [pluginId] });
+      expect(await readMissingRequiredPluginIds(configuration.organizationPolicy, happyHomeDir)).toEqual([pluginId]);
       await Promise.all([ensureRequired(), ensureRequired()]);
+      expect(await readMissingRequiredPluginIds(configuration.organizationPolicy, happyHomeDir)).toEqual([]);
       expect(await row()).toMatchObject({ enabled: true, organizationPolicy: { rule: 'required', organization: 'Example' } });
       // The same fact reaches `happier plugins list` and an Agent's list.
       expect(projectPluginListDisplay([(await row())!], 'summary')).toMatchObject([{ organizationPolicy: { rule: 'required' } }]);
