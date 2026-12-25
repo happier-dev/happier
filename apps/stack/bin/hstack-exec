@@ -47,7 +47,8 @@ parse() {
       --workers=?*) config=${1#--workers=} ;;
       --cwd=?*) cwd=${1#--cwd=} ;;
       --env=?*=*) one=${1#--env=}; export "${one?}"; env_names="$env_names ${one%%=*}" ;;
-      --repo=?*) root=$(cd "${1#--repo=}" && pwd -P) || exit 1; cwd=${cwd:-.} ;;
+      --repo=?*) root=$(cd "${1#--repo=}" && pwd -P) || exit 1
+        [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$root" ] || cwd=${cwd:-.} ;;
       --script=?*) script=${1#--script=}; shift; [ "${1-}" != -- ] || shift; break ;;
       --local|--local-reason=*) local=1 ;;
       --allow-target|--required-tools=*) ;;

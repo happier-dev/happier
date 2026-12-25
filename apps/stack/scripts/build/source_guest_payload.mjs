@@ -152,7 +152,7 @@ async function buildGuestPayloadOnWorker({ checkoutDir, treeDir, commit: { revis
   const answer = join(directory, 'worker.tar');
   await run('sh', ['-c', 'file=$0; "$@" >"$file" && tar -xf "$file" -C "${file%/*}"', answer,
     join(checkoutDir, 'apps/stack/bin/hstack-exec'), '--worker', '--large', '--queue-first', `--arch=${process.arch}`,
-    `--repo=${checkoutDir}`, `--base=${revision}`, ...(overlayPaths.length ? [`--patch=${patch}`] : []),
+    `--repo=${checkoutDir}`, '--cwd=.', `--base=${revision}`, ...(overlayPaths.length ? [`--patch=${patch}`] : []),
     '--', 'sh', '-c', WORKER_BUILD, 'source_guest_package', JSON.stringify(targets)],
   { env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true })
     .catch(error => { throw new Error(`the build on a worker failed, and this computer does not build it instead: ${error.message}`, { cause: error }); });

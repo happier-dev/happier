@@ -89,6 +89,15 @@ test('runs the command here, in its folder, with its variables and exit code', t
   assert.equal(run('--').status, 64);
 });
 
+test('with --repo a command keeps its folder inside that checkout, and starts at its top from elsewhere', t => {
+  const { base, repo, env, launcher: path } = checkout(t);
+  const folder = (cwd, ...options) => spawnSync(path, [`--repo=${repo}`, ...options, '--', 'pwd', '-P'], { cwd, env, encoding: 'utf8' }).stdout.trim();
+  const other = join(repo, 'packages/b/other');
+  execFileSync('git', ['init', '-q', other]);
+  assert.deepEqual([folder(join(repo, 'packages/b')), folder(join(repo, 'packages/b'), '--cwd=packages/a'), folder(base), folder(other)],
+    [join(repo, 'packages/b'), join(repo, 'packages/a'), repo, repo]);
+});
+
 test('a run that waited for its turn ends with everything it started when its caller is killed', { skip }, async t => {
   const { run, start, repo } = checkout(t);
   execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
