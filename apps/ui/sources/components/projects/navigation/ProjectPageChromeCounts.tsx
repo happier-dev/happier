@@ -2,6 +2,7 @@ import * as React from 'react';
 import { PluginRightSidebarCountsState, formatPluginRightSidebarCount, type PluginRightSidebarCountDescriptor,
     type PluginRightSidebarLabelledCount } from '@/components/appShell/rightSidebar/rightSidebarPluginCount';
 import { PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
+import { readPluginProjectTarget } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import type { ProjectPageDescriptor } from '@/components/projects/detail/projectPageCatalog';
 import { resolveNavigationPlacements, type NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 import type { ProjectPageCatalogModel } from './useProjectPageCatalog';
@@ -36,7 +37,8 @@ export function ProjectPageChromeCounts(props: CountScope & Readonly<{
                 ...(plugin.disabledReason ? { disabledReason: plugin.disabledReason } : {}),
                 ...(plugin.counts ? { counts: plugin.counts } : {}),
                 ...(plugin.countResourceId ? { countResourceId: plugin.countResourceId } : {}) },
-            runtime, ...(target ? { target } : {}),
+            // The page's own target, so its body and this count share one Resource.
+            runtime, ...(target ? { target: readPluginProjectTarget(target) } : {}),
         };
         return [{ id: page.id, descriptor, active: placements.effectivePlacements[page.id] !== 'hidden' }];
     }), [props.pages, runtime, target, placements.effectivePlacements]);

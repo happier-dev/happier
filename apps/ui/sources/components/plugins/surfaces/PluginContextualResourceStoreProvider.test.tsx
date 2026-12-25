@@ -10,6 +10,8 @@ import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { WorkspaceRefV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -52,6 +54,7 @@ import { RightSidebarActionRail } from '@/components/appShell/rightSidebar/Right
 import { Modal } from '@/modal';
 import type { NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 import type { PluginUiPhysicalSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
+import { readPluginProjectTarget } from './pluginSurfaceContext';
 import { resolvePluginSidebarResourceContext } from './pluginSurfaceMountBinding';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
@@ -760,6 +763,45 @@ it('shows both labelled Project page counts before opening the page, sharing bod
         expect(machineResourceRpc.close).not.toHaveBeenCalled();
         await screen.update(view(true, false));
         await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(1));
+    } finally { await screen.unmount(); }
+});
+
+it('asks for a Project page count with the target the page itself gets when the folder is on a server', async () => {
+    const { ProjectPageChromeCounts } = await import('@/components/projects/navigation/ProjectPageChromeCounts');
+    const { resolveProjectPageCatalog } = await import('@/components/projects/detail/projectPageCatalog');
+    const account = await createAccountLifetime({ accountId: 'account-a' });
+    const serverId = account.lifetime.scope.serverId;
+    installLiveResourceRpc({ read: () => ({ ...resourceResponse('a'), result: { ...resourceResponse('a').result,
+        bytesBase64: Buffer.from('{"running":2}').toString('base64') } }) });
+    const pluginId = 'acme.composer';
+    const executionOrigin = widgetExecutionOrigin(pluginId, 'machine-1');
+    const projection = widgetProjectionOf([], { [pluginId]: { ...widgetInstalledPackage(pluginId, 'Counts'), occurrenceId: 'occurrence-42', executionOrigin } },
+        { [buildQualifiedPluginContributionKey({ pluginId, localId: RESOURCE_ID })]: { id: RESOURCE_ID, pluginId,
+            resourceKind: 'config', contentType: 'application/json', scope: 'surface', occurrenceId: 'occurrence-42' } });
+    const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'builds', rendererId: 'native',
+        container: 'appPage', target: { kind: 'project' } })!;
+    const placement: PluginUiPhysicalSurfacePlacementProjection = {
+        id: `surfacePlacement:${pluginId}:builds`, descriptorId: 'builds', pluginId, occurrenceId: 'occurrence-42',
+        contributionKind: 'surfacePlacement', binding, target: binding.target,
+        renderer: { kind: 'declarative', contributionId: 'native' }, executionOrigin,
+        runtime: { resourceCapability: { readable: true, dynamic: true } },
+        display: { title: 'Builds', counts: { resourceId: RESOURCE_ID, items: [{ field: 'running', label: 'Running' }] } },
+        availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+        [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: { machineId: 'machine-1', serverId, interactionEnabled: true, phase: 'current', executionOrigin },
+    };
+    const context = readProjectWidgetAreaContextV1({ serverId, activeCheckout: WorkspaceRefV1Schema.parse({
+        v: 2, kind: 'managed', id: 'server-folder', serverId, managedId: 'server',
+        controller: { machineId: 'machine-1', installationId: 'installation' }, projectKey: 'project-a', rootPath: '/srv/app', createdAtMs: 1,
+    }), authority: account.lifetime });
+    expect(context.target?.checkout).toMatchObject({ managedId: 'server' });
+    const pages = resolveProjectPageCatalog({ target: { kind: 'project', workspaceRefId: 'server-folder', serverId },
+        placements: [placement], policyContext: context.policyContext });
+    let shown: string | undefined;
+    const screen = await renderScreen(<ProjectPageChromeCounts pages={pages} context={context} projection={projection}
+        authority={account.lifetime}>{counted => { shown = counted.at(-1)?.count; return null; }}</ProjectPageChromeCounts>);
+    try {
+        await vi.waitFor(() => expect(shown).toContain('Running 2'));
+        expect(machineResourceRpc.read.mock.calls[0]![1].context.target).toEqual(readPluginProjectTarget(context.target!));
     } finally { await screen.unmount(); }
 });
 
