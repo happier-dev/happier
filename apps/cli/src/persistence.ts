@@ -749,6 +749,9 @@ export type TokenOnlyCredentials = CredentialProvenanceMarker & {
   encryption: null;
   /** Keys withheld from one admitted invocation: every opener answers with this cause. Never encoded. */
   encryptionUnavailable?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure;
+  /** Kept only beside keys (see Credentials); typed alike on both members so a spread stays a StoredCredentials. */
+  accountE2eeCustody?: 'historical';
+  encryptionOffAtMs?: number;
 }
 
 export type StoredCredentials = Credentials | TokenOnlyCredentials;
