@@ -108,4 +108,35 @@ declare module '*.js' {
     // engines/work-loop.js: one incident all the way round, whole or as the small track (Software factory, /why, use cases).
     export function workLoopHTML(opts?: { compact?: boolean; id?: string }): string;
     export function mountWorkLoop(host: Element): void;
+    // engines/home-tree-html.js: the home page's tree, its rows of logos and the sprite they point into.
+    export const WORKS_WITH: { href: string; items: { name: string; mark: string }[] }[];
+    export const TREE_MARKS_URL: string;
+    export function treeMarksSVG(): string;
+    export function homeTreeHTML(): string;
+    // engines/machine-providers.js (`where`) and engines/model-providers.js (`kind`) name their lists alike.
+    export const PROVIDERS: { id: string; name: string; mark: string; where: 'local' | 'server' | 'cloud'; kind: 'frontier' | 'aggregator' | 'local' }[];
+    export const OWN_COMPUTERS: { id: string; name: string; mark: string }[];
+    export const SUBSCRIPTIONS: { id: string; name: string; mark: string }[];
+    export const CUSTOM: { id: string; name: string; mark?: string; icon?: string };
+    // engines/works-with.js: the services Happier works with, one list per job.
+    type WorksWithItem = { id: string; name: string; mark?: string; icon?: string; does: string; href: string };
+    export const CHANNELS: WorksWithItem[];
+    export const ALERTS: WorksWithItem[];
+    export const CODE_HOSTS: WorksWithItem[];
+    export const TRACKERS: WorksWithItem[];
+    export const ERROR_SOURCES: WorksWithItem[];
+    export const CODE_TOOLS: WorksWithItem[];
+    export const DEPLOY_TARGETS: WorksWithItem[];
+    export const NETWORK: WorksWithItem[];
+    export const DATABASES: WorksWithItem[];
+    export const DATA_SOURCES: WorksWithItem[];
+    export const BACKUPS: WorksWithItem[];
+    export const ASSISTANTS: WorksWithItem[];
+    export const SIGN_IN_PROVIDERS: WorksWithItem[];
+    export const VAULTS: WorksWithItem[];
+    export const MONITORING: WorksWithItem[];
+    export const VOICES: WorksWithItem[];
+    export const BROWSERS: WorksWithItem[];
+    export const SOCIAL: WorksWithItem[];
+    export const ANY_ASSISTANT: WorksWithItem;
 }

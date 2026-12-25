@@ -145,8 +145,8 @@ export type UseCaseRecord = {
     ogDescription: string;
     steps: UseCaseStep[];
     convergence?: UseCaseConvergence;
-    /** Two further ideas after the steps, for stories whose steps leave a capability unshown. */
-    spotlights?: [UseCaseSpotlight, UseCaseSpotlight];
+    /** One or two further ideas after the steps, for stories whose steps leave a capability unshown. */
+    spotlights?: [UseCaseSpotlight, ...UseCaseSpotlight[]];
     outcomes: [UseCaseOutcome, UseCaseOutcome, UseCaseOutcome];
     usedFeatures: UseCaseFeatureLink[];
     faq: UseCaseFaq[];
