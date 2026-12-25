@@ -61,6 +61,9 @@ const homeId = 'srv_switch';
 const homeUrl = 'https://switch-home.test';
 const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 7,
   provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+// API-token work runs on the computer's own sign-in, never on the requester's.
+const installedToken = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 7,
+  provenance: { v: 1, kind: 'terminal' } })).toString('base64url')}.signature`;
 const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
 const target = { kind: 'machine' as const, machineId };
 
@@ -77,7 +80,7 @@ async function runAdmittedSwitch(variant: Variant) {
     Reflect.set(configuration, 'activeServerDir', activeServerDir);
     resetServerFeaturesClientForTests();
     const apiToken = variant.startsWith('pat-');
-    boundary.credentials = { token: apiToken ? 'api-switch-credential' : token, encryption: null };
+    boundary.credentials = { token: apiToken ? installedToken : token, encryption: null };
     const apiPrincipal = { accountId, principalId: 'switch-principal', credentialId: 'switch-credential',
       authority: 'account_automation' as const, grant: { ...API_TOKEN_FULL_GRANT_V1,
         ...(variant === 'pat-fork-inaccessible' ? { targets: { sessions: [sessionId], machines: [machineId] } } : {}),
@@ -119,7 +122,7 @@ async function runAdmittedSwitch(variant: Variant) {
       parentCutoffSeqInclusive: 0, createdAtMs: 1, strategy: 'replay' };
     let metadataVersion = 1;
     const row = () => ({ id: sessionId, machineId, seq: 0, createdAt: 1, updatedAt: 1,
-      active: false, activeAt: 1, encryptionMode: 'plain', metadata: JSON.stringify(metadata), metadataVersion,
+      active: !effects.includes('stop'), activeAt: 1, encryptionMode: 'plain', metadata: JSON.stringify(metadata), metadataVersion,
       metadataLayoutVersion: 0, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
       latestTurnStatus: 'completed', pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 });
     const rejectProof = (message: string) => { violations.push(message); throw new Error(message); };
@@ -144,7 +147,7 @@ async function runAdmittedSwitch(variant: Variant) {
         expect(signed.target).toEqual({ kind: 'session', sessionId });
         expect(signed.installationId).toBe(installationId);
         expect(signed.effectActionId).toBe(event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 ? 'session.message.send'
-          : method.endsWith(`:${RPC_METHODS.STOP_SESSION}`) ? 'session.stop' : actionId);
+          : actionId);
       } catch (error) { rejectProof(error instanceof Error ? error.message : 'wrong signed root binding'); }
       if (!verifyExternalActionMachineRpcRequestV1({ authorizationToken: signed.authorization.token,
         ...(signed.authorization.requesterAccountContext ? { requesterAccountContext: signed.authorization.requesterAccountContext } : {}),
@@ -274,9 +277,9 @@ async function runAdmittedSwitch(variant: Variant) {
         currentInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
         verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
           privateKey: installation.secretKey, installationId, serverHttpBaseUrl: homeUrl }),
-        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: apiToken ? 'api-switch-credential' : token, encryption: null } }),
-        executor: apiToken ? createCliActionExecutor({ token: 'api-switch-credential', credentials: { token: 'api-switch-credential', encryption: null }, sessionId: '',
-          serverId: 'profile', serverHttpBaseUrl: homeUrl, mode: 'plain', ctx: null,
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: apiToken ? installedToken : token, encryption: null } }),
+        executor: apiToken ? createCliActionExecutor({ token: installedToken, credentials: { token: installedToken, encryption: null }, sessionId: '',
+          serverId: 'profile', serverIdentityId: homeId, serverHttpBaseUrl: homeUrl, mode: 'plain', ctx: null,
           externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: installationId,
           machineAdmissionTransport: (request, options) => machine.enqueueSessionPendingByMachine(request, options),
           actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {},

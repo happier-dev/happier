@@ -450,7 +450,8 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
         };
         expect.soft(await executeFolderAction('session.folders.list', {}, false)).toMatchObject({
           ok: true, result: { folders: expect.arrayContaining([expect.objectContaining({
-            folderId: created.value.folder.folderId, displayState: { status: 'locked', reason: 'account_key_unavailable' },
+            // A full token's sealed request already proves the Account key on the person's own computer.
+            folderId: created.value.folder.folderId, displayState: { status: 'available', value: { icon: null, name: folderName } },
           })]) },
         });
         expect.soft(await executeFolderAction('session.folders.list', {}, true)).toMatchObject({
@@ -470,9 +471,6 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
           expect(response.statusCode, response.body).toBe(200);
           return response.json().snapshot.folderAssignments;
         };
-        expect.soft(await executeFolderAction('session.folder.set', { sessionIds, folderId }, false))
-          .toMatchObject({ ok: false, errorCode: 'account_key_unavailable' });
-        expect(await readAssignments()).toEqual([]);
         expect.soft(await executeFolderAction('session.folder.set', { sessionIds, folderId }, true)).toMatchObject({
           ok: true, result: { results: [{ sessionId: session.id, ok: true, folderId, previousFolderId: null }] },
         });

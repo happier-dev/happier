@@ -6,13 +6,14 @@ import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1, openExternalActionResponseV2,
     sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
+import { prepareRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials } from '@/persistence';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -125,7 +126,7 @@ it.each([
         context: { kind: 'surface' as const, mountInstanceKey: 'selected-surface', launchInput: describeInput },
     } };
     const target = { kind: 'machine' as const, machineId: 'resource-machine' };
-    const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
+    const accountMaterial = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
     const executor = createActionExecutor(createUnavailableActionTransportDeps());
     const run = async (method: typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN | typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ | typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE,
@@ -135,16 +136,27 @@ it.each([
         const resourceContinuation = method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ
             ? { method, params: { machineId: target.machineId, resource: selected } }
             : { method, params: { machineId: target.machineId, resource: selected, subscriptionId: stream?.id ?? 'held-database' } };
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        // Another person's computer gets a key for this one request, never the Account's own.
+        const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: foreign, accountEncryptionMode: mode }, tweetnacl.randomBytes);
+        const material = transport?.material ?? accountMaterial;
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: transport?.writePolicy ?? admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, input, material, randomBytes: tweetnacl.randomBytes, resourceContinuation })
             : { v: 1 as const, requestId: binding.requestId, target, input, resourceContinuation };
         const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-home-proof', binding: {
-            ...binding, custodianAccountId: ownerId, machineId: target.machineId, installationId: 'installation',
+            ...binding, contributedActionId: DATABASE_DESCRIBE_ACTION_ID_V1, custodianAccountId: ownerId, machineId: target.machineId, installationId: 'installation',
             admittedMachineRole: foreign ? 'use' : 'manage', accountEncryptionMode: mode, deploymentReadAdmission: projectDeploymentReadAdmissionV1(binding.actionId, input),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
+        // The guest's own choices travel sealed with the request; this computer can't read their Settings.
+        const invocation = foreign ? projectExternalActionRequesterInvocationV1({ actionId: binding.actionId,
+            account: { accountId: requesterId, serverId: 'srv_resource' }, target, authentication: binding.authentication,
+            context: { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user' },
+            requesterPolicy: { requestId: binding.requestId, input, settings: { v: 1, actions: {} }, settingsVersion: 1 } }) : null;
+        if (foreign && (!invocation || 'ok' in invocation)) throw new Error('Requester policy was not admitted');
         const authorization = foreign ? sealExternalActionRequesterAccountContextV1({
             authorization: admitted, credentials: await encodeRequesterCredentials(requesterCredentials), accountProofKeys: resolveAccountProofKeys(requesterCredentials),
-            purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
+            purpose: { kind: 'external_action' }, ...(transport ? { transportMaterial: transport.material } : {}),
+            ...(invocation && !('ok' in invocation) ? { invocation } : {}),
+            installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
         }) : admitted;
         const result = await executeExternalAction({ actionId: binding.actionId, envelope,
             principal: { accountId: binding.accountId, authentication: binding.authentication, authority: 'present_user' },

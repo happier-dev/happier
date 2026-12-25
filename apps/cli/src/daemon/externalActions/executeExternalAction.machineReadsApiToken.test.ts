@@ -24,6 +24,7 @@ import type { ProcessRequester } from '@/daemon/processes/view/projectMachinePro
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
+import { projectInstalledAccountEncryption } from './installedAccountEncryption';
 
 function createJwt(sub: string): string {
   return `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
@@ -249,7 +250,10 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
         role: 'use' | 'manage';
         requestId: string;
       }>) => {
-        const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+        // Both ends hold the caller's own Account key: a full token on the computer of the same encrypted Account.
+        const installed = projectInstalledAccountEncryption({ token: createJwt(args.accountId),
+          encryption: { type: 'legacy', secret: new Uint8Array(32).fill(43) } })!;
+        const { material } = installed;
         const credentialId = args.accountId === 'owner'
           ? '00000000-0000-4000-8000-000000000001'
           : '00000000-0000-4000-8000-000000000002';
@@ -316,7 +320,8 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
           verifyExecutionAuthorization: async () => true,
           isInstallationCurrent: () => true,
           resolveEncryption: accountEncryptionMode === 'e2ee'
-            ? async () => ({ serverIdentityId: homeId, material })
+            ? async () => ({ serverIdentityId: homeId, material: installed.material,
+                accountContentEncryption: installed.accountContentEncryption })
             : undefined,
           resolveTarget: createDaemonExternalActionTargetResolver({ credentials: host.credentials }),
           executor: host.executor,

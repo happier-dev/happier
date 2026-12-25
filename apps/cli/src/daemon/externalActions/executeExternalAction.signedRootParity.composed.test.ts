@@ -80,9 +80,10 @@ it('returns installed Agent inventory when the relayed reply outlives the generi
   }
 }, 120_000);
 
-it('replays the original Provider Batch submit through explicit public CLI approval under default Ask', async () => {
+it('replays the original Provider Batch submit through explicit public CLI approval when the person set Ask', async () => {
   const actionId = 'providers.batch.submit';
-  const h = await createHarness(actionId, 'default', false, 'srv_n2', undefined, false, false, {
+  // A typed command is the person's yes to the default question; only their own Ask still asks.
+  const h = await createHarness(actionId, 'ask', false, 'srv_n2', undefined, false, false, {
     authentication: 'account', machineRole: 'use',
   });
   const input = {
