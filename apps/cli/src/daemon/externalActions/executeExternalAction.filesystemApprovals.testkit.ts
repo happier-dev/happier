@@ -1750,6 +1750,23 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         readCredentials: async () => cliCredentials,
       }).execute(requestedActionId, input, { surface: 'cli', authority: options?.authority ?? 'account_automation' });
     },
+    /** An Agent in a Session on this Machine: the production Session executor and Home-root issuer, then the installed owner. */
+    runFromSessionAgent(input: unknown, requestedActionId: ActionId) {
+      const agentSessionId = 'move-agent-session';
+      const execute = createDaemonSessionAccountActionExecutor({ machineId: target.machineId, serverId: 'srv_n2',
+        serverHttpBaseUrl: params.serverHttpBaseUrl, token: credentials.token, credentials,
+        readAccountEncryptionMode: async () => 'plain', createExecutor: () => owner,
+        prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({ credentials,
+          requesterRuntime: null, serverHttpBaseUrl: params.serverHttpBaseUrl, serverId: 'srv_n2', machineId: target.machineId,
+          externalActionAccountId: 'account', resolveCurrentMachineExecutionOriginContext: resolveOrigin,
+          isSessionCallerCurrent: async ({ caller }) => caller.kind === 'session' && caller.sessionId === agentSessionId,
+          isRuntimeCurrent: () => true, readTrackedSessionAttribution: () => undefined }) });
+      return rpcInstallation.run(installation, () => execute({ kind: 'action.execute', actionId: requestedActionId, input,
+        requestId: randomUUID(), surface: 'agent', witness: { turnId: 'agent-turn', inputId: 'agent-input', userMessageSeq: 1,
+          userMessageSeqs: [1], workDepth: 0, callerPermissionMode: 'default',
+          agentStartCaller: { kind: 'session', sessionId: agentSessionId, starterDepth: 0, turnDepth: 0 } } },
+      { sessionId: agentSessionId, isCurrent: async () => true }));
+    },
     readTerminalAs: (terminalId: string, actorAccountId: string) => rpc.handleRequest({
       method: target.machineId + ':' + RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
       params: { terminalId, byteOffset: 0 }, callerAuthority: 'present_user',

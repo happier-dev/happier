@@ -151,7 +151,8 @@ it('names the script itself when an external MCP agent files the request with a 
 
 describe('the tab that opened a package script', () => {
   /** One accepted Project with a script, and the presses its person makes on tabs of their own app. */
-  async function scriptTabs(machine: Readonly<{ machineCustodianAccountId?: string; machineRole?: 'manage' | 'use' }> = {}) {
+  async function scriptTabs(machine: Readonly<{ machineCustodianAccountId?: string; machineRole?: 'manage' | 'use';
+    additionalActionIds?: readonly ActionId[] }> = {}) {
     resetServerFeaturesClientForTests();
     const h = await createHarness(terminalOpen, 'default', false, undefined, undefined, false, false,
       { authentication: 'account', acceptedProjectSetup: true, allowedActionIds: [PROJECT_PREPARE_ACTION_ID_V1], ...machine });
@@ -216,6 +217,21 @@ describe('the tab that opened a package script', () => {
       expect(await press('machines.terminal.close', { terminalId: closed })).toMatchObject({ ok: true, result: { ok: true } });
       expect((await listed('tab-a')).filter(terminal => !terminal.ended)).toEqual([]);
       expect(await listed('tab-b')).toMatchObject([{ terminalId: kept, ended: false }]);
+    } finally { await h.close(); }
+  });
+
+  it.each(['approve', 'reject'] as const)('asks the person before an Agent closes their script, and does what they answer: %s', async (answer) => {
+    const { h, openFirst, listed } = await scriptTabs({ additionalActionIds: ['machines.terminal.close'] });
+    try {
+      const terminalId = await openFirst('tab-a');
+      const asked = await h.runFromSessionAgent({ serverId: 'srv_n2', machineId: 'machine', terminalId }, 'machines.terminal.close');
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'machines.terminal.close' } });
+      expect(await listed('tab-a')).toMatchObject([{ terminalId, ended: false }]);
+      const decided = await h.decide(answer);
+      if (answer === 'approve') {
+        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { ok: true } } } });
+      }
+      expect((await listed('tab-a')).filter(terminal => !terminal.ended)).toHaveLength(answer === 'approve' ? 0 : 1);
     } finally { await h.close(); }
   });
 
