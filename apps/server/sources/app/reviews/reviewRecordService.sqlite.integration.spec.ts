@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { AutomationRunState, WorkflowInvocationLifecycle } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -73,7 +74,7 @@ describe('durable Review lifecycle metadata', () => {
     });
     it('ends the waiting Runs of the rounds a new round replaces, and only those', async () => {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } });
-        const run = async (state: string, lifecycle: string, data: Readonly<{ sourceArtifactId?: string }> = {}) => {
+        const run = async (state: AutomationRunState, lifecycle: WorkflowInvocationLifecycle, data: Readonly<{ sourceArtifactId?: string }> = {}) => {
             const created = await db.automationRun.create({ data: { accountId, originKind: 'direct', causeKind: null, causeOccurredAt: null, state,
                 scheduledAt: new Date(), dueAt: new Date(), leaseExpiresAt: new Date(1),
                 finishedAt: state === 'failed' ? new Date(50) : null,

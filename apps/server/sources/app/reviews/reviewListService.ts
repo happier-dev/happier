@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
 import { artifactFolderAccessSqlPredicate } from '@/app/artifacts/artifactSharedFolderStorage';
