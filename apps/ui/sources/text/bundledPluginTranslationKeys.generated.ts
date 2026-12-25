@@ -1339,7 +1339,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.settings.conversationsNoneYet'
     | 'plugins.channels.settings.description'
     | 'plugins.channels.settings.openChannels'
-    | 'plugins.channels.surface.alertDestination'
     | 'plugins.channels.surface.anotherConnectionAction'
     | 'plugins.channels.surface.anotherConnectionDescription'
     | 'plugins.channels.surface.anotherConnectionTitle'
@@ -1764,8 +1763,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.destinationEmpty'
     | 'plugins.channels.surface.destinationInvalid'
     | 'plugins.channels.surface.destinationNeedsConnection'
+    | 'plugins.channels.surface.destinationNotConnected'
     | 'plugins.channels.surface.destinationReopen'
     | 'plugins.channels.surface.destinationRetry'
+    | 'plugins.channels.surface.destinationSendFrom'
+    | 'plugins.channels.surface.destinationSendTo'
     | 'plugins.channels.surface.destinationUnavailable'
     | 'plugins.channels.surface.disabled'
     | 'plugins.channels.surface.emptyDescription'
@@ -1879,6 +1881,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.providerCredentialInvalidDescription'
     | 'plugins.channels.surface.providerCredentialInvalidOpenConnectedAccounts'
     | 'plugins.channels.surface.providerCredentialInvalidOpenConnectedAccountsUnavailable'
+    | 'plugins.channels.surface.providerCredentialInvalidTitle'
     | 'plugins.channels.surface.providerEndpointEnsureFailedDescription'
     | 'plugins.channels.surface.providerEndpointEnsureFailedTitle'
     | 'plugins.channels.surface.providerEndpointEnsureUnknownDescription'
@@ -2160,6 +2163,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.codex.text.workspaceAccessToken'
     | 'plugins.cursor.text.aboutCursorCliFileStorage'
     | 'plugins.cursor.text.allowAgentFallback'
+    | 'plugins.cursor.text.cloudHistory'
     | 'plugins.cursor.text.completeTheSignInThenSelectThat'
     | 'plugins.cursor.text.createAUserOrServiceApiKey'
     | 'plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback'
@@ -13015,7 +13019,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.settings.conversationsNoneYet",
   "plugins.channels.settings.description",
   "plugins.channels.settings.openChannels",
-  "plugins.channels.surface.alertDestination",
   "plugins.channels.surface.anotherConnectionAction",
   "plugins.channels.surface.anotherConnectionDescription",
   "plugins.channels.surface.anotherConnectionTitle",
@@ -13440,8 +13443,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.destinationEmpty",
   "plugins.channels.surface.destinationInvalid",
   "plugins.channels.surface.destinationNeedsConnection",
+  "plugins.channels.surface.destinationNotConnected",
   "plugins.channels.surface.destinationReopen",
   "plugins.channels.surface.destinationRetry",
+  "plugins.channels.surface.destinationSendFrom",
+  "plugins.channels.surface.destinationSendTo",
   "plugins.channels.surface.destinationUnavailable",
   "plugins.channels.surface.disabled",
   "plugins.channels.surface.emptyDescription",
@@ -13555,6 +13561,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.providerCredentialInvalidDescription",
   "plugins.channels.surface.providerCredentialInvalidOpenConnectedAccounts",
   "plugins.channels.surface.providerCredentialInvalidOpenConnectedAccountsUnavailable",
+  "plugins.channels.surface.providerCredentialInvalidTitle",
   "plugins.channels.surface.providerEndpointEnsureFailedDescription",
   "plugins.channels.surface.providerEndpointEnsureFailedTitle",
   "plugins.channels.surface.providerEndpointEnsureUnknownDescription",
@@ -13836,6 +13843,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.codex.text.workspaceAccessToken",
   "plugins.cursor.text.aboutCursorCliFileStorage",
   "plugins.cursor.text.allowAgentFallback",
+  "plugins.cursor.text.cloudHistory",
   "plugins.cursor.text.completeTheSignInThenSelectThat",
   "plugins.cursor.text.createAUserOrServiceApiKey",
   "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback",
