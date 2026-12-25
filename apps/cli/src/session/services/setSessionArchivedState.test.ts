@@ -1,3 +1,4 @@
+import { settleLazyImports } from '@/testkit/async/settleLazyImports';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { EventEmitter } from 'node:events';
 import { createSocketTransportAdapter, markRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -120,7 +121,7 @@ describe('setSessionArchivedState', () => {
     const pending = setSessionArchivedState({ credentials, idOrPrefix: sessionId, archived: true,
       signal: controller.signal }).then(value => { settled = value; return value; });
     try {
-      await vi.advanceTimersByTimeAsync(0);
+      await settleLazyImports();
       expect(settled).toMatchObject({ ok: false, errorCode: 'session_stop_unconfirmed', effectAttempted: false,
         failureCause: { phase: 'stop.owner_rpc', httpStatus: 404 } });
     } finally {

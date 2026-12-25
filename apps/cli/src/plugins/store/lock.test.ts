@@ -85,7 +85,9 @@ describe('withPluginStoreLock', () => {
     await mkdir(paths.locksDir, { recursive: true });
     const raw = JSON.stringify({ unsupportedOwner: 'live' });
     await writeFile(lockPath, raw);
-    await utimes(lockPath, new Date(1_000), new Date(1_000));
+    // Old, but written since this computer started: a record from before the start has no living owner.
+    const written = new Date(Date.now() - 60_000);
+    await utimes(lockPath, written, written);
     vi.stubEnv('HAPPIER_PLUGIN_STORE_LOCK_STALE_AFTER_MS', '1');
     vi.useFakeTimers({ toFake: ['Date'] });
     const abort = new AbortController();

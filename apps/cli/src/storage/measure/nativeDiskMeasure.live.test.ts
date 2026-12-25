@@ -44,7 +44,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         await sparse.truncate(16 * 1024 * 1024);
         await sparse.close();
 
-        const { stdout } = await execute('du', process.platform === 'linux'
+        const { stdout } = await execute('/usr/bin/du', process.platform === 'linux'
             ? ['-s', '--block-size=1', a, b]
             : ['-sk', a, b]);
         const duBytes = stdout.trim().split('\n').reduce((sum, row) => sum + Number(row.split(/\s/u)[0]), 0)
@@ -70,7 +70,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             await writeFile(join(directory, 'data'), Buffer.alloc(8192, 7));
             const measured = await measureNativeDisk({ paths: [directory] });
             expect(measured.perPath[0]?.atLeast).toBe(false);
-            const { stdout } = await execute('du', process.platform === 'linux'
+            const { stdout } = await execute('/usr/bin/du', process.platform === 'linux'
                 ? ['-s', '--block-size=1', directory] : ['-sk', directory]);
             const duBytes = Number(stdout.trim().split(/\s/u)[0]) * (process.platform === 'darwin' ? 1024 : 1);
             expect(measured.totalAllocatedBytes).toBe(duBytes);
@@ -88,7 +88,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         const scan = startNativeDiskScan({ root, keepMinBytes: 16384 }, { onRecord: (record) => records.push(record) });
         const summary = await scan.done;
         expect(summary.termination).toBe('completed');
-        const { stdout } = await execute('du', process.platform === 'linux'
+        const { stdout } = await execute('/usr/bin/du', process.platform === 'linux'
             ? ['-s', '--block-size=1', root] : ['-sk', root]);
         const duBytes = Number(stdout.trim().split(/\s/u)[0]) * (process.platform === 'darwin' ? 1024 : 1);
         expect(summary.allocatedBytes).toBe(duBytes);
@@ -146,7 +146,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         const records: NativeDiskScanRecord[] = [];
         const scan = startNativeDiskScan({ root, previousIndexPath }, { onRecord: (record) => records.push(record) });
         const summary = await scan.done;
-        const { stdout } = await execute('du', process.platform === 'linux'
+        const { stdout } = await execute('/usr/bin/du', process.platform === 'linux'
             ? ['-s', '--block-size=1', root] : ['-sk', root]);
         expect(summary.termination).toBe('completed');
         expect(summary.allocatedBytes).toBe(Number(stdout.trim().split(/\s/u)[0]) * (process.platform === 'darwin' ? 1024 : 1));

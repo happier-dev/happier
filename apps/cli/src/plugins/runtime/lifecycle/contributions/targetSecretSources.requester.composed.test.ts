@@ -162,7 +162,8 @@ describe('vault sources on somebody else\'s computer', () => {
         const { fixture, sources, signedIn, snapshot, requesterContext } = await setup(requester);
         try {
             const started = await acquireSavedSecretMaterializerForOperation({ snapshot, operationContext: requesterContext, references: [{ ref: linkedRef }] });
-            expect(started.resolve(linkedRef)).toEqual({ status: 'temporarily_unavailable', sourceFailure });
+            expect(started.resolve(linkedRef)).toMatchObject({ status: 'temporarily_unavailable', sourceFailure,
+                failureCause: { phase: 'secrets.vault_read', errorCode: 'source_unavailable' } });
             expect(await sources.listFields(contribution, { account: 'team' }, { requester: requesterContext })).toEqual(unavailable);
             expect(await sources.store(contribution, target, { requester: requesterContext })).toEqual(unavailable);
             expect(signedIn).toEqual([]);
@@ -211,7 +212,8 @@ describe('vault sources on somebody else\'s computer', () => {
         try {
             const started = await acquireSavedSecretMaterializerForOperation({ snapshot, machineAdmission, secretSources: sources,
                 isCurrent: () => true, references: [{ ref: linkedRef }] });
-            expect(started.resolve(linkedRef)).toEqual({ status: 'temporarily_unavailable', sourceFailure });
+            expect(started.resolve(linkedRef)).toMatchObject({ status: 'temporarily_unavailable', sourceFailure,
+                failureCause: { phase: 'secrets.vault_read', errorCode: 'source_unavailable' } });
             expect(signedIn).toEqual([]);
         } finally { await fixture.dispose(); }
     });

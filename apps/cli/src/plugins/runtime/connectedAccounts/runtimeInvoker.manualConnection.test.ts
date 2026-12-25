@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
 import Fastify from 'fastify';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import tweetnacl from 'tweetnacl';
 import { FeaturesResponseSchema, PluginConnectedAccountDescriptorContributionV2Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialPayloadV1Schema, openQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
 import type { ConnectedAccountReadContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -27,6 +30,7 @@ import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { resolveHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { createBoundMachineTargetResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from '@/daemon/connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -79,6 +83,8 @@ describe('manual Connected Account production invocation', () => {
             identity: { id: '123456', bot: true, username: 'fixture_bot' }, rejection: { message: '401: Unauthorized', code: 0 } },
         { provider: 'email', manifest: emailManifest, runtime: imapSmtpConnectedAccountRuntime,
             modeId: 'microsoft-app-only', fields: { tenantId: 'tenant.example', clientId: 'fixture-client', clientSecret: 'invalid-fixture-secret' },
+            configuration: { mailbox: 'wilson@example.test', imapHost: 'imap.example.test', imapPort: 993,
+                smtpHost: 'smtp.example.test', smtpPort: 587 },
             identity: {}, rejection: { error: 'invalid_client' } },
         // Documentation-shape vectors, not captured tenant permission evidence.
         { provider: 'vercel', manifest: vercelVendor.manifest, entry: vercelVendor, localId: 'vercel-account',
@@ -212,11 +218,16 @@ describe('manual Connected Account production invocation', () => {
         });
         const persisted: ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>[] = [];
         const encryption = fixture.accountMode === 'e2ee'
-            ? { type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(31), machineKey: new Uint8Array(32).fill(17) }
+            ? { type: 'dataKey' as const, publicKey: tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(17)).publicKey, machineKey: new Uint8Array(32).fill(17) }
             : null;
         // The promotion owner consumes the authenticated Account identity, not
         // an opaque token invented below that trust boundary.
         const capturedCredentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'fixture-account' })).toString('base64url')}.signature`, encryption };
+        const requestCurrentness = createAccountEncryptionCurrentnessRequestFixture(capturedCredentials);
+        const send = axios.get.bind(axios);
+        // Only an encrypted Account's write asks the Home for its current keys.
+        const homeReads = encryption ? vi.spyOn(axios, 'get').mockImplementation(async (url, config) =>
+            new URL(String(url)).pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 ? await requestCurrentness() : await send(url, config)) : null;
         const promotedResources: Pick<ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>, 'resourceId' | 'encryptionMode' | 'storedContent'>[] = [];
         const exportsManualToken = fixture.provider === 'vercel' || fixture.provider === 'railway' || fixture.provider === 'digitalocean'
             || (fixture.provider === 'cloudflare' && fixture.modeId === 'token');
@@ -243,6 +254,7 @@ describe('manual Connected Account production invocation', () => {
         }) : undefined;
         const durableTransactions = createQualifiedConnectedAccountAttemptTransactionAdapters({ credentials: capturedCredentials,
             getAccountEncryptionMode: async () => fixture.accountMode ?? 'plain', getMachineId: () => machineId,
+            requestCurrentness,
             now: () => now, api: createConnectedAccountAttemptTransactionApiBoundary() });
         const persistence = createQualifiedConnectedAccountDaemonPersistence({
             credentials: capturedCredentials, getAccountEncryptionMode: async () => fixture.accountMode ?? 'plain',
@@ -273,11 +285,6 @@ describe('manual Connected Account production invocation', () => {
         });
         const configuration = createConnectedAccountConfigurationOwner({
             ...persistence.configuration,
-            ...(!fixture.oauth ? { read: async () => fixture.provider === 'email' ? { revision: 'configuration-1', secretRefs: {}, values: {
-                mailbox: 'wilson@example.test', imapHost: 'imap.example.test', imapPort: 993,
-                smtpHost: 'smtp.example.test', smtpPort: 587,
-            } } : fixture.configuration ? { revision: 'configuration-1', secretRefs: {}, values: fixture.configuration } : null,
-            replace: async () => { throw new Error('not used'); }, destroyAttempt: async () => {} } : {}),
             isRuntimeCurrent: () => true,
         });
         // The external plugin loader supplies an admitted registry. Its contribution
@@ -302,14 +309,14 @@ describe('manual Connected Account production invocation', () => {
         });
         const begin = async () => {
             let result = await attempts.execute({ operation: 'beginConnect', service, modeId: mode.id });
-            if (fixture.oauth && !fixture.publicClientUnavailable && result.status === 'configurationRequired') {
+            if (!fixture.publicClientUnavailable && result.status === 'configurationRequired') {
                 const attemptId = result.attemptId;
-                if (!attemptId) throw new Error('Own-client configuration has no attempt');
-                // A person's own OAuth client enters through the real first-connect
-                // configuration flow, rather than an invented service configuration.
+                if (!attemptId) throw new Error('First-connect configuration has no attempt');
+                // A person's own OAuth client or server settings enter through the real
+                // first-connect configuration flow, not an invented service configuration.
                 const saved = await configuration.replaceForControl({ target: { kind: 'attempt', attemptId, service, modeId: mode.id },
                     mode, expectedRevision: null, values: fixture.configuration ?? {}, secretValues: {}, occurrenceId, sourceCustody });
-                if (saved.status !== 'committed' || !saved.snapshot.revision) throw new Error('Own-client configuration was not saved');
+                if (saved.status !== 'committed' || !saved.snapshot.revision) throw new Error('First-connect configuration was not saved');
                 result = await attempts.execute({ operation: 'continueConnect', attemptId,
                     expectedConfigurationRevision: saved.snapshot.revision });
             }
@@ -463,6 +470,6 @@ describe('manual Connected Account production invocation', () => {
             }
             expect(new Set(requests)).toEqual(new Set([fixture.expectedOrigin ?? (fixture.provider === 'telegram' ? 'https://api.telegram.org' : 'https://discord.com'),
                 ...(fixture.oauth ? ['https://dash.cloudflare.com'] : [])]));
-        } finally { vi.useRealTimers(); attempts.dispose(); await reloadController.shutdown(); await kit?.dispose(); await promotionHome?.close(); }
+        } finally { vi.useRealTimers(); homeReads?.mockRestore(); attempts.dispose(); await reloadController.shutdown(); await kit?.dispose(); await promotionHome?.close(); }
     });
 });

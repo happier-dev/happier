@@ -521,6 +521,7 @@ describe('A.11 plugin context services', () => {
 
         await expect(service.injectUserPrompt(terminalHandle, prompt)).resolves.toBe(injected);
         expect(createOrAttachHost).toHaveBeenCalledWith({
+            gracefulRootExitGraceMs: 3_000,
             sessionName: 'claude-session',
             workingDirectory: '/workspace',
             spawnArgv: ['/usr/local/bin/claude', '--dangerously-skip-permissions', '--continue'],
@@ -705,7 +706,7 @@ describe('A.11 plugin context services', () => {
         });
 
         expect(createOrAttachHost).not.toHaveBeenCalled();
-        expect(resolveTerminalHost).toHaveBeenCalledWith('herdr');
+        expect(resolveTerminalHost).toHaveBeenCalledWith(expect.objectContaining({ kind: 'herdr', paneId: 'pane-current' }));
         expect(launchCurrentHostProcess).toHaveBeenCalledWith(expect.objectContaining({
             spawnArgv: ['/usr/local/bin/claude', '--model', 'sonnet', '--continue'],
             workingDirectory: '/workspace',

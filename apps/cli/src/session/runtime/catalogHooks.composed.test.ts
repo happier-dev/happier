@@ -83,7 +83,8 @@ describe('session resume through the applied plugin runtime', () => {
         runtimeDescriptor: null, runtimeCapabilities: null, runtimeFacets: null,
       } });
       const opened = await wrapped.config.createSessionRuntime!({
-        session: { updateMetadata: async () => {} },
+        session: { updateMetadata: async () => {}, getMetadataSnapshot: () => createTestMetadata({ flavor: 'codex' }) },
+        metadata: createTestMetadata({ flavor: 'codex' }),
       } as Parameters<NonNullable<typeof wrapped.config.createSessionRuntime>>[0]);
       const agent = await resolveCapabilityApplyAgentFacts({ agentId: 'codex', metadata: {
         runtimeDescriptorV1: opened.runtimeDescriptorV1,

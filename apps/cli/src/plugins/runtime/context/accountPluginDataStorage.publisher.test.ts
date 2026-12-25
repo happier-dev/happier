@@ -228,27 +228,31 @@ describe('release-less declaration installation publisher', () => {
             }
         };
         await publish();
-        expect(requests).toHaveLength(2);
-        const [probe, publication] = requests;
+        // One small question by digest; what the Home doesn't hold follows, split by its request size limit.
+        const [probe, ...publications] = [...requests];
+        expect(publications.length).toBeGreaterThan(0);
+        expect(publications.length).toBeLessThanOrEqual(pluginIds.length);
         const asClaims = (body: unknown) => mode === 'batch'
             ? PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(body).claims
             : [PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(body)];
         const digestClaims = asClaims(probe!.body);
         expect(digestClaims).toEqual(pluginIds.map(pluginId => ({ pluginId, manifestDigestSha256: expect.any(String) })));
-        const expandedBytes = Buffer.byteLength(JSON.stringify(publication!.body));
-        console.info('WRITER_CLAIM_WIRE_MEASUREMENT', JSON.stringify({ mode, requests: requests.length,
-            digestBytes: probe!.wireBytes, fullWireBytes: publication!.wireBytes, expandedBytes }));
-        expect(publication!.wireBytes).toBeLessThan(expandedBytes);
-        const { proof } = PluginInstallationManifestPublisherHeaderV1Schema.parse(
-            JSON.parse(Buffer.from(publication!.publisher!, 'base64url').toString('utf8')),
-        );
-        expect(proof.bodySha256Base64Url).toBe(createHash('sha256')
-            .update(stringifyPluginInstallationManifestCanonicalJsonV1(publication!.body)).digest('base64url'));
+        for (const publication of publications) {
+            const expandedBytes = Buffer.byteLength(JSON.stringify(publication.body));
+            console.info('WRITER_CLAIM_WIRE_MEASUREMENT', JSON.stringify({ mode, requests: requests.length,
+                digestBytes: probe!.wireBytes, fullWireBytes: publication.wireBytes, expandedBytes }));
+            expect(publication.wireBytes).toBeLessThan(expandedBytes);
+            const { proof } = PluginInstallationManifestPublisherHeaderV1Schema.parse(
+                JSON.parse(Buffer.from(publication.publisher!, 'base64url').toString('utf8')),
+            );
+            expect(proof.bodySha256Base64Url).toBe(createHash('sha256')
+                .update(stringifyPluginInstallationManifestCanonicalJsonV1(publication.body)).digest('base64url'));
+        }
         expect(digestClaims.every(claim => 'manifestDigestSha256' in claim
             && storedDigests.has(claim.manifestDigestSha256))).toBe(true);
         await publish();
-        expect(requests).toHaveLength(3);
-        expect(asClaims(requests[2]!.body)).toEqual(digestClaims);
+        expect(requests).toHaveLength(publications.length + 2);
+        expect(asClaims(requests.at(-1)!.body)).toEqual(digestClaims);
     });
 
     it('publishes background claims in signed UTF-8 bounded chunks and preserves a large individual declaration', async () => {

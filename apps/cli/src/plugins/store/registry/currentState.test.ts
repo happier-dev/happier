@@ -469,11 +469,12 @@ describe('PluginRegistryStateStore', () => {
     })).toThrow(TypeError);
     const firstCommit = await readPluginRegistryCommitRecord(store.paths);
     if (!firstCommit) throw new Error('Expected the first committed availability revision');
-    await store.setEnabled(pluginId, false);
     await expect(store.readAvailabilityInventoryForCommit(firstCommit)).resolves.toMatchObject({
       revision: 1,
       materializations: [{ enabled: true }],
     });
+    // The next commit replaces it; its files are swept then (5c4554425d7).
+    await store.setEnabled(pluginId, false);
     await expect(store.readAvailabilityInventory()).resolves.toMatchObject({
       revision: 2,
       materializations: [{ enabled: false }],

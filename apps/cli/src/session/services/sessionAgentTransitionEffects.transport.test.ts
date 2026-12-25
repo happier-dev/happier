@@ -244,7 +244,9 @@ describe('Agent transition service effect transports', () => {
     const get = vi.mocked(axios.get);
     const ordinaryGet = get.getMockImplementation()!;
     get.mockImplementation(async (url, config) => new URL(String(url)).pathname.endsWith('/messages')
-      ? { status: 200, data: { messages: [], hasMore: false } } : ordinaryGet(url, config));
+      ? { status: 200, data: { messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+        activity: { pendingCount: 0, pendingBlockedCount: 0, pendingBlockedNoEffectCount: 0, pendingPermissionRequestCount: 0,
+          pendingUserActionRequestCount: 0, latestTurnStatus: 'completed' } } } : ordinaryGet(url, config));
     await expect(waitForSessionIdle({ credentials, idOrPrefix: sessionId, timeoutMs: 1000,
       resolveAuthorizationHeaders })).resolves.toMatchObject({ ok: true, idle: true });
     const paths = get.mock.calls.map(([url]) => new URL(String(url)).pathname);
@@ -265,18 +267,16 @@ describe('Agent transition service effect transports', () => {
     const get = vi.mocked(axios.get);
     const ordinaryGet = get.getMockImplementation()!;
     get.mockImplementation(async (url, config) => new URL(String(url)).pathname.endsWith('/messages')
-      ? { status: 200, data: { messages: [], hasMore: false } } : ordinaryGet(url, config));
+      ? { status: 200, data: { messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } } : ordinaryGet(url, config));
     await expect(detectLatestSessionTurnActivity({ token: credentials.token, sessionId, encryptionMode: 'plain',
       encryptionKey: null, encryptionVariant: null, afterSeqExclusive: 7, resolveAuthorizationHeaders,
     })).resolves.toMatchObject({ turnInFlight: false });
-    expect(get.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
-      `/v2/sessions/${sessionId}`, `/v1/sessions/${sessionId}/messages`,
-    ]);
+    expect(get.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([`/v1/sessions/${sessionId}/messages`]);
     for (const [, config] of get.mock.calls) {
       expect(config?.headers?.Authorization).toBeUndefined();
       expect(config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
     }
-    expect(String(get.mock.calls[1]?.[0])).toContain('afterSeq=7');
+    expect(String(get.mock.calls[0]?.[0])).toContain('afterSeq=7');
   });
 
   it('uses scoped replay authority and the supplied requester seed budget for an activation brief', async () => {

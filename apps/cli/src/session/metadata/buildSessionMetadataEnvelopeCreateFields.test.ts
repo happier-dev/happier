@@ -71,10 +71,9 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
     const contentRoot = deriveAccountContentRootV2(credentials.encryption.secret);
     const terminal = { token: 'paired-token', encryption: { type: 'rotatedContent' as const, contentRoot, recoveryLocator } };
     const recovery = { ...credentials, encryption: { ...credentials.encryption, recoveryLocator } };
-    const currentness = { accountScopedWriteV2At: 12 };
     for (const owner of [terminal, recovery]) {
-      const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: owner, accountEncryptionMode: 'e2ee',
-        ...currentness, metadata, agentState: null, storedContentMode: 'e2ee',
+      const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }), credentials: owner, accountEncryptionMode: 'e2ee',
+        metadata, agentState: null, storedContentMode: 'e2ee',
         encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' });
       expect(fields.ownerMetadata).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
       expect(tryOpenSessionOwnerMetadata({ credentials: terminal, accountEncryptionMode: 'e2ee', rawSession: fields }))

@@ -9,7 +9,7 @@ import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } 
 import { createAccountPluginSettingsRecordStorage } from '../../context/accountPluginSettingsRecordStorage';
 
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { applyAccountSettingsSavedSecretMutation } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { configuration } from '@/configuration';
 import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { StoredCredentials } from '@/persistence';
@@ -82,14 +82,10 @@ describe('production invocation services for a scoped principal', () => {
             [`Bearer ${requester.token}`, requesterAccountId],
             [`Bearer ${outsider.token}`, outsiderAccountId],
         ]);
-        const saved = applyAccountSettingsSavedSecretMutation({}, {
-            kind: 'add', secret: { id: 'requester-owned-resource', name: 'Requester fixture', kind: 'token',
-                encryptedValue: { _isSecretValue: true, value: 'requester-fixture-value' }, createdAt: 1, updatedAt: 1 },
-        });
-        const bound = applyAccountSettingsSavedSecretMutation(saved.settings, {
-            kind: 'bindPluginSecret', target: { pluginId, localId: secretId }, secretId: 'requester-owned-resource',
-            expectedSecretId: null, expectedSecretUpdatedAt: null,
-        });
+        const requesterSecret = homeSavedSecretFixture({ resourceId: 'requester-owned-resource', name: 'Requester fixture',
+            value: 'requester-fixture-value', ownerAccountId: requesterAccountId });
+        const requesterSettings = { pluginSecretBindingsV1: { [JSON.stringify([pluginId, 'account', secretId])]: {
+            pluginId, custody: 'account', localId: secretId, savedSecretId: requesterSecret.ref, createdForBinding: true } } };
         const home = fastify();
         const channel = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => channel.close());
@@ -108,8 +104,10 @@ describe('production invocation services for a scoped principal', () => {
         home.get('/v2/account/settings', async request => {
             const accountId = accountByAuthorization.get(request.headers.authorization!);
             if (accountId === outsiderAccountId) outsiderSettingsReads += 1;
-            return { version: 1, content: { t: 'plain', v: accountId === requesterAccountId ? bound.settings : {} } };
+            return { version: 1, content: { t: 'plain', v: accountId === requesterAccountId ? requesterSettings : {} } };
         });
+        home.get('/v1/account/saved-secrets/resources/materials', async request =>
+            accountByAuthorization.get(request.headers.authorization!) === requesterAccountId ? requesterSecret.materials : { resources: [] });
         const serverHttpBaseUrl = await home.listen({ host: '127.0.0.1', port: 0 });
         onTestFinished(() => home.close());
         const prepareSession = async (accountId: string, credentials: StoredCredentials) => {

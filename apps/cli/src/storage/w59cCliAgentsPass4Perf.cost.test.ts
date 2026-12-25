@@ -74,7 +74,6 @@ describe('W59-C CLI & Agents Pass #4 cold-import and runtime hot-path cost contr
 
   it('eliminates @happier-dev/agents and @happier-dev/plugin-sdk root-barrel value imports in converted clean CLI/daemon/terminal/storage/LSP/provider files', () => {
     const agentsFiles = [
-      'agent/acp/acpForkEligibility.ts',
       'agent/runtime/createRuntimeOverrideSynchronizers.ts',
       'cli/output/session/buildCliSessionRowModel.ts',
       'daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions.ts',

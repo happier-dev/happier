@@ -493,10 +493,11 @@ describe('executeContributedAction', () => {
           surfaces: {
             ...source.definition.surfaces,
             agent: false,
-            cli: false,
+            // An Action that only plugins call is a step of another one and has no settings of its own (d09b0daa520).
+            cli: true,
             plugin: true,
           },
-          contributionSurfaces: ['plugin'],
+          contributionSurfaces: ['cli', 'plugin'],
         },
       };
       const handler = vi.fn(async () => ({ executed: true }));

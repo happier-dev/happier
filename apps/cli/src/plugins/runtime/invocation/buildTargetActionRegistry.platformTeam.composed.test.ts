@@ -120,7 +120,7 @@ describe('Team platform Home operation binding', () => {
                 body: decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(environment.content) })),
                 dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) })).toMatchObject({ ok: true });
             await db.projectSource.create({ data: { id: environment.environment.projectSourceId, name: 'Reviewed repository',
-                createdByAccountId: actorAccountId, audience: [], attachments: [], repository: { protocol: 'https',
+                createdByAccountId: actorAccountId, owner: { kind: 'account', accountId: actorAccountId }, audience: [], attachments: [], repository: { protocol: 'https',
                     provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } } });
             await db.deploymentEnvironment.create({ data: { id: environment.environment.id,

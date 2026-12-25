@@ -377,10 +377,11 @@ describe('workflowCreate request budget', () => {
       .toMatchObject({ ok: true });
     expect(fixture.counts.accountEncryption).toBe(1);
 
-    // Account switches e2ee -> plain; default executor detects mode mismatch on next read.
+    // The Home now says plain without a statement of the Account's own keys: this device looks again
+    // and keeps using its keys (c8ee1abb825).
     serverMode = 'plain';
     const afterSwitch = await defaultExecutor.execute('workflow.definition.get', { definitionId }, context);
     expect(fixture.counts.accountEncryption).toBe(2);
-    expect(afterSwitch).toMatchObject({ ok: false });
+    expect(afterSwitch).toMatchObject({ ok: true });
   });
 });

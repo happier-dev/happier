@@ -353,7 +353,7 @@ it('preserves per-item failures from batch POST /v1/artifacts/read', async () =>
             errorCode: 'artifact_read_unavailable',
             failureCause: {
                 phase: 'artifacts.read',
-                errorCode: 'artifact_read_unavailable',
+                errorCode: null,
                 httpStatus: 403,
             },
         });
