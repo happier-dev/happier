@@ -5075,7 +5075,7 @@ describe('multi-Home Session creation composition', () => {
 
     describe('the worktree of a new Session', () => {
         const directory = '/workspace/project';
-        async function openWorktreeComposer(options: Readonly<{ git: boolean | 'unknown'; presetCheckout?: 'create_worktree' | 'reuse_workspace';
+        async function openWorktreeComposer(options: Readonly<{ git: boolean | 'unknown' | 'no commit'; presetCheckout?: 'create_worktree' | 'reuse_workspace';
             accountDefault?: boolean; checkoutCreationDraft?: null; listUnread?: true }>) {
             const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
             const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
@@ -5102,8 +5102,8 @@ describe('multi-Home Session creation composition', () => {
             ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('worktree-choice', { applyConnectionManager: true }));
             // The Machine's own answer about the folder.
             const snapshot = options.git === 'unknown' ? null : { projectKey: 'p', fetchedAt: 1,
-                repo: { isRepo: options.git, rootPath: options.git ? directory : null, backendId: options.git ? 'git' : null, mode: options.git ? '.git' : null, worktrees: [] },
-                branch: { head: options.git ? 'main' : null, upstream: null, ahead: 0, behind: 0, detached: false } } as never;
+                repo: { isRepo: Boolean(options.git), rootPath: options.git ? directory : null, backendId: options.git ? 'git' : null, mode: options.git ? '.git' : null, worktrees: [] },
+                branch: { head: options.git ? 'main' : null, ...(options.git === true ? { headOid: 'a'.repeat(40) } : {}), upstream: null, ahead: 0, behind: 0, detached: false } } as never;
             const read = vi.spyOn(scmRepositoryService, 'fetchSnapshotForMachinePath').mockResolvedValue(snapshot);
             onTestFinished(() => read.mockRestore());
             const scope = { serverId: homeAScopeId, accountId: 'account-a' };
@@ -5145,6 +5145,7 @@ describe('multi-Home Session creation composition', () => {
             ['the same folder chosen for this start, over the Account default', { git: true, accountDefault: true, checkoutCreationDraft: null }, 'folder'],
             ['nothing saved', { git: true }, 'folder'],
             ['a folder without Git', { git: false, accountDefault: true, presetCheckout: 'create_worktree' }, 'folder'],
+            ['a Git folder without a commit, which a worktree could not start from', { git: 'no commit', accountDefault: true, presetCheckout: 'create_worktree' }, 'folder'],
             ['a folder nobody could read yet', { git: 'unknown', accountDefault: true }, 'automatic'],
         ] as const)('follows %s', async (_label, options, expected) => {
             const composer = await openWorktreeComposer(options);

@@ -305,6 +305,21 @@ describe('prepareSessionCreationTarget', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('starts a Git folder without a commit as it is when nobody chose a worktree for this start', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-session-creation-target-'));
+    const failure = { code: 'ref_unavailable' };
+    const createCheckout = vi.fn(async () => { throw Object.assign(new Error('The selected Git ref is unavailable'), failure); });
+    const draft = { kind: 'git_worktree', displayName: 'session', baseRef: null, branchMode: 'new' } as const;
+    const prepare = (automatic: boolean) => prepareSessionCreationTarget({ createCheckout, request: {
+      directory: { kind: 'path', path: root }, checkoutCreationDraft: { ...draft, ...(automatic ? { automatic: true as const } : {}) } } });
+    try {
+      await expect(prepare(true)).resolves.toEqual({ ok: true, directory: root, directoryKind: 'path', directoryCreationRequired: false, checkout: null });
+      await expect(prepare(false)).rejects.toMatchObject({ rpcErrorCode: 'checkout_failed' });
+      failure.code = 'EACCES';
+      await expect(prepare(true)).rejects.toMatchObject({ rpcErrorCode: 'checkout_failed' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('fails closed when the target path or SCM checkout cannot be prepared', async () => {
     await expect(prepareSessionCreationTarget({
       request: { directory: { kind: 'path', path: 'relative/repo' } },

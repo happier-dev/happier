@@ -151,6 +151,8 @@ export async function prepareSessionCreationTarget(input: Readonly<{
     });
   } catch (error) {
     input.signal?.throwIfAborted();
+    // Refused before anything was made: a repository without a commit has nothing a worktree could start from.
+    if (folderItself && error instanceof Error && 'code' in error && error.code === 'ref_unavailable') return folderItself;
     throw createRpcCallError({ error: 'checkout_failed', errorCode: 'checkout_failed',
       failureCause: projectActionFailureCauseV1(error, 'session.target_preparation') });
   }

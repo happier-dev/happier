@@ -62,7 +62,9 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
         && isFirstPartyGitScmBackendId(params.repoScmSnapshot.repo.backendId);
     const decided = readSessionStartCheckoutChoiceV1({ ...params.savedChoices,
         composer: checkoutChoice === undefined ? undefined : checkoutChoice ? 'create_worktree' : 'reuse_workspace' });
-    const createsWorktree = decided?.value === 'create_worktree' && folderHasGit !== false;
+    // A saved choice leaves a repository without a commit as it is: a worktree has nothing to start from there.
+    const savedChoiceFits = params.repoScmSnapshot === null || Boolean(params.repoScmSnapshot.branch.headOid);
+    const createsWorktree = decided?.value === 'create_worktree' && folderHasGit !== false && (Boolean(checkoutChoice) || savedChoiceFits);
     const checkoutCreationDraft = React.useMemo<NewSessionCheckoutCreationDraft | null>(() => !createsWorktree ? null
         : checkoutChoice ?? { kind: 'git_worktree', displayName: generatedName, baseRef: null, branchMode: 'new',
             // The Machine then finds out: without Git the Session starts in the folder itself.
