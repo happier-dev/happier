@@ -426,6 +426,10 @@ describe('Discord Channels as a first-class Automation Event source', () => {
       }
       throw new Error(`Unexpected contributed Action ${action.pluginId}/${action.localId}`);
     };
+    const supervisorOccurrence = {
+      occurrenceId: 'discord-occurrence',
+      sourceCustody: { kind: 'managed', immutableGenerationId: IMMUTABLE_GENERATION_ID, installSource: 'archive' },
+    } as const;
     pluginActions = createPluginInvocationActionsService({
       seed: {
         plugin: { id: PLUGIN_ID, version: '0.0.0' },
@@ -433,12 +437,7 @@ describe('Discord Channels as a first-class Automation Event source', () => {
           id: BACKGROUND_SERVICE_ID,
           qualifiedId: `${PLUGIN_ID}/backgroundServices/${BACKGROUND_SERVICE_ID}`,
         },
-        occurrenceId: 'discord-occurrence',
-        sourceCustody: {
-          kind: 'managed',
-          immutableGenerationId: IMMUTABLE_GENERATION_ID,
-          installSource: 'archive',
-        },
+        ...supervisorOccurrence,
         surface: 'background',
         resolveCurrentPluginMaterializationRef:
           callerFixture.resolveCurrentPluginMaterializationRef,
@@ -449,7 +448,7 @@ describe('Discord Channels as a first-class Automation Event source', () => {
       actionExecutor: createActionExecutor({ ...createUnrelatedActionExecutorDeps(),
         invokeContributedAction: async ({ action, input, signal }) => ({ ok: true, result: (await invokeContributed({
           action, input: StrictJsonValueSchema.parse(input ?? {}), signal: signal ?? invocationController.signal,
-          caller: SUPERVISOR_CALLER })).value }) }),
+          caller: { ...SUPERVISOR_CALLER, ...supervisorOccurrence } })).value }) }),
       invokeContributedAction: invokeContributed,
     });
 
