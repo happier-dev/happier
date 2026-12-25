@@ -36,6 +36,17 @@ export function insertSidechainMessageInChronology(
     chain.splice(resolveSidechainInsertIndex(chain, message), 0, message);
 }
 
+/** A live row learns its stored place later; until then it stood where it arrived. */
+export function moveSidechainMessageToItsPlace(
+    chain: ReducerMessage[],
+    message: ReducerMessage,
+): void {
+    const index = chain.indexOf(message);
+    if (index < 0) return;
+    chain.splice(index, 1);
+    insertSidechainMessageInChronology(chain, message);
+}
+
 /**
  * The block a streamed continuation may extend: the child that immediately precedes where the
  * incoming row belongs chronologically, which is the array tail for the live path and the

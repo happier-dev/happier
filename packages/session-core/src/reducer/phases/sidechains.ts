@@ -12,7 +12,7 @@ import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndAppl
 import { createEventRow, isUserStoppedAnswer } from "./modeSwitchEvents.js";
 import { toToolResultUpdate, resolveSidechainParentMessageId, resolveSidechainPermissionMirror, resolveSidechainToolMessage } from "./toolResults.js";
 import { updatesAppliedToolCall } from "../helpers/runtimeToolSnapshot.js";
-import { canExtendSidechainMessage, findSidechainMergeTarget, insertSidechainMessageInChronology } from "../helpers/sidechainChronology.js";
+import { canExtendSidechainMessage, findSidechainMergeTarget, insertSidechainMessageInChronology, moveSidechainMessageToItsPlace } from "../helpers/sidechainChronology.js";
 
 export function runSidechainsPhase(params: Readonly<{
     state: ReducerState;
@@ -54,6 +54,7 @@ export function runSidechainsPhase(params: Readonly<{
             params.onChildInserted(message, sidechainId);
             changed.add(message.id);
         };
+        const moveChild = (message: ReducerMessage) => moveSidechainMessageToItsPlace(existingSidechain, message);
         const parentMessageId = resolveSidechainParentMessageId(state, sidechainId);
         const isChainTail = (messageId: string | null): boolean =>
             messageId != null && existingSidechain[existingSidechain.length - 1]?.id === messageId;
@@ -109,6 +110,7 @@ export function runSidechainsPhase(params: Readonly<{
                             meta: msg.meta,
                             markChanged: (id) => changed.add(id),
                             onCreate: insertChild,
+                            onPlaceChanged: moveChild,
                         });
 
                         if (upsert.accepted && hasVisibleText) {
@@ -183,6 +185,7 @@ export function runSidechainsPhase(params: Readonly<{
                             meta: msg.meta,
                             markChanged: (id) => changed.add(id),
                             onCreate: insertChild,
+                            onPlaceChanged: moveChild,
                         });
 
                         // A merge cursor may only point at the newest block: a re-delivered or
@@ -260,7 +263,11 @@ export function runSidechainsPhase(params: Readonly<{
                     if (existingTool?.tool && (updatesTool || existingTool.seq === null)) {
                         if (updatesTool) existingTool.tool.input = c.input;
                         else existingTool.realID = msg.id;
-                        existingTool.seq ??= normalizeTranscriptSeq(msg.seq);
+                        const storedSeq = normalizeTranscriptSeq(msg.seq);
+                        if (existingTool.seq == null && storedSeq !== null) {
+                            existingTool.seq = storedSeq;
+                            moveChild(existingTool);
+                        }
                         changed.add(existingTool.id);
                         continue;
                     }

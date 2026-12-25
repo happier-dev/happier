@@ -32,8 +32,9 @@ export function transcriptBlockIndexFromContentIndex(contentIndex: number): numb
 /**
  * Chronology-only ordering test for placing a row inside an already-materialized list.
  *
- * Returns true only when `candidate` is unambiguously older than `existing`. Rows the
- * transcript cannot distinguish — same `seq`, or same `createdAt` when `seq` is unusable —
+ * Returns true only when `candidate` is unambiguously older than `existing`. A stored row is older
+ * than a live one, as in the comparison below: their times come from different clocks. Rows the
+ * transcript cannot distinguish — same `seq`, or same `createdAt` when neither has one —
  * return false so callers keep arrival order instead of reshuffling a single row's blocks.
  * Unlike `compareTranscriptMessagesOldestFirst` there is no id tie-break: allocated ids are
  * not chronological, so using them to place a row would invent an ordering.
@@ -47,6 +48,7 @@ export function isTranscriptRowStrictlyOlder(
     if (candidateSeq !== null && existingSeq !== null) {
         return candidateSeq < existingSeq;
     }
+    if (candidateSeq !== null || existingSeq !== null) return candidateSeq !== null;
     return candidate.createdAt < existing.createdAt;
 }
 

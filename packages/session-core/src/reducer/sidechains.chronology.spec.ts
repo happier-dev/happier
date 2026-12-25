@@ -124,6 +124,49 @@ function readChildren(result: ReturnType<typeof reducer>): any[] {
     return toolMessage.children as any[];
 }
 
+function sidechainAnswer(params: Readonly<{ text: string; seq?: number; createdAt: number; updatedAtMs: number }>): NormalizedMessage {
+    return {
+        id: params.seq === undefined ? 'live_answer' : 'msg_answer', localId: 'answer', ...(params.seq === undefined ? {} : { seq: params.seq }),
+        createdAt: params.createdAt, role: 'agent', isSidechain: true, sidechainId: PARENT_TOOL_ID,
+        meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: 'answer',
+            segmentState: params.seq === undefined ? 'streaming' : 'complete', updatedAtMs: params.updatedAtMs } },
+        content: [{ type: 'text', text: params.text, uuid: 'uuid_answer', parentUUID: null }],
+    };
+}
+
+function sidechainTool(params: Readonly<{ seq?: number; createdAt: number }>): NormalizedMessage {
+    return {
+        id: params.seq === undefined ? 'live_tool' : 'msg_tool', localId: null, ...(params.seq === undefined ? {} : { seq: params.seq }),
+        createdAt: params.createdAt, role: 'agent', isSidechain: true, sidechainId: PARENT_TOOL_ID,
+        content: [{ type: 'tool-call', id: 'read_notes', name: 'Read', input: {}, description: null, uuid: 'uuid_tool', parentUUID: null }],
+    };
+}
+
+describe('live sidechain children', () => {
+    const read = (result: ReturnType<typeof reducer>) => readChildren(result).map(child => child.kind === 'tool-call' ? 'tool' : child.text);
+
+    it('keeps a stored tool call above the answer that is still being written, and there once the answer is stored', () => {
+        const state = createReducer();
+        reducer(state, [parentTool()]);
+        // The answer's first live words are stamped by the working computer before Home stamps the stored call.
+        reducer(state, [sidechainAnswer({ text: 'It', createdAt: 5000, updatedAtMs: 5000 })]);
+        expect(read(reducer(state, [sidechainTool({ seq: 7, createdAt: 5200 })]))).toEqual(['tool', 'It']);
+        expect(read(reducer(state, [sidechainAnswer({ text: 'It is fine.', createdAt: 5000, updatedAtMs: 5100 })]))).toEqual(['tool', 'It is fine.']);
+        expect(read(reducer(state, [sidechainAnswer({ text: 'It is fine.', seq: 8, createdAt: 5400, updatedAtMs: 5300 })]))).toEqual(['tool', 'It is fine.']);
+    });
+
+    it.each(['the tool call', 'the answer'] as const)('moves %s to its stored place when live rows arrived in another order', late => {
+        const state = createReducer();
+        reducer(state, [parentTool()]);
+        reducer(state, [sidechainAnswer({ text: 'It is fine.', createdAt: 5000, updatedAtMs: 5000 })]);
+        reducer(state, [sidechainTool({ createdAt: 5200 })]);
+        const stored = [sidechainTool({ seq: 7, createdAt: 5200 }), sidechainAnswer({ text: 'It is fine.', seq: 8, createdAt: 5400, updatedAtMs: 5300 })];
+        const [first, last] = late === 'the answer' ? stored : stored.reverse();
+        reducer(state, [first!]);
+        expect(read(reducer(state, [last!]))).toEqual(['tool', 'It is fine.']);
+    });
+});
+
 describe('sidechain child chronology across paged batches', () => {
     it('orders an older page before the already-applied newer page', () => {
         const state = createReducer();

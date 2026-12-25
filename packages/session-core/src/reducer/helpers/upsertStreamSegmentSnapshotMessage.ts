@@ -36,6 +36,7 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
     meta: unknown;
     markChanged: (messageId: string) => void;
     onCreate?: (message: ReducerMessage) => void;
+    onPlaceChanged?: (message: ReducerMessage) => void;
 }>): Readonly<{ messageId: string | null; didCreate: boolean; accepted: boolean }> {
     const existingId = args.state.localIds.get(args.localId) ?? null;
     const nextText = args.text;
@@ -51,6 +52,7 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
             // Live text can overtake its stored row. The older text stays out, but only that row knows the place.
             if (prev.seq === null && nextSeq !== null) {
                 prev.seq = nextSeq;
+                args.onPlaceChanged?.(prev);
                 args.markChanged(existingId);
             }
             return { messageId: existingId, didCreate: false, accepted: false };
@@ -64,6 +66,7 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
             prev.text = nextText;
             if (nextSeq !== null && (prev.seq === null || nextSeq > prev.seq)) {
                 prev.seq = nextSeq;
+                args.onPlaceChanged?.(prev);
             }
             if (shouldApplyBlockIndex) {
                 prev.transcriptBlockIndex = nextBlockIndex;
