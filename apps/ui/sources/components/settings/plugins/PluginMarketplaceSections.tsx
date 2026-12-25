@@ -188,7 +188,8 @@ export function InstalledPluginsSection(props: Readonly<{
             ? t('settingsPlugins.surfaces.includedHide')
             : t('settingsPlugins.surfaces.includedShow', { count: includedCount }),
         onPress: () => setIncludedShown((shown) => !shown),
-        kind: 'link' as const,
+        // "Show 3" says the number itself. "Hide" does not, so the open shelf's title keeps it.
+        ...(includedShown ? {} : { kind: 'link' as const }),
     }), [filtering, includedCount, includedShown]);
     // Only a machine that answered can say nothing was added; an offline one shows what it last reported.
     const nothingAdded = props.collectionState === 'ready' && props.machineAnswered !== false && rows.length > 0 && rows.every((row) => row.group !== 'added');

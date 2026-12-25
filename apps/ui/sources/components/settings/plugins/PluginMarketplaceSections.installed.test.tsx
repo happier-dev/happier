@@ -397,13 +397,16 @@ describe('Installed plugins collection', () => {
         expect(text.split(t('settingsPlugins.surfaces.kinds.scmHostingProviders'))).toHaveLength(2);
         const includedCount = () => screen.findByTestId('settings.plugins.marketplace.installed:shelf:included')!
             .findAll((node) => node.props.children === '3');
-        // This summary counts all included plugins, even when their cards live in separate kind shelves.
-        expect(includedCount().length).toBeGreaterThan(0);
+        // Closed, the number of all included plugins stands once, in the action that shows them.
+        expect(screen.findByTestId(INCLUDED_ACTION)!.findAll((node) =>
+            node.props.children === t('settingsPlugins.surfaces.includedShow', { count: 3 })).length).toBeGreaterThan(0);
+        expect(includedCount()).toHaveLength(0);
 
         await screen.pressByTestIdAsync(INCLUDED_ACTION);
         await measureMountedCollections(screen);
         expect(screen.findByTestId('settings.plugins.marketplace.installed.claude')).not.toBeNull();
         expect(screen.findByTestId('settings.plugins.marketplace.installed.github')).not.toBeNull();
+        // Open, the action no longer says it, so the title counts all of them, even those in separate kind shelves.
         expect(includedCount().length).toBeGreaterThan(0);
     });
 
