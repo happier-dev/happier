@@ -103,6 +103,7 @@ async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string
   return {
     session,
     offeredModes: () => modeSource?.read().modes?.map(offered => offered.id),
+    reportedMode: () => modeSource?.read().currentModeId,
     nativeMode: () => readFileSync(modePath, 'utf8'),
     async choose(change: Readonly<{ mode?: string | null; permission?: AgentPermissionIntentV1 }>) {
       time += 1;
@@ -155,8 +156,11 @@ describe('the native mode under Default', () => {
       try {
         expect(agent.nativeMode()).toBe('approve');
         expect(agent.offeredModes()).toEqual(['chat']);
+        // The level belongs to the permission mode, so Mode reports none of its own.
+        expect(agent.reportedMode()).toBe('default');
         await agent.choose({ mode: 'chat' });
         expect(agent.nativeMode()).toBe('chat');
+        expect(agent.reportedMode()).toBe('chat');
       } finally { await agent.session.dispose(); }
     });
   });

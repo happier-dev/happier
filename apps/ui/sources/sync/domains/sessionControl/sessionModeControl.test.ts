@@ -32,7 +32,7 @@ describe('sessionModeControl', () => {
   it('leaves CodeBuddy native Default to its permission selector and keeps it a mode for an Agent without one', () => {
     const native = [{ id: 'default', name: 'Native default' }];
     expect(getSessionModePickerOptions(native, 'codebuddy', 'default').map(option => option.id)).toEqual(['']);
-    expect(getSessionModePickerOptions(native, 'droid', 'default').map(option => option.id)).toEqual(['default']);
+    expect(getSessionModePickerOptions(native, 'cursor', 'default').map(option => option.id)).toEqual(['default']);
   });
 
   it('offers FX Full access only under YOLO, and shows an earlier choice as Build under a stricter permission mode', () => {
@@ -140,6 +140,16 @@ describe('sessionModeControl', () => {
       isExplicitOverride: true,
       isPending: true,
     });
+  });
+
+  it('names the permission level Default when the Agent runs in none of its offered modes', () => {
+    const control = computeSessionModePickerControl({ agentId: 'customAcp', metadata: createMetadata({
+      sessionModesV2: { v: 2, agentId: 'customAcp', updatedAt: 3, currentModeId: 'default', availableModes: [{ id: 'chat', name: 'Chat' }] },
+    }) });
+    const permissionLevel = getSessionModePickerOptions([{ id: 'chat', name: 'Chat' }], 'customAcp', 'default')[0]!;
+    expect(control).toMatchObject({ options: [{ id: 'chat', name: 'Chat' }], effectiveModeId: 'default', isPending: false });
+    expect(permissionLevel.id).toBe('default');
+    expect([control?.currentModeName, control?.effectiveModeName]).toEqual([permissionLevel.name, permissionLevel.name]);
   });
 
   it('keeps an explicit non-default override reversible before a mode catalog arrives', () => {

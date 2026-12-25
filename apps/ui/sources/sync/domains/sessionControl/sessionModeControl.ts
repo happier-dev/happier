@@ -206,7 +206,8 @@ function computeDynamicSessionModePickerControlInternal(params: {
     const effectiveModeId = requestedModeId ?? currentModeId;
 
     // The running mode keeps its name even when it can't be chosen under this permission mode.
-    const currentMode = [...namedOptions, ...state.availableModes].find((mode) => mode.id === currentModeId) ?? null;
+    const currentMode = [...namedOptions, ...state.availableModes,
+        ...getSessionModePickerOptions(options, params.agentId, params.permissionMode)].find((mode) => mode.id === currentModeId) ?? null;
     const requestedMode = requestedModeId ? options.find((mode) => mode.id === requestedModeId) ?? null : null;
     const effectiveMode = effectiveModeId === currentModeId ? currentMode : namedOptions.find((mode) => mode.id === effectiveModeId) ?? null;
     const isPending = Boolean(requestedModeId && requestedModeId !== currentModeId);

@@ -25,7 +25,7 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
   models: AgentSessionHostServices['models'];
   modes: AgentSessionHostServices['modes'];
   modelConfigOptionId?: string;
-  readOnlyPermissionModeConfigOptionId?: string;
+  readPermissionModeConfigOptionId?(): string | undefined;
   catalogConfidence?: AgentAcpModelControls['catalogConfidence'];
   publish(event: CatalogEvent): void;
 }>) {

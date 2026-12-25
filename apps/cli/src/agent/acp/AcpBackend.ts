@@ -580,7 +580,9 @@ export class AcpBackend implements CatalogAcpBackend {
     const state = this.sessionModeState;
     const { approvalLevelModeIds } = this.options;
     if (state && approvalLevelModeIds?.length) {
-      return { ...state, availableModes: state.availableModes.filter(mode => !approvalLevelModeIds.includes(mode.id)) };
+      // `default` is the reserved mode id for following the permission setting.
+      return { currentModeId: approvalLevelModeIds.includes(state.currentModeId) ? 'default' : state.currentModeId,
+        availableModes: state.availableModes.filter(mode => !approvalLevelModeIds.includes(mode.id)) };
     }
     const workflowIds = this.options.resolveSessionModeIds?.(this.negotiatedAgentVersion);
     if (!state || !workflowIds || !this.options.permissionSessionModeIds) return state;
