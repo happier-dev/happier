@@ -28,6 +28,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { hasFullMachineCustody, readRequestMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { isApprovalProfileBindingRefusal } from '@/app/auth/apiTokenApprovalProfile';
 import { eventRouter } from '@/app/events/eventRouter';
+import { resolveCommittedExternalActionInputMachine } from '@/app/api/socket/externalActionDispatcher';
 
 import { type Fastify } from "../../types";
 
@@ -369,8 +370,15 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             const resolveSessionMachines = app.resolveCurrentSessionMachines;
             const created = await auth.createChildApiToken({
                 principal: request.apiTokenPrincipal, ...request.body, expiresAt: new Date(request.body.expiresAt),
-                resolveSessionMachines: resolveSessionMachines
-                    ? sessionIds => resolveSessionMachines({ accountId: request.userId, sessionIds }) : undefined,
+                resolveSessionMachines: resolveSessionMachines ? async sessionIds => {
+                    const machines = new Map(await resolveSessionMachines({ accountId: request.userId, sessionIds }));
+                    // A stopped Session still belongs to its Machine: an embedded chat opens and wakes it there.
+                    await Promise.all(sessionIds.filter(sessionId => !machines.has(sessionId)).map(async sessionId => {
+                        const machineId = await resolveCommittedExternalActionInputMachine({ accountId: request.userId, sessionId });
+                        if (machineId) machines.set(sessionId, machineId);
+                    }));
+                    return machines;
+                } : undefined,
             });
             return reply.send(serializeCreatedApiToken(created));
         } catch (error) {

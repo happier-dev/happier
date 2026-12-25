@@ -662,6 +662,45 @@ describe("authRoutes (API-token management) (integration)", () => {
         }
     });
 
+    it("mints a child token for a stopped Session on the parent's Machine, and for no Session placed elsewhere", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const homeId = await getOrCreateServerIdentityId();
+        const createMachine = () => db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            installationId: randomUUID() } });
+        const [machine, elsewhere] = [await createMachine(), await createMachine()];
+        const createStoppedSession = async (at: typeof machine) => {
+            const id = randomUUID();
+            await db.session.create({ data: { id, accountId: account.id, tag: randomUUID(), metadata: '{}', active: false,
+                runtimeMachineTarget: { homeId, sessionId: id, accountId: account.id, machineId: at.id, installationId: at.installationId } } });
+            await db.accessKey.create({ data: { accountId: account.id, machineId: at.id, sessionId: id, data: 'opaque' } });
+            return id;
+        };
+        const parent = await auth.createApiToken({
+            accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'Machine parent'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [machine.id] } },
+        });
+        const app = createTestApp();
+        // No Runner publishes either Session.
+        app.resolveCurrentSessionMachines = async () => new Map();
+        const mint = async (sessionId: string) => app.inject({ method: 'POST', url: '/v1/auth/api-tokens/children/create',
+            headers: bearer(parent.token), payload: { tokenId: randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(account.id, 'Session child'),
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] } } } });
+        try {
+            const stopped = await createStoppedSession(machine);
+            const minted = await mint(stopped);
+            expect(minted.statusCode, minted.body).toBe(200);
+            expect(minted.json().apiToken.grant.targets).toEqual({ sessions: [stopped], machines: [] });
+            const refused = await mint(await createStoppedSession(elsewhere));
+            expect(refused.statusCode, refused.body).toBe(400);
+            expect(refused.json()).toEqual({ error: 'api_token_child_invalid' });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("attributes only fresh Session rows to a current execution authorization and confines attribution children", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const account = await db.account.create({ data: { publicKey: `creator-${randomUUID()}`, encryptionMode: 'plain' } });
