@@ -858,24 +858,40 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       await h.close();
     }
   });
-  it.each(['default', 'ask'] as const)('moves a person\'s own UI Move after they confirm the SOURCE\'s carried review (%s policy)', async policy => {
-    const h = await createHarness('projects.service.relocate', policy, false, 'srv_portableHome', undefined, true, false,
+  // Their own press is the yes. Only their saved "Ask first" or a setup nobody has allowed asks once more.
+  it.each([
+    ['at the press', 'default', false],
+    ['after they confirm the SOURCE\'s carried review of their "Ask first"', 'ask', false],
+    ['after they allow the setup that the SOURCE\'s carried review shows', 'default', true],
+  ] as const)('moves a person\'s own UI Move %s', async (_when, policy, setup) => {
+    const h = await createHarness('projects.service.relocate', policy, setup, 'srv_portableHome', undefined, true, false,
       { authentication: 'account' });
     const service = await h.seedMoveService();
     try {
       expect(await h.ensureWorkerLink()).toMatchObject({ state: 'watching' });
       service.finishStop();
-      const terminal = await h.prepareSignedMove({ sourceCoordinator: true, executeMove: service.request, originalCli: 'ui_person' });
+      const moving = h.prepareSignedMove({ sourceCoordinator: true, executeMove: service.request, originalCli: 'ui_person' });
+      if (setup) {
+        const pty = await Promise.race([h.waitForSpawn(0), moving.then(() => null)]);
+        if (!pty) throw new Error('Move settled before its setup ran: ' + JSON.stringify(h.personMoveExecutions));
+        // Two answers so far: the question, then the Move that carries the person's yes.
+        expect(h.personMoveExecutions).toHaveLength(2);
+        pty.exit(0);
+      }
+      const terminal = await moving;
+      const asks = policy === 'ask' || setup;
       const [review, confirm] = h.personMoveExecutions;
-      expect(review, JSON.stringify(review)).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required',
-        details: { reviewDigest: expect.any(String) } });
+      expect(review, JSON.stringify(review)).toMatchObject(asks ? { ok: false, errorCode: 'action_interactive_review_required',
+        details: { reviewDigest: expect.any(String), ...(setup ? { review: { actionArgs: { setupReview: { reviewedEffect: {
+          commands: [expect.objectContaining({ command: 'echo setup-reviewed' })] } } } } } : {}) } } : { ok: true });
       // The review the person confirmed and the one the SOURCE rebuilt at confirm must be the same.
       if (confirm && !confirm.ok && confirm.errorCode === 'action_interactive_review_required') {
         expect((confirm.details as { review?: unknown } | undefined)?.review).toEqual((review as { details?: { review?: unknown } }).details?.review);
       }
       expect(terminal, JSON.stringify({ terminal, outcomes: h.rpcOutcomes })).toMatchObject({ kind: 'found', operation: {
         state: 'succeeded', result: { status: 'moved', currentTarget: { machineId: h.workerRef.machineId, workspaceId: h.workerRef.id } } } });
-      expect(h.personMoveExecutions).toHaveLength(2);
+      expect(h.personMoveExecutions).toHaveLength(asks ? 2 : 1);
+      expect(h.spawned).toHaveLength(setup ? 1 : 0);
       expect(service.snapshot().state).toBe('stopped');
       expect(h.serviceInstances().filter(instance => instance.workspace.rootPath === h.workerRef.rootPath)
         .map(instance => instance.snapshot().state)).toEqual(['running']);
