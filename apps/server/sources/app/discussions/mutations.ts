@@ -851,8 +851,9 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         prepared: input.preparedAttachments })) return discussionFailure('discussion_invalid_content');
     const readable = await filterAccountsWithCurrentDiscussionReadAccessInTx(tx, { discussionId: discussion.id, accountIds: intent.mentionedAccountIds,
         authentication: teamReachAuthentication() });
-    if (intent.mentionedAccountIds.some(id => !readable.has(id))) return discussionFailure(isManagedTaskDiscussionId(discussion.id)
-        ? 'discussion_task_share_required' : 'discussion_invalid_mention');
+    const missingAccountIds = intent.mentionedAccountIds.filter(id => !readable.has(id));
+    if (missingAccountIds.length > 0) return isManagedTaskDiscussionId(discussion.id) ? discussionFailure('discussion_task_share_required')
+        : { ...discussionFailure('discussion_invalid_mention'), missingAccountIds };
     const postSourceAdapter = context.audienceAccountIds ? newDiscussionContextStorageAdapter({
         resourceId: discussion.id, ownerAccountId: context.ownerAccountId, encryptionMode: context.storageMode,
         participantAccountIds: context.audienceAccountIds.filter(accountId => accountId !== context.ownerAccountId),

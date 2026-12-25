@@ -29,7 +29,7 @@ import { DISCUSSION_ATTACHMENT_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol
 import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
-import type { DiscussionFailureCode } from '@/app/discussions/serviceTypes';
+import { discussionFailureBody, type DiscussionFailureCode } from '@/app/discussions/serviceTypes';
 import type { Fastify } from '../../types';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -285,7 +285,7 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                                 request: postRequest, preparedAttachments: prepared });
                         })();
                     response = result.ok ? { statusCode: 200, body: result.value }
-                        : { statusCode: statusForFailure(result.error), body: { error: result.error } };
+                        : { statusCode: statusForFailure(result.error), body: discussionFailureBody(result) };
                 }
             } catch (error) {
                 const refusal = error instanceof DiscussionUploadRefusal ? error.code

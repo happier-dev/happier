@@ -11,7 +11,7 @@ import { decodeBase64 } from '@/encryption/base64';
 import { hashBinaryContent, sealBinaryBytes, type BinaryContentEncryption } from '@/sync/encryption/binaryContent';
 import { readAttachmentFileBytes, type PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { createBinaryUploadBody } from '@/sync/runtime/files/binaryUploadBody';
-import { requestDiscussionHttp, type DiscussionHttpTransport } from './discussionHttp';
+import { discussionRefusalDetails, requestDiscussionHttp, type DiscussionHttpTransport } from './discussionHttp';
 
 export type DiscussionAttachmentTransport = DiscussionHttpTransport;
 
@@ -21,7 +21,8 @@ export async function readDiscussionAttachmentTransportResponse(response: Respon
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
         const parsed = DiscussionErrorResponseV1Schema.safeParse(payload);
-        throw refuse(parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown');
+        throw Object.assign(refuse(parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown'),
+            discussionRefusalDetails(parsed));
     }
     return payload;
 }

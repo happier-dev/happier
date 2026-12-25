@@ -2833,7 +2833,7 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId, request: mentioned(invitee.id) })).toMatchObject({ ok: true });
         expect(await db.accountChange.count({ where: { accountId: invitee.id, kind: 'discussion', entityId: discussionId } })).toBe(1);
         expect(await db.accountChange.count({ where: { accountId: outsider.id, kind: 'discussion', entityId: discussionId } })).toBe(0);
-        expect(await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId, request: mentioned(outsider.id) })).toEqual({ ok: false, error: 'discussion_invalid_mention' });
+        expect(await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId, request: mentioned(outsider.id) })).toEqual({ ok: false, error: 'discussion_invalid_mention', missingAccountIds: [outsider.id] });
     });
     it('fails mode mismatches closed, preserves title ordering and allocates concurrent sequences', async () => {
         const { owner, invitee, discussionId } = await fixture();

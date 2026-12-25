@@ -103,6 +103,8 @@ export type DiscussionRepositoryMutation = Readonly<{
     errorCode?: string;
     failureCause?: ActionFailureCauseV1;
     recovery?: DiscussionMutationRecovery;
+    /** The people this refused message names who are not in the Discussion. */
+    missingAccountIds?: readonly string[];
     content: DiscussionMessageContentV1;
     mentionedAccountIds?: readonly string[];
     mentionedSessionIds?: readonly string[];
@@ -619,7 +621,7 @@ export function createDiscussionRepository(options: Readonly<{
     const markMutationObservedSuccess = (localId: string) => {
         const current = snapshot.mutations[localId];
         if (!current) return;
-        const { artifactId: _artifactId, errorCode: _errorCode, failureCause: _failureCause, recovery: _recovery, ...retained } = current;
+        const { artifactId: _artifactId, errorCode: _errorCode, failureCause: _failureCause, recovery: _recovery, missingAccountIds: _missingAccountIds, ...retained } = current;
         updateMutation(localId, { ...retained, status: 'observed_success' });
     };
     const updateArchivedExistence = (value: DiscussionArchivedExistence, anchorSessionId?: ListAnchor) => {
@@ -1289,7 +1291,7 @@ export function createDiscussionRepository(options: Readonly<{
         });
     };
 
-    const recordMutation = (intent: MutationIntent, status: DiscussionMutationStatus, detail?: Pick<DiscussionRepositoryMutation, 'artifactId' | 'errorCode' | 'failureCause' | 'recovery'>) => {
+    const recordMutation = (intent: MutationIntent, status: DiscussionMutationStatus, detail?: Pick<DiscussionRepositoryMutation, 'artifactId' | 'errorCode' | 'failureCause' | 'recovery' | 'missingAccountIds'>) => {
         const localId = intent.kind === 'create' ? intent.creationLocalId : intent.localId;
         intents.set(localId, intent);
         updateMutation(localId, {
@@ -1544,7 +1546,8 @@ export function createDiscussionRepository(options: Readonly<{
         if (outcome.stage !== 'participant_invitation' && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
         else {
             if (outcome.stage !== 'participant_invitation') invalidateMutationKeyContext(intent.discussionId, context, outcome.errorCode);
-            recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode) });
+            recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode),
+                ...(outcome.missingAccountIds ? { missingAccountIds: outcome.missingAccountIds } : {}) });
         }
         return outcome;
     };
@@ -1553,6 +1556,19 @@ export function createDiscussionRepository(options: Readonly<{
         const intent = intents.get(localId);
         if (!intent) return { kind: 'failed', errorCode: 'discussion_retry_not_found' };
         return intent.kind === 'create' ? executeCreate(intent, signal) : executePost(intent, signal);
+    };
+
+    /** The person's yes to inviting exactly the people the Home reported missing; then the same message goes out. */
+    const inviteMissingAndRetry = async (localId: string) => {
+        const intent = intents.get(localId);
+        const missing = snapshot.mutations[localId]?.missingAccountIds;
+        if (intent?.kind !== 'post' || !missing) return { kind: 'failed' as const, errorCode: 'discussion_retry_not_found' };
+        for (const accountId of missing) {
+            const outcome = await applyAccessOutcome(intent.discussionId, () => client.setGrant({ discussionId: intent.discussionId,
+                principal: { kind: 'account', accountId }, accessLevel: 'edit' }));
+            if (outcome.kind !== 'succeeded') return { kind: 'not_invited' as const, outcome };
+        }
+        return executePost(intent);
     };
 
     const adoptPendingIntent = (intent: MutationIntent, signal?: AbortSignal): void => {
@@ -2049,6 +2065,7 @@ export function createDiscussionRepository(options: Readonly<{
             return outcome;
         },
         retry,
+        inviteMissingAndRetry,
         adoptPendingIntent,
         acknowledgeObservedSuccess(localId: string) {
             if (snapshot.mutations[localId]?.status !== 'observed_success') return false;

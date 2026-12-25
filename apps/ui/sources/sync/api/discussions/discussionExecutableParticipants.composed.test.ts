@@ -23,7 +23,8 @@ import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } fro
 import { projectSessionSpawnNewActionResultV1, projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
-import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionAccessGrantSetRequestV1Schema } from '@happier-dev/protocol/discussions/access';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -351,6 +352,38 @@ it('retains a Session-addressed draft when its explicit invitation is refused', 
         { t: 'mention', participant: { kind: 'session', sessionId: 'uninvitable' } },
     ] } })).toMatchObject({ kind: 'failed', errorCode: 'discussion_subject_ineligible' });
     expect(thread.messages).toHaveLength(1);
+});
+
+it('keeps a message that names somebody outside the Discussion, and sends it once the person invites them', async () => {
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Review', serverUrl: 'https://mention-person.test', accountId: 'alice', currentAccount: true });
+    const scope = { serverId, accountId: 'alice' };
+    const discussionId = 'discussion-a', invited: string[] = [];
+    answerDiscussionRead(serverId);
+    homes.answer(serverId, `PUT /v1/discussions/${discussionId}/access/grants`, { select: input => {
+        const { principal, accessLevel } = DiscussionAccessGrantSetRequestV1Schema.parse(input);
+        if (principal.kind !== 'account' || accessLevel !== 'edit') throw new Error('Expected the invite sheet access');
+        invited.push(principal.accountId);
+        return { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], changed: true } };
+    } });
+    homes.answer(serverId, `POST /v1/discussions/${discussionId}/messages`, { select: input => {
+        const request = DiscussionPostRequestV1Schema.parse(input);
+        // The Home knows that Bob reads this through his Team; only Cara is missing.
+        if (!invited.includes('cara')) return { status: 400, body: { error: 'discussion_invalid_mention', missingAccountIds: ['cara'] } };
+        return { body: { messageSeq: 2, message: DiscussionMessageV1Schema.parse({ id: 'message-2', discussionId, seq: 2, localId: request.localId,
+            authorAccountId: 'alice', accountActor: { v: 1, accountId: 'alice', profile: null }, producerV1: null, content: request.content,
+            mentionedAccountIds: ['bob', 'cara'], createdAt: 2 }) } };
+    } });
+    const repository = createDiscussionRepository({ scope, address: { serverId }, client: createDiscussionClient({ scope, availability: 'available' }) });
+    const mention = (accountId: string) => ({ t: 'mention' as const, participant: { kind: 'account' as const, accountId } });
+    const address = { kind: 'discussion' as const, discussionId };
+    await repository.post({ discussionId, localId: 'names-cara', content: { v: 1, parts: [mention('bob'), mention('cara')] },
+        mentionedAccountIds: ['bob', 'cara'], draftSubmission: { scope, address, currentness: { address, mutationIds: {} } } });
+    expect(invited).toEqual([]);
+    expect(repository.getSnapshot().mutations['names-cara']).toMatchObject({ status: 'failed',
+        errorCode: 'discussion_invalid_mention', missingAccountIds: ['cara'] });
+    expect(await repository.inviteMissingAndRetry('names-cara')).toMatchObject({ kind: 'succeeded', value: { message: { localId: 'names-cara' } } });
+    expect(invited).toEqual(['cara']);
+    expect(repository.getSnapshot().mutations['names-cara']).toMatchObject({ status: 'observed_success' });
 });
 
 it('invites an executable Session choice through the real captured-Home Action and HTTP owner', async () => {
@@ -699,7 +732,7 @@ it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unread
             return { status: 'not_found' };
         }
         expect(request.method).toBe(`machine-a:${RPC_METHODS.STOP_SESSION}`);
-        expect(request.params).toEqual({ sessionId });
+        expect(request.params).toEqual({ sessionId, stopIntent: 'explicit_stop' });
         stopped = true;
         effects.push('stop');
         if (confirmation === 'account_retired') {

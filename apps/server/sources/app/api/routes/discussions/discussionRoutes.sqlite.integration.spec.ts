@@ -415,6 +415,26 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         }
     });
 
+    it("names the mentioned people who cannot read the Discussion when it refuses the message", async () => {
+        const [owner, reader, outsider] = await Promise.all([1, 2, 3].map(() =>
+            db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } })));
+        const { app } = createApp(owner!.id);
+        try {
+            const created = await app.inject({ method: "POST", url: "/v1/discussions", payload: {
+                creationLocalId: "names-missing", titleContent: plainTitle("Review"),
+                firstMessage: { localId: "names-missing-first", content: plainBody("Hello"), mentionedAccountIds: [] } } });
+            const discussionId = created.json().discussion.id;
+            await db.discussionGrant.create({ data: { discussionId, principalKind: "account", accountId: reader!.id,
+                accessLevel: "view", createdByAccountId: owner!.id } });
+            const named = [reader!.id, outsider!.id].sort();
+            const refused = await app.inject({ method: "POST", url: `/v1/discussions/${discussionId}/messages`, payload: {
+                localId: "names-outsider", mentionedAccountIds: named, content: { t: "plain", v: { v: 1, parts: named.map(accountId =>
+                    ({ t: "mention", participant: { kind: "account", accountId } })) } } } });
+            expect(refused.statusCode, refused.body).toBe(400);
+            expect(refused.json()).toEqual({ error: "discussion_invalid_mention", missingAccountIds: [outsider!.id] });
+        } finally { await app.close(); }
+    });
+
     it("reserves and removes a strict model slot through the actual participant HTTP owner", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const { app } = createApp(owner.id);

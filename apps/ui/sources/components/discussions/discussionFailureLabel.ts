@@ -1,6 +1,13 @@
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
+
+/** Who a refused message names that is not in the Discussion. */
+export function missingParticipantsLabel(accountIds: readonly string[], resolveAccountLabel: (accountId: string) => string | null): string {
+    return t('session.collaboration.discussion.mentionsMissing', { count: accountIds.length,
+        names: joinList(accountIds.map(id => resolveAccountLabel(id) ?? t('session.collaboration.unnamed'))) });
+}
 
 /**
  * One presenter for the typed refusal vocabulary the repository already

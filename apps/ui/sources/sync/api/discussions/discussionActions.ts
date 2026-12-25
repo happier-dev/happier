@@ -75,7 +75,7 @@ import { createBinaryContentEncryption, openBinaryContent } from '@/sync/encrypt
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { prepareDiscussionAttachmentUpload, requestDiscussionAttachmentUpload, readDiscussionAttachmentStoredContent } from './discussionAttachmentTransport';
-import { requestDiscussionHttp } from './discussionHttp';
+import { discussionRefusalDetails, requestDiscussionHttp } from './discussionHttp';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -135,11 +135,6 @@ type AdapterOptions = Readonly<{
 }>;
 function failure(errorCode: string) { return { ok: false as const, errorCode, error: errorCode }; }
 function refusal(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
-
-/** The Action failure's details name the Team that asks for its own sign-in. */
-function signInDetails(parsed: ReturnType<typeof DiscussionErrorResponseV1Schema['safeParse']> | Readonly<{ success: false }>) {
-    return parsed.success && parsed.data.signInTeamId !== undefined ? { details: { signInTeamId: parsed.data.signInTeamId } } : {};
-}
 
 async function readJson(options: AdapterOptions, actionId: DiscussionActionIdV1, input: unknown, signal?: AbortSignal, bodyOverride?: unknown,
     accept?: string): Promise<unknown> {
@@ -203,7 +198,7 @@ async function readTransportJson(options: AdapterOptions, path: string, method: 
                 const parsed = errorSchema.safeParse(payload);
                 const transient = readTransientAvailabilityFailure(cause);
                 throw Object.assign(refusal(transient?.code ?? (parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown')),
-                    { status: response.status, ...signInDetails(parsed) });
+                    { status: response.status, ...discussionRefusalDetails(parsed) });
             }
             const responseEtag = response.headers?.get?.('etag')?.trim();
             writeConditionalHttpCache(conditionalScope, cacheKey, responseEtag ? { etag: responseEtag, value: payload } : null);
@@ -237,7 +232,7 @@ async function readTransportJson(options: AdapterOptions, path: string, method: 
             const parsed = errorSchema.safeParse(payload);
             const transient = readTransientAvailabilityFailure(cause);
             throw Object.assign(refusal(transient?.code ?? (parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown')),
-                { status: response.status, ...signInDetails(parsed) });
+                { status: response.status, ...discussionRefusalDetails(parsed) });
         }
         return payload;
     } finally {
@@ -776,7 +771,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 : preparingRecipients ? actionId === 'discussion.create' ? 'outcome_unknown' : projectDiscussionGrantRecipientPreparationFailureV1(error)
                 : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
                 : dispatched ? 'outcome_unknown' : signal?.aborted ? 'canceled' : 'discussion_invalid_content';
-            return { ...failure(code), ...(error instanceof Error && 'details' in error && code === 'team_authentication_required' ? { details: error.details } : {}),
+            return { ...failure(code), ...(error instanceof Error && 'details' in error && (code === 'team_authentication_required' || code === 'discussion_invalid_mention') ? { details: error.details } : {}),
                 ...(preparingRecipients ? { effectAttempted: true } : {}), ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
                 failureCause: projectActionFailureCauseV1(error, actionId) };
         }
@@ -896,6 +891,8 @@ export type DiscussionClientFailure = Readonly<{
     errorCode: string;
     /** With `team_authentication_required`: the Team whose sign-in opens the Discussion again. */
     signInTeamId?: string;
+    /** With `discussion_invalid_mention`: the people the message names who cannot read the Discussion. */
+    missingAccountIds?: readonly string[];
     requestId?: string;
     failureCause?: ActionFailureCauseV1;
     /** The Machine's own refusal to start an invited model; its place in the Discussion stays reserved. */
@@ -1107,8 +1104,12 @@ function discussionClientFailure(errorCode: string, refusal?: ActionExecuteFailu
     const start = SessionSpawnNewResultV1Schema.safeParse(refusal?.details);
     const signInTeamId = errorCode === 'team_authentication_required' && refusal?.details && typeof refusal.details === 'object'
         ? Reflect.get(refusal.details, 'signInTeamId') : undefined;
+    const missing = errorCode === 'discussion_invalid_mention'
+        ? DiscussionErrorResponseV1Schema.shape.missingAccountIds.safeParse(refusal?.details && typeof refusal.details === 'object'
+            ? Reflect.get(refusal.details, 'missingAccountIds') : undefined).data : undefined;
     return { kind: 'failed', errorCode,
         ...(typeof signInTeamId === 'string' ? { signInTeamId } : {}),
+        ...(missing?.length ? { missingAccountIds: missing } : {}),
         ...(start.success && start.data.type === 'error' ? { sessionStart: start.data } : {}),
         ...(refusal?.requestId === undefined ? {} : { requestId: refusal.requestId }),
         ...(refusal?.failureCause === undefined ? {} : { failureCause: refusal.failureCause }) };

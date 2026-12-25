@@ -170,7 +170,7 @@ import { sendDiscussionSelectionToSession } from '@/components/discussions/sendD
 import { DiscussionComposer } from '@/components/discussions/DiscussionComposer';
 import { FindComposerSlotHost, FindComposerSlotProvider } from '@/components/ui/find/FindComposerSlot';
 import { DiscussionProposalDocRead, LOADING_PROPOSAL_DOC, type ReportProposalDocRead } from '@/components/discussions/DiscussionProposalDocRead';
-import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
+import { discussionFailureLabel, missingParticipantsLabel } from '@/components/discussions/discussionFailureLabel';
 import { DiscussionMessageAttachments, type DiscussionAttachmentReader } from '@/components/discussions/DiscussionMessageAttachments';
 import { DiscussionDeliveryNotice } from './DiscussionDeliveryNotice';
 import { AgentContentView } from '@/components/sessions/transcript/AgentContentView';
@@ -831,8 +831,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         enabled: participantsReadable });
     const refreshRoster = participantManagement.refresh;
     // Somebody who reads this Discussion through a Team is in no roster, but a mention still needs their name.
-    const mentionedAccountIdsKey = React.useMemo(() => JSON.stringify([...new Set(messages.flatMap(message => message.content
-        ? readDiscussionMentionedParticipantIdsV1(message.content).mentionedAccountIds : []))].sort()), [messages]);
+    const mentionedAccountIdsKey = React.useMemo(() => JSON.stringify([...new Set([
+        ...messages.flatMap(message => message.content ? readDiscussionMentionedParticipantIdsV1(message.content).mentionedAccountIds : []),
+        // A message still waiting here may name somebody who isn't in the Discussion.
+        ...Object.values(snapshot.mutations).flatMap(item => item.discussionId === discussionId ? item.mentionedAccountIds ?? [] : []),
+    ])].sort()), [discussionId, messages, snapshot.mutations]);
     const mentionedAccountIds = React.useMemo<readonly string[]>(() => JSON.parse(mentionedAccountIdsKey), [mentionedAccountIdsKey]);
     const participantProfiles = useDiscussionParticipantProfiles({ scope: props.scope, accountLifetime: props.accountLifetime,
         roster: participantManagement.roster,
@@ -1035,6 +1038,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         if (props.accountLifetime.isCurrent() && isCurrent()) setLifecycleFailure({ operation: 'invite', outcome: result.outcome });
         return null;
     }, [inviteExecutable, props.accountLifetime, discussionId, repository]);
+    const inviteMissing = React.useCallback(async (localId: string) => {
+        setLifecycleFailure(null);
+        const result = await repository.inviteMissingAndRetry(localId);
+        if (result.kind === 'not_invited' && props.accountLifetime.isCurrent()) setLifecycleFailure({ operation: 'invite', outcome: result.outcome });
+    }, [props.accountLifetime, repository]);
     const roster = participantManagement.roster;
     // DISC-18: admit the persisted Send to defaults through the same roster used by the chip.
     const rosterSessionAddresses = React.useMemo(() => (roster?.participants ?? []).flatMap((row) => {
@@ -1713,6 +1721,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             onRetryDelivery={isCommittedDisplayMessage(item.message) && repository.canRetryDelivery(item.message)
                 ? repository.retryDelivery : undefined}
             onDismissMutation={pendingMutation ? dismissRefusal : undefined}
+            onInviteMissing={canManageParticipants ? inviteMissing : undefined}
             clockEnabled={presenceEligible}
             attachmentReader={attachmentReader}
             onMutateReaction={discussion.archivedAt === null ? mutateMessageReaction : undefined}
@@ -2068,6 +2077,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     onRetryMutation: (localId: string) => void;
     onRetryDelivery?: DiscussionRepository['retryDelivery'];
     onDismissMutation?: () => void;
+    /** Invites the people a refused message names and sends it; only for somebody who may invite. */
+    onInviteMissing?: (localId: string) => void;
     clockEnabled: boolean;
     attachmentReader: DiscussionAttachmentReader;
     /** Adds or removes the viewer's reaction; absent where this thread takes no reactions (archived). */
@@ -2291,8 +2302,10 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
             {props.requesterApprovals?.map((approval) => <ApprovalRequesterThreadCard
                 key={approval.artifact.id} approval={approval} serverId={props.serverId}
                 requesterAccountActor={message.requesterAccountActor} returnHref={props.returnHref} />)}
-            {pendingMutation && !isTransientMutationStatus(pendingMutation) && mutationStatusLabel(pendingMutation) ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={pendingMutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{mutationStatusLabel(pendingMutation)}</Text> : null}
-            {pendingMutation && props.onDismissMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation} /> : null}
+            {pendingMutation && !isTransientMutationStatus(pendingMutation) && mutationStatusLabel(pendingMutation) ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={pendingMutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{pendingMutation.missingAccountIds
+                ? missingParticipantsLabel(pendingMutation.missingAccountIds, props.resolveAccountLabel) : mutationStatusLabel(pendingMutation)}</Text> : null}
+            {pendingMutation && props.onDismissMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation}
+                onInviteMissing={props.onInviteMissing && pendingMutation.missingAccountIds ? () => props.onInviteMissing!(pendingMutation.localId) : undefined} /> : null}
             {reactable && quickReactOpen ? <MessageQuickReactionPopover testID={`session-discussion-quick-react-${message.id}`} open
                 anchorRef={phoneActions ? decisionAnchorRef : reactionAnchorRef} quickReactions={DISCUSSION_QUICK_REACTIONS}
                 accountLifetime={props.accountLifetime}
@@ -2340,7 +2353,11 @@ const DiscussionMessageTimestamp = React.memo(function DiscussionMessageTimestam
     </Text>;
 });
 
-function MutationRecovery(props: Readonly<{ mutation: DiscussionRepositoryMutation; onRetry: () => void; onDismiss: () => void }>) {
+function MutationRecovery(props: Readonly<{ mutation: DiscussionRepositoryMutation; onRetry: () => void; onDismiss: () => void;
+    onInviteMissing?: () => void }>) {
+    if (props.onInviteMissing) {
+        return <HappierPressable testID="session-discussion-mutation-invite" style={styles.retry} accessibilityRole="button" accessibilityLabel={t('session.collaboration.discussion.inviteAndSend')} onPress={props.onInviteMissing}><Text style={styles.retryText}>{t('session.collaboration.discussion.inviteAndSend')}</Text></HappierPressable>;
+    }
     const dismissable = props.mutation.status === 'failed' && props.mutation.recovery === 'dismiss';
     const retryable = props.mutation.status === 'outcome_unknown' || (props.mutation.status === 'failed' && !dismissable);
     if (dismissable) {

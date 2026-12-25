@@ -87,6 +87,7 @@ const repositoryPost = vi.hoisted(() =>
   vi.fn(async () => ({ kind: 'failed', errorCode: 'test-stop' })),
 );
 const repositoryDismiss = vi.hoisted(() => vi.fn(() => true));
+const repositoryInviteMissing = vi.hoisted(() => vi.fn(async () => ({ kind: 'succeeded' })));
 const launchability = vi.hoisted(() => ({ current: true }));
 const shellSession = vi.hoisted(() => ({
   current: null as null | ReturnType<typeof createSessionFixture>,
@@ -372,6 +373,7 @@ vi.mock('@/sync/ops/discussions/discussionRepositoryRegistry', async (importOrig
       post: repositoryPost,
       adoptPendingIntent: repositoryAdoptPendingIntent,
       dismissFailure: repositoryDismiss,
+      inviteMissingAndRetry: repositoryInviteMissing,
       rename: repositoryRename,
       archive: repositoryArchive,
       restore: repositoryRestore,
@@ -3420,6 +3422,41 @@ describe('DiscussionDetailsView selection', () => {
     expect((composerProps.current?.value as { text: string }).text).toBe(
       'Refused message',
     );
+  });
+
+  it.each([true, false])('names who is missing and offers to invite them only to somebody who may (%s)', async (manageAccess) => {
+    failedPost('discussion_invalid_mention', 'dismiss');
+    const mutation = snapshot.mutations as Record<string, Record<string, unknown>>;
+    mutation['post-local-failed'] = { ...mutation['post-local-failed'], missingAccountIds: ['cara'], mentionedAccountIds: ['cara'],
+      content: { v: 1, parts: [{ t: 'mention', participant: { kind: 'account', accountId: 'cara' } }, { t: 'text', text: ' look' }] } };
+    const { capabilities } = snapshot.threads['discussion-a'].summary;
+    const before = capabilities.manageAccess;
+    capabilities.manageAccess = manageAccess;
+    const users = getStorage().getState().users;
+    getStorage().setState({ profileScope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
+      users: { ...users, cara: UserProfileSchema.parse({ id: 'cara', firstName: 'Cara', lastName: null, name: 'Cara',
+        username: 'cara', avatar: null, bio: null, status: 'none', publicKey: null }) } });
+    try {
+      const screen = await renderScreen(
+        <DiscussionDetailsView
+          target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
+          active
+        />,
+      );
+      expect(screen.findByTestId('session-discussion-message-status-post-local-failed')?.props.children)
+        .toBe('Cara isn’t in this Discussion.');
+      if (!manageAccess) {
+        expect(screen.findByTestId('session-discussion-mutation-invite')).toBeNull();
+        expect(screen.findByTestId('session-discussion-mutation-dismiss')).not.toBeNull();
+        return;
+      }
+      expect(screen.findByTestId('session-discussion-mutation-dismiss')).toBeNull();
+      await press(screen, 'session-discussion-mutation-invite');
+      expect(repositoryInviteMissing).toHaveBeenCalledWith('post-local-failed');
+    } finally {
+      capabilities.manageAccess = before;
+      getStorage().setState({ users });
+    }
   });
 
   it('keeps a transient failure retryable under its own reason', async () => {

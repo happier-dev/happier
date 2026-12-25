@@ -72,6 +72,8 @@ export const DiscussionErrorResponseV1Schema = lazyZodSchema(() => z.strictObjec
   ]),
   /** With `team_authentication_required`: the Team whose sign-in opens the Discussion again. */
   signInTeamId: z.optional(z.string()),
+  /** With `discussion_invalid_mention` on a message: which of the people it names cannot read the Discussion. */
+  missingAccountIds: z.optional(z.array(z.string())),
 }));
 export type DiscussionErrorResponseV1 = z.infer<typeof DiscussionErrorResponseV1Schema>;
 

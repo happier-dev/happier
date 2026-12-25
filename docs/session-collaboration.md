@@ -1095,7 +1095,11 @@ In unreleased 0.3 source, the shared composer reads `discussion.candidates.list`
 when a person opens mention selection, including before a passage thread exists.
 Selecting an own Session for the first comment carries it through the existing
 initial-participant admission; selecting one for a reply uses `discussion.invite`
-before posting. Raw server mentions still require membership. `doc.comment.reply`
+before posting. Raw server mentions still require membership: `discussion_invalid_mention`
+names the mentioned people who cannot read the Discussion in `missingAccountIds`, and the
+kept message then offers **Invite and send**, which invites exactly those people through
+`discussion.access.grants.set` and sends the same message. Nobody is invited without that press.
+`doc.comment.reply`
 retains its own Action policy and accepts initial participants only for a new thread;
 that sharing operand requires present-user authority.
 
