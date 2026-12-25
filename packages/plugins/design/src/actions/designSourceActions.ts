@@ -202,7 +202,7 @@ export const designSourceActions = {
                 { signal: context.signal, machineId: input.checkout.workspace.machineId, machineAvailability: 'current' },
             ));
             return result ?? unavailable('design_evidence_unavailable', 'The selected checkout did not return Design evidence.');
-        }, { surfaces: ['ui'], returnsContent: 'files' }),
+        }, { surfaces: ['ui', 'agent', 'plugin'], returnsContent: 'files' }),
     [DESIGN_ACTION_IDS.extract]: {
         title: { key: 'plugins.design.actions.sources.extract', fallback: 'Extract Design evidence' }, execution: { target: 'daemon' },
         scopes: ['global', 'session'], surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],

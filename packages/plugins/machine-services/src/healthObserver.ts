@@ -650,7 +650,7 @@ export const observeRequesterHealthActions = {
 export const checkNowHealthActions = {
     [HEALTH_CHECK_NOW_ACTION_ID]: {
         title: { key: 'plugins.machine.services.actions.saved-check.run', fallback: 'Run saved health check now' },
-        scopes: ['machine', 'global'] as const, surfaces: ['ui', 'plugin'] as const,
+        scopes: ['machine', 'global'] as const, surfaces: ['ui', 'plugin', 'agent'] as const,
         dangerLevel: 'safe' as const, readOnly: false, execution: { target: 'daemon' as const },
         inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,
         async run(value: unknown, context: PluginInvocationContext): Promise<HealthCheckResultV1> {

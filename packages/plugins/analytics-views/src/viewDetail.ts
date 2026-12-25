@@ -28,7 +28,7 @@ export const AnalyticsViewDetailSchema = defineProtocolObject({
 export type AnalyticsViewDetail = ProtocolSchemaOutput<typeof AnalyticsViewDetailSchema>;
 
 export const openAnalyticsViewAction = {
-    scopes: ['global'], surfaces: ['ui'], personOnly: true, dangerLevel: 'safe', title: { key: 'plugins.analytics-views.actions.open-view', fallback: 'Open Data View' },
+    scopes: ['global'], surfaces: ['ui', 'plugin'], personOnly: true, dangerLevel: 'safe', title: { key: 'plugins.analytics-views.actions.open-view', fallback: 'Open Data View' },
     inputSchema: AnalyticsViewWidgetInputV1Schema,
     execution: { target: 'client', platforms: ['web', 'ios', 'android'], client: {
         artifactId: ANALYTICS_VIEW_DETAIL_UI_ARTIFACT_ID, exportName: 'activate',

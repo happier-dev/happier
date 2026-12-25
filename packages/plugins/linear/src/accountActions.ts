@@ -26,7 +26,7 @@ const linearCreateFieldTitles = {
 } satisfies Record<(typeof LINEAR_CREATE_FIELDS)[number], string>;
 export const LINEAR_ACCOUNT_ACTIONS = {
     [LINEAR_ACTIONS.listIssueSubjects]: {
-        execution: ACCOUNT_EXECUTION, title: { key: 'plugins.linear.actions.linear.list-issue-subjects', fallback: 'List Linear issue subjects' }, surfaces: ['plugin', 'ui'],
+        execution: ACCOUNT_EXECUTION, title: { key: 'plugins.linear.actions.linear.list-issue-subjects', fallback: 'List Linear issue subjects' }, surfaces: ['plugin', 'ui', 'agent'],
         readOnly: true, returnsContent: 'none', dangerLevel: 'safe', hostAccess,
         inputSchema: PluginSubjectKindListInputV1Schema.jsonSchema, resultSchema: PluginSubjectKindListResultV1Schema.jsonSchema,
         run: (raw: unknown, context: PluginAccountActionContext) => listTriageIssueSubjectPageV1(raw, context, {

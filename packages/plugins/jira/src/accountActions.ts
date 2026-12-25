@@ -27,7 +27,7 @@ const jiraCreateFieldTitles = {
 } satisfies Record<(typeof JIRA_TASK_FIELDS)[number], string>;
 export const JIRA_ACCOUNT_ACTIONS = {
     [JIRA_ACTIONS.listIssueSubjects]: {
-        execution: ACCOUNT_EXECUTION, title: { key: 'plugins.jira.actions.issues.list-subjects', fallback: 'List Jira issue subjects' }, surfaces: ['plugin', 'ui'],
+        execution: ACCOUNT_EXECUTION, title: { key: 'plugins.jira.actions.issues.list-subjects', fallback: 'List Jira issue subjects' }, surfaces: ['plugin', 'ui', 'agent'],
         readOnly: true, returnsContent: 'none', dangerLevel: 'safe', hostAccess: access,
         inputSchema: PluginSubjectKindListInputV1Schema.jsonSchema, resultSchema: PluginSubjectKindListResultV1Schema.jsonSchema,
         run: (raw: unknown, context: PluginAccountActionContext) => listTriageIssueSubjectPageV1(raw, context, {

@@ -194,7 +194,7 @@ describe('Devcontainer public-author declaration', () => {
         repairAction: { action: { localId: 'runtime-install-docs' }, input: { runtime: 'docker' } },
       }] });
       expect(DEVCONTAINER_PLUGIN.manifest.contributes.actions).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: 'runtime-install-docs', surfaces: ['ui'], execution: expect.objectContaining({ target: 'client' }) }),
+        expect.objectContaining({ id: 'runtime-install-docs', surfaces: ['ui', 'agent', 'plugin'], execution: expect.objectContaining({ target: 'client' }) }),
         expect.objectContaining({ id: 'install-runtime', surfaces: expect.arrayContaining(['cli', 'mcp', 'agent']), execution: { target: 'daemon' } }),
       ]));
     } finally { vi.mocked(platform).mockReturnValue(previous); await kit.dispose(); }

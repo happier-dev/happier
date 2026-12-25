@@ -15,7 +15,7 @@ export const GITHUB_STAR_ACTIONS_V1 = {
   [GITHUB_STAR_CONTRIBUTION_IDS_V1[GITHUB_STAR_STATUS_ACTION_ID_V1]]: {
     ...common,
     title: { key: 'plugins.scmGithub.text.getHappiersGithubStarStatus', fallback: 'Get Happier’s GitHub star status' },
-    surfaces: ['ui', 'agent', 'mcp', 'cli'],
+    surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
     dangerLevel: 'safe',
     readOnly: true, returnsContent: 'none',
     inputSchema: defineProtocolObject({}, { policy: 'closed' }),
@@ -26,7 +26,7 @@ export const GITHUB_STAR_ACTIONS_V1 = {
   [GITHUB_STAR_CONTRIBUTION_IDS_V1[GITHUB_STAR_ACTION_ID_V1]]: {
     ...common,
     title: { key: 'plugins.scmGithub.text.starHappierOnGithub', fallback: 'Star Happier on GitHub' },
-    surfaces: ['ui'],
+    surfaces: ['ui', 'plugin'],
     personOnly: true,
     dangerLevel: 'writesRemote',
     confirmation: { title: { key: 'plugins.scmGithub.text.starHappierOnGithubQuestion', fallback: 'Star Happier on GitHub?' }, body: { key: 'plugins.scmGithub.text.starTheHappierRepositoryWithTheSelected', fallback: 'Star the Happier repository with the selected GitHub account.' }, confirmLabel: { key: 'plugins.scmGithub.text.starHappier', fallback: 'Star Happier' } },

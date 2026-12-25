@@ -1071,7 +1071,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         description: 'Reads multiple saved conversation bindings in one request.',
         dangerLevel: 'safe',
         inputSchema: CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA,
-        surfaces: ['ui'],
+        surfaces: ['ui', 'agent', 'plugin'],
         placementBindings: ['secondary'],
         hostAccess: ['account-storage'],
         run: readConversationBindingsBatchForInvocation,

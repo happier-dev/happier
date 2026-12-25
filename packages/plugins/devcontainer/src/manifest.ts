@@ -174,7 +174,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         // The host validates this JSON input against the recipe-owned mode schema.
         return installContainerRuntime(context, input as RuntimeRepairInput);
       } },
-    'runtime-install-docs': { title: { key: 'plugins.devcontainer.actions.runtime-install-docs', fallback: 'Install a container runtime' }, surfaces: ['ui'], dangerLevel: 'safe',
+    'runtime-install-docs': { title: { key: 'plugins.devcontainer.actions.runtime-install-docs', fallback: 'Install a container runtime' }, surfaces: ['ui', 'agent', 'plugin'], dangerLevel: 'safe',
       execution: { target: 'client', client: { artifactId: 'runtime-install', exportName: 'activate' }, platforms: ['web', 'ios', 'android'] },
       inputSchema: defineProtocolObject({ runtime: DevcontainerRuntimeSchema }, { policy: 'closed' }),
       resultSchema: defineProtocolLiteral(null) },

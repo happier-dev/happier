@@ -187,7 +187,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.hostedConsent]: {
-            ...common, surfaces: ['ui'] as const, personOnly: true as const,
+            ...common, surfaces: ['ui', 'plugin'] as const, personOnly: true as const,
             dangerLevel: 'externalSideEffect' as const, title: { key: 'plugins.analytics-views.actions.hosted-consent', fallback: 'Consent to host Data View' },
             confirmation: { title: { key: 'plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion', fallback: 'Let Happier Cloud read this Data View’s source and any database login you approve?' } },
             inputSchema: AnalyticsViewHostedConsentInputV1Schema,
