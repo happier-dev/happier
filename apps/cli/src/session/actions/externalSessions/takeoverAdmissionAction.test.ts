@@ -358,7 +358,7 @@ describe('external-session persisted takeover admission action', () => {
         accountAdmission,
         actionId: 'sessions.external.operation.resume',
         raw: { sessionId, operationId: record.operationId, revision: record.revision },
-        record,
+        readRecord: async () => record,
         takeoverAdmission,
         materialize: null,
         takeoverPhaseRunner: null,

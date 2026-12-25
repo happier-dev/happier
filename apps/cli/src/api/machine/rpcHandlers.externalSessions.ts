@@ -164,7 +164,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
     | 'sessions.external.operation.retry'
     | 'sessions.external.operation.cancel';
   raw: unknown;
-  record: Awaited<ReturnType<typeof readExternalSessionOperationRecord>>;
+  readRecord(): ReturnType<typeof readExternalSessionOperationRecord>;
   materialize: ExternalSessionMaterializeActionExecutor | null;
   takeoverPhaseRunner: ExternalSessionPersistedTakeoverPhaseRunner | null;
   externalLinkedTakeoverPhaseRunner:
@@ -187,8 +187,9 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
       ),
     };
   };
-  if (input.record?.request.plan === 'takeover') {
-    if (input.record.request.targetStorageMode === 'external-linked') {
+  const record = await input.readRecord();
+  if (record?.request.plan === 'takeover') {
+    if (record.request.targetStorageMode === 'external-linked') {
       if (!input.externalLinkedTakeoverPhaseRunner) {
         return unsupportedExternalSessionAction(input.actionId);
       }
@@ -208,7 +209,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
     }
     if (
       input.takeoverAdmission
-      && isExternalSessionPersistedTakeoverAdmissionReady(input.record)
+      && isExternalSessionPersistedTakeoverAdmissionReady(record)
     ) {
       return {
         ok: true,
@@ -218,10 +219,19 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
       };
     }
     if (input.actionId === 'sessions.external.operation.resume') {
-      const takeoverPhaseRunner = input.takeoverPhaseRunner;
+      const { takeoverPhaseRunner, takeoverAdmission } = input;
       return takeoverPhaseRunner
-        ? await continueImport((context) =>
-          takeoverPhaseRunner.resume(input.raw, context))
+        ? await continueImport(async (context) => {
+          const imported = await takeoverPhaseRunner.resume(input.raw, context);
+          // The person asked for the whole takeover: once the import stands,
+          // start the Session without a second Resume.
+          const ready = imported.ok ? await input.readRecord() : null;
+          return ready && takeoverAdmission && isExternalSessionPersistedTakeoverAdmissionReady(ready)
+            ? await takeoverAdmission.resume({
+              sessionId: ready.request.sessionId, operationId: ready.operationId, revision: ready.revision,
+            }, input.accountAdmission, input.executionContext)
+            : imported;
+        })
         : unsupportedExternalSessionAction(input.actionId);
     }
     return {
@@ -411,7 +421,7 @@ export function createExternalSessionRpcActionExecutor(
         return await executeExternalSessionOperationContinuation({
           actionId,
           raw: input,
-          record: await readTakeoverOperation(input, accountAdmission) || null,
+          readRecord: async () => await readTakeoverOperation(input, accountAdmission) || null,
           accountAdmission,
           materialize,
           takeoverPhaseRunner,
@@ -423,7 +433,7 @@ export function createExternalSessionRpcActionExecutor(
         return await executeExternalSessionOperationContinuation({
           actionId,
           raw: input,
-          record: await readTakeoverOperation(input, accountAdmission) || null,
+          readRecord: async () => await readTakeoverOperation(input, accountAdmission) || null,
           accountAdmission,
           executionContext,
           materialize,

@@ -10,7 +10,7 @@ import {
 import { Modal } from '@/modal';
 import { externalSessionNeedsNewSession } from '@/components/sessions/model/useExternalSessionContinueInNewSession';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
-import { startConfirmedUiExternalSessionTakeover } from '@/sync/ops/actions/externalSessionOperationUiAction';
+import { executeUiExternalSessionOperationControl, startConfirmedUiExternalSessionTakeover } from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { randomUUID } from '@/platform/randomUUID';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
@@ -21,7 +21,7 @@ import { t } from '@/text';
 import {
     createExternalSessionTranscriptLiveSourceKeyFromLink,
 } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
-import { tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
+import { presentExternalSessionOperationActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import { resolveExternalSessionTakeoverTargetDirectory } from '@/components/sessions/external/takeover/resolveExternalSessionTakeoverTargetDirectory';
 
 type DirectTakeoverMode = 'direct' | 'persisted';
@@ -240,8 +240,22 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 return false;
             }
 
-            // Start publishes the durable operation. Resume owns runtime
-            // admission. A transcript catch-up failure cannot undo Start.
+            // The person confirmed the whole takeover, so it goes on at once.
+            // If it can't, it stays in the conversation with its Resume button.
+            const signal = requestControllerRef.current?.signal;
+            if (signal && result.presentation.status === 'awaiting_user_resume') {
+                const continued = await executeUiExternalSessionOperationControl(
+                    'sessions.external.operation.resume', result.operation, { serverId, signal },
+                );
+                if (!isRequestCurrent()) {
+                    return false;
+                }
+                if (!continued.ok) {
+                    Modal.alert(t('common.error'), t(presentExternalSessionOperationActionError(continued.error.code)));
+                }
+            }
+
+            // A transcript catch-up failure cannot undo the takeover.
             await sync.refreshSessionMessages(normalizedSessionId).catch(() => {});
 
             return true;
@@ -330,9 +344,8 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             return false;
         }
         await requestConfirmedTakeover(resolution.action, resolution.targetDirectory);
-        // Start only creates/returns the durable operation. Admission and
-        // spawn require an explicit operation Resume, so this send attempt
-        // must not emit output against the still-linked external authority.
+        // The takeover is still running, so this send attempt must not emit
+        // output against the still-linked external authority.
         return false;
     }, [params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
 

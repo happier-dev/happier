@@ -729,6 +729,7 @@ function installCodexAgentProjection(
   });
 }
 
+let admittedTakeover: ReturnType<typeof takeoverAdmissionResponse> | null = null;
 function takeoverAdmissionResponse(input: unknown) {
   const { request } = ExternalSessionTakeoverStartInputV1Schema.parse(input);
   return ExternalSessionOperationActionResponseV1Schema.parse({
@@ -829,6 +830,10 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
         result = request.targetStorageMode === 'persisted'
           ? await machineDirectSessionTakeoverPersistSpy(rpc.params)
           : await machineDirectSessionTakeoverSpy(rpc.params);
+        admittedTakeover = ExternalSessionOperationActionResponseV1Schema.parse(result);
+      } else if (method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME && admittedTakeover?.ok) {
+        const { retryTargetPhase: _waiting, ...progress } = admittedTakeover.progress;
+        result = { ok: true, progress: { ...progress, revision: progress.revision + 1, status: 'running' } };
       } else if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
         result = pendingProjectionReceipt ? await pendingProjectionReceipt.promise : connectedAccountProjection ?? DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
           protocolVersion: 1, projection: readyAgentInventory.projection,
@@ -9421,7 +9426,7 @@ describe('SessionView (direct sessions)', () => {
     expect(externalRpcRequests.filter(({ method }) => method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER)).toEqual([]);
   });
 
-  it('starts takeover on send without emitting input before explicit operation Resume', async () => {
+  it('runs the confirmed takeover on send and keeps the text for the next press', async () => {
     showDirectSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'direct', targetDirectory: '/tmp' });
     storageState.sessions.s1 = { ...storageState.sessions.s1, metadata: { ...storageState.sessions.s1.metadata } };
     (storageState.sessions.s1 as any).metadata.directSessionV1 = {
@@ -9465,6 +9470,10 @@ describe('SessionView (direct sessions)', () => {
     expect(modalAlertSpy.mock.calls).toEqual([]);
     expect(externalRpcRequests).toContainEqual(expect.objectContaining({
       targetId: 'machine-1', method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START,
+    }));
+    expect(externalRpcRequests).toContainEqual(expect.objectContaining({
+      targetId: 'machine-1', method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME,
+      payload: { sessionId: 's1', operationId: 'takeover-operation-1', revision: 1 },
     }));
     expect(machineDirectSessionTakeoverSpy).toHaveBeenCalledWith({
       request: {
@@ -9569,7 +9578,7 @@ describe('SessionView (direct sessions)', () => {
 
   });
 
-  it('uses canonical public intent without emitting input when persisting takeover from the send prompt', async () => {
+  it('runs the confirmed takeover with an import on send and keeps the text for the next press', async () => {
     showDirectSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'persisted', targetDirectory: '/tmp' });
     storageState.sessions.s1 = { ...storageState.sessions.s1, metadata: { ...storageState.sessions.s1.metadata } };
     machineDirectSessionStatusGetSpy.mockResolvedValue({
@@ -9613,6 +9622,10 @@ describe('SessionView (direct sessions)', () => {
     expect(modalAlertSpy.mock.calls).toEqual([]);
     expect(externalRpcRequests).toContainEqual(expect.objectContaining({
       targetId: 'machine-1', method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START,
+    }));
+    expect(externalRpcRequests).toContainEqual(expect.objectContaining({
+      targetId: 'machine-1', method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME,
+      payload: { sessionId: 's1', operationId: 'takeover-operation-1', revision: 1 },
     }));
     expect(machineDirectSessionTakeoverPersistSpy).toHaveBeenCalledWith({
       request: {

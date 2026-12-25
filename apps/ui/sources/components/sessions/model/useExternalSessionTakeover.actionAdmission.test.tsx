@@ -2,7 +2,7 @@ import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/ac
 import { EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { LinkedExternalSessionV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { ExternalSessionTakeoverStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { ExternalSessionOperationResumeInputV1Schema, ExternalSessionTakeoverStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { EXTERNAL_SESSION_OPERATION_TIMELINES_V1, ExternalSessionOperationProgressV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -46,6 +46,10 @@ const status = {
     canTakeOverDirect: true, canTakeOverPersist: true, canForceStop: false,
 };
 let serverId: string;
+let resumeRefusal: { code: 'external_process_active'; message: string } | undefined;
+const isResume = (request: Readonly<{ method: string }>) =>
+    request.method === `${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME}`;
+const startRequests = () => requests.filter(request => !isResume(request));
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 
 function installActionSetting(enabled: boolean) {
@@ -54,6 +58,11 @@ function installActionSetting(enabled: boolean) {
     } });
     homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
     storage.setState({ settings });
+}
+
+function installLinkedSession() {
+    installSessionActionFixture({ homes, storage, serverId,
+        session: { id: sessionId, active: false, metadata: { path: '/repo', host: 'tester.local', machineId, externalSessionV1: link } } });
 }
 
 function mount(options: Readonly<{
@@ -89,6 +98,7 @@ async function confirmTakeover(
 beforeEach(async () => {
     await homes.reset();
     requests.length = 0;
+    resumeRefusal = undefined;
     modal.spies.alert.mockClear();
     modal.spies.show.mockClear();
     modal.spies.confirm.mockReset().mockResolvedValue(true);
@@ -100,20 +110,26 @@ beforeEach(async () => {
     installHomeGovernanceBoundaries(homes);
     storage.getState().activateProfileScope({ serverId, accountId });
     storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: machineId, accountId })], true, { sourceServerId: serverId });
-    installSessionActionFixture({ homes, storage, serverId,
-        session: { id: sessionId, active: false, metadata: { path: '/repo', host: 'tester.local', machineId, externalSessionV1: link } } });
+    installLinkedSession();
     installActionSetting(true);
     answerRpc = (request, context) => {
         expect(context.serverUrl).toBe(serverUrl);
-        expect(request.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START}`);
-        const { request: intent } = ExternalSessionTakeoverStartInputV1Schema.parse(request.params);
+        if (isResume(request)) {
+            expect(ExternalSessionOperationResumeInputV1Schema.parse(request.params))
+                .toEqual({ sessionId, operationId: 'takeover-operation', revision: 1 });
+            if (resumeRefusal) return { ok: false, error: resumeRefusal };
+        } else {
+            expect(request.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START}`);
+        }
+        const { request: intent } = ExternalSessionTakeoverStartInputV1Schema.parse(startRequests()[0]?.params);
         expect(intent.sessionId).toBe(sessionId);
         expect(intent.source).toEqual({ machineId, remoteSessionId: link.remoteSessionId,
             qualifiedIdentity: link.qualifiedIdentity, linkGeneration: '1000' });
         return { ok: true, progress: ExternalSessionOperationProgressV1Schema.parse({
-            v: 1, operationId: 'takeover-operation', revision: 1,
+            v: 1, operationId: 'takeover-operation', revision: isResume(request) ? 2 : 1,
             request: { plan: intent.plan, targetStorageMode: intent.targetStorageMode, targetRuntimeMode: intent.targetRuntimeMode, targetDirectory },
-            status: 'awaiting_user_resume', phase: 'validating', retryTargetPhase: 'validating',
+            ...(isResume(request) ? { status: 'running' } : { status: 'awaiting_user_resume', retryTargetPhase: 'validating' }),
+            phase: 'validating',
             timeline: intent.targetStorageMode === 'persisted'
                 ? EXTERNAL_SESSION_OPERATION_TIMELINES_V1.takeover_persisted
                 : EXTERNAL_SESSION_OPERATION_TIMELINES_V1.takeover_external_linked,
@@ -135,27 +151,27 @@ it('takes the designed confirmation once, then applies the Action setting to the
     const hook = await mount();
     try {
         expect(await confirmTakeover(hook, 'persisted')).toBe(true);
-        expect(requests).toHaveLength(1);
-        expect(ExternalSessionTakeoverStartInputV1Schema.parse(requests[0]?.params).request)
+        expect(startRequests()).toHaveLength(1);
+        expect(ExternalSessionTakeoverStartInputV1Schema.parse(startRequests()[0]?.params).request)
             .toMatchObject({ targetStorageMode: 'persisted', targetDirectory });
         expect(modal.spies.confirm).not.toHaveBeenCalled();
         expect(homes.artifacts(serverId).list()).toHaveLength(0);
         installActionSetting(false);
         expect(await confirmTakeover(hook, 'persisted')).toBe(false);
-        expect(requests).toHaveLength(1);
+        expect(startRequests()).toHaveLength(1);
         expect(modal.spies.alert).toHaveBeenCalled();
     } finally {
         await hook.unmount();
     }
 });
 
-it('preserves selected path bytes and keeps the originating send blocked until Resume', async () => {
+it('preserves selected path bytes and keeps the originating send blocked until the takeover is done', async () => {
     const refreshNow = vi.fn(async () => status);
     const hook = await mount({ refreshNow });
     try {
         expect(await confirmTakeover(hook, 'direct', { viaSend: true, directory: '~/repo ' })).toBe(false);
-        expect(requests).toHaveLength(1);
-        expect(ExternalSessionTakeoverStartInputV1Schema.parse(requests[0]?.params).request)
+        expect(startRequests()).toHaveLength(1);
+        expect(ExternalSessionTakeoverStartInputV1Schema.parse(startRequests()[0]?.params).request)
             .toMatchObject({ targetStorageMode: 'external-linked', targetDirectory: '/home/user/repo ' });
         expect(refreshNow).toHaveBeenCalledOnce();
         expect(modal.spies.confirm).not.toHaveBeenCalled();
@@ -189,10 +205,12 @@ it('retains the original Session Home and Account when another Home is focused',
     await homes.addHome({ name: 'Focused Home', serverUrl: focusedUrl, accountId: focusedAccount });
     const focused = await restoreServerAccountForTest({ serverUrl: focusedUrl, accountId: focusedAccount, request: homes.request });
     installHomeGovernanceBoundaries(homes);
+    // The open Session keeps its list row while another Home is focused.
+    installLinkedSession();
     const hook = await mount({ accountLifetime });
     try {
         expect(await confirmTakeover(hook, 'persisted')).toBe(true);
-        expect(requests).toHaveLength(1);
+        expect(startRequests()).toHaveLength(1);
         expect(accountLifetime.isCurrent()).toBe(true);
         expect(modal.spies.confirm).not.toHaveBeenCalled();
     } finally {
@@ -216,10 +234,33 @@ it('reuses an uncertain Start key only for the same takeover and renews it after
         expect(await confirmTakeover(hook, 'persisted')).toBe(false);
         expect(await confirmTakeover(hook, 'persisted')).toBe(true);
         expect(modal.spies.alert).toHaveBeenCalledWith(expect.any(String), 'Typed Start refusal');
-        const keys = requests.map(request => ExternalSessionTakeoverStartInputV1Schema.parse(request.params).request.idempotencyKey);
+        const keys = startRequests().map(request => ExternalSessionTakeoverStartInputV1Schema.parse(request.params).request.idempotencyKey);
         expect(keys).toHaveLength(3);
         expect(keys[0]).toBe(keys[1]);
         expect(keys[1]).not.toBe(keys[2]);
+    } finally {
+        await hook.unmount();
+    }
+});
+
+it.each(['persisted', 'direct'] as const)('goes on after Start without a second press (%s)', async (action) => {
+    const hook = await mount();
+    try {
+        expect(await confirmTakeover(hook, action)).toBe(true);
+        expect(requests.map(isResume)).toEqual([false, true]);
+        expect(modal.spies.alert).not.toHaveBeenCalled();
+    } finally {
+        await hook.unmount();
+    }
+});
+
+it('says why a started takeover could not go on, once', async () => {
+    resumeRefusal = { code: 'external_process_active', message: 'busy' };
+    const hook = await mount();
+    try {
+        expect(await confirmTakeover(hook, 'persisted')).toBe(true);
+        expect(requests.map(isResume)).toEqual([false, true]);
+        expect(modal.spies.alert).toHaveBeenCalledOnce();
     } finally {
         await hook.unmount();
     }

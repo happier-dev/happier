@@ -76,7 +76,7 @@ In 0.3 development, the `sessions.external.materialize.start` Action also starts
 
 ### If import or takeover is interrupted
 
-Import and takeover are durable, recoverable operations. After a restart or interruption, the progress card can show **Awaiting your resume** with options to **Resume** or **Retry**, **Cancel** while cancellation is safe, or **Discard partial session** if an initial import published only an incomplete session.
+Import and takeover are durable, recoverable operations. In 0.3 development builds, one confirmation runs the whole takeover. After a restart or interruption, the progress card can show **Awaiting your resume** with options to **Resume** or **Retry**, **Cancel** while cancellation is safe, or **Discard partial session** if an initial import published only an incomplete session.
 
 In 0.3 development, canceling an import after it has committed history pauses it at its saved checkpoint. Use **Resume** to continue from there. A canceled update to a complete snapshot keeps that snapshot available while the update is paused.
 

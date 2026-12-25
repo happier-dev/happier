@@ -6079,7 +6079,7 @@ describe('external session materialize action', () => {
       const continuing = executeExternalSessionOperationContinuation({
         actionId,
         raw: { sessionId: initial.request.sessionId, operationId: initial.operationId, revision: initial.revision },
-        record: initial,
+        readRecord: async () => initial,
         materialize: executor,
         takeoverPhaseRunner: createExternalSessionPersistedTakeoverPhaseRunner({ importExecutor: executor }),
         externalLinkedTakeoverPhaseRunner: null,

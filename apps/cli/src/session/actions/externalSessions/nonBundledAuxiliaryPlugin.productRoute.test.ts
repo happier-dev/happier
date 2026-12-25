@@ -1289,7 +1289,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       const result = await executeExternalSessionOperationContinuation({
         actionId: 'sessions.external.operation.resume',
         raw: { sessionId, operationId: record.operationId, revision: record.revision },
-        record,
+        readRecord: async () => record,
         accountAdmission: { credentials, accountScope },
         materialize: null,
         takeoverPhaseRunner: null,

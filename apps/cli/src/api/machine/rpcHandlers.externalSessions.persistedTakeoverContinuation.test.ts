@@ -6,6 +6,8 @@ import {
   type ExternalSessionOperationRecordV1,
 } from '@happier-dev/protocol';
 
+import { projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+
 import type { ExternalSessionMaterializeActionExecutor } from '@/session/actions/externalSessions/materializeAction';
 import type {
   ExternalSessionExternalLinkedTakeoverPhaseRunner,
@@ -70,6 +72,31 @@ function takeoverRecord(): ExternalSessionOperationRecordV1 {
     canonicalOwnerEvidence: { linkedSessionRevision: 1 },
     fence: { kind: 'none' },
     retryTargetPhase: 'validating',
+  };
+}
+
+function admittingTakeoverRecord(): ExternalSessionOperationRecordV1 {
+  const validating = takeoverRecord();
+  return {
+    ...validating,
+    status: 'awaiting_user_resume',
+    phase: 'admitting',
+    currentStorageState: 'snapshot_complete',
+    checkpoint: {
+      ...validating.checkpoint,
+      sourcePagesRead: 1,
+      stagedItemCount: 1,
+      importedItemCount: 1,
+      acceptedThroughServerSeq: 1,
+      acknowledgedBatchId: 'historical-import-complete',
+    },
+    publication: {
+      materializationPublicationId: 'publication-1',
+      materializedThroughSourceAt: 10,
+      publishedThroughServerSeq: 1,
+    },
+    retryTargetPhase: 'admitting',
+    fence: { kind: 'none' },
   };
 }
 
@@ -145,7 +172,7 @@ describe('persisted takeover operation continuation routing', () => {
       await executeExternalSessionOperationContinuation({
         actionId,
         raw: { operationId: 'operation-1' },
-        record: externalLinkedTakeoverRecord(),
+        readRecord: async () => externalLinkedTakeoverRecord(),
         materialize: materialize.executor,
         takeoverPhaseRunner: { resume: persistedResume },
         externalLinkedTakeoverPhaseRunner: {
@@ -172,7 +199,7 @@ describe('persisted takeover operation continuation routing', () => {
     await executeExternalSessionOperationContinuation({
       actionId: 'sessions.external.operation.resume',
       raw: { operationId: 'operation-1' },
-      record: takeoverRecord(),
+      readRecord: async () => takeoverRecord(),
       materialize: materialize.executor,
       takeoverPhaseRunner: {
         resume: phaseResume,
@@ -189,37 +216,48 @@ describe('persisted takeover operation continuation routing', () => {
     expect(materialize.execute).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['ran through', { ok: true }, 'admitting', true],
+    ['was cancelled meanwhile', { ok: true }, 'cancelled', false],
+    ['was refused', { ok: false }, 'admitting', false],
+  ] as const)('starts the taken over Session without another Resume only when the import %s', async (_name, importAnswer, after, starts) => {
+    const validating = takeoverRecord();
+    const imported = { ...admittingTakeoverRecord(), revision: 7 };
+    const phaseResult: ExternalSessionOperationActionResponseV1 = importAnswer.ok
+      ? { ok: true, progress: projectExternalSessionOperationProgressV1(imported) }
+      : response();
+    const phaseResume = vi.fn(async () => phaseResult);
+    const started: ExternalSessionOperationActionResponseV1 = {
+      ok: true, progress: projectExternalSessionOperationProgressV1({ ...imported, revision: 8 }),
+    };
+    const admissionResume = vi.fn(async (_raw: unknown) => started);
+    const records = [validating, after === 'cancelled' ? { ...imported, status: 'cancelled' as const } : imported];
+
+    const result = await executeExternalSessionOperationContinuation({
+      actionId: 'sessions.external.operation.resume',
+      raw: { sessionId: 'session-1', operationId: 'operation-1', revision: 1 },
+      readRecord: async () => records.shift() ?? null,
+      materialize: materializeExecutor().executor,
+      takeoverPhaseRunner: { resume: phaseResume },
+      externalLinkedTakeoverPhaseRunner: null,
+      takeoverAdmission: { resume: admissionResume, retry: admissionResume },
+    });
+
+    expect(admissionResume.mock.calls.map(([raw]) => raw)).toEqual(starts
+      ? [{ sessionId: 'session-1', operationId: 'operation-1', revision: 7 }] : []);
+    expect(result).toEqual({ ok: true, result: starts ? started : phaseResult });
+  });
+
   it('routes only the exact published admitting checkpoint to admission', async () => {
     const materialize = materializeExecutor();
     const phaseResume = vi.fn(async () => response());
     const admissionResume = vi.fn(async () => response());
-    const validating = takeoverRecord();
-    const admitting: ExternalSessionOperationRecordV1 = {
-      ...validating,
-      status: 'awaiting_user_resume',
-      phase: 'admitting',
-      currentStorageState: 'snapshot_complete',
-      checkpoint: {
-        ...validating.checkpoint,
-        sourcePagesRead: 1,
-        stagedItemCount: 1,
-        importedItemCount: 1,
-        acceptedThroughServerSeq: 1,
-        acknowledgedBatchId: 'historical-import-complete',
-      },
-      publication: {
-        materializationPublicationId: 'publication-1',
-        materializedThroughSourceAt: 10,
-        publishedThroughServerSeq: 1,
-      },
-      retryTargetPhase: 'admitting',
-      fence: { kind: 'none' },
-    };
+    const admitting = admittingTakeoverRecord();
 
     await executeExternalSessionOperationContinuation({
       actionId: 'sessions.external.operation.resume',
       raw: { operationId: 'operation-1' },
-      record: admitting,
+      readRecord: async () => admitting,
       materialize: materialize.executor,
       takeoverPhaseRunner: { resume: phaseResume },
       externalLinkedTakeoverPhaseRunner: null,
@@ -239,7 +277,7 @@ describe('persisted takeover operation continuation routing', () => {
     await expect(executeExternalSessionOperationContinuation({
       actionId: 'sessions.external.operation.retry',
       raw: { operationId: 'operation-1' },
-      record: takeoverRecord(),
+      readRecord: async () => takeoverRecord(),
       materialize: materialize.executor,
       takeoverPhaseRunner: { resume: phaseResume },
       externalLinkedTakeoverPhaseRunner: null,

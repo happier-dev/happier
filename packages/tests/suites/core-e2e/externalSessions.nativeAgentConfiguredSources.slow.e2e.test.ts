@@ -779,7 +779,6 @@ describe('core e2e: configured native-Agent external-session sources', () => {
       HAPPIER_WEBAPP_URL: server.baseUrl,
       HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
       HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-      HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'copy',
       HOME: resolve(join(testDir, 'antigravity-home')),
       USERPROFILE: resolve(join(testDir, 'antigravity-home')),
       XDG_CONFIG_HOME: resolve(join(testDir, 'xdg-config')),
@@ -794,7 +793,7 @@ describe('core e2e: configured native-Agent external-session sources', () => {
       env: daemonEnv,
     });
 
-    ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
+    ui = createUserScopedSocketCollector(server.baseUrl, auth.token, { declareCurrentAccountStoredContentCompatibility: true });
     ui.connect();
     await waitFor(() => ui!.isConnected(), {
       timeoutMs: 20_000,
@@ -857,7 +856,7 @@ describe('core e2e: configured native-Agent external-session sources', () => {
     expect(replacement.state.pid).not.toBe(originalDaemonPid);
 
     ui.close();
-    ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
+    ui = createUserScopedSocketCollector(server.baseUrl, auth.token, { declareCurrentAccountStoredContentCompatibility: true });
     ui.connect();
     await waitFor(() => ui!.isConnected(), {
       timeoutMs: 20_000,
@@ -927,7 +926,6 @@ describe('core e2e: configured native-Agent external-session sources', () => {
         HAPPIER_WEBAPP_URL: server.baseUrl,
         HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
         HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-        HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'copy',
         HOME: resolve(join(testDir, 'home')),
         USERPROFILE: resolve(join(testDir, 'home')),
         XDG_CONFIG_HOME: resolve(join(testDir, 'xdg-config')),
@@ -938,7 +936,7 @@ describe('core e2e: configured native-Agent external-session sources', () => {
       },
     });
 
-    ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
+    ui = createUserScopedSocketCollector(server.baseUrl, auth.token, { declareCurrentAccountStoredContentCompatibility: true });
     ui.connect();
     await waitFor(() => ui!.isConnected(), {
       timeoutMs: 20_000,
@@ -1037,49 +1035,25 @@ describe('core e2e: configured native-Agent external-session sources', () => {
     const operationId = requireString(startProgress.operationId, 'Pi exact-file operation id');
     const startRevision = requireNumber(startProgress.revision, 'Pi exact-file start revision');
 
-    const importResume = await client.call(
+    // One Resume imports the conversation and starts the Session.
+    const resumed = await client.call(
       `${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME}`,
       { sessionId: linked.sessionId, operationId, revision: startRevision },
       180_000,
     );
-    const importResumeResult = requireRecord(
-      unwrapDataKeyRpcResult(importResume, 'Pi exact-file import resume'),
-      'Pi exact-file import resume',
-    );
-    expect(importResumeResult).toEqual(expect.objectContaining({
-      ok: true,
-      progress: expect.objectContaining({
-        operationId,
-        status: 'awaiting_user_resume',
-        phase: 'admitting',
-        currentStorageState: 'snapshot_complete',
-      }),
-    }));
-    const importProgress = requireRecord(
-      importResumeResult.progress,
-      'Pi exact-file import progress',
-    );
-    const importRevision = requireNumber(importProgress.revision, 'Pi exact-file import revision');
-    expect(importRevision).toBeGreaterThan(startRevision);
-
-    const admissionResume = await client.call(
-      `${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME}`,
-      { sessionId: linked.sessionId, operationId, revision: importRevision },
-      180_000,
-    );
-    const admissionResumeResult = requireRecord(
-      unwrapDataKeyRpcResult(admissionResume, 'Pi exact-file admission resume'),
-      'Pi exact-file admission resume',
-    );
-    expect(admissionResumeResult).toEqual(expect.objectContaining({
-      ok: true,
-      progress: expect.objectContaining({
-        operationId,
-        status: 'completed',
-        phase: 'finalizing',
-        currentStorageState: 'hosted',
-      }),
-    }));
+    expect(unwrapDataKeyRpcResult(resumed, 'Pi exact-file resume')).toMatchObject({ ok: true, progress: { operationId } });
+    let progress: unknown;
+    await waitFor(async () => {
+      progress = (await fetchSessionMetadataV2({
+        baseUrl: server.baseUrl,
+        token: auth.token,
+        sessionId: linked.sessionId,
+        machineKeys: [auth.accountMachineKey],
+      }) as { externalSessionOperationV1?: { progress?: { status?: string } } })
+        .externalSessionOperationV1?.progress;
+      return (progress as { status?: string } | undefined)?.status === 'completed';
+    }, { timeoutMs: 120_000, context: 'Pi exact-file takeover completes' });
+    expect(progress).toMatchObject({ operationId, status: 'completed', phase: 'finalizing', currentStorageState: 'hosted' });
 
     await waitFor(async () => {
       const capture = await readFakePiCapture(fakePiCapturePath);

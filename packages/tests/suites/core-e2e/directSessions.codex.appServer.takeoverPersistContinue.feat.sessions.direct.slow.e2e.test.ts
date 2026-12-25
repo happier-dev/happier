@@ -262,7 +262,6 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
       HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '2000',
       HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
       HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-      HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'symlink',
     };
     daemon = await startTestDaemon({
       testDir,
@@ -270,7 +269,7 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
       env: daemonEnv,
     });
 
-    const ui = createUserScopedSocketCollector(serverBaseUrl, auth.token);
+    const ui = createUserScopedSocketCollector(serverBaseUrl, auth.token, { declareCurrentAccountStoredContentCompatibility: true });
     ui.connect();
     await waitFor(() => ui.isConnected(), {
       timeoutMs: 20_000,
@@ -421,7 +420,7 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
         progress: startProgress,
       });
 
-      if (targetStorageMode === 'external-linked') {
+      if (restartDaemon) {
         const originalDaemon = daemon;
         if (!originalDaemon) throw new Error('Expected running daemon before takeover restart.');
         daemon = await replaceTestDaemonWithoutStoppingSessions({
@@ -433,14 +432,18 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
             const recovered = requireRecord(unwrapDataKeyRpcResult(await machineRpc.call(
               route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET),
               { sessionId, operationId, revision: startRevision },
-            ), 'external-linked takeover restart status'), 'external-linked takeover restart status');
-            const progress = requireRecord(recovered.progress, 'external-linked takeover restart progress');
+            ), 'takeover restart status'), 'takeover restart status');
+            const progress = requireRecord(recovered.progress, 'takeover restart progress');
             return recovered.ok === true && progress.status === 'awaiting_user_resume' && progress.revision === startRevision;
           } catch {
             // The replacement daemon may not have reconnected its machine RPC route yet.
             return false;
           }
-        }, { timeoutMs: 60_000, context: 'external-linked takeover checkpoint hydrates after daemon restart' });
+        }, { timeoutMs: 60_000, context: 'takeover checkpoint hydrates after daemon restart' });
+        expect(await readFakeCodexAppServerRequestLog(appServerRequestLogPath)).toEqual(requestsBeforeResume);
+      }
+
+      if (targetStorageMode === 'external-linked') {
         const resumed = requireRecord(unwrapDataKeyRpcResult(await machineRpc.call(
           route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME),
           { sessionId, operationId, revision: startRevision },
@@ -453,127 +456,37 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
         return;
       }
 
-      const importResume = await machineRpc.call(
+      // One Resume imports the conversation and starts the Session.
+      const resumed = requireRecord(unwrapDataKeyRpcResult(await machineRpc.call(
         route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME),
         { sessionId, operationId, revision: startRevision },
         180_000,
-      );
-      const importResumeResult = requireRecord(
-        unwrapDataKeyRpcResult(importResume, 'durable Codex takeover import resume'),
-        'durable Codex takeover import resume',
-      );
-      expect(importResumeResult).toEqual(expect.objectContaining({
-        ok: true,
-        progress: expect.objectContaining({
-          operationId,
-          status: 'awaiting_user_resume',
-          phase: 'admitting',
-          currentStorageState: 'snapshot_complete',
-          checkpoint: expect.objectContaining({
-            importedItemCount: 1,
-            requiredItemFailures: expect.objectContaining({ total: 0 }),
-          }),
-        }),
-      }));
-      const importProgress = requireRecord(importResumeResult.progress, 'imported takeover progress');
-      const importRevision = requireNumber(importProgress.revision, 'imported takeover revision');
-      expect(importRevision).toBeGreaterThan(startRevision);
-      const importedMetadata = await fetchSessionMetadataV2({
-        baseUrl: serverBaseUrl,
-        token: auth.token,
-        sessionId,
-        machineKeys: [auth.accountMachineKey],
+      ), 'durable Codex takeover resume'), 'durable Codex takeover resume');
+      expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true, progress: { operationId } });
+      let takenOver: unknown;
+      await waitFor(async () => {
+        const metadata = await fetchSessionMetadataV2({
+          baseUrl: serverBaseUrl,
+          token: auth.token,
+          sessionId,
+          machineKeys: [auth.accountMachineKey],
+        }) as { externalSessionOperationV1?: { progress?: { status?: string } } };
+        takenOver = metadata.externalSessionOperationV1?.progress;
+        return metadata.externalSessionOperationV1?.progress?.status === 'completed';
+      }, { timeoutMs: 120_000, context: 'durable Codex takeover completes' });
+      expect(takenOver).toMatchObject({
+        operationId,
+        status: 'completed',
+        phase: 'finalizing',
+        currentStorageState: 'hosted',
+        checkpoint: { importedItemCount: 1, requiredItemFailures: { total: 0 } },
       });
-      expect(readNonAuthoritativeLinkedExternalSessionV1FromMetadata(importedMetadata)?.linkData)
-        .toMatchObject({ runtimeDescriptorV1: { agent: { backendMode: 'appServer' } } });
-      expect((await readFakeCodexAppServerRequestLog(appServerRequestLogPath))
-        .filter((entry) => entry.method === 'thread/resume')).toEqual([]);
-
-      if (restartDaemon) {
-        // This is deliberately after the persisted-takeover import → admission
-        // transition: the operation is now durable but non-terminal, so boot must
-        // hydrate it without reading or resuming the native Codex thread.
-        const appServerRequestsBeforeRestart = await readFakeCodexAppServerRequestLog(
-          appServerRequestLogPath,
-        );
-        const originalDaemon = daemon;
-        if (!originalDaemon) throw new Error('Expected running daemon before persisted takeover restart.');
-        const originalDaemonPid = originalDaemon.state.pid;
-        const replacement = await replaceTestDaemonWithoutStoppingSessions({
-          testDir,
-          happyHomeDir: daemonHomeDir,
-          env: daemonEnv,
-          originalDaemon,
-        });
-        retiredDaemon = originalDaemon;
-        daemon = replacement;
-        expect(replacement.state.pid).not.toBe(originalDaemonPid);
-
-        let recoveredStatus: JsonRecord | null = null;
-        await waitFor(async () => {
-          try {
-            const statusAfterRestart = requireRecord(
-              unwrapDataKeyRpcResult(await machineRpc.call(
-                route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET),
-                { sessionId, operationId, revision: importRevision },
-              ), 'Codex takeover status after daemon restart'),
-              'Codex takeover status after daemon restart',
-            );
-            const progressAfterRestart = requireRecord(
-              statusAfterRestart.progress,
-              'Codex takeover progress after daemon restart',
-            );
-            if (
-              statusAfterRestart.ok === true
-              && progressAfterRestart.operationId === operationId
-              && progressAfterRestart.revision === importRevision
-              && progressAfterRestart.status === 'awaiting_user_resume'
-              && progressAfterRestart.phase === 'admitting'
-            ) {
-              recoveredStatus = statusAfterRestart;
-              return true;
-            }
-          } catch {
-            // The replacement daemon may not have reconnected to the machine RPC route yet.
-          }
-          return false;
-        }, {
-          timeoutMs: 60_000,
-          context: 'persisted takeover admission checkpoint hydrates after daemon restart',
-        });
-        expect(recoveredStatus).toEqual(importResumeResult);
-        expect(await readFakeCodexAppServerRequestLog(appServerRequestLogPath))
-          .toEqual(appServerRequestsBeforeRestart);
-      }
-
-      const admissionResume = await machineRpc.call(
-        route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME),
-        { sessionId, operationId, revision: importRevision },
-        180_000,
-      );
-      const admissionResumeResult = requireRecord(
-        unwrapDataKeyRpcResult(admissionResume, 'durable Codex takeover admission resume'),
-        'durable Codex takeover admission resume',
-      );
-      expect(admissionResumeResult, JSON.stringify(admissionResumeResult)).toEqual(expect.objectContaining({
-        ok: true,
-        progress: expect.objectContaining({
-          operationId,
-          status: 'completed',
-          phase: 'finalizing',
-          currentStorageState: 'hosted',
-          checkpoint: expect.objectContaining({
-            importedItemCount: 1,
-            requiredItemFailures: expect.objectContaining({ total: 0 }),
-          }),
-        }),
-      }));
       const completedProgress = requireRecord(
-        admissionResumeResult.progress,
+        takenOver,
         'completed takeover progress',
       );
       const completedRevision = requireNumber(completedProgress.revision, 'completed takeover revision');
-      expect(completedRevision).toBeGreaterThan(importRevision);
+      expect(completedRevision).toBeGreaterThan(startRevision);
       await assertResumedInRequestedTerminal();
 
       const appServerRequests = await readFakeCodexAppServerRequestLog(appServerRequestLogPath);
@@ -617,7 +530,7 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
         { sessionId, operationId, revision: completedRevision },
       );
       expect(unwrapDataKeyRpcResult(terminalStatus, 'terminal Codex takeover status')).toEqual(
-        admissionResumeResult,
+        { ok: true, progress: completedProgress },
       );
     } finally {
       ui.close();
