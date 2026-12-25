@@ -132,6 +132,8 @@ type ResolveAuthForSpawn = (
 
 type RunPurposeBindingActivation = Readonly<{
     lease: ConnectedAccountPurposeBindingLease;
+    /** Holds the lease when the accounts were lent to this Run. */
+    lentAccountsOwner?: ConnectedAccountPurposeBindingOwner;
     releaseAccountContext?: () => Promise<void>;
 }>;
 
@@ -261,10 +263,14 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
     clearTerminalCleanupReceipt: (runKey: string) => Promise<void>;
 }>;
 
+export type LentRunAccounts = Readonly<{ connectedAccountsOwner: ConnectedAccountPurposeBindingOwner; exactPurposeBindingSubjectId: string }>;
+
 export type ExecutionRunConnectedServicesBridge = Readonly<{
     materialize: ConnectedServiceRunMaterializationHandler;
     /** A Run on lent accounts keeps them until it ends. Null for a Run whose accounts can change, which its target answers. */
     readLentRunCurrent: (input: Readonly<{ runId: string; runnerPid: number }>) => boolean | null;
+    /** Where such a Run's Agent finds the accounts opened for it. They may differ from its Session's. */
+    readLentRunAccounts: (input: Readonly<{ runId: string; runnerIdentity: object }>) => LentRunAccounts | null;
     release: ConnectedServiceRunReleaseHandler;
     recoverRejectedStart: ConnectedServiceRunRejectedStartHandler;
     refreshRuntimeAuth: ConnectedServiceRunRuntimeAuthRefreshHandler;
@@ -295,6 +301,7 @@ type RunReleaseEntry = {
     selections: ReadonlyMap<string, ConnectedServiceChildSelection> | null;
     isCurrent(): boolean;
     lent: boolean;
+    lentAccounts?: LentRunAccounts;
     /** The other person this Run is for; their access is all it may use. */
     requester?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'];
     activationId: string;
@@ -566,6 +573,7 @@ export function createExecutionRunConnectedServicesBridge(
             ]>
             | null = null;
         let activationOpen = true;
+        let lentAccounts: LentRunAccounts | undefined;
         let entry: RunReleaseEntry | null = null;
         try {
             const purposeSnapshot = input.qualifiedPurposeBindingSnapshot !== undefined
@@ -613,6 +621,8 @@ export function createExecutionRunConnectedServicesBridge(
                         requesterSessionRuntimeContext: input.requesterSessionRuntimeContext,
                         ...(input.signal ? { signal: input.signal } : {}) });
                 purposeBindingLease = activation.lease;
+                if (activation.lentAccountsOwner) lentAccounts = { connectedAccountsOwner: activation.lentAccountsOwner,
+                    exactPurposeBindingSubjectId: activation.lease.subjectId };
                 releasePurposeBindingAccountContext = activation.releaseAccountContext ?? null;
             }
             if (requestAuthPurposeBindings.length > 0) {
@@ -674,6 +684,7 @@ export function createExecutionRunConnectedServicesBridge(
                 selections: readConnectedServiceChildSelectionsFromEnv(input.env),
                 isCurrent: subjectIsCurrent,
                 lent: input.runner.lentConnectedAccounts !== undefined,
+                ...(lentAccounts ? { lentAccounts } : {}),
                 ...(input.runner.requesterSessionBootstrap ? { requester: input.runner.requesterSessionBootstrap } : {}),
                 activationId: input.activationId,
                 authorityActive: true,
@@ -1344,6 +1355,11 @@ export function createExecutionRunConnectedServicesBridge(
         return entry?.lent ? entry.runnerPid === runnerPid && entry.authorityActive && !entry.retiring && entry.isCurrent() : null;
     };
 
+    const readLentRunAccounts: ExecutionRunConnectedServicesBridge['readLentRunAccounts'] = ({ runId, runnerIdentity }) => {
+        const entry = retainedCleanupByRunKey.get(runId);
+        return entry?.runnerIdentity === runnerIdentity ? entry.lentAccounts ?? null : null;
+    };
+
     const refreshRuntimeAuth: ConnectedServiceRunRuntimeAuthRefreshHandler = async (raw) => {
         const refused = { status: 'unavailable' as const, reason: 'connected_service_run_refresh_forbidden' };
         const parsed = ConnectedServiceRunRuntimeAuthRefreshRequestSchema.safeParse(raw);
@@ -1670,6 +1686,7 @@ export function createExecutionRunConnectedServicesBridge(
     return {
         materialize,
         readLentRunCurrent,
+        readLentRunAccounts,
         release,
         recoverRejectedStart,
         recoverRuntimeFailure,

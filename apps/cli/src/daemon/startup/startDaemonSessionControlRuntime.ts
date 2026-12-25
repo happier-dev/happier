@@ -8060,6 +8060,7 @@ export async function startDaemonSessionControlRuntime(
     });
   };
   const runnerDaemonPluginServicesHost = createDaemonRunnerInvocationServices({
+    readLentRunAccounts: input => executionRunConnectedServicesBridge.readLentRunAccounts(input),
     prepareProviderTransition: async ({ selection, requester, tracked, lease, agentId, launchResourceScope, sessionId, signal }) =>
       await withSessionAccountHome(requester, async () => {
         const options = tracked.spawnOptions;
@@ -11016,7 +11017,7 @@ export async function startDaemonSessionControlRuntime(
           if (lentConnectedAccounts) {
             const owner = lentConnectedAccounts.owner ?? (await openLentConnectedAccounts({ ...lentConnectedAccounts,
               reloadController: pluginRuntimeController })).owner;
-            return { lease: owner.activatePurposeBindings(input) };
+            return { lease: owner.activatePurposeBindings(input), lentAccountsOwner: owner };
           }
           const context = requesterSessionRuntimeContext ?? await readRequesterHomeWithinActionLifetime(
             () => executionRunAccountAccess.resolve(parentSessionId, requesterSessionBootstrap, signal), signal);

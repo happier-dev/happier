@@ -83,7 +83,7 @@ export type OpenRunnerAccountConnectionProviderBrokerAccess = (
 
 export function createDaemonRunnerInvocationServices({
   prepareProviderTransition,
-  managedProviderAccountAuthorityFor, createRequesterLaunchModelProjectionReader, params, runnerExecutionRunSnapshots, acquireDaemonPluginRuntimeRegistryLease, createSessionManagedProviderCustodyDispatch, createSessionManagedProviderCustodyClient, resolveSessionAccountContext, withSessionAccountHome, shutdownCancellationDomains, releaseSessionAccountContext, connectedServiceRuntimeRegistry, readSessionMetadata,
+  managedProviderAccountAuthorityFor, createRequesterLaunchModelProjectionReader, params, runnerExecutionRunSnapshots, acquireDaemonPluginRuntimeRegistryLease, createSessionManagedProviderCustodyDispatch, createSessionManagedProviderCustodyClient, resolveSessionAccountContext, withSessionAccountHome, shutdownCancellationDomains, releaseSessionAccountContext, connectedServiceRuntimeRegistry, readSessionMetadata, readLentRunAccounts,
 }: Readonly<{
   params: Readonly<{
 agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
@@ -121,6 +121,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
   releaseSessionAccountContext: (context: RequesterSessionRuntimeContext | null) => Promise<void>;
   connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry;
   readSessionMetadata(sessionId: string): Promise<Record<string, unknown> | null>;
+  readLentRunAccounts: import('@/daemon/connectedServices/runs/executionRunMaterialization').ExecutionRunConnectedServicesBridge['readLentRunAccounts'];
 }>): ReturnType<typeof createRunnerDaemonPluginServicesHost> {
   return createRunnerDaemonPluginServicesHost({
     createInvocation: async ({
@@ -207,7 +208,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           ?? tracked.requesterSessionRuntimeContext?.bootstrap.attribution;
         const connectedAccountBinding = readRunnerConnectedAccountBinding({
           sessionId,
-          ...(runSnapshot ? { runKey: correlationId } : {}),
+          ...(runSnapshot ? { runKey: correlationId, lentRunAccounts: readLentRunAccounts({ runId: correlationId, runnerIdentity: tracked }) } : {}),
           connectedServiceRuntimeRegistry,
           requester: tracked.requesterSessionRuntimeContext,
           requesterWorkAttribution: requesterAttribution,
@@ -1645,13 +1646,12 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           const providerEnvironmentKeys = capturedAgentProviderBinding
             ? readProviderOwnedEnvironmentKeys(capturedAgentProviderBinding.support.authIsolation) : [];
           const providerNativeHome = runSnapshot ? readLeasedAgentProviderNativeHome({ lease, agentId: retainedAgent.agentId }) : undefined;
-          const runHasSelectedTarget = !!runSnapshot && connectedAccountBinding.target !== null;
           const prepareNativeOperation = runSnapshot ? async (nativeSignal: AbortSignal, cwd?: string,
             launch?: ExecutionRunLaunchInput) => {
             // A Connected Account/combined Run retains its canonical selected
             // material and state descriptor. Missing material there stays a
             // typed refusal; a second empty generation must not replace it.
-            if (runHasSelectedTarget) return undefined;
+            if (connectedAccountBinding.hasRunAccounts) return undefined;
             if (!params.agentIsolation) return undefined;
             if (!runNativeOperation) {
               const machine = params.getApiMachineForSessions();

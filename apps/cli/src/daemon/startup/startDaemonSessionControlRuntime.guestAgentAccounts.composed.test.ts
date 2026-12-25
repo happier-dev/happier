@@ -1,11 +1,17 @@
+import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { createActiveAccountSettingsConnectedAccountPurposeBindingStore, createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createSessionGrantConnectedAccounts } from '@/daemon/connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { authorizeResolvedAgentNativeExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { prepareOpenCodeQualifiedConnectedAccounts } from '../../../../../packages/plugins/opencode/src/agent/auth/services/qualifiedPurposeLaunch';
 import { OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS } from '../../../../../packages/plugins/opencode/src/agent/auth/services/purposes';
@@ -83,5 +89,62 @@ it.each([
       : await preparePiQualifiedConnectedAccounts({ context });
     expect(prepared.isInvalidated()).toBe(false);
     await prepared.dispose();
+  }
+});
+
+it("runs a guest's background Run on another Agent than its Session's with the account the guest lent", async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'opencode', false, undefined, undefined,
+    { additionalPluginIds: ['happier.voice.openai'], serverId: 'srv_installed_project_fixture',
+      runnerIdentity: () => ({ pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64),
+        snapshotIdentity: `path:${fileURLToPath(new URL('../../..', import.meta.url)).replace(/\/$/u, '')}` }),
+      agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_installed_project_fixture', machineId: 'machine' }) });
+  const { attribution, homeServerIdentityId } = h.requester.bootstrap;
+  if (!homeServerIdentityId) throw new Error('Missing the Home of the guest');
+  h.tracked.scopedSessionRequester = { attribution, homeServerIdentityId };
+  const { service, purpose } = agents.opencode.find(row => row.service.pluginId === 'happier.voice.openai')!;
+  const key = `${service.pluginId}/${service.localId}`;
+  const account = { service, accountId: 'lent' };
+  const grants = new Map([[key, { account, content: { kind: 'connectedService' as const, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+    authenticationModeId: 'api-key', payload: { v: 1 as const, values: { token: 'lent-key' } } } }]]);
+  const { owner } = createSessionGrantConnectedAccounts({ grants, registry: {},
+    reloadController: { acquireRuntimeRegistry: async () => { throw new Error('The Session itself uses no account here'); }, isRuntimeRegistryCurrent: () => true } });
+  // The Session runs on another Agent, so only that Agent's purpose is open in it.
+  const sessionPurpose = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'openai-api-key' };
+  const lease = owner.activateSessionPurposeBindings({ sessionId: h.sessionId, purposes: [sessionPurpose],
+    bindings: [{ purpose: sessionPurpose, target: { kind: 'account', account } }] });
+  onTestFinished(() => lease.dispose());
+  Object.assign(h.tracked, { lentConnectedAccounts: grants, lentConnectedAccountsOwner: owner });
+
+  const nativeRequester = { kind: 'isolated' as const, separationRequired: true, requester: attribution };
+  const runId = 'guest-run';
+  await retainExecutionRunState({ runId, callId: 'call', sidechainId: 'side', sessionId: h.sessionId, depth: 0, intent: 'agent', nativeRequester,
+    backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, backendId: 'opencode', instructions: 'Run', permissionMode: 'default',
+    retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1 });
+  const materialized = await boundary.control!.materializeConnectedServicesForExecutionRun!({ activationId: randomUUID(), runId, runnerPid: h.runner.pid,
+    agentId: 'opencode', cwd: h.cwd, connectedServices: { v: 2, bindingsByServiceId: { [key]: { source: 'connected', selection: 'profile', profileId: 'lent' } } } });
+  if (!materialized.ok) throw new Error(`Missing the lent account's material: ${JSON.stringify(materialized)}`);
+  const snapshot = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget: { kind: 'backend', backendId: h.retainedAgent.agentId }, nativeRequester });
+  if (!snapshot.ok || snapshot.result.kind !== 'execution_run.snapshot') throw new Error('Missing admitted Run snapshot');
+  const { snapshotId } = snapshot.result;
+  try {
+    const services = await prepareRunnerDaemonPluginServices({ invocationId: runId, executionRunCwd: h.cwd, signal: h.signal,
+      local: createUnavailablePluginServices(), dispatch: async operation => {
+        const response = await h.dispatch(operation, snapshotId);
+        if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code });
+        if (response.result.kind !== 'plugin_services.result_v1') throw new Error('Missing invocation service result');
+        return decodeRunnerDaemonPluginServiceWireValueV1(response.result.value);
+      } });
+    expect((await services.connectedAccounts.getBinding(purpose))?.account.accountId).toBe('lent');
+
+    const executable = join(h.cwd, 'agent-fixture');
+    await writeFile(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    // OpenCode opens its process with the lent account's key.
+    const launch = await authorizeResolvedAgentNativeExecLaunchForHost(services.exec, { command: executable, args: [], cwd: h.cwd,
+      env: { PATH: process.env.PATH ?? '', ...materialized.env, OPENAI_API_KEY: 'lent-key' } }, h.signal, undefined, 'acp');
+    try { expect(launch.env.OPENAI_API_KEY).toBe('lent-key'); } finally { await launch.release(); }
+  } finally {
+    await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
+    await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
   }
 });

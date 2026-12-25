@@ -14,6 +14,8 @@ export function readRunnerConnectedAccountBinding(input: Readonly<{
   connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry;
   requester?: Pick<RequesterSessionRuntimeContext, 'connectedAccountsOwner' | 'connectedServiceRuntimeRegistry'>;
   lentConnectedAccountsOwner?: StablePluginConnectedAccountsOwner;
+  /** The accounts lent to exactly this Run. */
+  lentRunAccounts?: Readonly<{ connectedAccountsOwner: StablePluginConnectedAccountsOwner; exactPurposeBindingSubjectId: string }> | null;
   /** Whom the Session, this Run and this computer belong to. A Run of nobody known has null; one its start didn't name has none. */
   sessionAccountId?: string;
   runAccountId?: string | null;
@@ -41,7 +43,9 @@ export function readRunnerConnectedAccountBinding(input: Readonly<{
     // The scoped view follows the admitted Run's canonical auth refresh, while
     // withdrawal or another Session/requester at that key cannot provide bytes.
     readTarget,
-    binding: {
+    /** Accounts were chosen for this Run: its person's own, which its target holds, or lent ones. */
+    hasRunAccounts: !!input.runKey && (target !== null || !!input.lentRunAccounts),
+    binding: input.lentRunAccounts ?? {
       ...(connectedAccountsOwner ? { connectedAccountsOwner } : {}),
       ...(target?.exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId: target.exactPurposeBindingSubjectId } : {}),
     },
