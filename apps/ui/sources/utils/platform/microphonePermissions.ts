@@ -1,6 +1,8 @@
 import { Platform, Linking } from 'react-native';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { desktopHostKind, desktopHostPlatform, invokeDesktopHost, isDesktopHost } from '@/utils/platform/desktopHost';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 async function loadExpoAudioModule() {
   const { AudioModule } = await import('expo-audio');
@@ -148,32 +150,43 @@ export async function checkMicrophonePermission(): Promise<MicrophonePermissionR
   }
 }
 
+const DESKTOP_MICROPHONE_SETTINGS = {
+  // Also allowed one by one in src-tauri/capabilities/default.json.
+  macos: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+  windows: 'ms-settings:privacy-microphone',
+  linux: null,
+} as const;
+
+/** Opens the settings that hold this app's microphone permission; null where there are none (a browser, Linux). */
+export function resolveMicrophoneSettingsOpener(): (() => Promise<unknown>) | null {
+  if (Platform.OS !== 'web') return () => Linking.openSettings();
+  const platform = desktopHostKind() === 'tauri' ? desktopHostPlatform() : null;
+  const url = platform && DESKTOP_MICROPHONE_SETTINGS[platform];
+  return url ? () => invokeDesktopHost('plugin:opener|open_url', { url }) : null;
+}
+
 /**
  * Show appropriate error message when permission is denied
  */
 export function showMicrophonePermissionDeniedAlert(canAskAgain: boolean = false) {
   const title = t('modals.microphoneAccessRequiredTitle');
-  const message = canAskAgain
-    ? t('modals.microphoneAccessRequiredRequestPermission')
-    : t('modals.microphoneAccessRequiredEnableInSettings');
-
-  if (Platform.OS === 'web') {
-    // Web: Show browser-specific instructions
+  const openSettings = resolveMicrophoneSettingsOpener();
+  if (!openSettings) {
     Modal.alert(
       title,
-      t('modals.microphoneAccessRequiredBrowserInstructions'),
+      isDesktopHost()
+        ? t('settingsVoice.local.machineErrors.mic_permission_denied')
+        : t('modals.microphoneAccessRequiredBrowserInstructions'),
       [{ text: t('common.ok') }]
     );
-  } else {
-    Modal.alert(title, message, [
-      { text: t('common.cancel'), style: 'cancel' },
-      {
-        text: t('modals.openSettings'),
-        onPress: () => {
-          // Opens app settings on iOS/Android
-          Linking.openSettings();
-        }
-      }
-    ]);
+    return;
   }
+  // Only a phone asks again by itself; the desktop system asked once and keeps the answer.
+  const message = canAskAgain && Platform.OS !== 'web'
+    ? t('modals.microphoneAccessRequiredRequestPermission')
+    : t('modals.microphoneAccessRequiredEnableInSettings');
+  Modal.alert(title, message, [
+    { text: t('common.cancel'), style: 'cancel' },
+    { text: t('modals.openSettings'), onPress: () => fireAndForget(openSettings(), { tag: 'microphone.openSettings' }) },
+  ]);
 }

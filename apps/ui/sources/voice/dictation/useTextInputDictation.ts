@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -21,7 +20,7 @@ import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { checkMicrophonePermission } from '@/utils/platform/microphonePermissions';
+import { checkMicrophonePermission, resolveMicrophoneSettingsOpener } from '@/utils/platform/microphonePermissions';
 import { VoiceDictationActionResultSchema, VoiceSetupMicrophonePermissionActionResultSchema,
     type VoiceDictationActionResult, type VoiceDictationOperation } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 
@@ -94,7 +93,7 @@ export function useTextInputDictation(input: Readonly<{
     const showMessage = React.useCallback((title: string) => setNotice({ kind: 'message', title, action: null }), []);
     const showMicrophoneRefused = React.useCallback(() => {
         const account = focus.current?.account;
-        setNotice({ kind: 'microphone', title: t('voiceMoments.setupMicrophoneDeniedTitle'), action: Platform.OS === 'web'
+        setNotice({ kind: 'microphone', title: t('voiceMoments.setupMicrophoneDeniedTitle'), action: resolveMicrophoneSettingsOpener() === null
             // A browser can ask again from the same press; a device's refusal is undone in its settings.
             ? { label: t('voiceMoments.setupMicrophoneAction'), onPress: () => { setNotice(null); void pressRef.current(); } }
             : { label: t('voiceMoments.setupOpenSystemSettings'), onPress: () => {

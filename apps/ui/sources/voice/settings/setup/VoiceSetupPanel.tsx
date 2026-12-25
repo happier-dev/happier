@@ -15,6 +15,7 @@ import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/u
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { VoiceServiceGallery, type VoiceServiceTile } from '@/voice/settings/panels/VoiceServiceGallery';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 import type { VoiceSetupFacts } from './voiceSetupFacts';
 import { isVoiceSetupFailed, readVoiceSetupLight } from './voiceSetupPresentation';
@@ -351,7 +352,7 @@ function buildStep(
                 };
             }
             const denied = step.state === 'blocked';
-            // A browser has no system settings to open (the producer passes none): the way back is the
+            // A browser or the Linux app has no system settings to open (the producer passes none): the way back is the
             // site's own microphone permission, and Check again asks for it through the same request.
             const siteBlocked = denied && !actions.onOpenSystemSettings;
             return {
@@ -360,7 +361,7 @@ function buildStep(
                 state: stepMarker(step.state),
                 title: denied ? t('voiceMoments.setupMicrophoneDeniedTitle') : t('voiceMoments.setupMicrophoneTitle'),
                 detail: !current ? undefined
-                    : siteBlocked ? t('voiceMoments.setupMicrophoneDeniedDetailSite')
+                    : siteBlocked ? (isDesktopHost() ? undefined : t('voiceMoments.setupMicrophoneDeniedDetailSite'))
                         : denied ? t('voiceMoments.setupMicrophoneDeniedDetail') : t('voiceMoments.setupMicrophoneDetail'),
                 body: !current ? undefined : denied ? (
                     actions.onOpenSystemSettings ? (

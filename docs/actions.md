@@ -9302,7 +9302,8 @@ owner; a refused close cannot hide the setup through dismissal.
 owner without starting Voice. It retains the automation approval floor and
 reports observed granted, denied, unavailable or unknown permission explicitly.
 `ui.voice_global.setup.system_settings.open` uses the same native application
-settings owner as setup; web or failed opening returns typed unavailability.
+settings owner as setup, and the system microphone settings in the macOS and Windows
+desktop app; a browser, the Linux app or a failed opening returns typed unavailability.
 Neither operation grants remote capture consent or starts an audio conversation.
 
 `session.voice.preference.set` uses the registered `intent.voicePreference`

@@ -738,6 +738,14 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(await executor.execute('ui.voice_global.setup.system_settings.open', {}, { surface: 'ui' }))
                 .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'voice_system_settings_unavailable' } });
             expect(openSettings).toHaveBeenCalledOnce();
+            const invoke = vi.fn(async () => undefined);
+            Object.assign(globalThis, { __TAURI_INTERNALS__: { invoke } });
+            const userAgent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+            try {
+                expect(await executeVoiceConversationAction('ui.voice_global.setup.system_settings.open', {}, { navigate: async () => {} }))
+                    .toMatchObject({ status: 'completed' });
+                expect(invoke).toHaveBeenCalledWith('plugin:opener|open_url', { url: 'ms-settings:privacy-microphone' });
+            } finally { userAgent.mockRestore(); Reflect.deleteProperty(globalThis, '__TAURI_INTERNALS__'); }
         } finally {
             platformBoundary.os = 'ios';
             await nativeCredential?.rollback();

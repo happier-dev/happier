@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { resolveMicrophoneSettingsOpener } from '@/utils/platform/microphonePermissions';
 import { VoiceConversationActionOutputSchemas, VoiceSetupMicrophonePermissionActionResultSchema } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 
@@ -166,7 +166,7 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
             if (target) router.push(target);
         }),
         onAllowMicrophone: allow,
-        onOpenSystemSettings: Platform.OS === 'web' ? null : () => {
+        onOpenSystemSettings: resolveMicrophoneSettingsOpener() === null ? null : () => {
             fireAndForget(executeValue('ui.voice_global.setup.system_settings.open', {}), { tag: 'VoiceSetup.systemSettings' });
         },
         onTry: tryIt,

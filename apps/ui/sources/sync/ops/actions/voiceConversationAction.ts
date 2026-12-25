@@ -1,7 +1,7 @@
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { VoiceConversationActionInputSchemas, type VoiceConversationActionId, type VoiceConversationStatus } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
-import { Linking, Platform } from 'react-native';
-import { readMicrophonePermissionState, requestMicrophonePermission, type MicrophonePermissionState } from '@/utils/platform/microphonePermissions';
+import { Platform } from 'react-native';
+import { readMicrophonePermissionState, requestMicrophonePermission, resolveMicrophoneSettingsOpener, type MicrophonePermissionState } from '@/utils/platform/microphonePermissions';
 import { storage } from '@/sync/domains/state/storage';
 import { voiceSettingsParse, readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { getFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
@@ -232,8 +232,9 @@ export async function executeVoiceConversationAction(
                 : permission === 'unavailable' ? 'voice_microphone_unavailable' : 'voice_microphone_permission_unavailable', voice: current.voice };
     }
     if (actionId === 'ui.voice_global.setup.system_settings.open') {
-        if (Platform.OS === 'web') return unavailable('voice_system_settings_unavailable');
-        try { await Linking.openSettings(); }
+        const openSettings = resolveMicrophoneSettingsOpener();
+        if (!openSettings) return unavailable('voice_system_settings_unavailable');
+        try { await openSettings(); }
         catch { return unavailable('voice_system_settings_unavailable'); }
         return { status: 'completed', voice: current.voice };
     }
