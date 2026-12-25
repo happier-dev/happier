@@ -1684,7 +1684,7 @@ export const en = {
 
         unavailableTitle: "Community reports are unavailable on this Home",
         title: "Community reports",
-        description: "Reports, copyright notices and appeals about listings in this Home’s Community index.",
+        description: "Reports, copyright notices and appeals about listings in this Home’s Store.",
         noticesTitle: "Notices and appeals",
         noticesDescription: "Copyright notices against a listing, and publishers’ appeals against a restriction.",
         reportsTitle: "Reports",
@@ -1704,7 +1704,7 @@ export const en = {
         dismiss: "Dismiss…",
         purge: "Purge…",
         purgeTitle: ({ listing }: { listing: string }) => `Permanently purge ${listing}?`,
-        purgeBody: "Permanently deletes this listing’s metadata and all published pack bytes from this Community Index. This cannot be undone. Messages using its assets fall back to :label:. Reports and appeals are kept. Give the legal or abuse-removal reason.",
+        purgeBody: "Permanently deletes this listing’s metadata and all published pack files from this Home’s Store. This cannot be undone. Messages using its assets fall back to :label:. Reports and appeals are kept. Give the legal or abuse-removal reason.",
         purgeAction: "Purge listing",
         restrictConsequence: "Followers keep their copies and see the restriction on next open.",
         restoreConsequence: "The listing returns to the Store. Followers see it again on next open.",

@@ -459,7 +459,10 @@ it('updates the copy a person already has from its listing, and asks before losi
         await screen.unmount();
         return text;
     };
-    expect(await press('1')).toContain(copy('capabilities.store.community.listing.useCopies'));
+    const unheld = await press('1');
+    expect(unheld).toContain(copy('capabilities.store.community.listing.useCopies'));
+    // A listing's copy already is public; only Publish says what becomes public.
+    expect(unheld).toContain(copy('capabilities.store.community.listing.publicContent'));
     const [first] = await readBack();
     expect(first?.markdown).toBe('Review the release.');
 

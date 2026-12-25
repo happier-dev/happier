@@ -286,7 +286,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                     likes={item.summary.adoption?.likes ?? null} /> } : {})} /> : null}
             {content ? content.render(item, recipient) : item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
                 ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
-                    exact={isStoreExactDocumentPayload(item.payload)} /></View> : null}
+                    exact={isStoreExactDocumentPayload(item.payload)} published /></View> : null}
             <StoreListingFacts facts={storeListingFactRows(item, sourceTitle)} testID={`store.${kind}.facts`} />
             {item.listingDetails?.markdownDescription.trim() ? <View style={styles.listingDetails}>
                 <Text variant="meta">{t('capabilities.store.community.publish.descriptionLabel')}</Text>
