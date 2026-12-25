@@ -1399,6 +1399,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateEndpoint'
     | 'plugins.channels.surface.bindingCreateEndpointCandidates'
     | 'plugins.channels.surface.bindingCreateEndpointFallback'
+    | 'plugins.channels.surface.bindingCreateEndpointHint'
     | 'plugins.channels.surface.bindingCreateEndpointQuery'
     | 'plugins.channels.surface.bindingCreateEndpointSearch'
     | 'plugins.channels.surface.bindingCreateFailedDescription'
@@ -1497,6 +1498,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePrincipal'
     | 'plugins.channels.surface.bindingCreatePrincipalCandidates'
     | 'plugins.channels.surface.bindingCreatePrincipalFallback'
+    | 'plugins.channels.surface.bindingCreatePrincipalHint'
     | 'plugins.channels.surface.bindingCreatePrincipalQuery'
     | 'plugins.channels.surface.bindingCreatePrincipalSearch'
     | 'plugins.channels.surface.bindingCreatePrivacyApp'
@@ -1676,6 +1678,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionReviewReplayCheckpointed'
     | 'plugins.channels.surface.connectionReviewReplayNone'
     | 'plugins.channels.surface.connectionReviewReplaySession'
+    | 'plugins.channels.surface.connectionReviewReplayWebhook'
     | 'plugins.channels.surface.connectionReviewTitle'
     | 'plugins.channels.surface.connectionTransfer'
     | 'plugins.channels.surface.connectionTransferArrivalDiffersDescription'
@@ -1993,7 +1996,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.saving'
     | 'plugins.channels.surface.second'
     | 'plugins.channels.surface.seconds'
-    | 'plugins.channels.surface.selectedMachineId'
     | 'plugins.channels.surface.selectedMachineSummary'
     | 'plugins.channels.surface.setupGuidanceCopyLink'
     | 'plugins.channels.surface.setupGuidanceCopyPermissions'
@@ -2007,7 +2009,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.staleDescription'
     | 'plugins.channels.surface.staleTitle'
     | 'plugins.channels.surface.summaryUnavailable'
-    | 'plugins.channels.surface.technicalDetails'
     | 'plugins.channels.surface.through'
     | 'plugins.channels.surface.title'
     | 'plugins.channels.surface.transport'
@@ -13100,6 +13101,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateEndpoint",
   "plugins.channels.surface.bindingCreateEndpointCandidates",
   "plugins.channels.surface.bindingCreateEndpointFallback",
+  "plugins.channels.surface.bindingCreateEndpointHint",
   "plugins.channels.surface.bindingCreateEndpointQuery",
   "plugins.channels.surface.bindingCreateEndpointSearch",
   "plugins.channels.surface.bindingCreateFailedDescription",
@@ -13198,6 +13200,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePrincipal",
   "plugins.channels.surface.bindingCreatePrincipalCandidates",
   "plugins.channels.surface.bindingCreatePrincipalFallback",
+  "plugins.channels.surface.bindingCreatePrincipalHint",
   "plugins.channels.surface.bindingCreatePrincipalQuery",
   "plugins.channels.surface.bindingCreatePrincipalSearch",
   "plugins.channels.surface.bindingCreatePrivacyApp",
@@ -13377,6 +13380,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionReviewReplayCheckpointed",
   "plugins.channels.surface.connectionReviewReplayNone",
   "plugins.channels.surface.connectionReviewReplaySession",
+  "plugins.channels.surface.connectionReviewReplayWebhook",
   "plugins.channels.surface.connectionReviewTitle",
   "plugins.channels.surface.connectionTransfer",
   "plugins.channels.surface.connectionTransferArrivalDiffersDescription",
@@ -13694,7 +13698,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.saving",
   "plugins.channels.surface.second",
   "plugins.channels.surface.seconds",
-  "plugins.channels.surface.selectedMachineId",
   "plugins.channels.surface.selectedMachineSummary",
   "plugins.channels.surface.setupGuidanceCopyLink",
   "plugins.channels.surface.setupGuidanceCopyPermissions",
@@ -13708,7 +13711,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.staleDescription",
   "plugins.channels.surface.staleTitle",
   "plugins.channels.surface.summaryUnavailable",
-  "plugins.channels.surface.technicalDetails",
   "plugins.channels.surface.through",
   "plugins.channels.surface.title",
   "plugins.channels.surface.transport",
