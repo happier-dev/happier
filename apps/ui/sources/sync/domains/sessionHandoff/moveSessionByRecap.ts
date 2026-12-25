@@ -101,7 +101,9 @@ export async function moveSessionByRecap(input: Readonly<{
     if (!metadata) return failure('content_unavailable');
     const withoutFolder = readSessionDirectoryKind(metadata) === 'managed';
     const directory = withoutFolder ? null : input.targetPath ?? metadata.path;
-    const place = (current: Metadata): Metadata => ({ ...current, machineId: targetMachineId, ...(directory ? { path: directory } : {}) });
+    // The name and home folder of the computer it left go too: they would still make that computer count as this Session's.
+    const place = (current: Metadata): Metadata => ({ ...current, machineId: targetMachineId, ...(directory ? { path: directory } : {}),
+        ...(current.host === metadata.host ? { host: '' } : {}), ...(current.homeDir === metadata.homeDir ? { homeDir: '' } : {}) });
     const missing = directory ? await input.checkFolder(targetMachineId, { kind: 'path', path: directory }) : null;
     if (missing) return missing;
 

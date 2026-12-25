@@ -241,6 +241,15 @@ describe('mergeSessionMetadataForStartup', () => {
         expect(merged.lifecycleStateSince).toBe(nowMs);
     });
 
+    it('names its own computer on a Session that was moved to it', () => {
+        const merged = mergeSessionMetadataForStartup({
+            current: createTestMetadata({ path: '/home/ben/app', host: '', homeDir: '', machineId: 'machine-ben' }),
+            next: createTestMetadata({ path: '/runtime', host: 'ben', homeDir: '/home/ben', machineId: 'machine-ben' }),
+            nowMs: 1, attachMetadataIdentityPolicy: 'preserve_session_identity', mode: 'attach',
+        });
+        expect(merged).toMatchObject({ path: '/home/ben/app', host: 'ben', homeDir: '/home/ben' });
+    });
+
     it('preserves existing provider resume ids when next does not define them', () => {
         const nowMs = 1;
         const merged = mergeSessionMetadataForStartup({

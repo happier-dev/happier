@@ -465,7 +465,8 @@ export function mergeSessionMetadataForStartup(opts: {
             ];
             for (const key of stableKeys) {
                 const value = opts.current[key];
-                if (value !== undefined && value !== null) {
+                // A move leaves the names of the new computer empty: its first runner fills them.
+                if (value !== undefined && value !== null && !(value === '' && (key === 'host' || key === 'homeDir'))) {
                 (merged as Record<string, unknown>)[key] = value;
                 }
             }

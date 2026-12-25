@@ -42,7 +42,7 @@ function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Ses
         resumeHere: async (...args) => { steps.push('resume'); resumed.push(args); return null; },
         ...overrides,
     });
-    return { move, steps, started, resumed, metadata: () => stored };
+    return { move, steps, started, resumed, metadata: () => stored, write: (next: Metadata) => { stored = next; } };
 }
 
 describe('moveSessionByRecap', () => {
@@ -55,7 +55,7 @@ describe('moveSessionByRecap', () => {
         expect(moved).toMatchObject({ context: { workspaceWrites: 'deny' }, start: { executionTarget: { machineId: BENS },
             directory: { kind: 'path', path: '/home/ben/app' }, allowedTools: ['Read'], approvalProfileId: 'careful', permissionMode: 'plan', transcriptStorage: 'persisted' } });
         expect(session).toMatchObject({ sessionId: 'session-1', dataKey: createSessionDataKeyFixture(), recap: { maxSeedChars: 9000 } });
-        expect(world.metadata()).toMatchObject({ machineId: BENS, path: '/home/ben/app',
+        expect(world.metadata()).toMatchObject({ machineId: BENS, path: '/home/ben/app', host: '', homeDir: '',
             moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
 
         expect(await world.move(OWN, { targetPath: '/home/ada/app' })).toMatchObject({ ok: true });
@@ -67,6 +67,15 @@ describe('moveSessionByRecap', () => {
         const world = sessionWorld({ machineId: BENS, path: '/home/ben/app', moveRecapV1: { v: 1, machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
         await world.move(OWN, { targetPath: '/home/ada/other' });
         expect(world.metadata().moveRecapV1).toEqual({ v: 1, machineId: OWN, path: '/home/ada/other' });
+    });
+
+    it('keeps the names the new computer already wrote about itself', async () => {
+        const world = sessionWorld();
+        await world.move(BENS, { targetPath: '/home/ben/app', updateMetadata: async update => {
+            world.write(world.steps.includes('start') ? { ...world.metadata(), host: 'ben', homeDir: '/home/ben' } : world.metadata());
+            world.write(update(world.metadata()));
+        } });
+        expect(world.metadata()).toMatchObject({ machineId: BENS, host: 'ben', homeDir: '/home/ben' });
     });
 
     it('leaves the Session on its own computer when the other one refuses it', async () => {
