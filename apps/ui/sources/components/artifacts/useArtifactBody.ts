@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readSignInTeamId } from '@/components/teams/entry/teamAuthenticationFailure';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -22,9 +23,7 @@ export function isArtifactKindRefused(body: Readonly<{ state: ArtifactBodyState;
 /** The Team that owns it only accepts another sign-in from this person; the failure names that Team. */
 export function readArtifactSignInTeamId(body: Readonly<{ state: ArtifactBodyState; failure?: unknown }>): string | null {
     const failure = body.state === 'failed' && typeof body.failure === 'object' && body.failure !== null ? body.failure : {};
-    const details = 'code' in failure && failure.code === 'team_authentication_required' && 'details' in failure ? failure.details : null;
-    const teamId = typeof details === 'object' && details !== null && 'signInTeamId' in details ? details.signInTeamId : null;
-    return typeof teamId === 'string' ? teamId : null;
+    return 'code' in failure && failure.code === 'team_authentication_required' && 'details' in failure ? readSignInTeamId(failure.details) : null;
 }
 
 /** The refused kind's header, when its Home opened the row for this person: it names the kind's own page there. */

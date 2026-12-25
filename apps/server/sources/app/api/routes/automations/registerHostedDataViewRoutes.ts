@@ -15,6 +15,7 @@ import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/uti
 import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewDefinition';
 import { HostedDatabaseViewDefinitionSchema } from '@/app/dataViews/hostedDatabaseViewDefinition';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
 import { readHostedDataViewRunResult } from '@/app/dataViews/readHostedDataViewRunResult';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
@@ -158,7 +159,8 @@ export function registerHostedDataViewRoutes(app: Fastify, env = process.env): v
         } },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
-        const result = await readHostedDataView({ actorAccountId: request.userId, id: request.params.id });
+        const result = await readHostedDataView({ actorAccountId: request.userId, id: request.params.id,
+            authentication: readSessionAccessAuthenticationFromRequest(request) });
         return reply.code(result.ok ? 200 : result.code === 'data_view_not_found' ? 404 : 403).send(result);
     });
 }

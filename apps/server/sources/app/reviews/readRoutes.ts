@@ -5,7 +5,7 @@ import {
     REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewContentArtifactTagV1Schema, computeReviewContentArtifactTagV1,
     ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema,
 } from '@happier-dev/protocol/reviews/reviewListV1';
-import { ReviewHumanErrorCodeV1Schema, ReviewHumanErrorV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { ReviewHumanErrorV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewCreationAudienceErrorV1Schema,
     ReviewCreationAudienceRequestV1Schema, ReviewCreationAudienceV1Schema } from '@happier-dev/protocol/reviews/reviewCreationAudienceV1';
@@ -15,11 +15,11 @@ import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDoma
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readBodiesForAdmittedArtifactHeadersInTx } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpHeaderRead, projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
-import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
+import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { listReviewsInTx, projectAdmittedReviewDetail, readAdmittedReviewCountsInTx, readReviewHistoryInTx } from './reviewListService';
-import { resolveReviewAccessInTx } from './reviewAccess';
+import { resolveReviewAccessInTx, reviewNotFoundInTx } from './reviewAccess';
 import { readAdmittedReviewHumanStateInTx } from './reviewHumanService';
-import { reviewHumanErrorHttpStatus } from './reviewHumanRoutes';
+import { reviewHumanErrorBody, reviewHumanErrorHttpStatus } from './reviewHumanRoutes';
 import { ReviewCommentOperationError } from './comments/errors';
 import { resolveReviewCreationPolicyInTx } from './reviewCreationPolicy';
 
@@ -39,10 +39,8 @@ function sendReadError(reply: ReadErrorReply, error: unknown) {
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code === 'review_comment_invalid_filter') return reply.code(400).send({ error: code,
         ...(error instanceof ReviewCommentOperationError ? { message: error.message } : {}) });
-    const human = ReviewHumanErrorCodeV1Schema.safeParse(code);
-    if (human.success) {
-        return reply.code(reviewHumanErrorHttpStatus(human.data)).send({ error: human.data });
-    }
+    const human = reviewHumanErrorBody(error);
+    if (human) return reply.code(reviewHumanErrorHttpStatus(human.error)).send(human);
     const team = TeamErrorCodeV1Schema.safeParse(code);
     if (team.success) return reply.code(teamErrorHttpStatusV1(team.data)).send({ error: team.data });
     throw error;
@@ -51,17 +49,18 @@ function sendReadError(reply: ReadErrorReply, error: unknown) {
 /** Composed detail + human read: runs counts, reviewer requests, and verdicts serially in the admitted transaction. */
 export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
+    authentication?: SessionAccessAuthentication;
     reviewId: string;
     includeContentArtifact: boolean;
     includeHeaderArtifact?: boolean;
     knownContentArtifactTag?: string;
 }>) {
     const deferContentBody = input.includeContentArtifact && input.knownContentArtifactTag !== undefined;
-    const access = await resolveReviewAccessInTx(tx, { actorAccountId: input.actorAccountId, reviewId: input.reviewId,
+    const access = await resolveReviewAccessInTx(tx, { actorAccountId: input.actorAccountId, authentication: input.authentication, reviewId: input.reviewId,
         includeDetail: true,
         includeContentArtifact: input.includeContentArtifact && !deferContentBody,
         includeHeaderArtifact: input.includeHeaderArtifact || deferContentBody });
-    if (!access) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+    if (!access) throw await reviewNotFoundInTx(tx, input);
     const countsById = await readAdmittedReviewCountsInTx(tx, [access.reviewId]);
     const human = await readAdmittedReviewHumanStateInTx(tx, { actorAccountId: input.actorAccountId, access,
         facts: {
@@ -118,7 +117,7 @@ export function registerReviewReadRoutes(app: Fastify) {
         if (request.validationError) return reply.code(400).send({ error: 'review_comment_invalid_request' });
         try {
             return reply.send(await inReadSnapshot(tx => listReviewsInTx(tx, {
-                ...request.body, actorAccountId: request.userId,
+                ...request.body, actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request),
             })));
         } catch (error) { sendReadError(reply, error); return reply; }
     });
@@ -139,6 +138,7 @@ export function registerReviewReadRoutes(app: Fastify) {
         try {
             return reply.send(await inReadSnapshot(tx => readAdmittedReviewGetInTx(tx, {
                 actorAccountId: request.userId,
+                authentication: readSessionAccessAuthenticationFromRequest(request),
                 reviewId: request.body.reviewId,
                 includeContentArtifact: !!request.query[REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1],
                 includeHeaderArtifact: !!request.query[REVIEW_GET_HEADER_ARTIFACT_QUERY_V1],
@@ -156,7 +156,7 @@ export function registerReviewReadRoutes(app: Fastify) {
         if (request.validationError) return reply.code(400).send({ error: 'review_comment_invalid_request' });
         try {
             return reply.send(await inReadSnapshot(tx => readReviewHistoryInTx(tx, {
-                ...request.body, actorAccountId: request.userId,
+                ...request.body, actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request),
             })));
         } catch (error) { sendReadError(reply, error); return reply; }
     });

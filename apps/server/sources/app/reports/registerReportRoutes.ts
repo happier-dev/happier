@@ -3,6 +3,7 @@ import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderRequestV1Schema, Re
   ReportSnapshotRenderUnavailableV1Schema } from '@happier-dev/protocol/reports/reportRenderV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { readArtifactForCaller, readArtifactForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx } from '@/app/artifacts/artifactAccessService';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import type { Fastify } from '@/app/api/types';
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
@@ -26,7 +27,8 @@ export function registerReportRoutes(app: Fastify): void {
       },
     },
   }, async (request, reply) => {
-    const readInput = { actorAccountId: request.userId, artifactId: request.body.artifactId };
+    const readInput = { actorAccountId: request.userId, artifactId: request.body.artifactId,
+      authentication: readSessionAccessAuthenticationFromRequest(request) };
     const read: ReportRenderArtifactRead = request.body.oneTimeSnapshot
       ? await captureReadSnapshot<ReportRenderArtifactRead>(async tx => {
           const header = await readArtifactForCallerInTx(tx, { ...readInput, projection: 'headers' });

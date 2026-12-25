@@ -22,6 +22,12 @@ export function isTeamAuthenticationFailureCode(value: unknown): value is TeamAu
         && (TEAM_AUTHENTICATION_FAILURE_CODES as readonly string[]).includes(value);
 }
 
+/** The Team a refusal names, whose sign-in opens what the person asked for. */
+export function readSignInTeamId(details: unknown): string | null {
+    const teamId = typeof details === 'object' && details !== null && 'signInTeamId' in details ? details.signInTeamId : null;
+    return typeof teamId === 'string' ? teamId : null;
+}
+
 export type TeamAuthenticationFailurePresentation = Readonly<{
     kind: 'unavailable' | 'warning';
     title: string;

@@ -809,7 +809,7 @@ export async function readArtifactHintPublicationsInTx(tx: Tx, artifactIds: read
 
 /** Batched quote admission uses exact ids and the same body, mode and recipient-key projections as an opened Artifact. */
 export async function readArtifactContentAvailabilityForCallerInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifactIds: readonly string[];
+    actorAccountId: string; authentication?: SessionAccessAuthentication; artifactIds: readonly string[];
 }>): Promise<ReadonlySet<string>> {
     const readable = new Set<string>();
     const readRows = (ids: readonly string[]) => tx.artifact.findMany({ where: { id: { in: [...ids] }, ...artifactVisibleWhere }, select: {
@@ -819,7 +819,7 @@ export async function readArtifactContentAvailabilityForCallerInTx(tx: Tx, input
     for (const ids of portableQueryChunks({ values: [...new Set(input.artifactIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
         rows.push(...await readRows(ids));
     }
-    for (const row of await withArtifactAccessFactsInTx(tx, rows, input.actorAccountId)) {
+    for (const row of await withArtifactAccessFactsInTx(tx, rows, input.actorAccountId, undefined, undefined, input.authentication)) {
         const header = projectArtifactAdmittedHeader(row, input.actorAccountId);
         if (header.ok && projectArtifactBody(header.artifact, row).ok) readable.add(row.id);
     }

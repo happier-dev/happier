@@ -20,3 +20,13 @@ export function resourceGrantRelationsSelect(actorAccountId?: string | readonly 
         },
     } } as const;
 }
+
+/** The same relations with what decides whether the caller's credential may use each Team. */
+export function resourceGrantCredentialRelationsSelect(actorAccountId?: string | readonly string[]) {
+    const { grants } = resourceGrantRelationsSelect(actorAccountId);
+    const { team, teamGroup } = grants.select;
+    return { ...grants, select: { ...grants.select,
+        team: { select: { ...team.select, id: true, authenticationPolicy: true } },
+        teamGroup: { select: { ...teamGroup.select, teamId: true, team: { select: { ...teamGroup.select.team.select, id: true, authenticationPolicy: true } } } },
+    } } as const;
+}

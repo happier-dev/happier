@@ -27,7 +27,7 @@ export function ReviewSummaryHost(props: Readonly<{
             workflowTranscript: props.workflowTranscript });
     const relevantServerIds = detail.scope ? [detail.scope.serverId] : [];
     if (!glance) return <HomeReachabilityGate variant="line" relevantServerIds={relevantServerIds}>
-        {detail.error ? <ReviewReadFailure failure={detail.error} onRetry={detail.refresh} />
+        {detail.error ? <ReviewReadFailure failure={detail.error} onRetry={detail.refresh} serverId={detail.scope?.serverId} />
             : <SurfaceStateCard kind="loading" title={t('common.loading')} />}
     </HomeReachabilityGate>;
     return <>

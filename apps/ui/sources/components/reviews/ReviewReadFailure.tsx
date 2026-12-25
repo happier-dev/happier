@@ -1,6 +1,8 @@
 import * as React from 'react';
 
 import { presentLockedArtifact } from '@/components/artifacts/presentLockedArtifact';
+import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
+import { readSignInTeamId } from '@/components/teams/entry/teamAuthenticationFailure';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -12,6 +14,8 @@ import { t } from '@/text';
 export function ReviewReadFailure(props: Readonly<{
     failure: HomeActionFailure;
     onRetry: () => void | Promise<void>;
+    /** The Home that answered; a Team it names is signed in to there. */
+    serverId?: string | null;
     /** The Review's Artifact when it is known; a locked one says what the person is waiting for. */
     artifact?: DecryptedArtifact | null;
     testID?: string;
@@ -22,6 +26,8 @@ export function ReviewReadFailure(props: Readonly<{
     /** A reassurance under the actions (what the failure did not stop). */
     note?: string;
 }>) {
+    const signInTeamId = props.size === 'line' ? null : readSignInTeamId(props.failure.details);
+    if (signInTeamId) return <TeamSignInRequiredCard testID={props.testID ?? 'review-read-failure'} teamId={signInTeamId} serverId={props.serverId ?? null} />;
     if (props.artifact?.isDecrypted === false) {
         const locked = presentLockedArtifact(props.artifact);
         return <SurfaceStateCard testID={props.testID} kind="warning" size={props.size} title={locked.title} reason={locked.body} />;

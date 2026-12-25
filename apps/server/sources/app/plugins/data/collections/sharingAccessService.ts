@@ -42,9 +42,9 @@ function requireManage(context: CollectionSharingContext) {
 function address(input: PluginCollectionSharingAddressV1) {
     return { ownerAccountId: input.ownerAccountId, pluginId: input.pluginId, collectionId: input.collectionId, rowId: input.rowId };
 }
-export function listCollectionGrants(actorAccountId: string, input: PluginCollectionSharingAddressV1): Promise<PluginCollectionSharingGrantsResponseV1> {
+export function listCollectionGrants(actorAccountId: string, input: PluginCollectionSharingAddressV1, authentication?: SessionAccessAuthentication): Promise<PluginCollectionSharingGrantsResponseV1> {
     return inReadSnapshot(async tx => {
-        const { row, access } = await resolveCollectionSharingContextInTx(tx, { ...input, actorAccountId });
+        const { row, access } = await resolveCollectionSharingContextInTx(tx, { ...input, actorAccountId, authentication });
         const grants = await tx.pluginCollectionGrant.findMany({ where: { rowDbId: row.id }, include: {
             team: { select: { name: true } }, teamGroup: { select: { name: true, teamId: true } },
         } });
@@ -62,8 +62,8 @@ export function listCollectionGrants(actorAccountId: string, input: PluginCollec
 }
 
 /** Prospective audiences prepare recipient keys without creating a grant. */
-export function readCollectionRecipientCensus(actorAccountId: string, input: PluginCollectionSharingCensusRequestV1): Promise<PluginCollectionSharingCensusResponseV1> {
-    return inReadSnapshot(tx => readCollectionRecipientCensusInTx(tx, { ...input, actorAccountId }));
+export function readCollectionRecipientCensus(actorAccountId: string, input: PluginCollectionSharingCensusRequestV1, authentication?: SessionAccessAuthentication): Promise<PluginCollectionSharingCensusResponseV1> {
+    return inReadSnapshot(tx => readCollectionRecipientCensusInTx(tx, { ...input, actorAccountId, authentication }));
 }
 
 export async function readCollectionRecipientCensusInTx(tx: Tx, input: CollectionActorInput & Readonly<{ principal?: PrincipalRefV1 }>): Promise<PluginCollectionSharingCensusResponseV1> {
@@ -135,7 +135,7 @@ function validEnvelopes(envelopes: readonly ResourceRecipientKeyEnvelopeInputV1[
 /** First E2EE share commits canonical body CAS, owner/recipient wraps and grant together. */
 export function setCollectionGrant(actorAccountId: string, input: PluginCollectionSharingSetGrantRequestV1, authentication: SessionAccessAuthentication) {
     return inTx(async tx => {
-        const context = await lockMutation(tx, { ...input, actorAccountId }, input.principal);
+        const context = await lockMutation(tx, { ...input, actorAccountId, authentication }, input.principal);
         requireManage(context);
         const { row, access } = context;
         const previous = await readPrincipalGrant(tx, row.id, input.principal);
@@ -183,9 +183,9 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
 }
 
 /** Access ends at the next request; old recipient wraps never admit a reader. */
-export function revokeCollectionGrant(actorAccountId: string, input: PluginCollectionSharingRevokeGrantRequestV1) {
+export function revokeCollectionGrant(actorAccountId: string, input: PluginCollectionSharingRevokeGrantRequestV1, authentication?: SessionAccessAuthentication) {
     return inTx(async tx => {
-        const context = await lockMutation(tx, { ...input, actorAccountId });
+        const context = await lockMutation(tx, { ...input, actorAccountId, authentication });
         requireManage(context);
         const rowDbId = context.row.id;
         const audience = await resolveCollectionAudienceInTx(tx, rowDbId);
@@ -199,9 +199,9 @@ export function revokeCollectionGrant(actorAccountId: string, input: PluginColle
     });
 }
 
-export function commitCollectionRecipientKeys(actorAccountId: string, input: PluginCollectionSharingCommitKeysRequestV1) {
+export function commitCollectionRecipientKeys(actorAccountId: string, input: PluginCollectionSharingCommitKeysRequestV1, authentication?: SessionAccessAuthentication) {
     return inTx(async tx => {
-        const context = await lockMutation(tx, { ...input, actorAccountId });
+        const context = await lockMutation(tx, { ...input, actorAccountId, authentication });
         if (context.access.level === 'view') throw new CollectionSharingError('collection_access_forbidden');
         if (context.access.encryptionMode !== 'e2ee') throw new CollectionSharingError('collection_content_mode_mismatch');
         const ownerEnvelope = await tx.pluginCollectionKeyEnvelope.findUnique({ where: { rowDbId_recipientAccountId: {

@@ -5,9 +5,11 @@ import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { resourceGrantRelationsSelect, projectResourceGrantRows, resolveResourceGrantAudienceInTx, resolveResourceGrantAudienceFromFacts,
+import { projectResourceGrantRows, resourceGrantCallerTeams, resolveResourceGrantAccessFromFacts, withoutRefusedTeamGrants, resolveResourceGrantAudienceInTx, resolveResourceGrantAudienceFromFacts,
     projectResourceRecipientEnvelope, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter,
     type ResourceRecipientEnvelopeStorageAdapter, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
+import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
+import { findSignInTeamId, readRefusedTeamCredentialsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness, type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
@@ -16,12 +18,8 @@ import { buildPluginDomainAccountChangeEntityId, type PluginDomainDataCollection
 import { PLUGIN_COLLECTION_CHANGE_MAX_ROW_IDS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 
 export function collectionAccessFactsSelect(actorAccountId?: string) {
-    const { grants } = resourceGrantRelationsSelect(actorAccountId);
-    return { id: true, accountId: true, account: { select: { encryptionMode: true } }, grants: {
-        ...grants, select: { ...grants.select, teamGroup: {
-            select: { ...grants.select.teamGroup.select, teamId: true },
-        } },
-    } } as const;
+    return { id: true, accountId: true, account: { select: { encryptionMode: true } },
+        grants: resourceGrantCredentialRelationsSelect(actorAccountId) } as const;
 }
 async function readFactsBatch(tx: Tx, rowDbIds: readonly string[], actorAccountId?: string) {
     return tx.pluginCollectionRow.findMany({ where: { id: { in: [...rowDbIds] }, deletedAt: null }, select: collectionAccessFactsSelect(actorAccountId) });
@@ -30,6 +28,22 @@ export function collectionGrantFacts(row: Awaited<ReturnType<typeof readFactsBat
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
     return { ownerAccountId: row.accountId, encryptionMode: mode.status === 'ready' ? mode.mode : null,
         ...projectResourceGrantRows(row.grants) };
+}
+type CollectionGrantRow = Parameters<typeof collectionGrantFacts>[0];
+
+/**
+ * The caller's access to loaded rows, with their credential qualified once for all of them. A Team that
+ * refuses it opens nothing to them; server work without a request credential keeps what a Team shares.
+ */
+export async function admitCollectionRowsInTx(tx: Tx, rows: readonly CollectionGrantRow[], actorAccountId: string, authentication?: SessionAccessAuthentication) {
+    const refused = authentication && await readRefusedTeamCredentialsInTx(tx, { accountId: actorAccountId, authentication,
+        teams: rows.filter(row => row.accountId !== actorAccountId).flatMap(row => resourceGrantCallerTeams(row.grants, actorAccountId)) });
+    const accessWithout = (row: CollectionGrantRow, withheld: typeof refused) => resolveResourceGrantAccessFromFacts(collectionGrantFacts(
+        withheld?.size ? { ...row, grants: withoutRefusedTeamGrants(row.grants, withheld) } : row), actorAccountId);
+    return {
+        accessTo: (row: CollectionGrantRow) => accessWithout(row, refused),
+        signInTeamIdFor: (row: CollectionGrantRow) => findSignInTeamId(refused, withheld => accessWithout(row, withheld)),
+    };
 }
 export const collectionGrantStorageAdapter: ResourceGrantStorageAdapter = {
     async readAccessFactsBatchInTx(tx, rowDbIds, actorAccountId) {

@@ -3,11 +3,11 @@ import { isTeamPrincipalRoleV1, type TeamRoleV1 } from '@happier-dev/protocol/te
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
-import { projectResourceGrantRows, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
+import { projectResourceGrantRows, resourceGrantArmWheres, resourceGrantCallerTeams, withoutRefusedTeamGrants } from '@/app/teams/resourceGrantAccess';
 import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { artifactAudienceAllowsForeignWritesV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
-import { backgroundDeliveryAuthentication, qualifySessionTeamAuthenticationsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { backgroundDeliveryAuthentication, findSignInTeamId, readRefusedTeamCredentialsInTx, type SessionAccessAuthentication, type TeamCredentialRefusal } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { resolveTeamMembershipCapabilitiesV1 } from '@/app/teams/capabilities';
@@ -20,7 +20,8 @@ import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactCl
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
 import { withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
-import { artifactFolderAccessSqlPredicate, artifactFolderInheritedGrants, artifactGrantRelationsSelect, readArtifactSharedFolderPathsInTx, type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
+import { artifactFolderAccessSqlPredicate, artifactFolderInheritedGrants, readArtifactSharedFolderPathsInTx, type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
+import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
 
 export function artifactAccessFactsSelect(actorAccountId?: string | readonly string[]) {
     return { ...artifactAudienceFactsSelect(actorAccountId), account: { select: { encryptionMode: true } } } as const;
@@ -31,7 +32,7 @@ function artifactAudienceFactsSelect(actorAccountId?: string | readonly string[]
         : typeof actorAccountId === 'string' ? actorAccountId : { in: [...actorAccountId] };
     return { id: true, kind: true, accountId: true, ownerTeamId: true, teamEncryptionMode: true, sharedFolderId: true,
         ownerTeam: { select: artifactOwnerTeamSelect(accountId) },
-        grants: artifactGrantRelationsSelect(actorAccountId) } as const;
+        grants: resourceGrantCredentialRelationsSelect(actorAccountId) } as const;
 }
 
 function artifactOwnerTeamSelect(accountId?: string | { in: string[] }) {
@@ -153,8 +154,6 @@ async function readArtifactAccessFactsBatchInTx(tx: Tx, artifactIds: readonly st
     return tx.artifact.findMany({ where: { id: { in: [...artifactIds] }, ...artifactVisibleWhere }, select: artifactAccessFactsSelect(actorAccountId) });
 }
 
-/** What keeps this credential out of a Team: its sign-in, or no usable way to sign in. */
-type TeamCredentialRefusal = 'authentication_required' | 'unavailable';
 export type StoredArtifactAccessFacts = Awaited<ReturnType<typeof readArtifactAccessFactsBatchInTx>>[number];
 export type ArtifactAccessFacts = StoredArtifactAudienceFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true; folderPath?: ArtifactSharedFolderPath; teamCredentialsRefused?: ReadonlyMap<string, TeamCredentialRefusal> }>;
 
@@ -233,22 +232,19 @@ export function resolveArtifactProvenanceRecipientAccountIdsFromFacts(
         .filter(recipient => recipient.canReadProvenance).map(recipient => recipient.accountId));
 }
 
-/** The caller's own view: a Team that refuses their credential opens nothing to them, nor does its Group. Audiences keep every grant. */
-function withoutRefusedTeamGrants(row: ArtifactAccessFacts): ArtifactAccessFacts {
+/** The caller's own view of a row and its folders, without the Teams that refuse their credential. */
+function withoutRefusedArtifactGrants(row: ArtifactAccessFacts): ArtifactAccessFacts {
     const refused = row.teamCredentialsRefused;
     if (!refused) return row;
-    const opens = (grant: Pick<ArtifactAccessFacts['grants'][number], 'teamId' | 'teamGroup'>) => {
-        const teamId = grant.teamId ?? grant.teamGroup?.team.id;
-        return teamId === undefined || !refused.has(teamId);
-    };
-    const openFolder = (folder: ArtifactSharedFolderPath[number]) => ({ ...folder, grants: folder.grants.filter(opens) });
+    const openFolder = (folder: ArtifactSharedFolderPath[number]) => ({ ...folder, grants: withoutRefusedTeamGrants(folder.grants, refused) });
     const [folder, ...ancestors] = row.folderPath ?? [];
-    return { ...row, grants: row.grants.filter(opens), ...(folder ? { folderPath: [openFolder(folder), ...ancestors.map(openFolder)] } : {}) };
+    return { ...row, grants: withoutRefusedTeamGrants(row.grants, refused),
+        ...(folder ? { folderPath: [openFolder(folder), ...ancestors.map(openFolder)] } : {}) };
 }
 
 /** One owner decision for every Artifact reader; generic resource grants remain content-only. */
 export function resolveArtifactAccessFromFacts(facts: ArtifactAccessFacts, actorAccountId: string): ArtifactAccess | null {
-    const row = withoutRefusedTeamGrants(facts);
+    const row = withoutRefusedArtifactGrants(facts);
     const owner = resolveArtifactOwnerFromFacts(row);
     if (!owner) return null;
     if (owner.kind === 'account') {
@@ -267,10 +263,7 @@ export function resolveArtifactAccessFromFacts(facts: ArtifactAccessFacts, actor
 
 /** The caller's own Team, owning or sharing this Artifact, that opens it once they use its sign-in. */
 export function resolveArtifactSignInTeamIdFromFacts(row: ArtifactAccessFacts, actorAccountId: string): string | undefined {
-    const refused = row.teamCredentialsRefused;
-    return refused && [...refused].find(([teamId, refusal]) => refusal === 'authentication_required' && resolveArtifactAccessFromFacts({
-        ...row, teamCredentialsRefused: new Map([...refused].filter(([id]) => id !== teamId)),
-    }, actorAccountId))?.[0];
+    return findSignInTeamId(row.teamCredentialsRefused, teamCredentialsRefused => resolveArtifactAccessFromFacts({ ...row, teamCredentialsRefused }, actorAccountId));
 }
 
 /**
@@ -281,7 +274,7 @@ export function resolveArtifactMemberTeamIdsFromFacts(row: ArtifactAccessFacts, 
     const owner = resolveArtifactOwnerFromFacts(row);
     if (owner?.kind !== 'team') return [];
     return [...(!row.teamCredentialsRefused?.has(owner.teamId) && resolveArtifactOwnerTeamMembership(row, actorAccountId) ? [owner.teamId] : []),
-        ...resolveResourceGrantTeamIdsFromFacts(projectResourceGrantRows(withoutRefusedTeamGrants(row).grants), actorAccountId)];
+        ...resolveResourceGrantTeamIdsFromFacts(projectResourceGrantRows(withoutRefusedArtifactGrants(row).grants), actorAccountId)];
 }
 
 /** Link receipt custody uses this same folder enrichment before adding Source readers. */
@@ -309,19 +302,15 @@ export function artifactEnvelopeUsesAccountRecipient(key: Readonly<{
 export async function qualifyArtifactTeamOwnerRowsInTx<Row extends StoredArtifactAudienceFacts & Pick<ArtifactAccessFacts, 'folderPath'>>(
     tx: Tx, rows: readonly Row[], actorAccountId?: string, authentication?: SessionAccessAuthentication,
 ): Promise<Array<Row & Pick<ArtifactAccessFacts, 'teamCredentialsRefused'>>> {
-    const isCaller = (member: { accountId: string }) => member.accountId === actorAccountId;
-    const teams = new Map((actorAccountId ? rows : []).filter(row => row.accountId !== actorAccountId).flatMap(row => [
-        ...(row.ownerTeam?.memberships.some(isCaller) ? [row.ownerTeam] : []),
-        // Server-side work that brings no request credential keeps what a Team shares; its own Artifacts stay closed.
-        ...(authentication === undefined ? [] : [...row.grants, ...(row.folderPath ?? []).flatMap(folder => folder.grants)].flatMap(grant =>
-            grant.team?.memberships.some(isCaller) ? [grant.team]
-                : grant.teamGroup?.memberships.some(member => isCaller(member.teamMembership)) ? [grant.teamGroup.team] : [])),
-    ]).flatMap(team => team.authenticationPolicy == null ? [] : [[team.id, team] as const]));
-    if (!actorAccountId || teams.size === 0) return [...rows];
-    const qualifications = await qualifySessionTeamAuthenticationsInTx(tx, {
-        accountId: actorAccountId, teams: [...teams.values()], authentication: authentication ?? backgroundDeliveryAuthentication(),
-    });
-    const teamCredentialsRefused = new Map([...qualifications].flatMap(([teamId, { status }]) => status === 'satisfied' ? [] : [[teamId, status] as const]));
+    if (!actorAccountId) return [...rows];
+    const teamCredentialsRefused = await readRefusedTeamCredentialsInTx(tx, { accountId: actorAccountId,
+        authentication: authentication ?? backgroundDeliveryAuthentication(),
+        teams: rows.filter(row => row.accountId !== actorAccountId).flatMap(row => [
+            ...(row.ownerTeam?.memberships.some(member => member.accountId === actorAccountId) ? [row.ownerTeam] : []),
+            // Server-side work that brings no request credential keeps what a Team shares; its own Artifacts stay closed.
+            ...(authentication === undefined ? [] : resourceGrantCallerTeams(
+                [...row.grants, ...(row.folderPath ?? []).flatMap(folder => folder.grants)], actorAccountId)),
+        ]) });
     return teamCredentialsRefused.size === 0 ? [...rows] : rows.map(row => ({ ...row, teamCredentialsRefused }));
 }
 

@@ -1,9 +1,10 @@
-import { ReviewHumanErrorCodeV1Schema, ReviewHumanGetInputV1Schema, ReviewReviewersSetInputV1Schema, ReviewVerdictSubmitInputV1Schema, type ReviewHumanErrorCodeV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { ReviewHumanErrorV1Schema, ReviewHumanGetInputV1Schema, ReviewReviewersSetInputV1Schema, ReviewVerdictSubmitInputV1Schema, type ReviewHumanErrorCodeV1, type ReviewHumanErrorV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { z } from 'zod/mini';
 import type { Fastify } from '@/app/api/types';
 import { httpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
-import { resolveReviewAccessInTx } from './reviewAccess';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
+import { resolveReviewAccessInTx, reviewNotFoundInTx } from './reviewAccess';
 import { readAdmittedReviewHumanStateInTx, setAdmittedReviewersInTx, submitAdmittedReviewVerdictInTx } from './reviewHumanService';
 
 export function reviewHumanErrorHttpStatus(code: ReviewHumanErrorCodeV1): 400 | 403 | 404 | 409 {
@@ -13,10 +14,17 @@ export function reviewHumanErrorHttpStatus(code: ReviewHumanErrorCodeV1): 400 | 
     return 400;
 }
 
-function sendError(reply: { code(status: number): { send(body: { error: string }): unknown } }, error: unknown) {
-    const code = ReviewHumanErrorCodeV1Schema.safeParse(error && typeof error === 'object' && 'code' in error ? error.code : undefined);
-    if (!code.success) throw error;
-    return reply.code(reviewHumanErrorHttpStatus(code.data)).send({ error: code.data });
+/** The typed refusal a Review route answers, or undefined for anything it does not own. */
+export function reviewHumanErrorBody(error: unknown): ReviewHumanErrorV1 | undefined {
+    if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
+    const body = ReviewHumanErrorV1Schema.safeParse({ error: error.code, ...('signInTeamId' in error ? { signInTeamId: error.signInTeamId } : {}) });
+    return body.success ? body.data : undefined;
+}
+
+function sendError(reply: { code(status: number): { send(body: ReviewHumanErrorV1): unknown } }, error: unknown) {
+    const body = reviewHumanErrorBody(error);
+    if (!body) throw error;
+    return reply.code(reviewHumanErrorHttpStatus(body.error)).send(body);
 }
 
 export function registerReviewHumanRoutes(app: Fastify) {
@@ -29,8 +37,10 @@ export function registerReviewHumanRoutes(app: Fastify) {
         if (!parsed.success) return reply.code(400).send({ error: 'review_invalid_request' });
         try {
             return reply.send(await inReadSnapshot(async tx => {
-                const access = await resolveReviewAccessInTx(tx, { actorAccountId: request.userId, reviewId: parsed.data.reviewId });
-                if (!access) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+                const reader = { actorAccountId: request.userId, reviewId: parsed.data.reviewId,
+                    authentication: readSessionAccessAuthenticationFromRequest(request) };
+                const access = await resolveReviewAccessInTx(tx, reader);
+                if (!access) throw await reviewNotFoundInTx(tx, reader);
                 return readAdmittedReviewHumanStateInTx(tx, { actorAccountId: request.userId, access });
             }));
         } catch (error) { return sendError(reply, error); }
@@ -44,8 +54,10 @@ export function registerReviewHumanRoutes(app: Fastify) {
         if (!parsed.success) return reply.code(400).send({ error: 'review_invalid_request' });
         try {
             return reply.send(await inTx(async tx => {
-                const access = await resolveReviewAccessInTx(tx, { actorAccountId: request.userId, reviewId: parsed.data.reviewId });
-                if (!access) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+                const reader = { actorAccountId: request.userId, reviewId: parsed.data.reviewId,
+                    authentication: readSessionAccessAuthenticationFromRequest(request) };
+                const access = await resolveReviewAccessInTx(tx, reader);
+                if (!access) throw await reviewNotFoundInTx(tx, reader);
                 return setAdmittedReviewersInTx(tx, { actorAccountId: request.userId, access, request: parsed.data });
             }));
         } catch (error) { return sendError(reply, error); }
@@ -57,8 +69,10 @@ export function registerReviewHumanRoutes(app: Fastify) {
         if (!parsed.success) return reply.code(400).send({ error: 'review_invalid_request' });
         try {
             return reply.send(await inTx(async tx => {
-                const access = await resolveReviewAccessInTx(tx, { actorAccountId: request.userId, reviewId: parsed.data.reviewId });
-                if (!access) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+                const reader = { actorAccountId: request.userId, reviewId: parsed.data.reviewId,
+                    authentication: readSessionAccessAuthenticationFromRequest(request) };
+                const access = await resolveReviewAccessInTx(tx, reader);
+                if (!access) throw await reviewNotFoundInTx(tx, reader);
                 return submitAdmittedReviewVerdictInTx(tx, { actorAccountId: request.userId, access, request: parsed.data });
             }));
         } catch (error) { return sendError(reply, error); }

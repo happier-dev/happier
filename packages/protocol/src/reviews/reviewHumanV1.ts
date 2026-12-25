@@ -168,7 +168,10 @@ export const ReviewHumanErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'review_verdict_content_mismatch', 'review_verdict_revision_mismatch', 'present_user_required',
 ]));
 export type ReviewHumanErrorCodeV1 = z.infer<typeof ReviewHumanErrorCodeV1Schema>;
-export const ReviewHumanErrorV1Schema = lazyZodSchema(() => z.strictObject({ error: ReviewHumanErrorCodeV1Schema }));
+export const ReviewHumanErrorV1Schema = lazyZodSchema(() => z.strictObject({ error: ReviewHumanErrorCodeV1Schema,
+  /** The caller's own Team that opens this Review once they use its sign-in. */
+  signInTeamId: z.optional(z.string().check(z.minLength(1))) }));
+export type ReviewHumanErrorV1 = z.infer<typeof ReviewHumanErrorV1Schema>;
 /** Prose that was written but not opened for this reader, in the Review comment opener's locked form. */
 export const ReviewVerdictLockedBodyV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.literal('locked'),

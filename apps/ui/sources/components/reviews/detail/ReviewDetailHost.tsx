@@ -41,6 +41,7 @@ import { openedReviewDetailContent } from '@/sync/engine/reviews/detail';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { ReviewReadFailure } from '../ReviewReadFailure';
+import { readSignInTeamId } from '@/components/teams/entry/teamAuthenticationFailure';
 import { useReviewHumanActions } from '../useReviewHumanActions';
 import { useReviewHistory } from '../useReviewHistory';
 import { useReviewComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
@@ -540,13 +541,13 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
     return <UnboundSessionHomeScopeCard resolution={resolution} serverId={props.serverId} testIDPrefix="review-detail" />;
   }
   if (!artifact) {
-    // Not found and not shared read alike, as on the Artifact page.
-    if (detail.error?.code === 'review_not_found') {
+    // Not found and not shared read alike, as on the Artifact page; a Team that asks for its sign-in is named below.
+    if (detail.error?.code === 'review_not_found' && !readSignInTeamId(detail.error.details)) {
       return <ReviewDetailState kind="missing" reason={t('artifacts.notFoundReason')}
         onBackToArtifacts={props.presentation === 'embedded' ? undefined : () => router.push('/artifacts' as never)} />;
     }
     const failure = detail.error ?? detail.data?.recordFailure;
-    return failure ? <ReviewReadFailure testID="review-detail:failed" failure={failure} onRetry={detail.refresh} />
+    return failure ? <ReviewReadFailure testID="review-detail:failed" failure={failure} onRetry={detail.refresh} serverId={detail.scope?.serverId} />
       : <ReviewDetailState kind={detail.data ? 'missing' : 'loading'} />;
   }
   return <ServerCredentialAccountScopeBindingProvider serverId={detail.scope?.serverId ?? null} state={detail.bindingState}>

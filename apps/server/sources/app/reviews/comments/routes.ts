@@ -415,7 +415,7 @@ async function resolveRequestReviewAccess(request: Parameters<ReviewCommentRoute
     const reviewId = explicit ?? bound[0];
     if (!reviewId) return undefined;
     if ([...memberships.values()].some(id => id !== reviewId)) throw new ReviewCommentOperationError("review_comment_permission_denied", "Comment targets must belong to one Review");
-    const access = await reads.reviewAccess(request.userId, reviewId);
+    const access = await reads.reviewAccess(request.userId, reviewId, readSessionAccessAuthenticationFromRequest(request));
     if (!access) throw new ReviewCommentOperationError("review_comment_not_found", "Review not found");
     if (!access.encryptionMode) throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Review encryption state is unavailable");
     return access;

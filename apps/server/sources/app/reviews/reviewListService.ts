@@ -7,6 +7,7 @@ import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
 import { resolveTeamArtifactScopeInTx } from '@/app/artifacts/artifactTeamResourceQuery';
 import { createArtifactResourceSpaceMembershipWhere } from '@/app/session/organization/organizationQueries';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { artifactAccessSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
@@ -63,6 +64,8 @@ type ReviewCandidateRow = {
     sourceSessionId: string | null;
     sourceSessionSeq: number | bigint | null;
 };
+
+type ReviewReader = Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication }>;
 
 /** Admit and filter each grant arm before the keyset page. */
 async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { actorAccountId: string }, before?: Readonly<{ id: string; updatedAt: Date }>): Promise<ReviewCandidateRow[]> {
@@ -209,8 +212,8 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
         .slice(0, take);
 }
 
-export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { actorAccountId: string }): Promise<ReviewListResponseV1> {
-    const { actorAccountId, ...parsed } = input;
+export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & ReviewReader): Promise<ReviewListResponseV1> {
+    const { actorAccountId, authentication, ...parsed } = input;
     let before: Readonly<{ id: string; updatedAt: Date }> | undefined;
     if (parsed.cursor) {
         let decoded: unknown;
@@ -259,7 +262,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
     }
     const sharedCapabilities = sharedIds.length === 0
         ? new Map<string, Awaited<ReturnType<typeof resolveArtifactAccessBatchInTx>> extends ReadonlyMap<string, infer T> ? T : never>()
-        : await resolveArtifactAccessBatchInTx(tx, { actorAccountId, artifactIds: sharedIds });
+        : await resolveArtifactAccessBatchInTx(tx, { actorAccountId, authentication, artifactIds: sharedIds });
     const needsYou = await readAdmittedReviewNeedsYouInTx(tx, { actorAccountId,
         currentRequests,
         reviews: page.flatMap<ReviewAccessCapability>(row => {
@@ -365,20 +368,27 @@ export async function readAdmittedReviewCountsInTx(tx: Tx, reviewIds: readonly s
 }
 
 /** Exact identities across the selected workflow's authorized earlier Reviews; decisions remain Review-local. */
-export function readReviewHistoryInTx(tx: Tx, input: ReviewWorkflowHistoryRequestV1 & { actorAccountId: string }): Promise<ReviewWorkflowHistoryResponseV1>;
-export function readReviewHistoryInTx(tx: Tx, input: ReviewSeenBeforeRequestV1 & { actorAccountId: string }): Promise<ReviewSeenBeforeResponseV1>;
-export function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV1 & { actorAccountId: string }): Promise<ReviewHistoryResponseV1>;
-export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV1 & { actorAccountId: string }): Promise<ReviewHistoryResponseV1> {
+export function readReviewHistoryInTx(tx: Tx, input: ReviewWorkflowHistoryRequestV1 & ReviewReader): Promise<ReviewWorkflowHistoryResponseV1>;
+export function readReviewHistoryInTx(tx: Tx, input: ReviewSeenBeforeRequestV1 & ReviewReader): Promise<ReviewSeenBeforeResponseV1>;
+export function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV1 & ReviewReader): Promise<ReviewHistoryResponseV1>;
+export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV1 & ReviewReader): Promise<ReviewHistoryResponseV1> {
     if ('findingIdentity' in input) return readReviewSeenBeforeInTx(tx, input);
     const { col, identifier } = dialect();
     type Row = { previousReviewId: string | null; findingIdentity: string | null; priorReviewCount: number | bigint;
         firstObservedAt: Date | string | number | bigint; inCurrentReview: number | bigint; inPreviousReview: number | bigint; openReviewCount: number | bigint;
         priorRunCount: number | bigint | null; appearanceReviewId: string | null; roundOrdinal: number | null;
         runId: string | null; reviewerId: string | null; machineId: string | null; sessionId: string | null };
+    const inWorkflow = sql`FROM ${identifier('Artifact')} a JOIN ${identifier('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${col('a', 'id')}
+        WHERE ${authorized(input.actorAccountId)} AND ${col('m', 'workflowId')} = ${input.workflowId}`;
+    // The history counts in the database, so what a Team keeps behind its sign-in leaves it first.
+    const shared = input.authentication ? (await tx.$queryRaw<Array<{ id: string }>>(sql`SELECT ${col('a', 'id')} AS id ${inWorkflow}
+        AND (${col('a', 'accountId')} IS NULL OR ${col('a', 'accountId')} <> ${input.actorAccountId})`)).map(row => row.id) : [];
+    const opened = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId,
+        authentication: input.authentication, artifactIds: shared });
+    const withheld = shared.filter(id => !opened.has(id));
     const rows = await tx.$queryRaw<Row[]>(sql`WITH authorized_reviews AS (
-        SELECT ${col('a', 'id')} AS id, ${col('a', 'createdAt')} AS observed FROM ${identifier('Artifact')} a
-        JOIN ${identifier('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${col('a', 'id')}
-        WHERE ${authorized(input.actorAccountId)} AND ${col('m', 'workflowId')} = ${input.workflowId}
+        SELECT ${col('a', 'id')} AS id, ${col('a', 'createdAt')} AS observed ${inWorkflow}
+        ${withheld.length === 0 ? prismaRuntime.empty : sql`AND ${col('a', 'id')} NOT IN (${sqlTextSetSubquery(storageSql().dialect, withheld, 'utf8mb4_unicode_ci')})`}
     ), current_review AS (SELECT * FROM authorized_reviews WHERE id = ${input.reviewId}),
     earlier_reviews AS (SELECT r.* FROM authorized_reviews r JOIN current_review n ON r.observed < n.observed OR (r.observed = n.observed AND r.id < n.id)),
     previous_review AS (SELECT id FROM earlier_reviews ORDER BY observed DESC, id DESC LIMIT 1),
@@ -427,9 +437,7 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
 }
 
 /** Exact earlier links only: Artifact admission owns visibility and each Review owns its decisions. */
-export async function readReviewSeenBeforeInTx(tx: Tx, input: ReviewSeenBeforeRequestV1 & { actorAccountId: string }): Promise<ReviewSeenBeforeResponseV1> {
-    const admitted = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId, artifactIds: [input.reviewId] });
-    if (!admitted.has(input.reviewId)) return { matches: [] };
+export async function readReviewSeenBeforeInTx(tx: Tx, input: ReviewSeenBeforeRequestV1 & ReviewReader): Promise<ReviewSeenBeforeResponseV1> {
     const root: Prisma.ReviewCommentWhereInput = { findingIdentity: input.findingIdentity, parentCommentId: null, tombstoneJson: null };
     const selected = await tx.artifact.findFirst({
         where: { ...artifactVisibleWhere, id: input.reviewId, reviewMetadata: { isNot: null } },
@@ -457,6 +465,10 @@ export async function readReviewSeenBeforeInTx(tx: Tx, input: ReviewSeenBeforeRe
             AND ${matchingContext} AND ${authorized(input.actorAccountId)}
             AND (${col('a', 'createdAt')} < ${selected.createdAt}
                 OR (${col('a', 'createdAt')} = ${selected.createdAt} AND ${col('a', 'id')} < ${selected.id}))`);
-    return { matches: rows.map(row => ({ ...row, createdAt: millis(row.createdAt) }))
+    // One admission for the selected Review and its earlier matches: a Team's sign-in may withhold any of them.
+    const admitted = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId,
+        authentication: input.authentication, artifactIds: [input.reviewId, ...rows.map(row => row.reviewId)] });
+    if (!admitted.has(input.reviewId)) return { matches: [] };
+    return { matches: rows.filter(row => admitted.has(row.reviewId)).map(row => ({ ...row, createdAt: millis(row.createdAt) }))
         .sort((left, right) => right.createdAt - left.createdAt || right.reviewId.localeCompare(left.reviewId)) };
 }

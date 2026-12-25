@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
-import { resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx, type ArtifactAccess, type ArtifactFullReadResult, type ArtifactListReadResult } from '@/app/artifacts/artifactAccessService';
+import { resolveArtifactAccessBatchInTx, resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx, type ArtifactAccess, type ArtifactFullReadResult, type ArtifactListReadResult } from '@/app/artifacts/artifactAccessService';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 
 /** One request's admitted Artifact authority for a durable Review. */
@@ -18,13 +19,13 @@ export type ReviewDetailAdmission = ReviewAccessCapability & Readonly<{
     header?: ArtifactListReadResult;
 }>;
 
-type ReviewAccessInput = Readonly<{ actorAccountId: string; reviewId: string }>;
+type ReviewAccessInput = Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication; reviewId: string }>;
 type ReviewDetailInput = Readonly<{ includeDetail?: true; includeContentArtifact?: boolean; includeHeaderArtifact?: boolean }>;
 
 export function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput & ReviewDetailInput & { includeDetail: true }): Promise<ReviewDetailAdmission | null>;
 export function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput): Promise<ReviewAccessCapability | null>;
 export async function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput & ReviewDetailInput): Promise<ReviewAccessCapability | ReviewDetailAdmission | null> {
-    const artifactInput = { actorAccountId: input.actorAccountId, artifactId: input.reviewId,
+    const artifactInput = { actorAccountId: input.actorAccountId, authentication: input.authentication, artifactId: input.reviewId,
         includeContent: input.includeContentArtifact, includeHeader: input.includeHeaderArtifact };
     const artifact = input.includeDetail ? await resolveArtifactAccessWithTimestampsInTx(tx, artifactInput) : null;
     const access = input.includeDetail ? artifact?.access : await resolveArtifactAccessInTx(tx, artifactInput);
@@ -40,4 +41,12 @@ export async function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput &
     }
     const metadata = await tx.reviewMetadata.findUnique({ where, select: { artifactId: true, currentRoundOrdinal: true } });
     return metadata ? { ...capability, currentRoundOrdinal: metadata.currentRoundOrdinal } : null;
+}
+
+/** The refusal for a Review that did not open; it names the caller's own Team when its sign-in would open it. */
+export async function reviewNotFoundInTx(tx: Tx, input: ReviewAccessInput) {
+    const signInTeamIds = new Map<string, string>();
+    await resolveArtifactAccessBatchInTx(tx, { actorAccountId: input.actorAccountId, authentication: input.authentication,
+        artifactIds: [input.reviewId], signInTeamIds });
+    return Object.assign(new Error('review_not_found'), { code: 'review_not_found' as const, signInTeamId: signInTeamIds.get(input.reviewId) });
 }

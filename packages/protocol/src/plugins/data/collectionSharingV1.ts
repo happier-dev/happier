@@ -87,6 +87,8 @@ export const PluginCollectionSharingListResponseV1Schema = lazyZodSchema(() => z
 }));
 export type PluginCollectionSharingListResponseV1 = z.infer<typeof PluginCollectionSharingListResponseV1Schema>;
 export const PluginCollectionSharingErrorV1Schema = lazyZodSchema(() => z.union([
+  /** `signInTeamId` names the caller's own Team that opens the row once they use its sign-in. */
+  z.strictObject({ error: z.literal('collection_unavailable'), signInTeamId: z.string().check(z.minLength(1)) }),
   PluginCollectionReadErrorV1Schema,
   PluginCollectionMutationErrorV1Schema,
   z.strictObject({ error: z.enum([

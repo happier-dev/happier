@@ -1,5 +1,6 @@
 import { inTx } from '@/storage/inTx';
 import { resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
 export type HostedDataViewInvalidationResult =
     | Readonly<{ ok: true; status: 'invalidated' | 'already_invalidated' }>
@@ -10,6 +11,7 @@ export async function invalidateHostedDataView(input: Readonly<{
     hostedDataViewId: string;
     viewRevision: number;
     requesterAccountId: string;
+    authentication?: SessionAccessAuthentication;
 }>): Promise<HostedDataViewInvalidationResult> {
     return inTx(async tx => {
         const view = await tx.dataView.findUnique({ where: { id: input.hostedDataViewId },
@@ -17,7 +19,7 @@ export async function invalidateHostedDataView(input: Readonly<{
                 invalidatedAt: true, invalidatedForViewRevision: true } });
         if (!view) return { ok: false, code: 'data_view_not_found' };
         const access = await resolveArtifactAccessInTx(tx, {
-            actorAccountId: input.requesterAccountId, artifactId: view.viewArtifactId,
+            actorAccountId: input.requesterAccountId, authentication: input.authentication, artifactId: view.viewArtifactId,
         });
         if (!access || access.ownerAccountId !== view.accountId || access.level === 'view') {
             return { ok: false, code: 'data_view_access_denied' };

@@ -2060,6 +2060,11 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 formatSharedSavedSecretRefV1("resource_direct_grant"),
                 formatSharedSavedSecretRefV1("resource_restricted_team"),
             ].sort());
+        // An Agent on the member's own computer reads it while that computer holds the sign-in it was connected with.
+        for (const [authentication, expected] of [[qualified, 2], [unqualified, 1]] as const) {
+            expect(await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, member.id,
+                { ...authentication, authenticationAuthority: "account_automation" }))).toHaveLength(expected);
+        }
 
         for (const [resourceId, authentication, expected] of [
             ['resource_restricted_team', unqualified, false],

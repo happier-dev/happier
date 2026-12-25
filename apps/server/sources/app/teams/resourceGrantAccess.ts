@@ -72,6 +72,27 @@ export function projectResourceGrantRows<T extends Readonly<{
     };
 }
 
+type CredentialTeam = Readonly<{ id: string; authenticationPolicy: unknown }>;
+type CredentialGrant = Readonly<{
+    team: (CredentialTeam & Readonly<{ memberships: readonly Readonly<{ accountId: string }>[] }>) | null;
+    teamGroup: Readonly<{ team: CredentialTeam; memberships: readonly Readonly<{ teamMembership: Readonly<{ accountId: string }> }>[] }> | null;
+}>;
+
+/** The caller's own Teams, directly or through a Group, that share something in these grants. */
+export function resourceGrantCallerTeams(grants: readonly CredentialGrant[], actorAccountId: string): CredentialTeam[] {
+    return grants.flatMap(({ team, teamGroup }) => team?.memberships.some(member => member.accountId === actorAccountId) ? [team]
+        : teamGroup?.memberships.some(member => member.teamMembership.accountId === actorAccountId) ? [teamGroup.team] : []);
+}
+
+/** The caller's own view: a Team that refuses their credential opens nothing to them, nor does its Group. Audiences keep every grant. */
+export function withoutRefusedTeamGrants<Grant extends CredentialGrant>(grants: readonly Grant[],
+    refused: Pick<ReadonlyMap<string, unknown>, 'has'>): Grant[] {
+    return grants.filter(({ team, teamGroup }) => {
+        const teamId = (team ?? teamGroup?.team)?.id;
+        return teamId === undefined || !refused.has(teamId);
+    });
+}
+
 /** Lifecycle facts are supplied by the existing membership owners; grant matching lives here. */
 export type ResourceGrantPrincipalFacts =
     | Readonly<{ kind: 'account'; accountId: string; active: boolean }>

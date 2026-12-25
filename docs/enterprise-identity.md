@@ -714,7 +714,11 @@ A Session detail, status or read-batch answer refused by such a policy is
 settles on it and leads to that Team's sign-in; it does not retry. A Discussion answers the same
 way. A Doc the Team owns, or that is shared with it or one of its Groups (also through a folder),
 keeps `artifact_not_found` and carries `signInTeamId` beside it; who also has the Doc in another way
-reads it without that sign-in. Only an active member, for whom nothing but that sign-in is
+reads it without that sign-in. Everything else shared with a Team or Group follows the same rule
+through `withoutRefusedTeamGrants`: Reviews (`review_not_found`), plugin collection rows
+(`collection_unavailable`) and a second opinion on a Doc (`team_authentication_required`) name the Team;
+reports and hosted data views keep their own refusal, and lists leave such rows out. Audiences and
+key recipients keep every grant. Only an active member, for whom nothing but that sign-in is
 missing, is told; everybody else reads "not found".
 
 A restricted policy guards reading. Whether a member may be told that something happened

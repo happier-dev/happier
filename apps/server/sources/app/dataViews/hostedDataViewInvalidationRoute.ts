@@ -6,6 +6,7 @@ import { HostedDataViewInvalidateInputV1Schema,
 import type { Fastify } from '@/app/api/types';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { invalidateHostedDataView } from './hostedDataViewInvalidationService';
 
 export function registerHostedDataViewInvalidationRoute(app: Fastify): void {
@@ -22,6 +23,7 @@ export function registerHostedDataViewInvalidationRoute(app: Fastify): void {
         const result = await invalidateHostedDataView({
             ...request.body,
             requesterAccountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (result.ok) return reply.code(200).send(result);
         const status = result.code === 'data_view_not_found' ? 404

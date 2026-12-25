@@ -4,6 +4,7 @@ import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx } from '@/app/artifacts/artifactAccessService';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { HostedDataViewDeliveryBindingV1Schema, type HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
@@ -191,7 +192,7 @@ function publicHostedDataViewSourceRef(sourceRef: unknown) {
     return publicSourceRef;
 }
 
-export async function readHostedDataView(input: Readonly<{ actorAccountId: string; id: string }>) {
+export async function readHostedDataView(input: Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication; id: string }>) {
     const view = await db.dataView.findUnique({ where: { id: input.id }, select: {
         id: true,
         accountId: true,
@@ -206,7 +207,7 @@ export async function readHostedDataView(input: Readonly<{ actorAccountId: strin
     } });
     if (!view) return { ok: false as const, code: 'data_view_not_found' as const };
     const access = await resolveArtifactAccessInTx(db, {
-        actorAccountId: input.actorAccountId, artifactId: view.viewArtifactId,
+        actorAccountId: input.actorAccountId, authentication: input.authentication, artifactId: view.viewArtifactId,
     });
     if (!access || access.ownerAccountId !== view.accountId) {
         return { ok: false as const, code: 'data_view_access_denied' as const };

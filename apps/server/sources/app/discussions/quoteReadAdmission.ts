@@ -154,7 +154,8 @@ export async function admitDiscussionQuoteSourcesInTx(tx: Tx, input: Readonly<{
 
     const docArtifactIds = [...new Set([...sources.values()].flatMap(source => source.kind === 'doc' ? [source.doc.ref.artifactId] : []))];
     const readableDocs = docArtifactIds.length > 0
-        ? await readArtifactContentAvailabilityForCallerInTx(tx, { actorAccountId: input.actorAccountId, artifactIds: docArtifactIds })
+        ? await readArtifactContentAvailabilityForCallerInTx(tx, { actorAccountId: input.actorAccountId,
+            authentication: input.authentication, artifactIds: docArtifactIds })
         : new Set<string>();
 
     const preliminary = new Map<string, Readonly<{ source: DiscussionQuoteSource; admission: DiscussionResult<void> }>>();

@@ -185,3 +185,22 @@ it('opens a cold Review link in its named Home with one bundled detail and a par
         storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
     }
 });
+
+it('asks for the sign-in of the Team that shares the Review instead of saying it is missing', async () => {
+    const id = 'team-review';
+    const home = await addReviewHome(id, 'alice', 'Team round', true);
+    homes.answer(home.serverId, `POST ${detailPath}`, { status: 404, body: { error: 'review_not_found', signInTeamId: 'design-team' } });
+    const previous = storage.getState();
+    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    navigator.params = { id, serverId: home.serverId };
+    const screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:failed')).not.toBeNull());
+        expect(screen.findByTestId('review-detail:failed-action')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('teams.entry.ssoRequiredTitle'));
+    } finally {
+        await screen.unmount();
+        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+    }
+});

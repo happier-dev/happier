@@ -226,6 +226,25 @@ export async function qualifySessionTeamAuthenticationsInTx(tx: Tx, input: Reado
     });
 }
 
+/** What keeps a credential out of a Team: its sign-in, or no usable way to sign in. */
+export type TeamCredentialRefusal = 'authentication_required' | 'unavailable';
+
+/** Which of these Teams refuse this credential. What such a Team shares opens nothing to the caller. */
+export async function readRefusedTeamCredentialsInTx(tx: Tx, input: Parameters<typeof qualifySessionTeamAuthenticationsInTx>[1],
+): Promise<ReadonlyMap<string, TeamCredentialRefusal>> {
+    const teams = [...new Map(input.teams.flatMap(team => team.authenticationPolicy == null ? [] : [[team.id, team] as const])).values()];
+    if (teams.length === 0) return new Map();
+    return new Map([...await qualifySessionTeamAuthenticationsInTx(tx, { ...input, teams })]
+        .flatMap(([teamId, { status }]) => status === 'satisfied' ? [] : [[teamId, status] as const]));
+}
+
+/** The caller's own Team that opens the resource once they use its sign-in; `opens` decides access under the remaining refusals. */
+export function findSignInTeamId(refused: ReadonlyMap<string, TeamCredentialRefusal> | undefined,
+    opens: (refused: ReadonlyMap<string, TeamCredentialRefusal>) => unknown): string | undefined {
+    return refused && [...refused].find(([teamId, refusal]) => refusal === 'authentication_required'
+        && opens(new Map([...refused].filter(([id]) => id !== teamId))))?.[0];
+}
+
 /**
  * Teams whose required company sign-in last answered that this Account may not come in, and that
  * accept nothing else the Account has. Only such a Team stops reaching the person; what they have

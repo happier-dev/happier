@@ -24,7 +24,8 @@ async function respond(reply: FastifyReply, operation: () => Promise<unknown>) {
         if (error instanceof CollectionSharingError || error instanceof PluginCollectionReadOperationError) {
             const status = error.code === 'collection_unavailable' ? 404 : error.code === 'collection_access_forbidden' ? 403
                 : error.code === 'collection_query_invalid' || error.code === 'collection_cursor_invalid' ? 400 : 409;
-            return reply.code(status).send({ error: error.code });
+            return reply.code(status).send({ error: error.code,
+                ...(error instanceof CollectionSharingError && error.signInTeamId !== undefined ? { signInTeamId: error.signInTeamId } : {}) });
         }
         if (error instanceof PluginCollectionMutationOperationError) return reply.code(409).send(error.toWireError());
         throw error;
@@ -37,12 +38,12 @@ export function collectionSharingRoutes(app: Fastify) {
     app.post(paths.grants, { ...options, schema: { body: PluginCollectionSharingAddressV1Schema,
         response: { 200: PluginCollectionSharingGrantsResponseV1Schema, ...failures } } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'collection_query_invalid' });
-        return respond(reply, () => listCollectionGrants(request.userId, request.body));
+        return respond(reply, () => listCollectionGrants(request.userId, request.body, readSessionAccessAuthenticationFromRequest(request)));
     });
     app.post(paths.census, { ...options, schema: { body: PluginCollectionSharingCensusRequestV1Schema,
         response: { 200: PluginCollectionSharingCensusResponseV1Schema, ...failures } } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'collection_query_invalid' });
-        return respond(reply, () => readCollectionRecipientCensus(request.userId, request.body));
+        return respond(reply, () => readCollectionRecipientCensus(request.userId, request.body, readSessionAccessAuthenticationFromRequest(request)));
     });
     app.post(paths.setGrant, { ...options, schema: { body: PluginCollectionSharingSetGrantRequestV1Schema,
         response: { 200: PluginCollectionSharingMutationResponseV1Schema, ...failures } } }, async (request, reply) => {
@@ -52,17 +53,17 @@ export function collectionSharingRoutes(app: Fastify) {
     app.post(paths.revokeGrant, { ...options, schema: { body: PluginCollectionSharingRevokeGrantRequestV1Schema,
         response: { 200: PluginCollectionSharingMutationResponseV1Schema, ...failures } } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'collection_query_invalid' });
-        return respond(reply, () => revokeCollectionGrant(request.userId, request.body));
+        return respond(reply, () => revokeCollectionGrant(request.userId, request.body, readSessionAccessAuthenticationFromRequest(request)));
     });
     app.post(paths.commitKeys, { ...options, schema: { body: PluginCollectionSharingCommitKeysRequestV1Schema,
         response: { 200: PluginCollectionSharingCommitKeysResponseV1Schema, ...failures } } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'collection_query_invalid' });
-        return respond(reply, () => commitCollectionRecipientKeys(request.userId, request.body));
+        return respond(reply, () => commitCollectionRecipientKeys(request.userId, request.body, readSessionAccessAuthenticationFromRequest(request)));
     });
     app.post(paths.get, { ...options, schema: { body: PluginCollectionSharingGetRequestV1Schema,
         response: { 200: PluginCollectionSharingResourceV1Schema, ...failures } } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'collection_query_invalid' });
-        return respond(reply, () => readSharedCollectionResource(request.userId, request.body));
+        return respond(reply, () => readSharedCollectionResource(request.userId, request.body, readSessionAccessAuthenticationFromRequest(request)));
     });
     app.post(paths.put, { ...options, schema: { body: PluginCollectionSharingPutRequestV1Schema,
         response: { 200: PluginCollectionSharingResourceV1Schema, ...failures } } }, async (request, reply) => {
@@ -72,6 +73,6 @@ export function collectionSharingRoutes(app: Fastify) {
     app.post(paths.sharedWithMe, { ...options, schema: { body: PluginCollectionSharingListRequestV1Schema,
         response: { 200: PluginCollectionSharingListResponseV1Schema, ...failures } } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'collection_query_invalid' });
-        return respond(reply, () => listSharedCollectionResources(request.userId, request.body));
+        return respond(reply, () => listSharedCollectionResources(request.userId, request.body, readSessionAccessAuthenticationFromRequest(request)));
     });
 }

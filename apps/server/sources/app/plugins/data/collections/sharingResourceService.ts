@@ -11,9 +11,9 @@ import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/pl
 import type { Tx } from '@/storage/inTx';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { mergeResourceGrantArmPages, resolveResourceGrantAccessFromFacts, resourceGrantPageAccessArms } from '@/app/teams/resourceGrantAccess';
+import { mergeResourceGrantArmPages, resourceGrantPageAccessArms } from '@/app/teams/resourceGrantAccess';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
-import { collectionAccessFactsSelect, collectionGrantFacts } from './sharingStorage';
+import { admitCollectionRowsInTx, collectionAccessFactsSelect } from './sharingStorage';
 import { readOwedCollectionRecipientCensusesInTx, type CollectionRecipientRepairTarget } from './sharingRecipientCensus';
 import { projectResourceRecipientEnvelope, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
@@ -25,9 +25,9 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { resourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 export class CollectionSharingError extends Error {
-    constructor(readonly code: PluginCollectionSharingErrorV1) { super(code); this.name = 'CollectionSharingError'; }
+    constructor(readonly code: PluginCollectionSharingErrorV1, readonly signInTeamId?: string) { super(code); this.name = 'CollectionSharingError'; }
 }
-export type CollectionActorInput = PluginCollectionSharingAddressV1 & Readonly<{ actorAccountId: string }>;
+export type CollectionActorInput = PluginCollectionSharingAddressV1 & Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication }>;
 export function collectionIdentityWhere(input: PluginCollectionSharingAddressV1) {
     return { accountId: input.ownerAccountId, pluginId: input.pluginId, collectionId: input.collectionId, rowId: input.rowId, deletedAt: null };
 }
@@ -41,8 +41,10 @@ export function collectionSharingReadSelect(actorAccountId: string, includeBody 
 }
 export async function resolveCollectionSharingContextInTx(tx: Tx, input: CollectionActorInput) {
     const row = await tx.pluginCollectionRow.findFirst({ where: collectionIdentityWhere(input), select: collectionSharingReadSelect(input.actorAccountId) });
-    const access = row && resolveResourceGrantAccessFromFacts(collectionGrantFacts(row), input.actorAccountId);
-    if (!row || !access) throw new CollectionSharingError('collection_unavailable');
+    if (!row) throw new CollectionSharingError('collection_unavailable');
+    const admission = await admitCollectionRowsInTx(tx, [row], input.actorAccountId, input.authentication);
+    const access = admission.accessTo(row);
+    if (!access) throw new CollectionSharingError('collection_unavailable', admission.signInTeamIdFor(row));
     if (!access.encryptionMode) throw new CollectionSharingError('collection_content_mode_mismatch');
     let content: PluginCollectionContentEnvelopeV1;
     try { content = assertPluginCollectionContentEnvelopeForModeV1(row.contentEnvelope, access.encryptionMode); }
@@ -95,14 +97,14 @@ export async function readSharedCollectionResourceInTx(tx: Tx, input: Collection
         row: materialized };
 }
 
-export function readSharedCollectionResource(actorAccountId: string, request: PluginCollectionSharingGetRequestV1) {
-    return inReadSnapshot(tx => readSharedCollectionResourceInTx(tx, { actorAccountId, ...request, request, recipientEnvelopeUse: 'ordinary_read' }));
+export function readSharedCollectionResource(actorAccountId: string, request: PluginCollectionSharingGetRequestV1, authentication?: SessionAccessAuthentication) {
+    return inReadSnapshot(tx => readSharedCollectionResourceInTx(tx, { actorAccountId, authentication, ...request, request, recipientEnvelopeUse: 'ordinary_read' }));
 }
 
 /** All grantee edits enter the existing Collection writer, preserving CAS, projection, relations and quota. */
 export function putSharedCollectionResource(actorAccountId: string, request: PluginCollectionSharingPutRequestV1, authentication: SessionAccessAuthentication) {
     return inTx(async tx => {
-        const input = { actorAccountId, ...request };
+        const input = { actorAccountId, authentication, ...request };
         const context = await resolveCollectionSharingContextInTx(tx, input);
         if (context.access.level === 'view') throw new CollectionSharingError('collection_unavailable');
         const admitted = await readSharedCollectionResourceInTx(tx, {
@@ -180,7 +182,8 @@ export async function countTeamSharedCollectionsInTx(tx: Tx, input: Readonly<{ a
 }
 
 /** Cursor pages candidates at the shared grant owner; no ungranted body reaches a caller. */
-export async function listSharedCollectionResources(actorAccountId: string, request: PluginCollectionSharingListRequestV1): Promise<PluginCollectionSharingListResponseV1> {
+export async function listSharedCollectionResources(actorAccountId: string, request: PluginCollectionSharingListRequestV1,
+    authentication?: SessionAccessAuthentication): Promise<PluginCollectionSharingListResponseV1> {
     const { response, repairTargets } = await inReadSnapshot(async tx => {
         if (request.cursor && !/^[A-Za-z0-9_-]+$/.test(request.cursor)) throw new CollectionSharingError('collection_cursor_invalid');
         if (request.query && (request.cursor !== undefined || request.limit !== undefined)) {
@@ -234,8 +237,9 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
         const changeCursor = includeBody && request.query?.index === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1
             ? caller?.seq ?? (await tx.account.findUnique({ where: callerWhere, select: { seq: true } }))?.seq
             : undefined;
+        const { accessTo } = await admitCollectionRowsInTx(tx, page, actorAccountId, authentication);
         const admittedRows = page.flatMap((row) => {
-            const access = resolveResourceGrantAccessFromFacts(collectionGrantFacts(row), actorAccountId);
+            const access = accessTo(row);
             return access ? [{ row, access }] : [];
         });
         const currentRecipient = caller && admittedRows.some(({ row }) => row.keyEnvelopes?.[0]?.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)

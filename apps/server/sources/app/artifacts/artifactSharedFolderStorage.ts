@@ -2,25 +2,16 @@ import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from 
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
-import { projectResourceGrantRows, resourceGrantReceivedIdsSql, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts,
+import { projectResourceGrantRows, resourceGrantReceivedIdsSql, resolveResourceGrantAccessFromFacts,
     type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
+import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
 import { artifactFolderKindSqlPredicate } from './artifactFolderKindPolicy';
 
 type StorageSql = ReturnType<ReturnType<typeof storageSql>['sql']['sql']>;
 
-/** A grant to a Team or its Group names that Team and the sign-in it asks for. */
-export function artifactGrantRelationsSelect(actorAccountId?: string | readonly string[]) {
-    const { grants } = resourceGrantRelationsSelect(actorAccountId);
-    const { team, teamGroup } = grants.select;
-    return { ...grants, select: { ...grants.select,
-        team: { select: { ...team.select, id: true, authenticationPolicy: true } },
-        teamGroup: { select: { ...teamGroup.select, teamId: true, team: { select: { ...teamGroup.select.team.select, id: true, authenticationPolicy: true } } } },
-    } } as const;
-}
-
 function folderFactsSelect(actorAccountId?: string | readonly string[]) {
     return { id: true, accountId: true, parentId: true, name: true, projectKey: true,
-        account: { select: { status: true } }, grants: artifactGrantRelationsSelect(actorAccountId) } as const;
+        account: { select: { status: true } }, grants: resourceGrantCredentialRelationsSelect(actorAccountId) } as const;
 }
 
 async function readFolderRowsInTx(tx: Tx, ids: readonly string[], actorAccountId?: string | readonly string[]) {

@@ -176,7 +176,7 @@ describe('Review metadata demand', () => {
             expect(ReviewSeenBeforeResponseV1Schema.parse(refused.body).matches).toEqual([]);
             console.info('[review-access-cost]', JSON.stringify({ first: first.candidateRequests, second: second.candidateRequests,
                 listSql: [first.sql, second.sql], listBytes: [first.bytes, second.bytes], historySql: earlier.sql, earlierIdReads: earlier.exactIdReads, seenBeforeBytes: earlier.bytes }));
-            expect(earlier.exactIdReads, 'only the independently addressed Review needs an exact-ID check').toEqual([1]);
+            expect(earlier.exactIdReads, 'one admission for the addressed Review and its earlier matches').toHaveLength(1);
             expect(first.candidateRequests).toHaveLength(1);
             expect(second.candidateRequests).toHaveLength(1);
             expect(first.candidateRequests[0]).toBeLessThanOrEqual(firstPage.items.length + 1);

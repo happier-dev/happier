@@ -49,7 +49,11 @@ export function createReviewCommentPrincipalReads() {
         invocation: reuseRequestRead(async (runId: string, invocationId: string) => db.workflowRunInvocation.findFirst({
             where: { id: invocationId, runId }, select: { parentRecordId: true, memberOrdinal: true, attempt: true, lifecycle: true },
         })),
-        reviewAccess: reuseRequestRead(async (actorAccountId: string, reviewId: string) => resolveReviewAccessInTx(db, { actorAccountId, reviewId })),
+        reviewAccess: reuseRequestRead(
+            async (actorAccountId: string, reviewId: string, authentication: SessionAccessAuthentication) =>
+                resolveReviewAccessInTx(db, { actorAccountId, reviewId, authentication }),
+            (actorAccountId, reviewId, { env: _env, ...authIdentity }) => JSON.stringify([actorAccountId, reviewId, authIdentity]),
+        ),
         sessionAccess: reuseRequestRead(
             async (
                 accountId: string,
