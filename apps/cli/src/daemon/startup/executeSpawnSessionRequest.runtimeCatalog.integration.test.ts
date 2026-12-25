@@ -4185,6 +4185,54 @@ describe('executeSpawnSessionRequest', () => {
     expect(unread).toMatchObject({ launches: 0, result: { type: 'error', errorMessage: expect.stringContaining('settings') } });
   });
 
+  it.each([
+    ['on the server address the Account saved for this Home', {}, 'http://127.0.0.1:4096/'],
+    ['on a server Happier runs when it uses a Connected Account', { connectedServices: { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' } } } }, undefined],
+    ['on a server Happier runs when it uses a Provider model', { machineId: 'machine-a', modelSelection: { v: 1 as const, updatedAt: 1, ref: {
+      agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway'), modelId: 'model-a' } } }, undefined],
+    ['on a server Happier runs when it may use no tools', { allowedTools: [], unlistedTools: 'deny' as const }, undefined],
+  ])("starts an Agent's OpenCode Session %s", async (_case, asked, serverBaseUrl) => {
+    const { configuration } = await import('@/configuration');
+    const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('opencode', 'opencode-own-server', {
+      bindOperation: async () => ({
+        readRecord: async () => ({ status: 'present', revision: 1, values: { opencodeServerBaseUrlByServerIdV1: {
+          [configuration.activeServerId]: 'http://127.0.0.1:4096', 'another-home': 'http://127.0.0.1:4097' } } }),
+        writeRecord: async () => { throw new Error('A start must not write the Account settings'); },
+      }),
+    });
+    const cli = await writeExecutableShim({ dir: input.options.directory, fileName: process.platform === 'win32' ? 'opencode.cmd' : 'opencode',
+      contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : "#!/bin/sh\necho '1.0.0'\n" });
+    if ('connectedServices' in asked) {
+      const { shouldResolveConnectedServiceAuthForSpawn } = await import('../connectedServices/shouldResolveConnectedServiceAuthForSpawn');
+      const actual = await vi.importActual<typeof import('../connectedServices/shouldResolveConnectedServiceAuthForSpawn')>('../connectedServices/shouldResolveConnectedServiceAuthForSpawn');
+      vi.mocked(shouldResolveConnectedServiceAuthForSpawn).mockImplementation(actual.shouldResolveConnectedServiceAuthForSpawn);
+    }
+    if ('modelSelection' in asked) {
+      await configureProviderBoundExistingSessionSpawn();
+      hoisted.resolveSpawnBackendIdentity.mockReset().mockResolvedValue({ ok: true, normalizedExistingSessionId: '', effectiveResume: '',
+        effectiveBackendTargetV2: input.options.backendTarget, sessionAttachPayload: null, catalogAgentId: 'opencode' });
+      hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockReset().mockResolvedValue({
+        registry: admittedAgentFixture!.registry, source: 'active', release: async () => {} });
+      hoisted.requireCatalogEntry.mockReturnValue(admittedAgentFixture!.registry.contributes.catalogEntriesById.opencode);
+    }
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    vi.mocked(routeSpawnModeAndWaitForWebhook).mockClear();
+    await vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+      actualBackendTargets.resolveConcreteBackendTargetRefV2,
+      async () => {
+        const result = await executeSpawnSessionRequest({ ...input, resolveProvidersFeatureEnabled: async () => true, options: { ...input.options, ...asked },
+          processEnv: { ...input.processEnv, HAPPIER_OPENCODE_PATH: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath } });
+        expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+      },
+    );
+    const agent = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0].terminalPresentation?.runtimeDescriptorV1?.agent;
+    if (serverBaseUrl) expect(agent).toMatchObject({ backendMode: 'server', serverBaseUrl, serverBaseUrlExplicit: true });
+    else expect(agent ?? {}).not.toHaveProperty('serverBaseUrl');
+  });
+
   it('starts fresh Devin Cloud without its native CLI and refuses the same local selection', async () => {
     const { input, getOrCreateSession, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('devin', 'devin-cloud-session');
     const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');

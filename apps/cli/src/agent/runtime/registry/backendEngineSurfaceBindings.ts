@@ -26,6 +26,8 @@ import {
     assertAgentAuthoredSessionStateUpdates,
 } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
 
+import { configuration } from '@/configuration';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { ResolvedAgentRuntimeContribution } from '../../../plugins/projection/registry/types';
 
 import type {
@@ -703,6 +705,11 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
             settings: openAccountSettings ? { forScope: scope => scope.kind === 'account'
                 ? openAccountSettings(params.backend.pluginId) : machineSettings.forScope(scope) } : machineSettings,
             features: params.terminalPresentationFeatures,
+            homeServerIds: async () => {
+                const { activeServerId } = configuration;
+                const homeId = await resolveServerProfileHomeIdentityId(activeServerId);
+                return homeId ? [homeId, activeServerId] : [activeServerId];
+            },
         });
         assertCurrentNativeAgentTerminalGeneration(params);
         return selected;

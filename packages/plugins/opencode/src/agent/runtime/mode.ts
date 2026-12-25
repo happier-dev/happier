@@ -1,7 +1,7 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
+import type { ScopedSettingsService, SettingsService } from '@happier-dev/plugin-sdk/settings';
 
-import { readCanonicalOpenCodeAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
+import { normalizeOpenCodeServerBaseUrl, readCanonicalOpenCodeAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 
 export type OpenCodeBackendMode = 'server' | 'acp';
 
@@ -35,18 +35,40 @@ export function resolveOpenCodeBackendMode(input: OpenCodeBackendModeInput): Ope
   return readDecidedOpenCodeBackendMode(input) ?? normalizeOpenCodeBackendMode(input.accountSettings?.opencodeBackendMode);
 }
 
-/** A start that names no mode follows the Account's choice; an unreadable choice refuses the start instead of guessing. */
-export async function resolveOpenCodeStartBackendMode(
+/** The address the Account saved for this Home, as New session sends it. */
+async function readOpenCodeHomeServerBaseUrl(
+  account: ScopedSettingsService,
+  homeServerIds: (() => Promise<readonly string[]>) | undefined,
+): Promise<string | null> {
+  const byHome = await account.get('opencodeServerBaseUrlByServerIdV1');
+  if (!isRecord(byHome)) return null;
+  const savedId = (await homeServerIds?.())?.find(id => Object.hasOwn(byHome, id));
+  return savedId === undefined ? null : normalizeOpenCodeServerBaseUrl(byHome[savedId]);
+}
+
+export type OpenCodeStart = Readonly<{ backendMode: OpenCodeBackendMode; serverBaseUrl?: string }>;
+
+/** A start that names no mode follows the Account's choices; an unreadable choice refuses the start instead of guessing. */
+export async function resolveOpenCodeStart(
   input: OpenCodeBackendModeInput,
-  settings: Pick<SettingsService, 'forScope'>,
-): Promise<OpenCodeBackendMode> {
+  context: Readonly<{
+    settings: Pick<SettingsService, 'forScope'>;
+    homeServerIds?: () => Promise<readonly string[]>;
+    /** The saved address is a preference: a start that needs a server Happier runs goes without it. */
+    needsManagedServer?: boolean;
+  }>,
+): Promise<OpenCodeStart> {
   const decided = readDecidedOpenCodeBackendMode(input);
-  if (decided) return decided;
+  if (decided) return { backendMode: decided };
   try {
-    return normalizeOpenCodeBackendMode(await settings.forScope({ kind: 'account' }).get('opencodeBackendMode'));
+    const account = context.settings.forScope({ kind: 'account' });
+    const backendMode = normalizeOpenCodeBackendMode(await account.get('opencodeBackendMode'));
+    const serverBaseUrl = backendMode === 'server' && !context.needsManagedServer
+      ? await readOpenCodeHomeServerBaseUrl(account, context.homeServerIds) : null;
+    return { backendMode, ...(serverBaseUrl ? { serverBaseUrl } : {}) };
   } catch (error) {
     // This start has no Account of its own to ask, so the declared default applies.
-    if (isPluginError(error) && error.code === 'plugin_settings_scope_unavailable') return 'server';
+    if (isPluginError(error) && error.code === 'plugin_settings_scope_unavailable') return { backendMode: 'server' };
     throw error;
   }
 }

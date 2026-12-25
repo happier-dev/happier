@@ -304,10 +304,14 @@ export interface AgentSessionRuntimeFactory {
       cwd?: string;
       requestedHost?: Exclude<TerminalHostPreference, 'auto'> | 'plain';
       configuration?: Pick<AgentSessionConfigurationSnapshot, 'options'>;
+      /** The start uses a Provider model or a Connected Account, or may use no tools: only a server Happier runs can do that. */
+      needsManagedServer?: boolean;
     }
   >, context: Readonly<{
     settings: AgentRuntimeContext['services']['settings'];
     features: AgentSessionHostServices['features'];
+    /** Ids an Account setting kept per Home may use for this start's Home. The first one saved there decides. */
+    homeServerIds?: () => Promise<readonly string[]>;
   }>) => Promise<Readonly<{
     kind: 'runner' | 'managed_terminal' | 'provider_attach' | 'none';
     startingMode?: 'terminal' | 'remote';

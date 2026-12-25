@@ -18,7 +18,8 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 
 import {
   resolveOpenCodeBackendMode,
-  resolveOpenCodeStartBackendMode,
+  resolveOpenCodeStart,
+  type OpenCodeStart,
   type OpenCodeBackendModeInput,
 } from './mode.js';
 import {
@@ -272,12 +273,13 @@ export const createOpenCodeAgentRuntime: AgentRuntimeFactory = () => {
     sessions: {
       transcriptIdentity: openCodeTranscriptIdentityCodec,
       ...controlsOwner.sessions,
-      async resolveTerminalPresentation(selection, { settings }) {
+      async resolveTerminalPresentation(selection, context) {
         const modeSelection = readOpenCodeModeSelection(selection);
         // A start that names its OpenCode server has chosen server mode.
-        const backendMode = selection.configuration?.options.opencodeServerBaseUrl?.value
-          ? resolveOpenCodeBackendMode(modeSelection)
-          : await resolveOpenCodeStartBackendMode(modeSelection, settings);
+        const start: OpenCodeStart = selection.configuration?.options.opencodeServerBaseUrl?.value
+          ? { backendMode: resolveOpenCodeBackendMode(modeSelection) }
+          : await resolveOpenCodeStart(modeSelection, { ...context, needsManagedServer: selection.needsManagedServer });
+        const { backendMode } = start;
         const source = selection.runtimeDescriptorV1?.agentId === 'opencode'
           ? selection.runtimeDescriptorV1
           : undefined;
@@ -286,10 +288,11 @@ export const createOpenCodeAgentRuntime: AgentRuntimeFactory = () => {
           env: selection.launchEnvironment?.values,
           runtimeDescriptorV1: source,
         }) : undefined;
-        const attach = endpoint?.mode === 'external-attach' ? buildOpenCodeAgentRuntimeDescriptorV1({
+        const serverBaseUrl = endpoint?.mode === 'external-attach' ? endpoint.baseUrl : start.serverBaseUrl;
+        const attach = serverBaseUrl ? buildOpenCodeAgentRuntimeDescriptorV1({
           backendMode,
           providerSessionId: readCanonicalOpenCodeAgentRuntimeDescriptorV1(source)?.providerSessionId,
-          serverBaseUrl: endpoint.baseUrl,
+          serverBaseUrl,
           serverBaseUrlExplicit: true,
         }) : undefined;
         const startingMode = resolveProviderAttachStartingMode(selection.requestedHost);

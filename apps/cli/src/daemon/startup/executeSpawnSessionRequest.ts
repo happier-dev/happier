@@ -98,6 +98,7 @@ import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/par
 import { resolveProjectFilesForManagedLaunch } from './projectFilesLaunchSelection';
 import { resolveEffectiveSpawnTerminalRequest, routeSpawnModeAndWaitForWebhook, runsInSessionHost } from '../spawn/routeSpawnModeAndWaitForWebhook';
 import { resolveConnectedServiceAuthForSpawn } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
+import { shouldResolveConnectedServiceAuthForSpawn } from '../connectedServices/shouldResolveConnectedServiceAuthForSpawn';
 import { readConnectedServiceMaterializationIdentityFromSpawnOptions } from '../connectedServices/materialization/identity';
 import type { ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import type { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
@@ -1316,6 +1317,9 @@ export async function executeSpawnSessionRequest(
                 launchEnvironment: { values: selectedLaunchEnvironment, unset: [] },
                 configuration: { options: Object.fromEntries(Object.entries(options.sessionConfigOptionOverrides?.overrides ?? {})
                     .map(([id, option]) => [id, { value: option.value, updatedAtMs: option.updatedAt }])) },
+                needsManagedServer: Boolean(daemonProviderLaunch.attempt ?? daemonProviderLaunch.managedPurpose ?? poolTeamLaunch)
+                    || shouldResolveConnectedServiceAuthForSpawn(options)
+                    || (options.unlistedTools === 'deny' && options.allowedTools?.length === 0),
             }, normalizedExistingSessionId, params.retainedTerminalRecovery, requesterRuntime || scopedSession
                 ? pluginId => openRequesterAccountSettings({
                     registry: appliedPluginRuntimeLease.registry, pluginId, signal: preparationSignal,
