@@ -15,6 +15,18 @@ const base = {
     target: { kind: 'account', id: 'subject', profile },
 };
 
+describe('fixed cost activity', () => {
+    it.each([
+        ['set', 'fixedCostSaved'],
+        ['remove', 'fixedCostRemoved'],
+    ] as const)('says that a fixed cost was %s, so the Activity page can draw the row', (operation, verb) => {
+        const event = HomeAdministrationEventV1Schema.parse({ ...base, target: null, action: 'economics.fixedCosts.apply', summary: { id: 'cost-1', operation } });
+        expect(presentHomeAuditEvent(event)).toMatchObject({
+            verb: `homeGovernance.economics.${verb}`, area: 'homeGovernance.economics.title', changes: [],
+        });
+    });
+});
+
 describe('public-profile administration activity', () => {
     it.each([
         ['public_profile.restricted', 'profileRestricted'],

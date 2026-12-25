@@ -10179,6 +10179,8 @@ const fr: typeof en = {
         costRatesSaveFailed: 'Impossible d’enregistrer les tarifs de coût',
         costRatesConflict: 'Les tarifs de coût ont changé. Rechargez-les avant d’enregistrer.',
         costRatesInvalid: 'Saisissez un nombre supérieur ou égal à zéro.',
+        fixedCostSaved: 'coûts fixes enregistrés',
+        fixedCostRemoved: 'coûts fixes supprimés',
         costRatesChanged: ({ version }: { version: number }) => `version ${version} des tarifs de coût enregistrée`,
         rateInput: 'Entrée Voix',
         rateCachedInput: 'Entrée Voix en cache',

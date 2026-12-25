@@ -354,6 +354,14 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
                 area: t('homeGovernance.economics.title'),
                 changes: [],
             };
+        case 'economics.fixedCosts.apply':
+            return {
+                verb: event.summary.operation === 'remove'
+                    ? t('homeGovernance.economics.fixedCostRemoved')
+                    : t('homeGovernance.economics.fixedCostSaved'),
+                area: t('homeGovernance.economics.title'),
+                changes: [],
+            };
         case 'billing.plan.set':
         case 'billing.plan.cancel':
         case 'billing.credits.adjust':

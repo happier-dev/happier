@@ -10211,6 +10211,8 @@ const zhHant: typeof en = {
         costRatesSaveFailed: '無法儲存成本費率',
         costRatesConflict: '成本費率已變更。請先重新載入再儲存。',
         costRatesInvalid: '請輸入大於或等於零的數字。',
+        fixedCostSaved: '已儲存固定成本',
+        fixedCostRemoved: '已移除固定成本',
         costRatesChanged: ({ version }: { version: number }) => `已儲存成本費率版本 ${version}`,
         rateInput: '語音輸入',
         rateCachedInput: '快取的語音輸入',

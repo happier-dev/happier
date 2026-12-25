@@ -10146,6 +10146,8 @@ const ca: typeof en = {
         costRatesSaveFailed: 'No s’han pogut desar les tarifes de cost',
         costRatesConflict: 'Les tarifes de cost han canviat. Torna-les a carregar abans de desar.',
         costRatesInvalid: 'Introdueix un número igual o superior a zero.',
+        fixedCostSaved: 'ha desat un cost fix',
+        fixedCostRemoved: 'ha eliminat un cost fix',
         costRatesChanged: ({ version }: { version: number }) => `ha desat la versió ${version} de les tarifes de cost`,
         rateInput: 'Entrada de veu',
         rateCachedInput: 'Entrada de veu en memòria cau',

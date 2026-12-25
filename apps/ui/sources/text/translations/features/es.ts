@@ -10189,6 +10189,8 @@ const es: typeof en = {
         costRatesSaveFailed: 'No se pudieron guardar las tarifas de coste',
         costRatesConflict: 'Las tarifas de coste cambiaron. Vuelve a cargarlas antes de guardar.',
         costRatesInvalid: 'Introduce un número igual o mayor que cero.',
+        fixedCostSaved: 'costes fijos guardados',
+        fixedCostRemoved: 'costes fijos eliminados',
         costRatesChanged: ({ version }: { version: number }) => `versión de tarifas de coste guardada: ${version}`,
         rateInput: 'Entrada de voz',
         rateCachedInput: 'Entrada de voz en caché',

@@ -1330,6 +1330,8 @@ export const en = {
         costRatesSaveFailed: 'Couldn’t save cost rates',
         costRatesConflict: 'The cost rates changed. Reload them before saving.',
         costRatesInvalid: 'Enter a number of zero or more.',
+        fixedCostSaved: 'saved a fixed cost',
+        fixedCostRemoved: 'removed a fixed cost',
         costRatesChanged: ({ version }: { version: number }) => `saved cost rate version ${version}`,
         rateInput: 'Voice input',
         rateCachedInput: 'Cached Voice input',

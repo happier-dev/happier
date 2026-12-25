@@ -10043,6 +10043,8 @@ const zhHans: typeof en = {
         costRatesSaveFailed: '无法保存成本费率',
         costRatesConflict: '成本费率已更改。请先重新加载再保存。',
         costRatesInvalid: '请输入大于或等于零的数字。',
+        fixedCostSaved: '已保存固定成本',
+        fixedCostRemoved: '已移除固定成本',
         costRatesChanged: ({ version }: { version: number }) => `已保存成本费率版本 ${version}`,
         rateInput: '语音输入',
         rateCachedInput: '缓存的语音输入',

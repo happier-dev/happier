@@ -10103,6 +10103,8 @@ const ja: typeof en = {
         costRatesSaveFailed: 'コスト単価を保存できませんでした',
         costRatesConflict: 'コスト単価が変更されました。保存する前に再読み込みしてください。',
         costRatesInvalid: '0 以上の数値を入力してください。',
+        fixedCostSaved: '固定費を保存しました',
+        fixedCostRemoved: '固定費を削除しました',
         costRatesChanged: ({ version }: { version: number }) => `コスト単価バージョン ${version} を保存しました`,
         rateInput: '音声入力',
         rateCachedInput: 'キャッシュされた音声入力',

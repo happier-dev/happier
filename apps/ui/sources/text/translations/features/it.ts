@@ -10154,6 +10154,8 @@ const it: typeof en = {
         costRatesSaveFailed: 'Impossibile salvare le tariffe di costo',
         costRatesConflict: 'Le tariffe di costo sono cambiate. Ricaricale prima di salvare.',
         costRatesInvalid: 'Inserisci un numero pari o superiore a zero.',
+        fixedCostSaved: 'ha salvato un costo fisso',
+        fixedCostRemoved: 'ha rimosso un costo fisso',
         costRatesChanged: ({ version }: { version: number }) => `ha salvato la versione ${version} delle tariffe di costo`,
         rateInput: 'Input vocale',
         rateCachedInput: 'Input vocale in cache',

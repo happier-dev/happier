@@ -10183,6 +10183,8 @@ const ru: typeof en = {
         costRatesSaveFailed: 'Не удалось сохранить ставки расходов',
         costRatesConflict: 'Ставки расходов изменились. Перезагрузите их перед сохранением.',
         costRatesInvalid: 'Введите число, не меньшее нуля.',
+        fixedCostSaved: 'сохранил(а) постоянный расход',
+        fixedCostRemoved: 'удалил(а) постоянный расход',
         costRatesChanged: ({ version }: { version: number }) => `сохранил(а) версию ставок расходов: ${version}`,
         rateInput: 'Голосовой ввод',
         rateCachedInput: 'Голосовой ввод из кэша',

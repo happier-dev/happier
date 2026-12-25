@@ -10174,6 +10174,8 @@ const pl: typeof en = {
         costRatesSaveFailed: 'Nie udało się zapisać stawek kosztów',
         costRatesConflict: 'Stawki kosztów się zmieniły. Wczytaj je ponownie przed zapisaniem.',
         costRatesInvalid: 'Wpisz liczbę równą zero lub większą.',
+        fixedCostSaved: 'zapisano koszt stały',
+        fixedCostRemoved: 'usunięto koszt stały',
         costRatesChanged: ({ version }: { version: number }) => `zapisano wersję stawek kosztów ${version}`,
         rateInput: 'Wejście głosowe',
         rateCachedInput: 'Wejście głosowe z pamięci podręcznej',

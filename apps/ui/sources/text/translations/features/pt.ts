@@ -10140,6 +10140,8 @@ const pt: typeof en = {
         costRatesSaveFailed: 'Não foi possível salvar as taxas de custo',
         costRatesConflict: 'As taxas de custo mudaram. Recarregue-as antes de salvar.',
         costRatesInvalid: 'Digite um número igual ou maior que zero.',
+        fixedCostSaved: 'custo fixo salvo',
+        fixedCostRemoved: 'custo fixo removido',
         costRatesChanged: ({ version }: { version: number }) => `versão ${version} das taxas de custo salva`,
         rateInput: 'Entrada de Voz',
         rateCachedInput: 'Entrada de Voz em cache',

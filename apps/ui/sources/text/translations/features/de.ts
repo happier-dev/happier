@@ -10155,6 +10155,8 @@ const de: typeof en = {
         costRatesSaveFailed: 'Kostensätze konnten nicht gespeichert werden',
         costRatesConflict: 'Die Kostensätze haben sich geändert. Lade sie neu, bevor du speicherst.',
         costRatesInvalid: 'Gib eine Zahl ab null ein.',
+        fixedCostSaved: 'Fixkosten gespeichert',
+        fixedCostRemoved: 'Fixkosten entfernt',
         costRatesChanged: ({ version }: { version: number }) => `Kostensatz-Version ${version} gespeichert`,
         rateInput: 'Spracheingabe',
         rateCachedInput: 'Spracheingabe aus dem Cache',
