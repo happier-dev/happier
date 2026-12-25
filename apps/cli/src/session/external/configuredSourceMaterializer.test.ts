@@ -74,7 +74,6 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
 import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
 import { createExternalSessionSourceKeyOwnerFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
-import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 
 import {
@@ -92,8 +91,9 @@ const testAgentOccurrence = (agentId: string) => Object.freeze({
 });
 
 let testCatalogEntry: AgentCatalogEntry | null = null;
+// The entry this file admitted, because other cases here replace the process's current runtime and retire it.
 const resolveTestCatalogEntry = async (agentId: string) =>
-  await readCurrentCatalogHook(agentId, entry => entry);
+  testCatalogEntry?.id === agentId ? testCatalogEntry : null;
 
 function resolveConfiguredExternalSessionFollowTarget(
   params: Omit<Parameters<typeof resolveConfiguredExternalSessionFollowTargetOwner>[0], 'resolveCatalogEntry'>,
