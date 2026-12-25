@@ -1505,7 +1505,7 @@ describe('McpServerEditorScreen', () => {
       liveMcpSettings,
     ).servers.find((server) => server.origin?.kind === 'registry')!;
     expect(routerReplaceSpy).toHaveBeenCalledWith(created.id, {
-      afterRegistryAdd: true,
+      afterAdd: true,
     });
     expect(rowMutationRequests).toHaveLength(1);
   });

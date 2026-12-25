@@ -94,6 +94,9 @@ vi.mock('@/platform/randomUUID', () => ({
     randomUUID: () => 'uuid',
 }));
 
+/** The router stand-in keeps `setParams` changes for the whole file. */
+let resetRouterParams = () => {};
+
 function installMcpServersScreenMocks() {
     installMcpServersCommonModuleMocks({
         realComponents: true,
@@ -110,7 +113,7 @@ function installMcpServersScreenMocks() {
         storage: (importOriginal) => importOriginal(),
         router: async () => {
             const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-            return createExpoRouterMock({
+            const mock = createExpoRouterMock({
                 pathname: '/(app)/settings/mcp-servers',
                 params: () => mcpServersModuleState.routerSearchParams,
                 segments: ['(app)', 'settings', 'mcp-servers'],
@@ -120,7 +123,9 @@ function installMcpServersScreenMocks() {
                     back: mcpServersModuleState.routerBackSpy,
                     setParams: routerSetParamsSpy,
                 },
-            }).module;
+            });
+            resetRouterParams = mock.resetParams;
+            return mock.module;
         },
         modal: async () => {
             const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -252,6 +257,7 @@ describe('MCP servers collection and tools', () => {
         routerPushSpy.mockReset();
         routerReplaceSpy.mockReset();
         routerSetParamsSpy.mockReset();
+        resetRouterParams();
         detectedResponse = createEmptyDetectedServersResponse();
         detectedByMachine = {};
         detectedByDirectory = {};
@@ -677,7 +683,7 @@ describe('MCP servers collection and tools', () => {
         expect(onAdded).not.toHaveBeenCalled();
         expect(onClose).not.toHaveBeenCalled();
         await act(async () => { await config().detailFooter(row).afterAdd?.open?.onPress(); });
-        expect(onAdded).toHaveBeenCalledWith('uuid', { afterRegistryAdd: true });
+        expect(onAdded).toHaveBeenCalledWith('uuid', { afterAdd: true });
         const added = settingsState.value.servers.find(server => server.id === 'uuid');
         expect(added?.remote?.auth?.kind === 'oauth').toBe(oauth);
         expect(catalogWrites).toHaveLength(1);
@@ -715,7 +721,7 @@ describe('MCP servers collection and tools', () => {
         expect(catalogWrites).toHaveLength(1);
         expect(routerPushSpy).not.toHaveBeenCalled();
         await act(async () => { await config().detailFooter(row).afterAdd?.open?.onPress(); });
-        expect(routerPushSpy).toHaveBeenCalledWith('/settings/mcp/uuid?afterRegistryAdd=1');
+        expect(routerPushSpy).toHaveBeenCalledWith('/settings/mcp/uuid?afterAdd=1');
         expect(onClose).toHaveBeenCalledOnce();
         expect(settingsState.value.servers.find(server => server.id === 'uuid')?.remote?.auth?.kind === 'oauth').toBe(oauth);
     });
@@ -899,31 +905,35 @@ describe('MCP servers collection and tools', () => {
         await details.unmount();
     });
 
-    it.each([true, false])('runs one administrative Test only for the Registry Add navigation intent (%s)', async afterRegistryAdd => {
+    it.each([
+        ['registry', true], ['registry', false], ['machine', true], ['machine', false],
+    ] as const)('runs one administrative Test after a %s Add and never on an ordinary open (%s)', async (origin, afterAdd) => {
         settingsState.value = { ...settingsState.value, servers: settingsState.value.servers.map(server => ({ ...server,
-            origin: { kind: 'registry', provenance: { sourceId: 'source', itemId: 'docs', format: 'mcp-registry',
-                sourceUrl: 'https://registry.example.test', ref: { kind: 'version', version: '1.0.0' }, importedAt: 1 } },
+            origin: origin === 'machine' ? { kind: 'machine', machineId: machine.id, agentId: 'codex' }
+                : { kind: 'registry', provenance: { sourceId: 'source', itemId: 'docs', format: 'mcp-registry',
+                    sourceUrl: 'https://registry.example.test', ref: { kind: 'version', version: '1.0.0' }, importedAt: 1 } },
         })) };
         await refreshCatalogFixture();
-        await selectMachineFixture({ serverIdentityId: 'srv_mcp_collection', machineId: machine.id });
-        mcpServersModuleState.routerSearchParams = afterRegistryAdd ? { afterRegistryAdd: '1' } : {};
+        // A found server is tested on the Machine it was found on, whatever Machine is selected elsewhere.
+        if (origin === 'registry') await selectMachineFixture({ serverIdentityId: 'srv_mcp_collection', machineId: machine.id });
+        mcpServersModuleState.routerSearchParams = afterAdd ? { afterAdd: '1' } : {};
         const server = settingsState.value.servers[0]!;
         const scope = storage.getState().settingsScope;
         const hook = await renderHook(() => useMcpServerDetail(server, catalogRevision, {
             resolveReference: ref => resolveSavedSecretReference(scope, [], ref),
         }));
-        if (afterRegistryAdd) {
-            await vi.waitFor(() => expect(routerSetParamsSpy).toHaveBeenCalledWith({ afterRegistryAdd: undefined }));
+        if (afterAdd) {
+            await vi.waitFor(() => expect(routerSetParamsSpy).toHaveBeenCalledWith({ afterAdd: undefined }));
             await vi.waitFor(() => expect(hook.getCurrent().tests.results[machine.id]).toMatchObject({ ok: true }));
         }
         else await flushHookEffects();
         expect(rpcRequests.filter(request => request.method.includes(RPC_METHODS.DAEMON_MCP_SERVERS_TEST)))
-            .toHaveLength(afterRegistryAdd ? 1 : 0);
-        if (afterRegistryAdd) expect(routerSetParamsSpy).toHaveBeenCalledWith({ afterRegistryAdd: undefined });
+            .toHaveLength(afterAdd ? 1 : 0);
+        if (afterAdd) expect(routerSetParamsSpy).toHaveBeenCalledWith({ afterAdd: undefined });
         await hook.rerender();
         await flushHookEffects();
         expect(rpcRequests.filter(request => request.method.includes(RPC_METHODS.DAEMON_MCP_SERVERS_TEST)))
-            .toHaveLength(afterRegistryAdd ? 1 : 0);
+            .toHaveLength(afterAdd ? 1 : 0);
     });
 
     it('projects held home Test attention across 101 Machines without probes and retires changed configurations', async () => {
@@ -1385,7 +1395,7 @@ describe('MCP servers collection and tools', () => {
         const written = settingsState.value;
         const imported = written.servers.find((server) => server.name === 'github');
         expect(imported).toBeTruthy();
-        await vi.waitFor(() => expect(routerReplaceSpy).toHaveBeenLastCalledWith(`/settings/mcp/${imported!.id}`));
+        await vi.waitFor(() => expect(routerReplaceSpy).toHaveBeenLastCalledWith(`/settings/mcp/${imported!.id}?afterAdd=1`));
         expect(written.bindings.find(binding => binding.serverId === imported!.id)?.target).toEqual({ t: 'allMachines' });
         expect(accountSettingsWrites).toEqual([]);
     });

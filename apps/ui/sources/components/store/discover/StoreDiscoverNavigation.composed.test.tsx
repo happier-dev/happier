@@ -879,7 +879,7 @@ it('opens the acknowledged MCP server from a pushed listing and Back returns to 
   nav.deferBrowserBack();
   await press(screen, 'mcp.add:open-added');
   await act(async () => { nav.flushBrowserBack(); });
-  expect(nav.top()).toEqual({ pathname: `/settings/mcp/${content.v.servers[0]!.id}`, params: { afterRegistryAdd: '1' } });
+  expect(nav.top()).toEqual({ pathname: `/settings/mcp/${content.v.servers[0]!.id}`, params: { afterAdd: '1' } });
   await act(async () => { nav.back(); });
   expect(nav.top()).toEqual({ pathname: '/plugins', params: { view: 'job', job: 'browser' } });
 });

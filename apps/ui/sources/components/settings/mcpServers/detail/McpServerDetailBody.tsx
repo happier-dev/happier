@@ -143,22 +143,24 @@ export function useMcpServerDetail(
   });
   const startSignIn = signIn.start;
   const runTest = tests.run;
-  const { afterRegistryAdd } = useLocalSearchParams<{ afterRegistryAdd?: string }>();
+  const { afterAdd } = useLocalSearchParams<{ afterAdd?: string }>();
   const administration = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.mcpServers,
-    { enabled: afterRegistryAdd === '1', rows: 'selected' });
-  const registryAddHandled = React.useRef<string | null>(null);
+    { enabled: afterAdd === '1' && server.origin?.kind === 'registry', rows: 'selected' });
+  const addHandled = React.useRef<string | null>(null);
   React.useEffect(() => {
     const targetKey = JSON.stringify([scope?.serverId, scope?.accountId, serverId]);
-    if (afterRegistryAdd !== '1' || registryAddHandled.current === targetKey || server.origin?.kind !== 'registry' || !updateExecution.ready) return;
-    const target = administration.resolveExecutionTarget({ accountScope: scope });
-    if (!target) return;
-    registryAddHandled.current = targetKey;
-    router.setParams({ afterRegistryAdd: undefined });
-    // This navigation follows the person's Registry Add. Ordinary opens, edits,
+    if (afterAdd !== '1' || addHandled.current === targetKey || !server.origin || !updateExecution.ready) return;
+    // A found server is tested where it was found: only that machine can offer its events.
+    const machineId = server.origin.kind === 'machine' ? server.origin.machineId
+      : administration.resolveExecutionTarget({ accountScope: scope })?.machine.id;
+    if (!machineId) return;
+    addHandled.current = targetKey;
+    router.setParams({ afterAdd: undefined });
+    // This navigation follows the person's Registry or Found Add. Ordinary opens, edits,
     // Paste, Custom and session selection never request an administrative Test.
     if (server.remote?.auth?.kind === 'oauth') void startSignIn();
-    else runTest([target.machine.id]);
-  }, [administration, afterRegistryAdd, router, runTest, scope, serverId, server.origin?.kind, server.remote?.auth?.kind, startSignIn, updateExecution.ready]);
+    else runTest([machineId]);
+  }, [administration, afterAdd, router, runTest, scope, serverId, server.origin, server.remote?.auth?.kind, startSignIn, updateExecution.ready]);
   const fixes = React.useMemo(
     () => ({
       signIn: () => void startSignIn(),

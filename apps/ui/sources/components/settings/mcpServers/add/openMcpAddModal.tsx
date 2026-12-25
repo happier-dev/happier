@@ -65,7 +65,7 @@ export type OpenMcpAddModalParams = Readonly<{
   /** An install link to open Paste on (`?install=`): read exactly like pasted text. */
   installLink?: string;
   /** The page selects the new server (the first one added). */
-  onAdded?: (serverId: string, options?: Readonly<{ afterRegistryAdd: true }>) => void;
+  onAdded?: (serverId: string, options?: Readonly<{ afterAdd: true }>) => void;
 }>;
 
 const TEST_ID = 'mcp.add';
@@ -335,7 +335,7 @@ function McpAddModalContent(props: McpAddContentProps & Readonly<{ inputs: McpAd
     if (execution.isCurrent()) leave();
   }, [inputs, execution.isCurrent]);
   const closeTask = React.useCallback(() => requestDeparture(props.onClose), [requestDeparture, props.onClose]);
-  const openServer = React.useCallback((serverId: string, options?: Readonly<{ afterRegistryAdd: true }>) =>
+  const openServer = React.useCallback((serverId: string, options?: Readonly<{ afterAdd: true }>) =>
     requestDeparture(() => props.onOpenSaved(serverId, options)), [requestDeparture, props.onOpenSaved]);
   const registrySources = useRegistrySources('mcpServer');
   const allSources = registrySources.sources;
@@ -669,7 +669,7 @@ function McpAddModalContent(props: McpAddContentProps & Readonly<{ inputs: McpAd
           ),
           open: { label: supported?.signIn ? t('capabilities.status.fix.signIn') : t('capabilities.mcpAdd.open'), onPress: async () => {
             if (state?.status !== 'added' || !state.serverId) return;
-            await openServer(state.serverId, { afterRegistryAdd: true });
+            await openServer(state.serverId, { afterAdd: true });
           } },
           onDone: closeTask,
         },

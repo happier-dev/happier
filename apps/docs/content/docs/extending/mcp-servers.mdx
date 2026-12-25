@@ -266,7 +266,7 @@ Use `happier mcp servers --help` and subcommand help for current arguments and t
 
 ## MCP Events and triggers (0.3 development)
 
-In **unreleased 0.3 development**, an MCP server configured on a Machine can provide events for Workflow triggers. Test the server on the Machine that declares its configuration to discover the events it supports, then choose the event when you set up the trigger.
+In **unreleased 0.3 development**, an MCP server configured on a Machine can provide events for Workflow triggers. Add it from **Found on your machines** in the app. Happier then tests it once on that Machine, which also finds its events, and you can choose one when you set up the trigger. Test the server again after you change it, after you sign in to it, or if you added it with the CLI.
 
 - **Stream or poll** uses the declaring Machine and its configured credentials. Observation runs while an enabled trigger needs the event and the Machine is online.
 - **Webhook delivery** requires a public HTTPS Home and an event that advertises webhooks. Keep the declaring Machine online while saving so it can subscribe. If the subscription cannot be set up, the editor shows the reason. You can choose polling when the event supports it.

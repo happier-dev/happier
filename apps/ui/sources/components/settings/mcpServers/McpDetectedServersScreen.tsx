@@ -116,7 +116,9 @@ export const McpDetectedServersScreen = React.memo(function McpDetectedServersSc
     const scopeKey = JSON.stringify([execution.binding?.scope]);
 
     const open = React.useCallback((id: string, replace: boolean) => {
-        const result = runGuardedNavigation(() => replace ? router.replace(mcpServerRoute(id) as never) : router.push(mcpServerRoute(id) as never));
+        // Only a finished Add replaces this page; the server's page then tests it once, which also finds its events.
+        const result = runGuardedNavigation(() => replace ? router.replace(mcpServerRoute(id, { afterAdd: true }) as never)
+            : router.push(mcpServerRoute(id) as never));
         if (result !== true) fireAndForget(result, { tag: 'McpDetectedServersScreen.open' });
     }, [router]);
 
