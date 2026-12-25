@@ -1,18 +1,6 @@
 #!/usr/bin/env node
 
-/**
- * Stage the CLIProxyAPI managed-runtime wrapper into the npm CLI publication.
- *
- * The npm CLI tarball ships `tools/archives` and extracts the current platform's
- * archives during postinstall. The managed CLIProxyAPI Provider declares its
- * launch path as `tools/unpacked/happier-cliproxyapi-managed[.exe]`, so without
- * a staged archive an npm install advertises managed CLIProxyAPI and then fails
- * at launch. This script is the publication-side producer for those archives.
- *
- * It does not build or license anything itself: it drives the one existing
- * component-artifact staging owner, which owns the pinned Go build and the
- * license/third-party-notice bytes for every distribution shape.
- */
+// Build and stage the native runtime archives consumed by npm postinstall.
 
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -112,14 +100,16 @@ export async function stageManagedRuntimeArchives({
     for (const entry of selected) {
       const target = resolveBinaryTargetForPlatformDir(entry.platformDir);
       const payloadDir = join(stagingRoot, entry.platformDir);
-      await stageManagedRuntime({ repoRoot, payloadDir, target, pnpm, runCommand });
-      await stageProcessCustody({ repoRoot, payloadDir, target, runCommand });
+      if (entry.asset === 'process-custody') {
+        await stageProcessCustody({ repoRoot, payloadDir, target, runCommand });
+      } else {
+        await stageManagedRuntime({ repoRoot, payloadDir, target, pnpm, runCommand });
+      }
 
       const sourceDir = join(payloadDir, 'tools', 'unpacked');
       const contents = (await readdir(sourceDir)).sort();
       const expected = [
         entry.binaryName,
-        ...(entry.extraBinaries ?? []),
         ...entry.licenseNames,
       ].sort();
       for (const name of expected) {

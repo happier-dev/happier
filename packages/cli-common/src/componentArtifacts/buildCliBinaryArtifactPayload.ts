@@ -560,7 +560,7 @@ export function readCliBinaryArtifactSupportIdentity({
   };
 }
 
-async function copyCliRuntimeTools(
+export async function copyCliRuntimeTools(
   repoRoot: string,
   payloadDir: string,
   target: BinaryTarget,
@@ -594,7 +594,7 @@ async function copyCliRuntimeTools(
   await unpackToolsModule.unpackTools({
     platformDir: resolveCliToolsPlatformDir(target),
     toolsDir: targetToolsDir,
-    tools: target.os === 'windows' ? ['ripgrep'] : ['ripgrep', 'zellij'],
+    tools: ['ripgrep', 'zellij'],
   });
   await rm(targetArchivesDir, { recursive: true, force: true });
 }

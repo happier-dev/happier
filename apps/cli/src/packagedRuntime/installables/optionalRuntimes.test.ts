@@ -226,6 +226,36 @@ describe('optional runtime installation through capabilities', () => {
     expect(boundary.requests).toEqual([]);
   });
 
+  it('announces one shared native-tool fetch, retries after failure, and reuses the installed tool offline', async () => {
+    await prepareSignedOptionalRelease('difftastic');
+    publishAccountSettings();
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      boundary.offline = true;
+      const failed = await Promise.allSettled([
+        ensureOptionalRuntime(INSTALLABLE_KEYS.DIFFTASTIC),
+        ensureOptionalRuntime(INSTALLABLE_KEYS.DIFFTASTIC),
+      ]);
+      for (const result of failed) {
+        expect(result).toMatchObject({
+          status: 'rejected',
+          reason: { message: expect.stringMatching(/difftastic.*Try again/i) },
+        });
+      }
+      expect(boundary.requests).toHaveLength(1);
+      expect(stderr.mock.calls).toEqual([['fetching difftastic\n']]);
+
+      boundary.offline = false;
+      const installed = await ensureOptionalRuntime(INSTALLABLE_KEYS.DIFFTASTIC);
+      boundary.offline = true;
+      expect(await ensureOptionalRuntime(INSTALLABLE_KEYS.DIFFTASTIC)).toBe(installed);
+      expect(boundary.requests).toHaveLength(2);
+      expect(stderr.mock.calls).toEqual([['fetching difftastic\n'], ['fetching difftastic\n']]);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it('rejects an invalid prepared runtime before publishing its version', async () => {
     await expect(ensureInstalledFirstPartyComponent({
       componentId: 'happier-memory-runtime',

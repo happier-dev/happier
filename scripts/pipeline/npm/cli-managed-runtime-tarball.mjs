@@ -7,12 +7,16 @@ import { createRequire } from 'node:module';
 const requireFromScript = createRequire(import.meta.url);
 const {
   getCliRuntimeAssetArchiveManifest,
+  isCliRuntimeAssetArchiveName,
   parseChecksumManifestContents,
   RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME,
 } = requireFromScript('../../../apps/cli/scripts/unpack-tools.cjs');
 
 const TAR_PACKAGE_ROOT = 'package';
-const MANAGED_RUNTIME_ARCHIVE_PREFIX = 'happier-cliproxyapi-managed-';
+function isRuntimeArchivePath(path) {
+  const prefix = `${TAR_PACKAGE_ROOT}/tools/archives/`;
+  return path.startsWith(prefix) && isCliRuntimeAssetArchiveName(path.slice(prefix.length));
+}
 
 function inspectCliManagedRuntimeTarball(tarballPath) {
   let entries;
@@ -56,6 +60,7 @@ function expectedUnavailableProviderRefs(runtimeAssets) {
   const refs = [];
   const seen = new Set();
   for (const runtimeAsset of runtimeAssets) {
+    if (!runtimeAsset.managedProviderRef) continue;
     const pluginId = String(runtimeAsset?.managedProviderRef?.pluginId ?? '').trim();
     const providerId = String(runtimeAsset?.managedProviderRef?.providerId ?? '').trim();
     if (!pluginId || !providerId) {
@@ -129,8 +134,7 @@ function assertSourceOnlyTarball({ entries, entryCount, metadata }, runtimeAsset
   if (entryCount(checksumPath) !== 0) {
     throw new Error('[npm-publish] Source-only CLI tarball must not contain the managed runtime checksum manifest');
   }
-  const managedPrefix = `${archivesPrefix}/${MANAGED_RUNTIME_ARCHIVE_PREFIX}`;
-  const managedArchives = entries.filter((entry) => entry.startsWith(managedPrefix));
+  const managedArchives = entries.filter(isRuntimeArchivePath);
   if (managedArchives.length > 0) {
     throw new Error(`[npm-publish] Source-only CLI tarball must not contain managed runtime archives: ${managedArchives.join(', ')}`);
   }
@@ -161,9 +165,8 @@ function assertCompleteTarball(tarballPath, { entries, entryCount, metadata }, r
   if (unexpectedChecksumNames.length > 0) {
     throw new Error(`[npm-publish] CLI runtime archive checksum inventory contains unexpected entries: ${unexpectedChecksumNames.join(', ')}`);
   }
-  const runtimeArchivePrefix = `${archivesPrefix}/${MANAGED_RUNTIME_ARCHIVE_PREFIX}`;
   const unexpectedRuntimeArchives = entries
-    .filter((entry) => entry.startsWith(runtimeArchivePrefix) && !expectedArchiveNames.has(entry.slice(archivesPrefix.length + 1)))
+    .filter((entry) => isRuntimeArchivePath(entry) && !expectedArchiveNames.has(entry.slice(archivesPrefix.length + 1)))
     .sort();
   if (unexpectedRuntimeArchives.length > 0) {
     throw new Error(`[npm-publish] CLI tarball contains unexpected managed runtime archives: ${unexpectedRuntimeArchives.join(', ')}`);

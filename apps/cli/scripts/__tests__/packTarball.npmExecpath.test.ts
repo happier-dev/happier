@@ -1,5 +1,6 @@
 import fs, { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { createRequire } from 'node:module';
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +12,8 @@ import { createTempDirSync } from '../../src/testkit/fs/tempDir';
 import { readCliDistBuildManifest } from '../finalizeDist.mjs';
 import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
 import { packTarball as packTarballImpl, projectNpmPackageContents, resolveCliPackManagedRuntimeStaging } from '../packTarball.mjs';
+
+const { getCliRuntimeAssetArchiveManifest } = createRequire(import.meta.url)('../unpack-tools.cjs');
 
 const loadCliCommonWorkspacesModuleFromSource = async () => ({
   bundleInstalledPackageWithRuntimeDependencies:
@@ -267,11 +270,7 @@ describe('packTarball (npmExecpath)', () => {
     mkdirSync(join(packageRoot, 'dist'), { recursive: true });
     mkdirSync(join(packageRoot, 'tools', 'archives'), { recursive: true });
     for (const archiveName of [
-      'happier-cliproxyapi-managed-arm64-darwin.tar.gz',
-      'happier-cliproxyapi-managed-x64-darwin.tar.gz',
-      'happier-cliproxyapi-managed-arm64-linux.tar.gz',
-      'happier-cliproxyapi-managed-x64-linux.tar.gz',
-      'happier-cliproxyapi-managed-x64-win32.tar.gz',
+      ...getCliRuntimeAssetArchiveManifest().map((entry: { archiveName: string }) => entry.archiveName),
       'checksums.runtime-assets.sha256',
     ]) {
       writeFileSync(join(packageRoot, 'tools', 'archives', archiveName), archiveName, 'utf8');

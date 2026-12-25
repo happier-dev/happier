@@ -2822,6 +2822,12 @@ as nothing waiting.
 
 ### Optional CLI payloads (0.3 development)
 
+The npm release stages a standalone process custody archive for each of the five
+CLI platforms alongside the separate CLIProxyAPI archives. Postinstall verifies
+and extracts each platform's archive independently. CLIProxyAPI retains its
+license files in its own archive. The per-system installer stages its own native
+process custody executable alongside other platform tools.
+
 Binary CLI packaging separates local semantic-memory inference, native voice
 inference, and difftastic into the signed `happier-memory-runtime`,
 `happier-voice-runtime`, and `happier-difftastic` components. The managed-installable
@@ -2831,8 +2837,11 @@ and retained source-bundle Voice inference instead use the CLI's installed,
 pinned Sherpa dependency through the same optional-runtime resolver, including
 capability detection and explicit installation. The source package version does
 not require a matching published CLI release. A validated
-installed version can be reused offline; first packaged-component acquisition
-still needs the release service. Local memory startup does not hold daemon readiness while downloading,
+installed version can be reused offline. First packaged-component acquisition
+needs the release service and Account settings that permit automatic installation.
+Difftastic writes `fetching difftastic` to standard error once per shared attempt.
+When acquisition fails, the next diff can retry or use a copy installed through
+machine settings. Local memory startup does not hold daemon readiness while downloading,
 and disabling memory prevents late activation. When `deleteOnDisable` is enabled,
 it removes late-written model cache after pending initialization settles. The shared optional-runtime download is not
 aborted on behalf of other callers.

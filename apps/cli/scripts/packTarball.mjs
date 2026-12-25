@@ -28,7 +28,7 @@ import { withOptionalCliSharedDepsBuildLock } from './optionalWorkspaceBundleLoc
 import { resolveCliPackageRoot, syncPackageDist } from './syncPackageDist.mjs';
 
 const require = createRequire(import.meta.url);
-const { getCliRuntimeAssetArchiveManifest, RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME } = require('./unpack-tools.cjs');
+const { getCliRuntimeAssetArchiveManifest, isCliRuntimeAssetArchiveName, RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME } = require('./unpack-tools.cjs');
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCRIPT_REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -37,7 +37,6 @@ const MAX_CAPTURED_OUTPUT_CHARS = 4000;
 const DEFAULT_PACK_TARBALL_TIMEOUT_MS = 600_000;
 const NPM_CACHE_ENV_KEY = 'npm_config_cache';
 const IMPLICIT_NPM_PACKAGE_FILE_PATTERN = /^(?:changes|changelog|history|licen[cs]e|notice|readme)(?:[.-].*)?$/iu;
-const MANAGED_RUNTIME_ARCHIVE_PREFIX = 'happier-cliproxyapi-managed-';
 const MANAGED_RUNTIME_PUBLICATION_METADATA_VERSION = 1;
 
 /**
@@ -62,7 +61,7 @@ export function resolveCliPackManagedRuntimeStaging({
   const stagedManagedArchiveNames = manifestArchiveNames.filter((archiveName) => stagedArchiveNames.has(archiveName));
   const missingArchiveNames = manifestArchiveNames.filter((archiveName) => !stagedArchiveNames.has(archiveName));
   const extraArchiveNames = stagedNames
-    .filter((name) => name.startsWith(MANAGED_RUNTIME_ARCHIVE_PREFIX) && !manifestArchiveNames.includes(name))
+    .filter((name) => isCliRuntimeAssetArchiveName(name) && !manifestArchiveNames.includes(name))
     .sort();
   const checksumManifestPresent = stagedArchiveNames.has(checksumManifestName);
   const publicationClaimed = checksumManifestPresent
@@ -115,6 +114,7 @@ export function writeCliPackManagedRuntimePublicationMetadata({
   if (mode === 'source-only') {
     const seen = new Set();
     for (const entry of archiveManifest) {
+      if (!entry.managedProviderRef) continue;
       const pluginId = String(entry?.managedProviderRef?.pluginId ?? '').trim();
       const providerId = String(entry?.managedProviderRef?.providerId ?? '').trim();
       if (!pluginId || !providerId) {

@@ -469,7 +469,7 @@ jobs:
             --sdk-version "${INPUT_SDK_VERSION}" \
             --server-runner-dir "$SERVER_RUNNER_DIR" \
             --github-output "$GITHUB_OUTPUT"
-      - name: Stage managed CLI runtime archives (cli)
+      - name: Stage CLIProxyAPI and process custody archives (cli)
         if: inputs.publish_cli
         run: node apps/cli/scripts/stageManagedRuntimeArchives.mjs
       - name: npm pack (pipeline)

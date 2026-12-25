@@ -391,7 +391,7 @@ describe('unpack-tools managed runtime asset', () => {
 
   it('declares one CLIProxyAPI managed wrapper archive for every npm-supported platform', () => {
     const unpackTools = require('../unpack-tools.cjs') as UnpackToolsModule;
-    const manifest = unpackTools.getCliRuntimeAssetArchiveManifest();
+    const manifest = unpackTools.getCliRuntimeAssetArchiveManifest().filter((entry) => entry.asset === 'cliproxyapi-managed');
     expect(manifest.map((entry) => entry.platformDir).sort())
       .toEqual([...NPM_PLATFORM_DIRS].sort());
     for (const entry of manifest) {
@@ -407,7 +407,26 @@ describe('unpack-tools managed runtime asset', () => {
     }
   });
 
-  it('materializes the staged wrapper and records it in the canonical runtime-asset manifest', async () => {
+  it('installs a distribution containing only the process custody archive', async () => {
+    const toolsDir = await mkdtemp(join(tmpdir(), 'happier-custody-archive-'));
+    const archives = join(toolsDir, 'archives');
+    const staging = join(toolsDir, 'staging');
+    await mkdir(archives);
+    await mkdir(staging);
+    await writeFile(join(staging, 'happier-process-custody'), 'custody-bytes');
+    const archiveName = 'happier-process-custody-arm64-linux.tar.gz';
+    const archive = join(archives, archiveName);
+    await createTarGz(staging, archive, ['happier-process-custody']);
+    await writeRuntimeAssetChecksums(archives, { [archiveName]: await sha256(archive) });
+
+    const unpacker = require('../unpack-tools.cjs') as UnpackToolsModule;
+    const options = { platformDir: 'arm64-linux', toolsDir };
+    await expect(unpacker.unpackTools(options)).resolves.toEqual({ success: true, alreadyUnpacked: false });
+    await expect(readFile(join(toolsDir, 'unpacked', 'happier-process-custody'), 'utf8')).resolves.toBe('custody-bytes');
+    await expect(unpacker.unpackTools(options)).resolves.toEqual({ success: true, alreadyUnpacked: true });
+  });
+
+  it('unpacks separate custody and managed wrapper archives and records wrapper integrity', async () => {
     const cliDistBuildManifest = require('@happier-dev/cli-common/cliDistBuildManifest') as CliDistBuildManifestModule;
     const runtimeRoot = await mkdtemp(join(tmpdir(), 'happier-runtime-asset-'));
     const toolsRoot = join(runtimeRoot, 'tools');
@@ -436,12 +455,13 @@ describe('unpack-tools managed runtime asset', () => {
     const rgArchive = join(archives, 'ripgrep-arm64-linux.tar.gz');
     const zellijArchive = join(archives, 'zellij-no-web-aarch64-unknown-linux-musl.tar.gz');
     const wrapperArchive = join(archives, 'happier-cliproxyapi-managed-arm64-linux.tar.gz');
+    const custodyArchive = join(archives, 'happier-process-custody-arm64-linux.tar.gz');
+    await createTarGz(staging, custodyArchive, ['happier-process-custody']);
     await createTarGz(staging, difftArchive, ['difft']);
     await createTarGz(staging, rgArchive, ['rg', 'ripgrep.node']);
     await createTarGz(staging, zellijArchive, ['zellij']);
     await createTarGz(staging, wrapperArchive, [
       'happier-cliproxyapi-managed',
-      'happier-process-custody',
       'CLIProxyAPI-LICENSE',
       'CLIProxyAPI-THIRD-PARTY-NOTICES',
     ]);
@@ -454,6 +474,7 @@ describe('unpack-tools managed runtime asset', () => {
     // generated inventory; the postinstall owner reads both as one.
     await writeRuntimeAssetChecksums(archives, {
       'happier-cliproxyapi-managed-arm64-linux.tar.gz': await sha256(wrapperArchive),
+      'happier-process-custody-arm64-linux.tar.gz': await sha256(custodyArchive),
     });
 
     const unpackTools = require('../unpack-tools.cjs') as UnpackToolsModule;

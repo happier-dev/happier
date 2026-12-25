@@ -136,7 +136,7 @@ export function isOptionalRuntimeInstalling(key: OptionalRuntimeKey): boolean {
 
 function installOptionalRuntimeInternal(
   key: OptionalRuntimeKey,
-  options?: Readonly<{ skipPrecheck?: boolean; onProgress?: RuntimeInstallProgress }>,
+  options?: Readonly<{ skipPrecheck?: boolean; announceFetch?: boolean; onProgress?: RuntimeInstallProgress }>,
 ): Promise<OptionalRuntimeInstallOutcome> {
   const identity = operationKey(key);
   const existing = installs.get(identity);
@@ -153,6 +153,7 @@ function installOptionalRuntimeInternal(
       await writeFile(logPath, `Installing ${key} for CLI ${configuration.currentCliVersion}\n`);
       let installed = options?.skipPrecheck ? null : await resolveInstalledOptionalRuntime(key);
       if (!installed) {
+        if (options?.announceFetch) process.stderr.write(`fetching ${key}\n`);
         await ensureInstalledFirstPartyComponent({
           ...installParameters(key),
           exactVersion: true,
@@ -283,6 +284,9 @@ export async function ensureOptionalRuntime(
   const accountSettings = invocation ? invocation.accountSettings : getActiveAccountSettingsSnapshot();
   if (!accountSettings || accountSettings.source === 'none') {
     if (requester) throw runtimeInstallForbidden();
+    if (key === INSTALLABLE_KEYS.DIFFTASTIC) {
+      throw new Error('Difftastic is unavailable until Account settings load. Try again after reconnecting, or install it in machine settings.');
+    }
     throw new Error(`${key} automatic installation is deferred until account settings are available`);
   }
   const machineId = invocation?.machineId ?? await readActiveMachineId() ?? '';
@@ -303,6 +307,7 @@ export async function ensureOptionalRuntime(
       const onProgress = options?.onProgress;
       const outcome = await installOptionalRuntimeInternal(key, {
         skipPrecheck: true,
+        announceFetch: key === INSTALLABLE_KEYS.DIFFTASTIC,
         ...(onProgress ? { onProgress: (progress) => { if (!signal?.aborted) onProgress(progress); } } : {}),
       });
       if (outcome.ok && outcome.binPath) installedBinPath = outcome.binPath;
@@ -318,7 +323,11 @@ export async function ensureOptionalRuntime(
   });
   if (!result.ok) {
     if (requester && result.autoInstallRefused) throw runtimeInstallForbidden();
-    throw new Error(result.logPath ? `${result.errorMessage} (install log: ${result.logPath})` : result.errorMessage);
+    const detail = result.logPath ? `${result.errorMessage} (install log: ${result.logPath})` : result.errorMessage;
+    if (key === INSTALLABLE_KEYS.DIFFTASTIC && !result.autoInstallRefused) {
+      throw new Error(`Difftastic is unavailable. Try again when online, or install it in machine settings. ${detail}`);
+    }
+    throw new Error(detail);
   }
   const installed = installedBinPath ?? await resolveInstalledOptionalRuntime(key);
   if (!installed) throw new Error(`${key} installation did not provide its runtime entry point`);

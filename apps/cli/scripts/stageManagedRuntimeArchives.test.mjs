@@ -8,7 +8,7 @@ import * as tar from 'tar';
 
 import { stageManagedRuntimeArchives } from './stageManagedRuntimeArchives.mjs';
 
-test('publication archive carries both managed wrapper and process-custody helper', async (t) => {
+test('publication stages the managed wrapper and process-custody helper in separate archives', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'managed-runtime-archive-'));
   t.after(async () => await rm(root, { recursive: true, force: true }));
   const archivesDir = join(root, 'archives');
@@ -25,15 +25,14 @@ test('publication archive carries both managed wrapper and process-custody helpe
     repoRoot: root,
     // The Go build is the outside program; the staging owner itself runs.
     runCommand: async (command, args) => {
-      assert.equal(command, 'pnpm');
-      await writeFile(args[args.indexOf('--output') + 1], 'wrapper');
+      if (command === 'go') {
+        await writeFile(args[args.indexOf('-o') + 1], 'custody');
+      } else {
+        assert.equal(command, 'pnpm');
+        await writeFile(args[args.indexOf('--output') + 1], 'wrapper');
+      }
     },
     pnpm: { cmd: 'pnpm', args: [] },
-    stageProcessCustody: async ({ payloadDir }) => {
-      const output = join(payloadDir, 'tools', 'unpacked');
-      await mkdir(output, { recursive: true });
-      await writeFile(join(output, 'happier-process-custody'), 'custody');
-    },
   });
 
   const entries = [];
@@ -45,8 +44,13 @@ test('publication archive carries both managed wrapper and process-custody helpe
     'CLIProxyAPI-LICENSE',
     'CLIProxyAPI-THIRD-PARTY-NOTICES',
     'happier-cliproxyapi-managed',
-    'happier-process-custody',
   ]);
+  const custodyEntries = [];
+  await tar.list({
+    file: join(archivesDir, 'happier-process-custody-x64-linux.tar.gz'),
+    onentry: (entry) => custodyEntries.push(entry.path),
+  });
+  assert.deepEqual(custodyEntries, ['happier-process-custody']);
   assert.match(
     await readFile(join(archivesDir, 'checksums.runtime-assets.sha256'), 'utf8'),
     /happier-cliproxyapi-managed-x64-linux\.tar\.gz/u,

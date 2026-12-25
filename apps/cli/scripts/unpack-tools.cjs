@@ -44,32 +44,40 @@ const CLI_RUNTIME_ASSET_MANAGED_PROVIDER_REFS = Object.freeze({
     }),
 });
 
-/**
- * Platform leaves of the CLIProxyAPI managed wrapper. The wrapper is a runtime
- * asset of the CLI distribution, not a third-party developer tool: the plugin
- * declares its launch path as `tools/unpacked/<binary>` and the canonical CLI
- * runtime-asset build manifest records its integrity.
- *
- * These archives are produced by the one Go build owner and staged into
- * `tools/archives` by the publication pipeline, so a source checkout has none.
- * A leaf is staged when its archive or its `checksums.sha256` entry is present.
- * Either one alone is an incoherent publication, so staging is decided from the
- * pair and then verified: a listed-but-absent archive and an
- * unlisted-but-present archive both fail closed rather than being skipped.
- */
-const CLI_RUNTIME_ASSET_ARCHIVE_MANIFEST = [
-    { asset: 'cliproxyapi-managed', platformDir: 'arm64-darwin', archiveName: 'happier-cliproxyapi-managed-arm64-darwin.tar.gz', archiveType: 'tar.gz', binaryName: 'happier-cliproxyapi-managed', extraBinaries: ['happier-process-custody'], version: '1' },
-    { asset: 'cliproxyapi-managed', platformDir: 'x64-darwin', archiveName: 'happier-cliproxyapi-managed-x64-darwin.tar.gz', archiveType: 'tar.gz', binaryName: 'happier-cliproxyapi-managed', extraBinaries: ['happier-process-custody'], version: '1' },
-    { asset: 'cliproxyapi-managed', platformDir: 'arm64-linux', archiveName: 'happier-cliproxyapi-managed-arm64-linux.tar.gz', archiveType: 'tar.gz', binaryName: 'happier-cliproxyapi-managed', extraBinaries: ['happier-process-custody'], version: '1' },
-    { asset: 'cliproxyapi-managed', platformDir: 'x64-linux', archiveName: 'happier-cliproxyapi-managed-x64-linux.tar.gz', archiveType: 'tar.gz', binaryName: 'happier-cliproxyapi-managed', extraBinaries: ['happier-process-custody'], version: '1' },
-    { asset: 'cliproxyapi-managed', platformDir: 'x64-win32', archiveName: 'happier-cliproxyapi-managed-x64-win32.tar.gz', archiveType: 'tar.gz', binaryName: 'happier-cliproxyapi-managed.exe', extraBinaries: ['happier-process-custody.exe'], version: '1' },
-].map((entry) => Object.freeze({
-    ...entry,
-    managedProviderRef: CLI_RUNTIME_ASSET_MANAGED_PROVIDER_REFS[entry.asset],
-    licenseNames: Object.freeze(['CLIProxyAPI-LICENSE', 'CLIProxyAPI-THIRD-PARTY-NOTICES']),
-    runtimeAssetRelativePath: `tools/unpacked/${entry.binaryName}`,
-}));
+// These generated archives have a separate checksum inventory from the checked-in tools.
+const PACKAGED_RUNTIME_ASSETS = {
+    'cliproxyapi-managed': {
+        executable: 'happier-cliproxyapi-managed',
+        licenseNames: ['CLIProxyAPI-LICENSE', 'CLIProxyAPI-THIRD-PARTY-NOTICES'],
+        managedProviderRef: CLI_RUNTIME_ASSET_MANAGED_PROVIDER_REFS['cliproxyapi-managed'],
+    },
+    'process-custody': {
+        executable: 'happier-process-custody',
+        licenseNames: [],
+    },
+};
 
+const CLI_RUNTIME_ASSET_ARCHIVE_MANIFEST = [...new Set(TOOL_ARCHIVE_MANIFEST.map((entry) => entry.platformDir))]
+    .flatMap((platformDir) => Object.entries(PACKAGED_RUNTIME_ASSETS).map(([asset, spec]) => {
+        const binaryName = platformDir.endsWith('-win32') ? `${spec.executable}.exe` : spec.executable;
+        return Object.freeze({
+            asset,
+            platformDir,
+            archiveName: `${spec.executable}-${platformDir}.tar.gz`,
+            archiveType: 'tar.gz',
+            binaryName,
+            version: '1',
+            licenseNames: Object.freeze(spec.licenseNames),
+            ...(spec.managedProviderRef ? {
+                managedProviderRef: spec.managedProviderRef,
+                runtimeAssetRelativePath: `tools/unpacked/${binaryName}`,
+            } : {}),
+        });
+    }));
+
+function isCliRuntimeAssetArchiveName(name) {
+    return Object.values(PACKAGED_RUNTIME_ASSETS).some((spec) => name.startsWith(`${spec.executable}-`));
+}
 
 /**
  * Get the platform-specific directory name.
@@ -143,12 +151,18 @@ function readArchiveChecksums(archivesDir) {
  * Staging is decided by the canonical archive inventory, never by guessing at
  * file presence, so a staged-but-corrupt archive still fails closed downstream.
  */
-function getStagedRuntimeAssetsForPlatform(archivesDir, platformDir, checksums) {
-    const inventory = checksums ?? readArchiveChecksums(archivesDir);
-    return CLI_RUNTIME_ASSET_ARCHIVE_MANIFEST.filter((entry) => (
+function resolveUnpackEntries(archivesDir, platformDir, tools, checksums) {
+    const platformTools = getManifestForPlatform(platformDir, tools);
+    const runtimeAssets = CLI_RUNTIME_ASSET_ARCHIVE_MANIFEST.filter((entry) => (
         entry.platformDir === platformDir
-        && (inventory.has(entry.archiveName) || fs.existsSync(path.join(archivesDir, entry.archiveName)))
+        && (checksums.has(entry.archiveName) || fs.existsSync(path.join(archivesDir, entry.archiveName)))
     ));
+    const bundledTools = !tools
+        && !fs.existsSync(path.join(archivesDir, TOOL_CHECKSUM_MANIFEST_NAME))
+        && fs.existsSync(path.join(archivesDir, RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME))
+        ? platformTools.filter((entry) => fs.existsSync(path.join(archivesDir, entry.archiveName)))
+        : platformTools;
+    return [...bundledTools, ...runtimeAssets];
 }
 
 function manifestEntryKey(entry) {
@@ -168,7 +182,6 @@ function readVersionMarker(unpackedPath) {
 function expectedFilesForEntry(entry) {
     return [
         entry.binaryName,
-        ...(entry.extraBinaries || []),
         ...(entry.licenseName ? [entry.licenseName] : []),
         ...(entry.licenseNames || []),
     ];
@@ -179,15 +192,13 @@ function expectedFilesForEntry(entry) {
  */
 function areToolsUnpacked(toolsDir, platformDir = getPlatformDir(), tools) {
     const unpackedPath = path.join(toolsDir, 'unpacked');
+    if (!fs.existsSync(unpackedPath)) return false;
+    const archivesDir = path.join(toolsDir, 'archives');
+    const entries = resolveUnpackEntries(archivesDir, platformDir, tools, readArchiveChecksums(archivesDir));
+    return hasUnpackedEntries(unpackedPath, platformDir, entries);
+}
 
-    if (!fs.existsSync(unpackedPath)) {
-        return false;
-    }
-
-    const entries = [
-        ...getManifestForPlatform(platformDir, tools),
-        ...getStagedRuntimeAssetsForPlatform(path.join(toolsDir, 'archives'), platformDir),
-    ];
+function hasUnpackedEntries(unpackedPath, platformDir, entries) {
     const expectedFiles = entries.flatMap(expectedFilesForEntry);
     const filesExist = expectedFiles.every((file) => fs.existsSync(path.join(unpackedPath, file)));
     if (!filesExist) return false;
@@ -360,14 +371,12 @@ async function unpackManifestEntry(entry, archivesDir, unpackedPath, checksums) 
         await unpackArchive(archivePath, unpackedPath);
     }
 
-    for (const expectedFile of [entry.binaryName, ...(entry.extraBinaries || [])]) {
-        const expectedPath = path.join(unpackedPath, expectedFile);
-        if (!fs.existsSync(expectedPath)) {
-            throw new Error(`Expected binary not found after extraction: ${expectedPath}`);
-        }
-        if (os.platform() !== 'win32' && expectedFile === entry.binaryName) {
-            fs.chmodSync(expectedPath, 0o755);
-        }
+    const binaryPath = path.join(unpackedPath, entry.binaryName);
+    if (!fs.existsSync(binaryPath)) {
+        throw new Error(`Expected binary not found after extraction: ${binaryPath}`);
+    }
+    if (os.platform() !== 'win32') {
+        fs.chmodSync(binaryPath, 0o755);
     }
 
     if (entry.licenseName) {
@@ -386,26 +395,18 @@ async function unpackManifestEntry(entry, archivesDir, unpackedPath, checksums) 
     }
 }
 
-/**
- * Record the materialized runtime asset through the one CLI build-manifest
- * owner. This archive channel supplies one managed-runtime leaf per platform;
- * independently packaged native assets retain their own records in that manifest.
- */
+/** Managed Provider launches read the staged executable's build-manifest integrity record. */
 function recordCliRuntimeAsset(toolsDir, entries) {
-    if (entries.length === 0) return;
-    if (entries.length > 1) {
-        throw new Error(
-            `Expected exactly one staged CLI runtime asset, found ${entries.length}: `
-            + entries.map((entry) => entry.archiveName).join(', '),
-        );
+    for (const { runtimeAssetRelativePath } of entries) {
+        if (!runtimeAssetRelativePath) continue;
+        const runtimeRoot = path.dirname(toolsDir);
+        const cliDistBuildManifest = require('@happier-dev/cli-common/cliDistBuildManifest');
+        cliDistBuildManifest.writeCliRuntimeAssetBuildManifest({
+            runtimeRoot,
+            entrypoint: path.join(runtimeRoot, 'package-dist', 'index.mjs'),
+            relativePath: runtimeAssetRelativePath,
+        });
     }
-    const runtimeRoot = path.dirname(toolsDir);
-    const cliDistBuildManifest = require('@happier-dev/cli-common/cliDistBuildManifest');
-    cliDistBuildManifest.writeCliRuntimeAssetBuildManifest({
-        runtimeRoot,
-        entrypoint: path.join(runtimeRoot, 'package-dist', 'index.mjs'),
-        relativePath: entries[0].runtimeAssetRelativePath,
-    });
 }
 
 function writeVersionMarker(unpackedPath, platformDir, entries) {
@@ -429,11 +430,16 @@ async function unpackTools(options = {}) {
         const archivesDir = path.join(toolsDir, 'archives');
         const unpackedPath = path.join(toolsDir, 'unpacked');
 
-        if (areToolsUnpacked(toolsDir, platformDir, options.tools)) {
+        const checksums = readArchiveChecksums(archivesDir);
+        const entries = resolveUnpackEntries(archivesDir, platformDir, options.tools, checksums);
+        if (entries.length === 0) {
+            throw new Error(`Unsupported platform: ${platformDir}`);
+        }
+        if (hasUnpackedEntries(unpackedPath, platformDir, entries)) {
             // The extracted bytes are the asset; the build manifest is the record
             // the launch resolver reads. Re-record so an already-extracted tree
             // can never present the wrapper without its integrity entry.
-            recordCliRuntimeAsset(toolsDir, getStagedRuntimeAssetsForPlatform(archivesDir, platformDir));
+            recordCliRuntimeAsset(toolsDir, entries);
             console.error(`Tools already unpacked for ${platformDir}`);
             return { success: true, alreadyUnpacked: true };
         }
@@ -444,17 +450,11 @@ async function unpackTools(options = {}) {
             fs.mkdirSync(unpackedPath, { recursive: true });
         }
 
-        const entries = getManifestForPlatform(platformDir, options.tools);
-        if (entries.length === 0) {
-            throw new Error(`Unsupported platform: ${platformDir}`);
-        }
-        const checksums = readArchiveChecksums(archivesDir);
-        const runtimeAssetEntries = getStagedRuntimeAssetsForPlatform(archivesDir, platformDir, checksums);
-        for (const entry of [...entries, ...runtimeAssetEntries]) {
+        for (const entry of entries) {
             await unpackManifestEntry(entry, archivesDir, unpackedPath, checksums);
         }
-        recordCliRuntimeAsset(toolsDir, runtimeAssetEntries);
-        writeVersionMarker(unpackedPath, platformDir, [...entries, ...runtimeAssetEntries]);
+        recordCliRuntimeAsset(toolsDir, entries);
+        writeVersionMarker(unpackedPath, platformDir, entries);
 
         console.error(`Tools unpacked successfully to ${unpackedPath}`);
         return { success: true, alreadyUnpacked: false };
@@ -471,6 +471,7 @@ module.exports = {
     areToolsUnpacked,
     getToolArchiveManifest,
     getCliRuntimeAssetArchiveManifest,
+    isCliRuntimeAssetArchiveName,
     unpackArchive,
     parseChecksumManifestContents,
     readChecksumManifest,

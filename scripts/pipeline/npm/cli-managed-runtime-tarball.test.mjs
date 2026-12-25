@@ -137,7 +137,8 @@ function expectedUnavailableProviderRefs() {
   const seen = new Set();
   for (const runtimeAsset of getCliRuntimeAssetArchiveManifest()) {
     const ref = runtimeAsset.managedProviderRef;
-    assert.ok(ref?.pluginId && ref?.providerId);
+    if (!ref) continue;
+    assert.ok(ref.pluginId && ref.providerId);
     const key = `${ref.pluginId}\u0000${ref.providerId}`;
     if (seen.has(key)) continue;
     seen.add(key);

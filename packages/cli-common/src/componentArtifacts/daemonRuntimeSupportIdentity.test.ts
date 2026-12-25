@@ -36,6 +36,7 @@ import {
   buildCliBinaryArtifactCodePayload,
   buildCliBinaryArtifactSupportPayload,
   buildCliBinaryArtifactPayload,
+  copyCliRuntimeTools,
   readCliBinaryArtifactSupportIdentity,
 } from './buildCliBinaryArtifactPayload.js';
 
@@ -1459,6 +1460,33 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
       expect(existsSync(join(payloadDir, 'scripts'))).toBe(true);
     },
   );
+
+  it('ships the Windows x64 ripgrep and Zellij executables with their licenses', async () => {
+    const sourceCli = fileURLToPath(new URL('../../../../apps/cli/', import.meta.url));
+    const root = await makeTempRepo();
+    const cliRoot = join(root, 'apps', 'cli');
+    const archivesDir = join(cliRoot, 'tools', 'archives');
+    await mkdir(archivesDir, { recursive: true });
+    await mkdir(join(cliRoot, 'scripts'), { recursive: true });
+    const requireFromCli = createRequire(join(sourceCli, 'scripts', 'unpack-tools.cjs'));
+    const tarRoot = dirname(requireFromCli.resolve('tar/package.json'));
+    await mkdir(join(cliRoot, 'node_modules'), { recursive: true });
+    await symlink(tarRoot, join(cliRoot, 'node_modules', 'tar'), process.platform === 'win32' ? 'junction' : 'dir');
+    await copyFile(join(sourceCli, 'scripts', 'unpack-tools.cjs'), join(cliRoot, 'scripts', 'unpack-tools.cjs'));
+    for (const name of ['checksums.sha256', 'ripgrep-LICENSE', 'zellij-LICENSE', 'ripgrep-x64-win32.tar.gz', 'zellij-no-web-x86_64-pc-windows-msvc.zip']) {
+      await copyFile(join(sourceCli, 'tools', 'archives', name), join(archivesDir, name));
+    }
+
+    const payloadDir = join(root, 'payload');
+    await copyCliRuntimeTools(root, payloadDir, {
+      os: 'windows', arch: 'x64', exeExt: '.exe', bunTarget: 'bun-windows-x64',
+    });
+
+    expect(await readdir(join(payloadDir, 'tools', 'unpacked'))).toEqual(expect.arrayContaining([
+      'rg.exe', 'ripgrep-LICENSE', 'zellij.exe', 'zellij-LICENSE',
+    ]));
+    expect(existsSync(join(payloadDir, 'tools', 'archives'))).toBe(false);
+  });
 
   it('rejects a full cross-target payload before copying host-native support', async () => {
     const root = await makeTempRepo();
