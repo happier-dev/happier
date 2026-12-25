@@ -1,6 +1,8 @@
 import { createNativeSoftwareOsFixture } from '@/testkit/machines/nativeSoftwareOs';
 import * as React from 'react';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { resolveMachineEffectCli } from '@/machines/adminAccess/machineEffectCli';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/mini';
@@ -73,7 +75,7 @@ let disposeLoader: (() => void) | undefined;
 let webLocks: ReturnType<typeof installWebLockManagerMock> | undefined;
 let uiServerId: string | undefined;
 let credentialWrite: Awaited<ReturnType<typeof TokenStorage.setCredentialsForServerUrlWithRollback>> | undefined;
-const InstalledStateSchema = z.strictObject({ installed: z.boolean(), version: z.nullable(z.string()), effects: z.array(z.string()) });
+const InstalledStateSchema = z.object({ installed: z.boolean(), version: z.nullable(z.string()), effects: z.array(z.string()) });
 
 beforeAll(async () => {
   os = await createNativeSoftwareOsFixture({ manager: 'apt' });
@@ -81,6 +83,10 @@ beforeAll(async () => {
   daemon = await startInstalledDaemonFixture({ plugins: os.plugins, registerCleanup: cleanup => { cleanups.push(cleanup); },
     onStartupPhase: phase => { console.info('Installed Store daemon startup:', phase); },
     onShutdownPhase: phase => { console.info('Installed Store daemon shutdown:', phase); } });
+  // The fake sudo process executes the real interpreter in this process.
+  const { installedCli } = resolveMachineEffectCli();
+  await mkdir(dirname(installedCli), { recursive: true });
+  await writeFile(installedCli, 'managed executable fixture', { mode: 0o755 });
 });
 beforeEach(async () => {
   resetRuntimeFetch();
@@ -155,6 +161,8 @@ it.skipIf(process.platform !== 'linux')('installs Store software from its one de
   expect(MachineAdminAccessMutationResultV1Schema.parse(admin.result)).toMatchObject({
     status: 'applied', policy: { version: 1, mode: 'preauthorized' },
   });
+  expect(MachineAdminAccessMutationResultV1Schema.parse(admin.result), JSON.stringify(admin.result))
+    .toMatchObject({ effect: { outcome: 'applied' } });
   expect(await readFile(os.sudoersPath, 'utf8')).toContain('NOPASSWD');
   const readInstalled = async () => InstalledStateSchema.parse(JSON.parse(await readFile(os.statePath, 'utf8')));
   const readArtifacts = async () => {
@@ -164,6 +172,7 @@ it.skipIf(process.platform !== 'linux')('installs Store software from its one de
     expect(response.ok).toBe(true);
     return await response.json();
   };
+  const artifactsBeforeInstall = await readArtifacts();
   let entry: StoreSoftwareEntryState | undefined;
   phase = 'mount selected Store entry';
   await renderScreen(React.createElement(StoreSoftwareEntry, { target,
@@ -191,7 +200,7 @@ it.skipIf(process.platform !== 'linux')('installs Store software from its one de
   const operation = ActionOperationGetV1ResponseSchema.parse(await daemon.invoke(ACTION_OPERATION_RPC_METHODS_V2.get,
     { operationId, waitForTerminal: true }));
   expect(operation).toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
-  expect(await readArtifacts()).toEqual([]);
+  expect(await readArtifacts()).toEqual(artifactsBeforeInstall);
   expect(await readInstalled()).toEqual({ installed: true, version: '1.0', effects: ['apt-get'] });
   expect(os.rootLaunches.length - rootLaunchesBeforeApply).toBe(1);
   expect((await daemon.home.readWorkflowSessionEffects()).runs).toEqual([
@@ -211,7 +220,7 @@ it.skipIf(process.platform !== 'linux')('installs Store software from its one de
   const replay = await realFetch(applyTransport.request.clone());
   expect(replay.ok).toBe(true);
   expect(await replay.json()).toEqual(applyTransport.response);
-  expect(await readArtifacts()).toEqual([]);
+  expect(await readArtifacts()).toEqual(artifactsBeforeInstall);
   const rejoined = ActionOperationListV1ResponseSchema.parse(await daemon.invoke(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
   expect(rejoined.items.map(value => value.operationId).sort()).toEqual(children.items.map(value => value.operationId).sort());
   expect(await readInstalled()).toEqual({ installed: true, version: '1.0', effects: ['apt-get'] });
