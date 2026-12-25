@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CLI_BINARY_TARGETS, resolveCliToolsPlatformDir, resolveCurrentBinaryTarget, resolveExecutableName } from '../../../../packages/cli-common/src/componentArtifacts/targets.ts';
 import { resolveRuntimeDependencyRoots } from '../../../../packages/cli-common/workspaceRuntimeDependencies.mjs';
 import { readBuildInputIdentity } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
-import { run } from '../utils/proc/proc.mjs';
+import { run, runCapture } from '../utils/proc/proc.mjs';
 import { readSourceComponentBuildInputs } from '../utils/fs/workspaceBuildInputs.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
 import { cloneTree, withBaseLock } from './source_revision_install.mjs';
@@ -122,7 +122,53 @@ async function buildRetainedGuestTargets(directory, targets, buildTarget) {
   return { targetIdentities, codeInputFiles: [...codeInputFiles].sort() };
 }
 
-async function retainLocalGuestPayload({ repoDir, retention, outputDir, targets, exportArchives, buildTarget, archiveTarget, reportTiming, signal }) {
+// The commit's own package command, run in the worker's copy of it. Stdout carries only the record and the archives.
+// The package may contain only files of its own checkout, and a worker links the installed packages from elsewhere.
+const WORKER_BUILD = `set -e
+echo '[guest-package] building on this worker' >&2
+rm -rf node_modules
+HAPPIER_INSTALL_SCOPE=ui,cli pnpm install --frozen-lockfile --prefer-offline >&2
+out=$(mktemp -d)
+HAPPIER_DEV_GUEST_CLI_EXPORT=1 node --conditions=happier-source --import="$PWD/packages/cli-common/registerSourceRuntime.mjs" \
+  apps/stack/scripts/build/source_guest_package.mjs --build-source-guest-package "{\\"repoDir\\":\\"$PWD\\",\\"sourceRepoDir\\":\\"$PWD\\",\\"outputDir\\":\\"$out\\",
+    \\"sourceCapture\\":{},\\"targets\\":$1,\\"retention\\":{\\"baseDir\\":\\"$out/base\\"}}" >&2
+cd "$out"/base.guest-payload/*/
+tar -cf - payload.json guest-payload-archives`;
+
+/** Builds the package of the served commit and its open changes on a worker and unpacks it in `directory`. */
+async function buildGuestPayloadOnWorker({ checkoutDir, treeDir, commit: { revision, overlayPaths }, targets, directory, env, signal }) {
+  await mkdir(directory, { recursive: true });
+  const patch = join(directory, 'overlay.patch');
+  const index = join(directory, 'overlay.index');
+  if (overlayPaths.length) {
+    const git = (...args) => run('git', ['-C', checkoutDir, `--work-tree=${treeDir}`, ...args],
+      { env: { ...env, GIT_INDEX_FILE: index }, signal, stdio: 'ignore', captureFailureDiagnostic: true });
+    await git('read-tree', revision);
+    await git('add', '-A', '-f', '--', ...overlayPaths.map(path => `:(top,literal)${path}`));
+    await git('diff', '--cached', '--binary', '--full-index', `--output=${patch}`, revision);
+  }
+  console.error('[guest-package] asking for a free worker; the build starts when one has room');
+  // The targets are those of this computer, so the worker has to be of the same type.
+  const answer = join(directory, 'worker.tar');
+  await run('sh', ['-c', 'file=$0; "$@" >"$file" && tar -xf "$file" -C "${file%/*}"', answer,
+    join(checkoutDir, 'apps/stack/bin/hstack-exec'), '--worker', '--large', '--queue-first', `--arch=${process.arch}`,
+    `--repo=${checkoutDir}`, `--base=${revision}`, ...(overlayPaths.length ? [`--patch=${patch}`] : []),
+    '--', 'sh', '-c', WORKER_BUILD, 'source_guest_package', JSON.stringify(targets)],
+  { env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true })
+    .catch(error => { throw new Error(`the build on a worker failed, and this computer does not build it instead: ${error.message}`, { cause: error }); });
+  await Promise.all([patch, index, answer].map(path => rm(path, { force: true })));
+  for (const { target, relativeDir } of targets) {
+    const archivePath = guestArchivePath(directory, target);
+    await retainGuestArchive({ target, archivePath, sha256: JSON.parse(await readFile(archivePath + '.json', 'utf8')) }, null, signal);
+    // The archive's top folder is the target's own folder.
+    const parent = dirname(join(directory, 'guest-payload', relativeDir));
+    await mkdir(parent, { recursive: true });
+    await run('tar', ['-xzf', archivePath, '-C', parent], { signal, stdio: 'ignore', captureFailureDiagnostic: true });
+  }
+  return await readGuestPayloadRecord(guestPayloadRecordPath(directory));
+}
+
+async function retainLocalGuestPayload({ repoDir, checkoutDir, commit, env, retention, outputDir, targets, exportArchives, buildTarget, archiveTarget, reportTiming, signal }) {
   if (!retention) {
     const targetIdentities = {};
     const archives = [];
@@ -179,9 +225,13 @@ async function retainLocalGuestPayload({ repoDir, retention, outputDir, targets,
         }
         for (const { target } of targets) reportTiming('guest-input-identity', target, started);
         if (!found) {
-          const built = await buildRetainedGuestTargets(staging, targets, buildTarget);
+          // A checkout that names workers never builds here instead: the Home logs the failure and its next start tries again.
+          const onWorker = commit && await runCapture('git', ['-C', checkoutDir, 'config', 'happier.workerConfig']).then(Boolean, () => false);
+          const built = onWorker
+            ? await buildGuestPayloadOnWorker({ checkoutDir, treeDir: repoDir, commit, targets, directory: staging, env, signal })
+            : await buildRetainedGuestTargets(staging, targets, buildTarget);
           const directory = join(home, await readCodeIdentity(built.codeInputFiles));
-          const record = { recipe, ...built };
+          const record = { ...built, recipe };
           await writeFile(guestPayloadRecordPath(staging), JSON.stringify(record));
           found = { directory, record };
         } else {
@@ -223,7 +273,7 @@ async function retainLocalGuestPayload({ repoDir, retention, outputDir, targets,
   });
 }
 
-export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependencyRootDir, outputDir, targets, sourceCapture, env, signal, onTiming, retention, cargoTargetDir }) {
+export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependencyRootDir, outputDir, targets, sourceCapture, env, signal, onTiming, retention, cargoTargetDir, commit }) {
   const reportTiming = (phase, target, started) => onTiming?.({
     phase, target: `${target.os}-${target.arch}`, elapsedMs: Math.round(performance.now() - started),
   });
@@ -288,7 +338,7 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
       } finally { await archive.cleanup(); }
     };
     const { root, targetIdentities, archives: exportedArchives } = await retainLocalGuestPayload({
-      repoDir, retention, outputDir, targets, exportArchives, buildTarget, archiveTarget, reportTiming, signal,
+      repoDir, checkoutDir: sourceRepoDir, commit, env, retention, outputDir, targets, exportArchives, buildTarget, archiveTarget, reportTiming, signal,
     });
     for (const archive of importedArchives) {
       signal?.throwIfAborted();

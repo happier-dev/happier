@@ -31,7 +31,7 @@ export function publishSourceGuestPackage({ homeEnvModule, env = process.env, lo
   child.once('error', error => logger.error(`[guest-package] failed to start: ${error.message}`));
   child.once('close', async code => {
     if (!result?.payload) {
-      logger.error(`[guest-package] failed: ${result?.error ?? `build exited with code ${code}`}; reload this Stack to retry`);
+      logger.error(`[guest-package] failed; reload this Stack to retry: ${result?.error ?? `build exited with code ${code}`}`);
       return;
     }
     try {

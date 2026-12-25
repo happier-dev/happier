@@ -1018,6 +1018,7 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
       const args = sourceBuildNodeArgs({ repoDir: selectedRepoDir, scriptPath: SOURCE_GUEST_PACKAGE_WORKER,
         args: sourceGuestPackageWorkerArgs({ repoDir: selectedRepoDir, sourceRepoDir: repoDir,
           dependencyRootDir: dependencyInstallDir, outputDir: t, targets, sourceCapture,
+          commit: { revision: tree.revision, overlayPaths: Object.keys((await readSourceRevisionDescriptor(descriptorPath)).overlay) },
           retention: { baseDir: tree.baseDir, supportFingerprint: tree.supportFingerprint, installIdentity: tree.installIdentity } }) });
       const buildEnv = { CARGO_TARGET_DIR: join(supportStoreDir(treesRoot), 'cargo-target') };
       if (component === 'server') {

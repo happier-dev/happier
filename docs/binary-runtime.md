@@ -426,7 +426,11 @@ the same producer, then adds the archives to its answers without a restart
 archive, so guest setup refuses with `guest_payload_missing`; it never offers
 another version's archive. The Server log reports `[guest-package] ready` with the
 identity and root, or `[guest-package] failed` with the cause. A failed build leaves
-the Home running; reload to retry. A trial boot never builds the package. A committed
+the Home running; reload to retry. In a checkout that names workers
+(`git config happier.workerConfig`) the build runs on a worker from the served commit,
+with the declared overlay as a patch. The Home's computer only
+checks the archive's checksum, unpacks it beside the target and renames it into place. It
+waits for a free worker and never builds the package itself instead. A trial boot never builds the package. A committed
 development daemon carries no guest payload of its own and installs its Home's archive.
 A daemon reload with `--managed-guest`, and bundle reloads, still build before the switch.
 Preparation preserves the operator's input directory. The daemon consumes

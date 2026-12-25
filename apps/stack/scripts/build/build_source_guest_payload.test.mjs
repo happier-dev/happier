@@ -740,3 +740,62 @@ test('tree reload publishes a native guest payload from the selected revision in
       'Home exports its selected source revision');
   });
 });
+
+test('a checkout that names workers gets its guest payload from one, open changes included, and never builds it itself', compilerFixtureOptions, async t => {
+  const { fixture, repoDir, env, target } = await createGuestPayloadFixture(t, { admission: false });
+  withPatchedProcessEnv(t, { PATH: env.PATH });
+  const sourceRepoDir = fixture.path('checkout');
+  const input = 'apps/cli/src/index.ts';
+  const files = {
+    [input]: 'committed',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    // Stands in for the connection to a worker: the commit with its patch in a folder of its own.
+    'apps/stack/bin/hstack-exec': `#!/bin/sh
+      set -e; run=$(mktemp -d)
+      while [ "$1" != -- ]; do case "$1" in --repo=*) repo=\${1#*=} ;; --base=*) base=\${1#*=} ;; --patch=*) patch=\${1#*=} ;; --arch=${process.arch}) typed=1 ;; esac; shift; done; shift
+      [ -n "$typed" ] || { echo 'any type of computer would do' >&2; exit 1; }
+      git -C "$repo" archive "$base" | tar -x -C "$run"; cd "$run"
+      [ -z "$patch" ] || git apply "$patch"
+      "$@"`,
+    // Stands in for the commit's package build: the source file is the package.
+    'apps/stack/scripts/build/source_guest_package.mjs': `
+      import { execFileSync } from 'node:child_process';
+      import { createHash } from 'node:crypto';
+      import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+      const { repoDir, targets: [{ target }], retention } = JSON.parse(process.argv[3]);
+      const text = readFileSync(repoDir + '/${input}', 'utf8');
+      if (text === 'broken') throw new Error('compiler says no');
+      console.log('noise on stdout');
+      const home = retention.baseDir + '.guest-payload/abc';
+      const archive = home + '/guest-payload-archives/' + target.os + '-' + target.arch + '.tar.gz';
+      mkdirSync(home + '/guest-payload', { recursive: true }); mkdirSync(home + '/guest-payload-archives');
+      writeFileSync(home + '/guest-payload/cli', text);
+      execFileSync('tar', ['-czf', archive, '-C', home, 'guest-payload']);
+      const sha256 = createHash('sha256').update(text === 'damaged' ? '' : readFileSync(archive)).digest('hex');
+      writeFileSync(archive + '.json', JSON.stringify(sha256));
+      writeFileSync(home + '/payload.json', JSON.stringify({ targetIdentities: { [target.os + '-' + target.arch]: 'from the worker' }, codeInputFiles: ['${input}'] }));`,
+  };
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(sourceRepoDir, path)), { recursive: true });
+    await writeFile(join(sourceRepoDir, path), text);
+  }
+  await chmod(join(sourceRepoDir, 'apps/stack/bin/hstack-exec'), 0o755);
+  const git = (...args) => runCapture('git', ['-C', sourceRepoDir, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args]);
+  await git('init', '-q'); await git('add', '-A'); await git('commit', '-qm', 'one');
+  await git('config', 'happier.workerConfig', '/workers.json');
+  const revision = (await git('rev-parse', 'HEAD')).trim();
+  const retained = fixture.path('trees/base');
+  const build = async text => {
+    await writeFile(join(repoDir, input), text);
+    return await buildSourceGuestPayload({ repoDir, sourceRepoDir, dependencyRootDir: repoDir, outputDir: fixture.path('output'),
+      targets: [{ target, relativeDir: '' }], env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' },
+      commit: { revision, overlayPaths: [input] }, retention: { baseDir: retained, supportFingerprint: 'fixture-support' } });
+  };
+  await assert.rejects(build('broken'), /on a worker failed, and this computer does not build it instead: [^]*compiler says no/u);
+  await assert.rejects(build('damaged'), /checksum mismatch/u);
+  assert.deepEqual(await readdir(`${retained}.guest-payload`), [], 'nothing is published after a failure');
+  const payload = await build('open change');
+  assert.equal(await readFile(join(payload.root, 'cli'), 'utf8'), 'open change');
+  assert.equal(payload.identity, 'from the worker');
+  assert.equal(payload.archives.length, 1);
+});
