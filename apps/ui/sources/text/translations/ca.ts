@@ -1719,6 +1719,7 @@ export const ca: TranslationStructure = {
         claimGitHubSponsor: "Has patrocinat o contribuït a GitHub?",
         restorePurchases: "Restaura les compres",
         restoreUnavailable: "La botiga no ha pogut restaurar les compres en aquest dispositiu. Torna-ho a provar d’aquí a un moment.",
+        restoreNothingFound: "No s’ha trobat cap compra activa per restaurar en aquest compte.",
         planFull: "Beta plena",
         planFullRefusal: "Aquest pla està ple per a subscripcions noves. El teu pla actual i la facturació es mantenen igual.",
         paymentFailed: "El pagament no s’ha completat, així que el teu pla no ha canviat. Revisa la targeta a «Gestiona la facturació».",

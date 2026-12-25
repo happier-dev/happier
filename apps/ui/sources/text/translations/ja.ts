@@ -1737,6 +1737,7 @@ export const ja: TranslationStructure = {
         claimGitHubSponsor: "GitHub でスポンサーやコントリビュートをしましたか？",
         restorePurchases: "購入を復元",
         restoreUnavailable: "ストアがこのデバイスで購入を復元できませんでした。しばらくしてからもう一度お試しください。",
+        restoreNothingFound: "このアカウントで復元できる有効な購入は見つかりませんでした。",
         planFull: "ベータ満員",
         planFullRefusal: "このプランは新規の登録を受け付けていません。現在のプランと請求はそのままです。",
         paymentFailed: "支払いが完了しなかったため、プランは変更されていません。「請求を管理」でカードを確認してください。",

@@ -26,16 +26,18 @@ export async function checkCheckoutReceipt(
             surface: 'ui', serverId: scope?.serverId, expectedAccountId: scope?.accountId,
         });
         if (checkout && (!stillPending() || !checkout.scope.isCurrent())) return { status: 'stale' };
-        if (checkout && checkoutId && refreshPlan) {
-            await refreshAccountPlan();
-            if (!stillPending() || !checkout.scope.isCurrent()) return { status: 'stale' };
-        }
+        // Why it failed or was refused is said at once; the plan catches up behind it.
+        const refreshed = checkout && checkoutId && refreshPlan ? refreshAccountPlan() : null;
         if (!result.ok) {
             const failure = planCheckoutActionFailure(result.errorCode);
             return { status: 'failed', message: failure === 'failed' ? t('planSurface.checkFailed') : formatPlanCheckoutError(failure) };
         }
         const { checkoutReceipt: receipt, supporterCodeStatus } = BillingRefreshActionResultV1Schema.parse(result.result);
         if (receipt?.status === 'refused') return { status: 'refused', message: formatPlanCheckoutActionError(receipt.reason) };
+        if (checkout && refreshed) {
+            await refreshed;
+            if (!stillPending() || !checkout.scope.isCurrent()) return { status: 'stale' };
+        }
         if (checkout?.acceptsSupporterCode) {
             if (supporterCodeStatus === 'applied') return { status: 'settled' };
             if (supporterCodeStatus === 'revoked') return { status: 'refused', message: formatPlanCheckoutActionError('checkout_failed') };

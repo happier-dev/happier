@@ -219,7 +219,8 @@ export function OfferSheet(props: OfferSheetProps) {
             const result = await checkCheckoutReceipt(actions, checkout, () => checkout === pendingCheckout.current);
             if (checkout && result.status === 'settled') {
                 pendingCheckout.current = null;
-                if (checkout.joinedAtStart) setStep('choose');
+                // Someone who already supports is thanked again, with the ring left as they set it.
+                if (checkout.joinedAtStart) setConfirmedFirstSupport({ returning: true });
                 else confirmFirstSupport(checkout.scope, checkout.enableRingByDefault);
             } else if (result.status === 'refused') {
                 pendingCheckout.current = null;

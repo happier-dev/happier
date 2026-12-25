@@ -1523,6 +1523,7 @@ export const de: TranslationStructure = {
         claimGitHubSponsor: "Auf GitHub gesponsert oder beigetragen?",
         restorePurchases: "Käufe wiederherstellen",
         restoreUnavailable: "Der Store konnte die Käufe auf diesem Gerät nicht wiederherstellen. Versuche es gleich noch einmal.",
+        restoreNothingFound: "Für dieses Konto wurde kein aktiver Kauf zum Wiederherstellen gefunden.",
         planFull: "Beta voll",
         planFullRefusal: "Dieser Plan ist für neue Abonnements voll. Dein aktueller Plan und deine Abrechnung bleiben unverändert.",
         paymentFailed: "Die Zahlung hat nicht geklappt, dein Plan ist deshalb unverändert. Prüfe deine Karte unter „Abrechnung verwalten“.",

@@ -1700,6 +1700,7 @@ export const fr: TranslationStructure = {
         claimGitHubSponsor: "Sponsor ou contributeur sur GitHub ?",
         restorePurchases: "Restaurer les achats",
         restoreUnavailable: "La boutique n’a pas pu restaurer les achats sur cet appareil. Réessayez dans un instant.",
+        restoreNothingFound: "Aucun achat actif à restaurer n’a été trouvé pour ce compte.",
         planFull: "Bêta complète",
         planFullRefusal: "Ce forfait est complet pour les nouveaux abonnements. Votre forfait actuel et votre facturation restent inchangés.",
         paymentFailed: "Le paiement n’a pas abouti, votre forfait n’a donc pas changé. Vérifiez votre carte dans « Gérer la facturation ».",

@@ -20,6 +20,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { setTeamPolicy } from '@/sync/ops/teams/teamOperations';
 import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
@@ -316,7 +317,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
   );
 }
 
-/** Whether a new person's seat is bought at once or waits for an owner's yes. Off until an owner turns it on. */
+/** Whether a new person's seat is bought at once or waits for an owner's yes. Off until an owner turns it on, where seats are bought; the phone apps show it. */
 function AutoApproveSeats({ context, seats, accept, reload }: Readonly<{ context: TeamSectionContext; seats: TeamSeatsV1; accept: (seats: TeamSeatsV1) => void; reload: () => void }>) {
   // The choice shows at once, until the Home has answered it.
   const [chosen, setChosen] = React.useState<boolean | null>(null);
@@ -346,13 +347,15 @@ function AutoApproveSeats({ context, seats, accept, reload }: Readonly<{ context
           title={t('teams.billing.autoApproveTitle')}
           subtitle={t('teams.billing.autoApproveBody')}
           subtitleLines={0}
-          accessibilityRole="checkbox"
-          accessibilityChecked={shown}
-          disabled={disabled}
-          onPress={() => void choose(!shown)}
-          rightElement={<Switch testID="team-seats-auto-approve-switch" value={shown} disabled={disabled}
-            onValueChange={(next) => void choose(next)} />}
           showChevron={false}
+          {...(supportsHostedCheckout() ? {
+            accessibilityRole: 'checkbox' as const,
+            accessibilityChecked: shown,
+            disabled,
+            onPress: () => void choose(!shown),
+            rightElement: <Switch testID="team-seats-auto-approve-switch" value={shown} disabled={disabled}
+              onValueChange={(next) => void choose(next)} />,
+          } : { mode: 'info' as const, detail: shown ? t('common.on') : t('common.off') })}
         />
       </ItemGroup>
       {failure ? <SectionButtonRow footnote={failure} footnoteTone="danger" footnoteTestID="team-seats-auto-approve-error">{null}</SectionButtonRow> : null}

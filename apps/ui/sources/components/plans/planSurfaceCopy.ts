@@ -456,6 +456,7 @@ export function billedByLabel(source: string | null): string | null {
         case 'app_store': return t('planSurface.billedByAppStore');
         case 'play': return t('planSurface.billedByPlay');
         case 'manual': return t('planSurface.billedByHappier');
+        case 'team': return t('planSurface.teamTitle');
         default: return null;
     }
 }

@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 import { createDeferred } from '@/dev/testkit';
 
+import { retentionFeatures } from '@/dev/testkit/fixtures/retentionFeatures';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { getLeavingSessionsEntry, resetLeavingSessionsResourceForTests, retainLeavingSessions } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 
@@ -150,6 +153,40 @@ describe('accountPlanResource', () => {
         invalidateAccountPlan();
         await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan?.id).toBe('plus'));
         release();
+    });
+
+    it('reads the open list of leaving Sessions again on a change hint, past an answer from before it', async () => {
+        resetLeavingSessionsResourceForTests();
+        const leaving = (retentionDays: number, count: number) => Response.json({
+            rule: { retentionDays, noticeDays: 7, floorAt: 0 }, count, newestLeavesAt: count ? 123 : null,
+            sessions: count ? [{ id: 'old', leavesAt: 123 }] : [], nextCursor: null,
+        });
+        const beforePurchase = createDeferred<Response>();
+        const reads: string[] = [];
+        setRuntimeFetch(async (input) => {
+            const url = String(input);
+            if (url.includes('/v1/features')) return Response.json(retentionFeatures(Date.now(), 60));
+            if (!url.includes('/v2/sessions/leaving')) return Response.json({});
+            reads.push(url);
+            return reads.length === 1 ? beforePurchase.promise : leaving(365, 0);
+        });
+        await getServerFeaturesSnapshot();
+        const release = retainLeavingSessions();
+        try {
+            await vi.waitFor(() => expect(reads).toHaveLength(1));
+            invalidateAccountPlan();
+            beforePurchase.resolve(leaving(60, 1));
+            await vi.waitFor(() => expect(getLeavingSessionsEntry()).toMatchObject({ status: 'ready', data: { count: 0, rule: { retentionDays: 365 } } }));
+            expect(reads).toHaveLength(2);
+        } finally {
+            release();
+        }
+        // Nobody looks at it: nothing is read, and the next look asks again.
+        invalidateAccountPlan();
+        await flush();
+        expect(reads).toHaveLength(2);
+        expect(getLeavingSessionsEntry().data).toBeNull();
+        resetLeavingSessionsResourceForTests();
     });
 
     it('keeps the last-known plan after a failed read and never reports a plan it did not read', async () => {

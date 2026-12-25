@@ -59,7 +59,7 @@ import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/util
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
-import { hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
+import { hasSupporterPack, hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import { settleFirstSupporterRing } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
 import { canApplySupporterCode, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
@@ -362,7 +362,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 if (!outcome.restored && outcome.supporterCodeStatus === 'pending') {
                     setPendingCheckout({ kind: 'restore', acceptsSupporterCode: true, scope });
                 } else if (!outcome.restored) {
-                    setInlineError(formatPlanCheckoutActionError('checkout_failed'));
+                    setInlineError(t('planSurface.restoreNothingFound'));
                 }
             }
         } catch {
@@ -601,6 +601,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         ? { number: data.supporter.number!, name: firstName ?? null, sinceMs: data.supporter.since }
         : null;
     const supporterTenure = identity ? formatSupporterTenure(data.supporter) : null;
+    const hasPack = hasSupporterPack(data);
     const hasPerks = hasSupporterPerks(data);
     const requestedPerkUnavailable = (requestedSetting === PLAN_SUPPORTER_SETTINGS.settings.supporterRing.anchor && !hasPerks)
         || (requestedSetting === PLAN_SUPPORTER_SETTINGS.settings.supporterCredits.anchor && identity === null);
@@ -689,9 +690,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
             {paidPlans ? (
                 <PlanAddOns
-                    supporterIncluded={isMember || isSupporter}
+                    supporterIncluded={hasPack}
                     supporterFrom={supporterFrom}
-                    onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !isMember && !isSupporter ? () => openSupporterSheet(null) : null}
+                    onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !hasPack ? () => openSupporterSheet(null) : null}
                     extraServerPrice={extraServerPrice}
                     companyPass={companyPass}
                     voicePacks={offers?.voicePacks}
@@ -754,7 +755,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             {overdueNotice ? <Text style={styles.overdue}>{overdueNotice}</Text> : null}
                             <View style={[styles.facts, { borderColor: theme.colors.border.default }]}>
                                 <MemberFact label={t('planSurface.billedBy')} value={billedByLabel(currentPlan.source)} />
-                                {offers ? <MemberFact label={t('planSurface.ifYouCancel')} value={t('planSurface.nothingLeavesFor', { days: offers.graceDays })} /> : null}
+                                {offers && currentPlan.via === 'account' ? <MemberFact label={t('planSurface.ifYouCancel')} value={t('planSurface.nothingLeavesFor', { days: offers.graceDays })} /> : null}
                             </View>
                             <View style={styles.grow} />
                             <View style={styles.ctaRow}>
@@ -762,7 +763,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 {currentPlan.overdue ? (
                                     <RoundButton size="normal" display="inverted" title={t('planSurface.checkAgain')} loading={checking} action={checkAgain} />
                                 ) : null}
-                                {canSupportAgain ? (
+                                {canSupportAgain && hasPack ? (
                                     <RoundButton size="normal" display="secondary" title={t('planSurface.supportAgain')} onPress={supportAgain} testID="plan-support-again" />
                                 ) : null}
                             </View>
@@ -858,7 +859,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 <ItemGroup surface="none" header="none"><BareSectionContent><Text style={styles.inlineError} testID="plan-inline-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{inlineError}</Text></BareSectionContent></ItemGroup>
             ) : null}
 
-            {props.supporter && (isMember || isSupporter) ? (
+            {props.supporter && hasPack ? (
                 <ItemGroup title={t('planSurface.packTitle')} columns={compact ? 1 : 2}>
                     {SUPPORTER_PACK_PERKS.map((perk) => (
                         <Item

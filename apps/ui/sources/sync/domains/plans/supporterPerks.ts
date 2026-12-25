@@ -10,7 +10,16 @@ export function hasSupporterPerks(plan: AccountPlanResponseV1 | null | undefined
     return plan?.supporter.active === true || plan?.contributor != null;
 }
 
-/** The first qualifying purchase can enable the ring. An existing pass or current Plan preserves the person's setting. */
+/**
+ * Whether the person has the Supporter Pack: their own support, or a plan they pay for, which includes it.
+ * A plan through a Team seat brings the plan alone; its holder can still support on their own.
+ */
+export function hasSupporterPack(plan: AccountPlanResponseV1): boolean {
+    const standing = resolveAccountPlanStandingV1(plan.plan);
+    return plan.supporter.active || (standing.state === 'current' && standing.plan.via === 'account');
+}
+
+/** The first qualifying purchase can enable the ring. An existing pass or pack preserves the person's setting. */
 export function shouldEnableSupporterRingForPurchase(plan: AccountPlanResponseV1 | null | undefined): boolean {
-    return Boolean(plan && resolveAccountPlanStandingV1(plan.plan).state !== 'current' && !hasSupporterPerks(plan));
+    return Boolean(plan && !hasSupporterPack(plan) && !hasSupporterPerks(plan));
 }

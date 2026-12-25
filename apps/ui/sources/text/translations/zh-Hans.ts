@@ -1753,6 +1753,7 @@ export const zhHans: TranslationStructure = {
         claimGitHubSponsor: "在 GitHub 上赞助或贡献过？",
         restorePurchases: "恢复购买",
         restoreUnavailable: "商店无法在此设备上恢复购买。请稍后再试。",
+        restoreNothingFound: "未找到此账户可恢复的有效购买。",
         planFull: "测试版已满",
         planFullRefusal: "此套餐的新订阅名额已满。你当前的套餐和账单保持不变。",
         paymentFailed: "付款未成功，因此你的套餐没有变更。请在“管理账单”中检查你的银行卡。",

@@ -1284,6 +1284,33 @@ describe('PlanSupporterScreen', () => {
         expect(shown).toContain('4 leave on');
     });
 
+    it('says a Team pays for the plan, promises no Supporter Pack with it, and keeps a personal pack and its billing', async () => {
+        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
+        const seat: AccountPlanResponseV1 = {
+            ...freeOnCloud([plus]),
+            plan: { id: 'plus', name: 'Plus', via: 'team', source: 'team', endsAt: Date.now() + 86_400_000, renews: true, graceEndsAt: null, overdue: false },
+        };
+        respond = () => Response.json(seat);
+        const covered = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        const block = texts(covered.findHostByTestId('plan-member-block') as never);
+        expect(block).toContain(`${t('planSurface.billedBy')} | ${t('planSurface.teamTitle')}`);
+        expect(block).not.toContain(t('planSurface.ifYouCancel'));
+        const pack = () => covered.root.find((node) => node.props.testID === 'plan-add-on-supporter');
+        expect(texts(pack() as never)).not.toContain(t('planSurface.included'));
+        expect(texts(covered.root as never)).not.toContain(t('planSurface.packTitle'));
+        await covered.unmount();
+
+        resetAccountPlanResourceForTests();
+        respond = () => Response.json({ ...seat, supporter: { active: true, since: 1, number: 42, recurringSince: 1 } });
+        const both = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        expect(texts(both.root.find((node) => node.props.testID === 'plan-add-on-supporter') as never)).toContain(t('planSurface.included'));
+        expect(texts(both.root as never)).toContain(t('planSurface.packTitle'));
+        expect(both.findAllByTestId('plan-manage-billing').length).toBeGreaterThan(0);
+        await both.unmount();
+    });
+
     it.each(['web', 'ios', 'android'] as const)('offers the one-time Company Supporter Pass on the web only, and no Hosted Home, on %s', async (os) => {
         Platform.OS = os;
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };

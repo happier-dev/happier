@@ -219,6 +219,22 @@ export function refreshLeavingSessions(): Promise<void> {
     return load(activeServerId());
 }
 
+/**
+ * A plan change can move every date on the page. An open list is read again, past a read the change may have
+ * overtaken; without one the page is dropped, and the next look reads it.
+ */
+export function invalidateLeavingSessions(): void {
+    const serverId = activeServerId();
+    if (!demand.has(serverId)) {
+        retireEntries(id => id === serverId);
+        return;
+    }
+    const running = inFlight.get(serverId);
+    inFlight.delete(serverId);
+    running?.controller.abort();
+    void load(serverId);
+}
+
 export async function readLeavingSessionsForReview(controller: AbortController): Promise<Readonly<{
     serverId: string;
     accountId: string;

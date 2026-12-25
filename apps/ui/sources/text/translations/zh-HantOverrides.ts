@@ -1644,6 +1644,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         claimGitHubSponsor: "在 GitHub 上贊助或貢獻過？",
         restorePurchases: "回復購買",
         restoreUnavailable: "商店無法在此裝置上回復購買。請稍後再試。",
+        restoreNothingFound: "找不到此帳號可回復的有效購買。",
         planFull: "測試版已滿",
         planFullRefusal: "此方案的新訂閱名額已滿。你目前的方案和帳單維持不變。",
         paymentFailed: "付款未成功，因此你的方案沒有變更。請在「管理帳單」中檢查你的付款卡。",

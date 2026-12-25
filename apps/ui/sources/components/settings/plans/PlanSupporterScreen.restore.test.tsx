@@ -252,14 +252,19 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.checkFailed')));
             expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(0);
 
+            // The store answered and had nothing for this person: that is the result, not a failed checkout.
+            storeSdk.restorePurchases.mockResolvedValueOnce(restoredCustomer);
+            await screen.pressByTestIdAsync('plan-restore-purchases');
+            await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.restoreNothingFound')));
+
             restored = true;
             storeSdk.restorePurchases.mockResolvedValueOnce({ ...restoredCustomer,
                 entitlements: { all: { supporter: { isActive: true, identifier: 'supporter' } } },
             });
             await screen.pressByTestIdAsync('plan-restore-purchases');
-            await vi.waitFor(() => expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(1));
-            expect(storeSdk.restorePurchases).toHaveBeenCalledTimes(2);
-            await vi.waitFor(() => expect(texts(screen.root)).not.toContain(t('planSurface.checkFailed')));
+            await vi.waitFor(() => expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(2));
+            expect(storeSdk.restorePurchases).toHaveBeenCalledTimes(3);
+            await vi.waitFor(() => expect(texts(screen.root)).not.toContain(t('planSurface.restoreNothingFound')));
             await screen.unmount();
         } finally {
             binding.dispose();

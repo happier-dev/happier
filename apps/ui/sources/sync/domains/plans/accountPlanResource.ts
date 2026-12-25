@@ -9,6 +9,7 @@ import { captureActiveServerAccountScopeCurrentness, type ActiveServerAccountSco
 import { serverFetch } from '@/sync/http/client';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
+import { invalidateLeavingSessions } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { invalidateHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import { createServerRequestWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
@@ -159,13 +160,15 @@ export function retainAccountPlan(options: Readonly<{ quota?: boolean; serverId?
 
 /**
  * A plan change hint (push or change cursor): re-read only while someone is looking. The Home sends the same hint when
- * it credits a Voice Pack, so a shown Voice balance is read again too.
+ * it credits a Voice Pack, so a shown Voice balance is read again too. How long history stays follows the plan, so
+ * the list of leaving Sessions is read again as well.
  */
 export function invalidateAccountPlan(homeId?: string): void {
     const serverId = activeServerId();
     if (homeId !== undefined && !areServerProfileIdentifiersEquivalent(homeId, serverId)) return;
     if ((demand.get(serverId) ?? 0) > 0) void load(serverId, true);
     invalidateHostedVoiceBalance();
+    invalidateLeavingSessions();
 }
 
 /** Reads the focused Home's plan, or joins the read already running: for a caller that only needs an answer, not one newer than a write. */

@@ -173,12 +173,18 @@ describe('Team › Seats', () => {
   it.each(['ios', 'android'] as const)('shows Seats as read-only on %s', async (platform) => {
     Platform.OS = platform;
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
-    harness.answer(serverId, SEATS_PATH, { body: seats({ billingActions }) });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ billingActions, autoApproveSeats: true }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
 
     await vi.waitFor(() => expect(ids(screen)).toEqual(expect.arrayContaining([
       'team-seats-request:seat-1', 'team-seats-person:account-nora', 'team-seats-guest:account-eva',
     ])));
+    // Whether new seats are bought at once is shown here and chosen on the web.
+    expect(ids(screen)).not.toContain('team-seats-auto-approve-switch');
+    const autoApprove = screen.findAllByTestId('team-seats-auto-approve-row');
+    expect(autoApprove.length).toBeGreaterThan(0);
+    expect(autoApprove.every((node) => node.props.onPress === undefined)).toBe(true);
+    expect(screen.getTextContent()).toContain('common.on');
     expect(ids(screen)).not.toContain('team-seats-review:seat-1');
     expect(ids(screen)).not.toContain('team-seats-give:account-eva');
     expect(ids(screen)).not.toContain('team-seats-checkout');

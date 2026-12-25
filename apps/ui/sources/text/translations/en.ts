@@ -26781,6 +26781,7 @@ const enPlanSurface = {
         claimGitHubSponsor: "Sponsored or contributed on GitHub?",
         restorePurchases: "Restore purchases",
         restoreUnavailable: "The store couldn’t restore purchases on this device. Try again in a moment.",
+        restoreNothingFound: "No active purchase was found to restore for this account.",
         planFull: "Beta full",
         planFullRefusal: "This plan is full for new subscriptions. Your current plan and billing stay as they are.",
         paymentFailed: "The payment didn’t go through, so your plan hasn’t changed. Check your card in “Manage billing”.",

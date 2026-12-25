@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
 
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
@@ -223,9 +223,9 @@ describe('OfferSheet', () => {
     });
 
     it.each([
-        { existing: false, thanks: true },
-        { existing: true, thanks: false },
-    ])('turns to the thank-you step only when this checkout makes the person a Supporter (existing=$existing)', async ({ existing, thanks }) => {
+        { existing: false },
+        { existing: true },
+    ])('thanks the person once this checkout is paid, and turns the ring on only for a first support (existing=$existing)', async ({ existing }) => {
         const supporter = { active: true, since: 1000, number: 123, recurringSince: null };
         const { checkouts, serverId } = await openCheckoutFixture(offer, existing ? supporter : undefined);
         const onClose = vi.fn();
@@ -263,13 +263,9 @@ describe('OfferSheet', () => {
         const checkAgain = screen.root.find((node) => node.props.testID === 'supporter-check-again' && typeof node.props.action === 'function');
         await act(async () => checkAgain.props.action());
         const showsPassHere = () => screen.root.findAllByProps({ testID: 'supporter-thanks' }).length > 0;
-        if (thanks) {
-            await vi.waitFor(() => expect(showsPassHere() || onClose.mock.calls.length === 1).toBe(true));
-            if (showsPassHere()) await vi.waitFor(() => expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(1));
-        } else {
-            expect(showsPassHere()).toBe(false);
-            expect(onClose).not.toHaveBeenCalled();
-        }
+        await vi.waitFor(() => expect(showsPassHere()).toBe(true));
+        if (existing) expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(0);
+        else await vi.waitFor(() => expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(1));
         await screen.unmount();
     });
 
@@ -432,6 +428,7 @@ describe('OfferSheet', () => {
     it.each(['checkout', 'receipt'] as const)('announces a %s failure while keeping the Offer open', async (failure) => {
         const accountOffer = { ...offer, checkoutUrls: undefined, accountCheckoutAvailable: { monthly: true, once: true } };
         const { serverId, checkouts } = await openCheckoutFixture(accountOffer);
+        const planRead = createDeferred<void>();
         if (failure === 'checkout') {
             homes.answer(serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'store_subscription_active' } });
         } else {
@@ -448,7 +445,9 @@ describe('OfferSheet', () => {
                 await vi.waitFor(() => expect(opened).toEqual(['https://buy.example.test/account-checkout']));
                 expect(checkouts).toEqual([expect.objectContaining({ product: 'supporter:monthly' })]);
                 const checkAgain = screen.root.find(node => node.props.testID === 'supporter-check-again' && typeof node.props.action === 'function');
-                await act(async () => checkAgain.props.action());
+                // The failure is said at once, also while the plan itself is slow to answer.
+                homes.answer(serverId, '/v1/account/plan', { select: async () => { await planRead.promise; return { status: 503, body: {} }; } });
+                await act(async () => { void checkAgain.props.action(); });
             }
             const alert = await vi.waitFor(() => {
                 const host = screen.findHostByTestId('supporter-offer-error');
@@ -458,6 +457,7 @@ describe('OfferSheet', () => {
             expect(screen.findHostByTestId(failure === 'checkout' ? 'supporter-choose' : 'supporter-pending')).toBeTruthy();
             expect(alert.props).toMatchObject({ accessibilityRole: 'alert', accessibilityLiveRegion: 'polite' });
         } finally {
+            planRead.resolve();
             await screen.unmount();
         }
     });
