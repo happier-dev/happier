@@ -5,7 +5,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { listActionSpecsForSurface } from '../../../../../../packages/protocol/src/actions/actionSpecs.ts';
 import * as actionIds from '../../../../../../packages/protocol/src/actions/actionIds.ts';
-import { isUiMachineOwnedAdmissionAction } from './executeMachineActionAtDaemon.ts';
 import { isHostExternalSessionActionId } from '../../../../../../packages/protocol/src/actions/executor/actionFamilies.ts';
 import { MachinePoolActionIdV1Schema } from '../../../../../../packages/protocol/src/machines/pools/actionsV1.ts';
 
@@ -389,6 +388,10 @@ for (const file of [protocol + '/actionExecutor.ts', ...readDispatchers(protocol
         const ports = new Set();
         walk(node, n => {
             if (ts.isPropertyAccessExpression(n) && ['deps', 'inv.deps'].includes(n.expression.getText())) ports.add(n.name.text);
+            if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && n.initializer
+                && ['deps', 'inv.deps'].includes(n.initializer.getText())) {
+                for (const element of n.name.elements) ports.add((element.propertyName ?? element.name).getText());
+            }
             if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.arguments.some(arg => arg.getText() === 'deps'
                 || ts.isObjectLiteralExpression(arg) && arg.properties.some(p => ts.isShorthandPropertyAssignment(p) && p.name.text === 'deps'))) {
                 const fn = imported[n.expression.text];
@@ -468,11 +471,10 @@ for (const file of [protocol + '/actionExecutor.ts', ...readDispatchers(protocol
     });
     absent.forEach(site => unresolved.add(site));
 }
+// The App's own admission needs its platform modules, so the caller answers it.
+const nativeIds = new Set(JSON.parse(process.argv[2]));
 function native(spec) {
-    // Placement conditional on user input remains provisional here.
-    if (!spec.executionPlacementForInput) return isUiMachineOwnedAdmissionAction(spec.id, {});
-    const parsed = spec.inputSchema.safeParse({});
-    return parsed.success && isUiMachineOwnedAdmissionAction(spec.id, parsed.data);
+    return nativeIds.has(spec.id);
 }
 const counts = { specs: ids.length, bound_port: 0, shared_dispatch: 0, native_ingress: 0, specialized: 0, unbound: 0, unresolved: 0 };
 const missing = [];
