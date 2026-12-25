@@ -99,7 +99,10 @@ it.each(['refused reconnect', 'lent sign-in ends in the turn', 'lent sign-in end
         watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
         dispose() { disposed = true; },
     };
-    const runtime = createNativeAgentSessionOperations(native, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+    // The host opens the Agent in the Session's permission and tells its operations so.
+    const openedIn = { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: 'default' as const, updatedAtMs: 0 }, options: {} };
+    const runtime = createNativeAgentSessionOperations(native, 'session-1', undefined, undefined, undefined, openedIn, undefined, {
         context: context.context, cwd: directory, connectedAccounts: [],
         capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
         cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
