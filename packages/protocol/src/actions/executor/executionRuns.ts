@@ -38,10 +38,12 @@ import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessio
 import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1, executionRunPermissionIntentV1 } from '../executionRunActionPermissionMode.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
 import { readCrewRunRowSelectorV1 } from '../agentStartActions.js';
+import { buildSessionConfigOptionOverridesFromServerStart } from '../../sessions/metadata/metadataOverridesV1.js';
 
 type RunPresetAuthoredV1 = Pick<ReturnType<typeof ExecutionRunStartInputSchema.parse>, 'sessionId' | 'roleId' | 'secretReferenceOverlay' | 'backendTarget'
   | 'modelId' | 'modelSelection' | 'teamCredentialModel' | 'permissionMode' | 'capabilitySelection' | 'approvalProfileId'>
-  & Readonly<{ connectedServices?: unknown; connectedServicesByBackendTargetKey?: unknown; connectedServicesDefaultServiceIds?: unknown; childSelection?: unknown }>;
+  & Readonly<{ connectedServices?: unknown; connectedServicesByBackendTargetKey?: unknown; connectedServicesDefaultServiceIds?: unknown; childSelection?: unknown;
+    sessionConfigOptionOverrides?: unknown; configOptions?: unknown }>;
 
 /** The one start decision for a Run's Preset: what the caller names, then the Preset, then the Role. */
 async function selectRunPresetV1(
@@ -90,8 +92,12 @@ async function selectRunPresetV1(
   if (selected?.ok === false) return { ok: false as const, errorCode: selected.refusal.code, error: selected.refusal.code, details: selected.refusal };
   const fields = selected?.fields;
   const connectedServices = selected?.connected.bindings;
+  // As on a Crew row, options the start names itself replace the Preset's.
+  const sessionConfigOptionOverrides = fields?.configuration && authored.sessionConfigOptionOverrides === undefined && authored.configOptions === undefined
+    ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : null;
   return { ok: true as const, role, fields, connectedServices,
     secrets,
+    options: sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {},
     // Like a Crew row, a choice without a model or account of its own runs that Agent's default.
     agentDefault: Boolean(fields) && !authored.backendTarget && !explicitModel && !explicitRoute
       && !fields?.modelSelection && connectedServices === undefined,
@@ -193,6 +199,7 @@ async function prepareExecutionRunPresetV1(
     launchProfileId: presetId,
     ...(role ? { roleId: role.roleId } : {}),
     ...selected.secrets,
+    ...selected.options,
     ...(fields ? {
       backendTarget: authored.backendTarget ?? fields.agentTarget,
       permissionMode: selected.permissionMode,
@@ -226,13 +233,15 @@ async function prepareReviewPresetsV1(input: ReviewStartInput, context: ActionEx
       if (reviewer.launchProfileId === undefined && backendTarget.kind !== 'agent') { reviewers.push(reviewer); continue; }
       const { modelId = typeof input.modelId === 'string' ? input.modelId : undefined, modelSelection = input.modelSelection,
         teamCredentialModel = input.teamCredentialModel, approvalProfileId = input.approvalProfileId, childSelection = input.childSelection,
-        connectedServices = input.connectedServices, secretReferenceOverlay = input.secretReferenceOverlay, roleId = input.roleId } = reviewer;
+        connectedServices = input.connectedServices, secretReferenceOverlay = input.secretReferenceOverlay, roleId = input.roleId,
+        sessionConfigOptionOverrides = input.sessionConfigOptionOverrides } = reviewer;
       const selected = await selectRunPresetV1(presetId, { sessionId: input.target ? null : input.sessionId, roleId,
         backendTarget, modelId, modelSelection, teamCredentialModel, approvalProfileId,
         childSelection, connectedServices, connectedServicesByBackendTargetKey: input.connectedServicesByBackendTargetKey, secretReferenceOverlay,
+        sessionConfigOptionOverrides, configOptions: input.configOptions,
       }, context, deps);
       if (!selected.ok) return selected;
-      reviewers.push(ReviewReviewerSelectionV1Schema.parse({ ...reviewer, ...selected.model, ...selected.secrets,
+      reviewers.push(ReviewReviewerSelectionV1Schema.parse({ ...reviewer, ...selected.model, ...selected.secrets, ...selected.options,
         ...(selected.connectedServices ? { connectedServices: selected.connectedServices } : {}),
         ...(selected.fields?.approvalProfileId !== undefined ? { approvalProfileId: selected.fields.approvalProfileId } : {}) }));
     }
@@ -262,6 +271,7 @@ async function prepareIntentRunPresetV1(intent: 'delegate' | 'voice_agent', inpu
     ...(selected.model && input.childSelection === undefined ? selected.model : {}),
     ...(selected.connectedServices ? { connectedServices: selected.connectedServices } : {}),
     ...selected.secrets,
+    ...selected.options,
     ...(fields?.approvalProfileId !== undefined ? { approvalProfileId: fields.approvalProfileId } : {}),
   } };
 }

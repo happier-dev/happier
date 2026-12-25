@@ -147,10 +147,10 @@ const RUN_START_BASE = {
 } as const;
 
 function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only' | 'yolo'; crewId?: string; model?: false;
-  connectedAccounts?: unknown; approvalProfileId?: string; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>) {
+  connectedAccounts?: unknown; approvalProfileId?: string; effort?: string; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>) {
   return createProfileActionExecuteV1({ operations: createProfileOperations({
     readCatalog: () => {
-      const { agentTargetKey, permission, crewId, model, connectedAccounts, approvalProfileId, secret } = fields();
+      const { agentTargetKey, permission, crewId, model, connectedAccounts, approvalProfileId, effort, secret } = fields();
       const record = ProfileRecordV1Schema.parse({
         v: 1, id: presetId, enabled: true, promptStack: [],
         secretBindings: secret && secret !== 'unbound' ? { DEPLOY_KEY: secret === 'personal' ? 'saved-key' : formatSharedSavedSecretRefV1(secret) } : {},
@@ -159,6 +159,8 @@ function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ ag
           ...(crewId ? { startsAs: { kind: 'crew', crewId } } : {}),
           ...(connectedAccounts ? { connectedAccounts } : {}),
           ...(approvalProfileId ? { approvalProfileId } : {}),
+          ...(effort ? { configuration: { model: { value: null, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 },
+            permissionIntent: { value: null, updatedAtMs: 1 }, options: { reasoning_effort: { value: effort, updatedAtMs: 1 } } } } : {}),
           ...(secret ? { envVarRequirements: [{ name: 'DEPLOY_KEY', kind: 'secret', required: true }] } : {}),
           ...(agentTargetKey ? { preferredAgentTargetKey: agentTargetKey,
             ...(model === false ? {} : { preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey, modelId: 'preset-model' } } }),
@@ -455,11 +457,11 @@ it.each([
   { actionId: 'execution.run.start', sessionId: null },
   { actionId: 'subagents.delegate.start', sessionId: 's1' },
   { actionId: 'review.start', sessionId: 's1' },
-] as const)('$actionId (Session $sessionId) uses the account and Saved Secret its Preset names, or refuses', async ({ actionId, sessionId }) => {
+] as const)('$actionId (Session $sessionId) uses the account, effort and Saved Secret its Preset names, or refuses', async ({ actionId, sessionId }) => {
   const presetId = 'client-work';
   const listSecrets = vi.fn(async () => { throw new Error('A start must not list Saved Secrets'); });
   const account = { service: PRESET_ACCOUNT_SERVICE, accountId: 'client-account' };
-  const start = async (preset: Readonly<{ connectedAccounts?: unknown; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>,
+  const start = async (preset: Readonly<{ connectedAccounts?: unknown; effort?: string; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>,
     options: Readonly<{ reader?: false; caller?: Record<string, unknown>; token?: readonly string[] }> = {}) => {
     const deps = createDeps({
       profileActionExecute: createRunPresetActionPort(presetId, () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only', ...preset })),
@@ -496,6 +498,12 @@ it.each([
   const named = await start({ connectedAccounts: personal });
   expect(named.result, JSON.stringify(named.result)).toMatchObject({ ok: true });
   expect(JSON.stringify(named.requests[0]?.connectedServices)).toContain('client-account');
+
+  const effort = (value: string) => ({ overrides: { reasoning_effort: { value } } });
+  const thorough = await start({ effort: 'high' });
+  expect(thorough.requests, JSON.stringify(thorough.result)).toMatchObject([{ sessionConfigOptionOverrides: effort('high') }]);
+  const quick = await start({ effort: 'high' }, { caller: { sessionConfigOptionOverrides: { v: 1, updatedAt: 2, overrides: { reasoning_effort: { value: 'low', updatedAt: 2 } } } } });
+  expect(quick.requests, JSON.stringify(quick.result)).toMatchObject([{ sessionConfigOptionOverrides: effort('low') }]);
 
   // The caller's own choice replaces the Preset's account.
   const native = await start({ connectedAccounts: personal }, { caller: { connectedServices: null } });
