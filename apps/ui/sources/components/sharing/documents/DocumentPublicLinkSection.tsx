@@ -22,7 +22,7 @@ import { Modal } from '@/modal';
 import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import type { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import type { DocumentShareKind } from './documentShareAdapter';
-import { describePublicLinkNetworkConsequence, PublicLinkNetworkConfirmation } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
 import { type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/mediaSource';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -125,13 +125,6 @@ export function DocumentPublicLinkSection(props: Readonly<{
         } finally {
             if (mounted.current) setPreviewPending(false);
         }
-    };
-    const configurePreview = () => {
-        Modal.show({ component: PublicLinkNetworkConfirmation,
-            props: { label: photoNetworkLabel, available: true, initiallyOff: false, defaultOff: true,
-                onConfirm: (off: boolean) => { void updatePreview(off ? 'embedded' : 'linked_unsplash'); } },
-            chrome: { kind: 'card', title: t('session.sharing.publicLink'), phonePresentation: 'sheet' },
-        });
     };
     const readAudit = async () => {
         if (audit.loading || link.readOnly) return;
@@ -241,7 +234,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
             linkControl={<>
                 {props.updatePreview && link.publication && !link.readOnly ? <ToolbarButton
                     testID={`${idPrefix}document-share-public-link-update-preview`} label={t('common.update')}
-                    disabled={previewPending} busy={previewPending} onPress={configurePreview} /> : null}
+                    disabled={previewPending} busy={previewPending} onPress={() => { void updatePreview(link.unsplashPhotoDelivery ?? 'embedded'); }} /> : null}
                 {link.refreshWorkflow && link.publication && !link.readOnly ? <ToolbarButton
                     testID={`${idPrefix}document-share-public-link-refresh-workflow`} label={t('common.update')}
                     disabled={previewPending} busy={previewPending} onPress={refreshWorkflow} /> : null}

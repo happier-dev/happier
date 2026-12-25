@@ -58,12 +58,11 @@ export function PublicLinkNetworkSwitch(props: Readonly<{
  */
 export function PublicLinkNetworkConfirmation(props: Readonly<{
     label: string; available: boolean; initiallyOff: boolean;
-    defaultOff?: boolean;
     /** Something else the link will show to anyone who has it. */
     disclosure?: string | null;
     onConfirm: (networkOff: boolean) => void; onClose: () => void;
 }> & Partial<Pick<CustomModalInjectedProps, 'setChrome'>>) {
-    const [networkOff, setNetworkOff] = React.useState(props.defaultOff ?? props.initiallyOff);
+    const [networkOff, setNetworkOff] = React.useState(props.initiallyOff);
     const copy = describePublicLinkNetworkChoice(props.label);
     const blocked = !props.available && !networkOff;
     const cancel = useEventCallback(() => props.onClose());

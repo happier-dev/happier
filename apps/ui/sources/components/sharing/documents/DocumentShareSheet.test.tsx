@@ -2469,8 +2469,8 @@ describe('DocumentShareSheet', () => {
         expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
     });
 
-    it('shows linked photos in What guests see only after refresh and starts the next refresh with the private option', async () => {
-        host.document = { header: { kind: 'design_preview.v1', title: 'Review' }, body: '{}' };
+    it.each(['embedded', 'linked_unsplash'] as const)('updates a link with its own %s photos and no further question', async photos => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: photos }, body: '{}' };
         host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
             createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
@@ -2482,28 +2482,11 @@ describe('DocumentShareSheet', () => {
             return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" updatePreview={refresh} />;
         }
         const screen = await renderScreen(<PreviewLink />);
-        const modalScreen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
         await settle();
-        expect(screen.findByTestId('document-share-public-link-unsplash')).toBeNull();
-
         await screen.pressByTestIdAsync('document-share-public-link-update-preview');
-        const network = modalScreen.findByTestId('session-public-link-network-off');
-        expect(network?.props.value).toBe(true);
-        await act(async () => { network?.props.onValueChange(false); });
-        expect(refresh).not.toHaveBeenCalled();
-        await modalScreen.pressByTestIdAsync('public-link-network-confirm');
         await settle();
-        expect(refresh).toHaveBeenLastCalledWith(expect.any(Function), 'linked_unsplash');
-        expect(screen.findByTestId('document-share-public-link-unsplash')).not.toBeNull();
-
-        await screen.pressByTestIdAsync('document-share-public-link-update-preview');
-        expect(modalScreen.findByTestId('session-public-link-network-off')?.props.value).toBe(true);
-        await modalScreen.pressByTestIdAsync('public-link-network-confirm');
-        await settle();
-        expect(refresh).toHaveBeenLastCalledWith(expect.any(Function), 'embedded');
-        expect(screen.findByTestId('document-share-public-link-unsplash')).toBeNull();
-        expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
-        await modalScreen.unmount();
+        expect(refresh).toHaveBeenLastCalledWith(expect.any(Function), photos);
+        expect(screen.findByTestId('document-share-public-link-unsplash') !== null).toBe(photos === 'linked_unsplash');
     });
 
     it('uses the frozen Work revision for the label and private-edit count on Home and Cloud', async () => {
@@ -2537,10 +2520,8 @@ describe('DocumentShareSheet', () => {
             { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
         const frozenLine = (version: number, at: number) => t('shareSheet.publicLink.frozenAt', { version, when: when(at) });
         const home = resolveHomeDisplayLabel(getServerProfileById(host.serverId), '');
-        const modalScreen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
         const pressUpdate = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
             await screen.pressByTestIdAsync('document-share-public-link-update-preview');
-            await modalScreen.pressByTestIdAsync('public-link-network-confirm');
             await settle();
         };
         let screen = await renderScreen(<WorkLink />);
@@ -2633,7 +2614,6 @@ describe('DocumentShareSheet', () => {
             expect(text(cloudScreen, 'document-share-public-link-frozen')).not.toContain(t('shareSheet.publicLink.newerVersions', { count: 2 }));
         } finally {
             await cloudScreen.unmount();
-            await modalScreen.unmount();
             await disconnect();
         }
     });
@@ -2654,9 +2634,6 @@ describe('DocumentShareSheet', () => {
         const screen = await renderScreen(<PreviewLink />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link-update-preview');
-        const confirmation = await renderScreen(<ModalProvider>{null}</ModalProvider>);
-        await confirmation.pressByTestIdAsync('public-link-network-confirm');
-        await confirmation.unmount();
         await settle();
         const choices = modal.alert.mock.lastCall?.[2];
         const details = choices?.find((choice: { text: string }) => choice.text === t('approvals.technicalDetails'));
