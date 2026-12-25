@@ -18,6 +18,7 @@ import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol
 import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { describeTeamCredentialRefusal } from './teamCredentialRefusalText';
 
 export type CliActionFailure = Readonly<{
   errorCode: string;
@@ -132,6 +133,8 @@ export function resolveActionFailureMessage(
   if (model) return model;
   const handoff = !message || message === errorCode ? describeKeyHandoffRefusal(errorCode, details) : undefined;
   if (handoff) return handoff;
+  const teamCredential = !message || message === errorCode ? describeTeamCredentialRefusal(errorCode, details) : undefined;
+  if (teamCredential) return teamCredential;
   if (errorCode === 'artifact_encryption_material_unavailable' && (!message || message === errorCode)) {
     return readDeploymentRefusalRecoveryV1(errorCode, details)?.remedy ?? message;
   }
