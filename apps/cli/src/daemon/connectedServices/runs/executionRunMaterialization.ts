@@ -986,10 +986,6 @@ export function createExecutionRunConnectedServicesBridge(
                     : retainedRun.state.backendId) !== agentId)) {
                 return blocked('Retained execution-run identity does not match this materialization.');
             }
-            if (retainedRun?.state.sessionId === null && !retainedRun.state.originWorkflowRunId
-                && runner.requesterSessionBootstrap?.accountEncryptionMode === 'e2ee') {
-                return blocked("You cannot use your own Connected Accounts from a background Run on another person's computer when your Account is encrypted. You can use a Connected Account lent to a Session.");
-            }
             const nativeResumeId = input.recovery?.nativeResumeId
                 ?? (retainedRun?.state.resumeHandle?.kind === 'provider_session.v1'
                     ? retainedRun.state.resumeHandle.providerSessionId : null);

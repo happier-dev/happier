@@ -4,9 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import axios from 'axios';
+import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema,
   QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
+
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { ApiClient } from '@/api/api';
@@ -23,7 +30,11 @@ import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedA
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createSpawnBindingAccountApi } from '../connectedServices/spawnBindingAccountApi';
-import type { AdmittedRequesterSessionBootstrap, RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { readOrCreateInstallationXWingSeed } from '../identity/store';
+import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
+import { prepareInstalledRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
+import { prepareRequesterSessionBootstrap, type AdmittedRequesterSessionBootstrap, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 
 type Routes = Parameters<typeof startDaemonControlServer>[0];
@@ -40,11 +51,50 @@ const serviceId = `${service.pluginId}/${service.localId}`;
 const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
 const serverId = 'home';
 const machineId = 'machine';
+const homeUrl = 'https://guest-run.invalid';
 const signIn = (accountId: string) => ({ token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null });
+
+/** An encrypted guest's start: their device seals its request, this computer opens it, and the Run keeps what came with it. */
+async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
+  installation: NonNullable<Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>>['installation']> }>) {
+  const { installation, happyHomeDir } = input;
+  const attribution = { serverId, accountId: 'guest', machineId, installationId: installation.installationId };
+  const purpose = { kind: 'external_action' } as const;
+  const target = { kind: 'machine', machineId } as const;
+  const requestId = 'start';
+  const machineAdmission = { actorAccountId: 'guest', custodianAccountId: 'owner' };
+  const invocation = projectExternalActionRequesterInvocationV1({ actionId: EXECUTION_RUN_START_ACTION_ID_V1, target, account: { accountId: 'guest' },
+    context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+    requesterPolicy: { requestId, input: {}, settings: { v: 1, actions: {} }, settingsVersion: 1, settingsWithheld: true } });
+  const xWing = await createXWingDraft11Recipient(await readOrCreateInstallationXWingSeed(installation));
+  const sealed = sealExternalActionRequesterAccountContextV1({ purpose, credentials: { token: signIn('guest').token }, invocation: invocation!,
+    authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: { custodianAccountId: 'owner',
+      accountId: 'guest', admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+      serverIdentityId: 'fixture-home', machineId, installationId: installation.installationId, actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+      requestId, requestEnvelopeDigest: 'a'.repeat(43), target, fullRequesterStart: true } }),
+    runSignIns: WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{ account: { service, accountId: 'work' },
+      content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: revision, payload: { v: 1, values: { accessToken: 'lent' } } } }] }),
+    installationXWing: { publicKey: xWing.publicKey, kem: await loadXWingDraft11() },
+    transportMaterial: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
+    installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+  const opened = await prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose, machineId, serverId, requesterSessionCustodyServerId: serverId,
+    serverHttpBaseUrl: homeUrl, ownCredentials: signIn('owner'),
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: 'fixture-home' }),
+    createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }) });
+  const requester = opened && readRequesterAccountActionContext(opened.authorization);
+  if (!opened || !requester) throw new Error("The guest's start was not admitted");
+  // As the Run host does for a background Run.
+  const prepared = await prepareRequesterSessionBootstrap({ admittedAccount: requester, credentials: requester.credentials, attribution, machineAdmission,
+    homeServerIdentityId: 'fixture-home', boundary: { serverId, serverHttpBaseUrl: homeUrl, happyHomeDir },
+    ownRequestEvidence: { kind: 'admitted' }, verifyMachineAdmissionCurrent: async () => true });
+  if (!prepared) throw new Error("The guest's Run was not admitted");
+  return { bootstrap: prepared.admitted, runSignIns: requester.runSignIns,
+    dispose: async () => { await prepared.cleanupOnFailure(); await opened.dispose(); } };
+}
 
 /** Owner and guest each have a login group "main"; a guest's background Run meets a short limit on theirs. */
 async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'standard' | 'off'>>,
-  accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known') {
+  accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known', encryptedStart?: Readonly<{ chooses: string }>) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-guest-run-choice-'));
   const groupReads: string[] = [];
   const accountOf = (authorization: unknown) => String(authorization) === `Bearer ${signIn('guest').token}` ? 'guest' as const : 'owner' as const;
@@ -52,9 +102,11 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const requestUrl = new URL(String(url));
     const account = accountOf(config?.headers?.Authorization);
+    const mode = encryptedStart && account === 'guest' ? 'e2ee' : 'plain';
     switch (requestUrl.pathname) {
-      case '/v1/account/encryption': return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      case '/v1/account/encryption/currentness': return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      case '/v1/account/encryption': return { status: 200, data: { mode, updatedAt: 1 } };
+      case '/v1/account/profile': return { status: 200, data: { id: account } };
+      case '/v1/account/encryption/currentness': return { status: 200, data: { mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       case '/v4/connect/qualified/configuration': return { status: 404, data: null };
       case '/v4/connect/qualified/accounts': return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
         accounts: ['work', 'backup'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth',
@@ -72,6 +124,8 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
       default: throw new Error(`Unexpected Home read ${requestUrl.pathname}`);
     }
   });
+  if (encryptedStart) vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+  const channel = encryptedStart ? await createRequesterCurrentnessSocketHarness() : null;
   const guestCredentials = signIn('guest');
   const persistence = createQualifiedConnectedAccountDaemonPersistence({ credentials: guestCredentials, getAccountEncryptionMode: async () => 'plain',
     secrets: createAccountSettingsConnectedAccountSecrets({ expectedScopeKey: resolveAccountSettingsScopeKey(guestCredentials) }) });
@@ -96,14 +150,16 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
     return lost !== 'withdrawn' && lost !== 'not found';
   };
   let bootstrap: AdmittedRequesterSessionBootstrap | null = null;
+  let encryptedRun: Awaited<ReturnType<typeof admitEncryptedGuestStart>> | null = null;
   const fixture = await createRequesterSessionControlRuntimeFixture({
     happyHomeDir: join(directory, 'home'), activeServerDir: join(directory, 'home', 'servers', serverId), serverId,
-    serverHttpBaseUrl: 'https://guest-run.invalid', machineId, custodianAccountId: 'owner', credentials: signIn('owner'),
+    serverHttpBaseUrl: homeUrl, machineId, custodianAccountId: 'owner', credentials: signIn('owner'),
     connectedServicesMaterializationBaseDir: join(directory, 'owner-services'), registry, trackedSessions: new Map(), getRequester: () => null,
     resolveQualifiedConnectedAccountV4Support: () => 'advertised',
     // The Machine connection only hands on what the Run host holds.
     getApiMachineForSessions: () => ({ ...createApiMachineTransportFixture(), registerMachineAccessLossReceiver: () => () => {},
-      registerLocalServicesRoutes: () => {}, captureExecutionRunRequester: async () => lost === 'not found' || lost === 'not known' ? null : bootstrap && { bootstrap, isCurrent: () => true },
+      registerLocalServicesRoutes: () => {}, captureExecutionRunRequester: async () => lost === 'not found' || lost === 'not known' ? null
+        : bootstrap && { bootstrap, ...(encryptedRun ? { runSignIns: encryptedRun.runSignIns } : {}), isCurrent: () => true },
       captureExecutionRunResumeMaterialization: () => null }) as never,
     startup: {
       resolveSessionSpawnDirectTargetTransport: async () => null as never, resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: serverId }),
@@ -120,16 +176,22 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
   });
   try {
     const attribution = { serverId, accountId: 'guest', machineId, installationId: fixture.installation!.installationId };
-    bootstrap = { attribution, credentials: guestCredentials, serverHttpBaseUrl: 'https://guest-run.invalid', getBoundSessionId: () => null,
+    bootstrap = { attribution, credentials: guestCredentials, serverHttpBaseUrl: homeUrl, getBoundSessionId: () => null,
       savedSecretOperationContext: { readSnapshot: () => ({ settings: {} }), subscribeAccountSettings: () => () => {} },
       isCurrent: async () => guestHere() } as unknown as AdmittedRequesterSessionBootstrap;
+    if (encryptedStart) {
+      encryptedRun = await admitEncryptedGuestStart({ installation: fixture.installation!, happyHomeDir: join(directory, 'home') });
+      bootstrap = encryptedRun.bootstrap;
+    }
     await retainExecutionRunState({ runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'agent',
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude', instructions: 'Repair the build', permissionMode: 'default',
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1 }, undefined, attribution);
     const routes = listener.routes as Routes;
     const materialized = await routes.materializeConnectedServicesForExecutionRun!({ activationId: randomUUID(), runId, runnerPid: process.pid,
       agentId: 'claude', cwd: directory, connectedServices: { v: 2, bindingsByServiceId: {
-        [serviceId]: { source: 'connected', selection: 'group', groupId: 'main', profileId: 'work' } } } });
+        [serviceId]: encryptedStart ? { source: 'connected', selection: 'profile', profileId: encryptedStart.chooses }
+          : { source: 'connected', selection: 'group', groupId: 'main', profileId: 'work' } } } });
+    if (encryptedStart) return { result: materialized, groupReads };
     if (!materialized.ok) throw new Error(JSON.stringify(materialized));
     groupReads.length = 0;
     lost = accessLost;
@@ -140,7 +202,9 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
     }, new AbortController().signal);
     return { result, groupReads: [...new Set(groupReads)] };
   } finally {
+    await encryptedRun?.dispose();
     await fixture.dispose();
+    await channel?.close();
     await plugins.dispose();
     await rm(directory, { recursive: true, force: true });
   }
@@ -161,4 +225,10 @@ it.each(['withdrawn', 'not found', 'not opened'] as const)("ends a guest's Run w
 it("does not call a guest's access gone when their Home can't be reached", async () => {
   expect(await recoverGuestRun({ owner: 'standard', guest: 'standard' }, 'not known')).toEqual({ groupReads: [],
     result: { status: 'failed', reason: 'runtime_recovery_stale' } });
+}, 120_000);
+
+it("opens the account an encrypted guest lent for their background Run on somebody else's computer, and no other", async () => {
+  const start = async (chooses: string) => (await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined, { chooses })).result;
+  expect(await start('work')).toMatchObject({ ok: true });
+  expect(await start('backup')).toMatchObject({ ok: false, errorMessage: expect.stringMatching(/"backup".*this Run/), failureCause: { code: 'connected_account_not_lent' } });
 }, 120_000);

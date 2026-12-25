@@ -32,17 +32,18 @@ function refuse(code: RequesterSessionRuntimeRefusalCode, message: string) {
 }
 
 /** Exactly the asked accounts. A pool, a Team credential or an account that wasn't lent is refused by its name. */
-export function selectLentConnectedAccounts(lent: LentConnectedAccounts, connectedServices: ConnectedServiceBindingsV2): ReturnType<ReadLentConnectedAccounts> {
+export function selectLentConnectedAccounts(lent: LentConnectedAccounts, connectedServices: ConnectedServiceBindingsV2,
+  lentTo: 'Session' | 'Run' = 'Session'): ReturnType<ReadLentConnectedAccounts> {
   const accounts = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
   for (const selection of parseConnectedServiceBindingSelections(connectedServices)) {
     const grant = lent.get(selection.serviceId);
     if (selection.kind !== 'profile' || grant?.account.accountId !== selection.profileId) {
-      const unlent = "wasn't lent to this Session, so its Runs can't use it";
+      const unlent = lentTo === 'Run' ? "wasn't lent to this Run" : "wasn't lent to this Session, so its Runs can't use it";
       // The Session itself may work on a Team credential; only its Runs can't yet.
       const cause = selection.kind === 'profile' ? `The AI account "${selection.profileId}" (${selection.serviceId}) ${unlent}`
         : selection.kind === 'group' ? `The account pool "${selection.groupId}" (${selection.serviceId}) ${unlent}`
-          : `Runs of this Session can't use the Team credential "${selection.resourceId}" (${selection.serviceId}) here yet`;
-      return refuse('connected_account_not_lent', `${cause}. Choose an account the Session was started with.`);
+          : `${lentTo === 'Run' ? 'This Run' : 'Runs of this Session'} can't use the Team credential "${selection.resourceId}" (${selection.serviceId}) here yet`;
+      return refuse('connected_account_not_lent', `${cause}. ${lentTo === 'Run' ? 'Start a new Run and choose an account for it.' : 'Choose an account the Session was started with.'}`);
     }
     accounts.set(selection.serviceId, grant);
   }
@@ -75,7 +76,7 @@ export function createRunLentConnectedAccountsReader(signIns: WorkflowRunSignIns
         && buildQualifiedPluginContributionKey(account.service) === selection.serviceId);
       if (held && !('refusal' in held.content)) lent.set(selection.serviceId, { account: held.account, content: held.content });
     }
-    return selectLentConnectedAccounts(lent, connectedServices);
+    return selectLentConnectedAccounts(lent, connectedServices, 'Run');
   };
 }
 
