@@ -372,7 +372,10 @@ describe('connected-service catalog hooks', () => {
         secretEntries: expect.arrayContaining(['OPENCODE_AUTH_CONTENT', 'opencode/auth.json']),
       },
     });
-    await expect(getConnectedServiceStateSharingDescriptor('kilo')).resolves.toBeNull();
+    await expect(getConnectedServiceStateSharingDescriptor('kilo')).resolves.toMatchObject({
+      providerId: 'kilo',
+      providerSupportStatus: 'unsupported',
+    });
   });
 
   it('resolves existing-session auth switch continuity from the public Agent declaration', async () => {
