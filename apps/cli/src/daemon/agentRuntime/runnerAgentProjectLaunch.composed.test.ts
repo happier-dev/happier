@@ -423,8 +423,10 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
     async launchScopedSession(gitIdentity?: Readonly<{ name: string; email: string }>, brought?: Readonly<{
-      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>>; withoutSignIn?: true; reopensUnasked?: true }>, operation?: ProjectSetupOperationContext) {
-      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, ...(operation ? { operation } : {}), reopensUnasked: () => Boolean(brought?.reopensUnasked), scopedSession: { accountId: 'guest', gitIdentity,
+      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>>; withoutSignIn?: true; reopensUnasked?: true; asRun?: true }>, operation?: ProjectSetupOperationContext) {
+      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, ...(operation ? { operation } : {}), reopensUnasked: () => Boolean(brought?.reopensUnasked),
+        ...(brought?.asRun ? { sessionId: 'guest-session', executionRun: { runId: 'guest-run',
+          read: async () => { throw new Error('This Run asks nobody'); }, stop: async () => ({ ok: true }) } } : {}), scopedSession: { accountId: 'guest', gitIdentity,
         ...(brought ? { startNames: brought.startNames, readProject: async () => {
           // What the Home and the sealed grant gave this computer for the guest's Session, and the computer's own runtime facts.
           const host = await factory({ operationRuntime, terminalSessions }, { signal });
@@ -1132,7 +1134,7 @@ it.each(['skipped', 'changed', 'agreed but never run'] as const)('brings a Sessi
   expect(h.spawned).toHaveLength(before);
 });
 
-it("brings another person's Session back after a crash without the setup steps they skipped", async () => {
+it("brings another person's Session back after a crash, and starts its Runs, without the setup steps they skipped", async () => {
   const h = await harness({ setup: true });
   const project: StartProjectV1 = { rows: {
     workspaceRefs: [{ id: 'guest-folder', serverId: 'session-home', machineId: 'machine', rootPath: h.cwd, createdAtMs: 1, projectKey: 'guest-project' }] } };
@@ -1143,6 +1145,9 @@ it("brings another person's Session back after a crash without the setup steps t
   await (await started.launched).release();
   const back = await h.launchScopedSession(undefined, { project, reopensUnasked: true });
   await back.release();
+  // A Run in that Session can't ask them either.
+  const run = await h.launchScopedSession(undefined, { project, asRun: true });
+  await run.release();
   expect(h.spawned).toHaveLength(0);
 });
 

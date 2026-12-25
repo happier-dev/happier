@@ -22,8 +22,8 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
   sessionId?: string;
   /** This start, which asks its person about setup steps they haven't agreed to. */
   operation?: ProjectSetupOperationContext;
-  /** Whether this launch brings the Session back with nobody to ask. */
-  reopensUnasked?(): boolean;
+  /** Whether the Session comes back, or one of its Runs starts, with nobody to ask. */
+  nobodyToAsk?(): boolean;
   signal: AbortSignal;
   /** The variables this start itself sets. They are in the launch environment and win over the Project's secrets. */
   startNames: readonly string[];
@@ -37,7 +37,7 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
     ...(input.operation ? { operation: input.operation } : {}),
     // Only a start that brought its person's sign-in comes from an App that can answer this computer.
     ...(authorization.binding.sealsRequesterSignIn ? {} : { onlyAgreedSetup: true }),
-    ...(input.reopensUnasked ? { reopensUnasked: input.reopensUnasked } : {}),
+    ...(input.nobodyToAsk ? { nobodyToAsk: input.nobodyToAsk } : {}),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     runtime: {
       serverId: host.serverId, machineId: host.machineId, serverHttpBaseUrl: host.serverHttpBaseUrl,

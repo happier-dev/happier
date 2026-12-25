@@ -34,8 +34,8 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
     setupAutostart?: ProjectSetupAutostartContext;
     /** Nobody can answer a question on this start: tools and setup steps its person hasn't agreed to stay out. */
     onlyAgreedSetup?: boolean;
-    /** Whether this launch brings a Session back with nobody to ask. Setup that would still have to be agreed to or run then stays out. */
-    reopensUnasked?(): boolean;
+    /** Whether an existing Session comes back, or one of its Runs starts, with nobody to ask. Setup that would still have to be agreed to or run then stays out. */
+    nobodyToAsk?(): boolean;
     resolveSecretInputs?: NonNullable<ProjectAgentLaunchPreparationInput['resolveSecretInputs']>;
 }>) {
     const { runtime, ingress } = input;
@@ -133,7 +133,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             const needsSetup = ({ outcome }: Extract<ProjectAgentLaunchPreparation, { kind: 'prepared' }>) => outcome.kind === 'pendingApproval'
                 || outcome.kind === 'prepared' && !outcome.previousSuccess && outcome.plan.commands.length > 0;
             if (prepared.kind === 'prepared' && (input.onlyAgreedSetup && prepared.outcome.kind === 'pendingApproval'
-                || needsSetup(prepared) && input.reopensUnasked?.())) {
+                || needsSetup(prepared) && input.nobodyToAsk?.())) {
                 leavesSetupOut = true;
                 prepared = await read();
             }

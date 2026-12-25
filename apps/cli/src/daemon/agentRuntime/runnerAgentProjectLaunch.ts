@@ -171,7 +171,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             owner ??= createScopedSessionProjectLaunchOwner({ ...await observe('runtime_resolution', () => readProject(signal)),
                 cwd: input.cwd, signal: input.signal, startNames, environment, assertCurrent,
                 ...(input.operation ? { operation: input.operation } : {}),
-                ...(input.reopensUnasked ? { reopensUnasked: input.reopensUnasked } : {}),
+                // A Run can't put its question to another person. It starts without the steps that wait for one.
+                ...(input.executionRun ? { nobodyToAsk: () => true } : input.reopensUnasked ? { nobodyToAsk: input.reopensUnasked } : {}),
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
             const prepared = await observe('project_preparation', () => owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess));
             return { ...prepared, gitIdentity: await resolveLaunchGitIdentity({ person: gitIdentity ?? null, isCustodian: false }) };
@@ -220,7 +221,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             } }, ingress, cwd: input.cwd,
                 ...(input.setupAutostart ? { setupAutostart: input.setupAutostart } : {}),
                 ...(operation ? { operation } : {}),
-                ...(input.reopensUnasked ? { reopensUnasked: input.reopensUnasked } : {}),
+                ...(input.reopensUnasked ? { nobodyToAsk: input.reopensUnasked } : {}),
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 async resolveSecretInputs(projectBindings, requirements) {
                     await assertCurrent();
