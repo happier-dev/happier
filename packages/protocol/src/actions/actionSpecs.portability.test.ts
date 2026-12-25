@@ -43,7 +43,10 @@ describe('ActionSpec registry portability', () => {
         },
         generateBundle(_options, bundle) {
           for (const id of this.getModuleIds()) {
-            if (id.startsWith('node:') || id.includes('__vite-browser-external')) {
+            // tweetnacl asks for Node's crypto only where there is no Web Crypto; a browser build leaves an empty module there.
+            const importers = this.getModuleInfo(id)?.importers ?? [];
+            const onlyTweetnacl = importers.length > 0 && importers.every(importer => importer.includes('/tweetnacl/'));
+            if (id.startsWith('node:') || id.includes('__vite-browser-external') && !onlyTweetnacl) {
               forbiddenModules.push(id);
               const chain = [id];
               let current = id;
