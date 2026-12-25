@@ -65,6 +65,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     rpc.machineRpc.mockImplementation(async (request: { machineId: string; method: string; payload: unknown; serverId?: string | null }) => {
         if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {} };
+        // The Machine admits its own CLI update.
+        if (request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE) return { status: 'accepted' };
         const payload = request.payload;
         if (request.method !== RPC_METHODS.CAPABILITIES_INVOKE || !payload || typeof payload !== 'object'
             || !('method' in payload) || typeof payload.method !== 'string') {
@@ -117,7 +119,7 @@ function seedMachines(machines: Machine[]) {
 }
 
 function updatableStudio() {
-    return createMachineFixture({ id: 'studio', activeAt: Date.now(), metadata: {
+    return createMachineFixture({ id: 'studio', active: true, activeAt: Date.now(), presenceProtocolVersion: 1, metadata: {
         host: 'studio', platform: 'darwin', happyCliVersion: '0.2.12', happyHomeDir: '/h/.happier', homeDir: '/h',
         cliUpdate: { currentVersion: '0.2.12', latestVersion: '0.2.13', channel: 'stable',
             installSource: 'managed', updateCommand: 'happier self update', canUpdateRemotely: true, lastUpdate: null },
@@ -212,7 +214,7 @@ describe('UpdatesPopoverButton', () => {
     it('pressing Update on another machine confirms once, then runs it inline: no approval request, the popover stays open', async () => {
         await activateAccount();
         modal.confirm.mockClear();
-        rpc.invoke.mockClear();
+        rpc.machineRpc.mockClear();
         seedMachines([updatableStudio()]);
         const screen = await renderScreen(<UpdatesPopoverButton summary={TWO} variant="pill" testID="pill" />);
         await act(async () => {
@@ -226,9 +228,11 @@ describe('UpdatesPopoverButton', () => {
         await screen.pressByTestIdAsync('updates.machine.machine:studio.action');
         // The Action's default (no explicit Ask-first preference) is one present-user confirmation (a559acc1ca),
         // not a deferred approval request.
+        const updates = () => rpc.machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE);
+        await vi.waitFor(() => expect(updates()).toHaveLength(1));
+        expect(updates()[0]![0]).toMatchObject({ machineId: 'studio' });
         expect(modal.confirm).toHaveBeenCalledTimes(1);
         expect(artifacts.list()).toHaveLength(0);
-        expect(rpc.invoke).toHaveBeenCalledWith('studio', expect.objectContaining({ id: 'tool.systemTasks', method: 'start' }), expect.anything());
         expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
         // "Open Updates" stays the footer link to the full list.
         expect(screen.findAllByTestId('updates.open_full').length).toBeGreaterThan(0);

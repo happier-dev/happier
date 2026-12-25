@@ -250,7 +250,8 @@ import { randomUUID } from '@/platform/randomUUID';
 import { executeCurrentUiContextAction, executeCurrentUiContextContributedAction, listCurrentUiContextContributedActionDefinitions, readCurrentUiContextContributedActionSchemas } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { createUiAccountAction, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
 import { executeAdmittedClientActionChildAtMachine, type AdmittedClientActionParent } from './admittedClientActionChild';
-import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isManagedUpdatesChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
+import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import type { ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
 import { buildMachineAgentInventoryDescriptors } from '@/agents/machineAgents/machineAgentCatalog';
@@ -2567,8 +2568,8 @@ function deferActionPort<T>(create: () => T): () => T {
           expectedAccountId: accountContext.accountId,
           execute: (childId, childInput, childContext) => {
             const child = createDefaultActionExecutor();
-            // The person who confirmed the update has said yes to the installation it consists of.
-            return context.presentUserApproval?.actionId === parentId && isManagedUpdatesChildActionV1(parentId, childId)
+            // The person who confirmed the update has said yes to each step it consists of, on any computer.
+            return context.presentUserApproval?.actionId === parentId && isManagedUpdatesParentActionIdV1(parentId)
               ? child.executeConfirmed(childId, childInput, childContext) : child.execute(childId, childInput, childContext);
           } });
       }
