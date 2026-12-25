@@ -172,9 +172,14 @@ function resolveActiveLocalRelayUrl(
     return isLocalishServerUrl(active.serverUrl) ? active.serverUrl : null;
 }
 
-async function resolveRelayAccessUpstreamUrl(explicitValue: string | null): Promise<string> {
+async function resolveRelayAccessUpstreamUrl(explicitValue: string | null, target: systemTasks.RelayAccessTaskTarget): Promise<string> {
     if (explicitValue) {
         return await ensureCanonicalHttpUrl(explicitValue, '--upstream-url');
+    }
+
+    // The Home saved here is on this computer, not on the one reached over SSH.
+    if (target.kind === 'ssh') {
+        throw new Error('Missing required upstream URL: with --ssh, pass --upstream-url <url> with the address of the Home on that computer.');
     }
 
     const [{ getActiveServerProfile }, { isLocalishServerUrl }] = await Promise.all([
@@ -735,7 +740,7 @@ async function cmdConfigure(args: string[]): Promise<void> {
     const config = await parseConfigFromArgs(providerId, rest);
     const descriptor = relayAccess.getRelayAccessProviderDescriptor(config.provider);
     const upstreamUrl = descriptor.requiresUpstreamUrl
-        ? await resolveRelayAccessUpstreamUrl(upstream.value)
+        ? await resolveRelayAccessUpstreamUrl(upstream.value, target)
         : null;
     const kind = systemTasksMod.createRelayAccessConfigureTaskKind({
         writeConfig: async (params) => {
