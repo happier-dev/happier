@@ -188,6 +188,7 @@ let sharedMachineId: string | null = null;
 let sessionMetadata: ReturnType<typeof createSessionMetadataHttpBoundary>;
 let initialHistoryResponse: Promise<Response> | undefined;
 let messageAcceptance: Promise<void> | undefined;
+let admitSentMessage: ((message: unknown) => Promise<unknown>) | undefined;
 /** Messages the App handed to the Session's own Machine through Home. */
 const sentMessages: unknown[] = [];
 let pendingActionApproval: Readonly<{ artifactId: string; read: ReturnType<typeof createDeferred<Response>> }> | undefined;
@@ -378,6 +379,7 @@ beforeEach(async ({ task }) => {
     sharedMachineId = null;
     initialHistoryResponse = undefined;
     messageAcceptance = undefined;
+    admitSentMessage = undefined;
     sentMessages.length = 0;
     pendingActionApproval = undefined;
     sidechainHistory = undefined;
@@ -496,6 +498,7 @@ beforeEach(async ({ task }) => {
             if (actionId === 'session.message.send') {
                 const message = getActionSpec(actionId).inputSchema.parse(input) as Readonly<{ localId?: string }>;
                 sentMessages.push(message);
+                if (admitSentMessage) return admitSentMessage(message);
                 await messageAcceptance;
                 return { status: 'accepted', localId: message.localId ?? 'named-by-the-machine' };
             }
@@ -1841,6 +1844,77 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         pendingRows.length = 0;
         await act(async () => { tellRunQueueChanged(); });
         await vi.waitFor(() => expect(waiting()).toEqual([]));
+    });
+
+    it('queues two new messages for a kept Run in order while the first Send reply is in flight', async () => {
+        const { createLightSqliteHarness } = await import('../../../../../../server/sources/testkit/lightSqliteHarness');
+        const { db } = await import('../../../../../../server/sources/storage/db');
+        const { getOrCreateServerIdentityId } = await import('../../../../../../server/sources/app/serverIdentity/serverIdentity');
+        const { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } = await import('@happier-dev/protocol');
+        const { decodeBase64 } = await import('privacy-kit');
+        const { enqueuePendingMessageByAuthenticatedMachine } = await import('../../../../../../server/sources/app/session/pending/pendingMessageService');
+        const { SessionSendUserTextInputSchema } = await import('@happier-dev/protocol/actions/specs/session/messages');
+        const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-run-double-send-',
+            initAuth: true, env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+        const firstReply = createDeferred<void>();
+        onTestFinished(async () => { firstReply.resolve(); await database.close(); });
+
+        await db.account.create({ data: { id: 'account-1', encryptionMode: 'plain' } });
+        await db.session.create({ data: { id: 's1', accountId: 'account-1', tag: 'double-send',
+            encryptionMode: 'plain', active: true, metadata: '{}',
+            runtimeMachineTarget: { homeId: await getOrCreateServerIdentityId(), accountId: 'account-1', sessionId: 's1',
+                machineId: 'm1', installationId: 'install-1' } } });
+        await db.machine.create({ data: { id: 'm1', accountId: 'account-1', installationId: 'install-1',
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 1 } });
+        await db.accessKey.create({ data: { accountId: 'account-1', sessionId: 's1', machineId: 'm1', data: 'test-access' } });
+
+        const receipts: Awaited<ReturnType<typeof enqueuePendingMessageByAuthenticatedMachine>>[] = [];
+        admitSentMessage = async (input) => {
+            const { sessionId, localId, message, messageMeta, recipient, requestedAction } = SessionSendUserTextInputSchema.parse(input);
+            if (!sessionId || !localId || !message || recipient?.kind !== 'execution_run' || !requestedAction) {
+                throw new Error('Expected an exact Run input from the App');
+            }
+            const result = await enqueuePendingMessageByAuthenticatedMachine({
+                accountId: 'account-1', sourceMachineId: 'm1', targetMachineId: 'm1', sessionId,
+                targetExecutionRunId: recipient.runId, localId, requestedAction,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: message }, meta: messageMeta ?? {} } },
+            });
+            receipts.push(result);
+            if (receipts.length === 1) await firstReply.promise;
+            return result;
+        };
+
+        runState = liveRun({ intent: 'agent', turnInFlight: true });
+        await mount(); await loaded();
+        const typeAndSend = async (text: string) => {
+            const input = screen.findAllByTestId('session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+            await act(async () => input.props.onChangeText(text));
+            // The test renderer has no native editor to flush on Send.
+            await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: text }));
+        };
+        await selectRunDelivery('steer_now');
+        await typeAndSend('Check the links');
+        await vi.waitFor(() => expect(receipts).toEqual([{ status: 'accepted', localId: expect.any(String) }]));
+        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
+
+        runState = liveRun({ intent: 'agent', turnInFlight: false });
+        await act(async () => notifyExecutionRunActivity({ sessionId: 's1', serverId }, { runId: 'run_1' }));
+        await vi.waitFor(() => expect(info().run.turnInFlight).toBe(false));
+        await selectRunDelivery('enqueue');
+        await typeAndSend('Update the index');
+        await vi.waitFor(() => expect(receipts).toHaveLength(2));
+        await act(async () => firstReply.resolve());
+        expect(receipts[1]).toEqual({ status: 'accepted', localId: expect.any(String) });
+        const rows = await db.sessionPendingMessage.findMany({ where: { sessionId: 's1' }, orderBy: { position: 'asc' } });
+        expect(rows).toEqual([
+            expect.objectContaining({ targetExecutionRunId: 'run_1', requestedAction: { v: 1, kind: 'steer_now' },
+                content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'Check the links' } }) } }),
+            expect.objectContaining({ targetExecutionRunId: 'run_1', requestedAction: { v: 1, kind: 'enqueue' },
+                content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'Update the index' } }) } }),
+        ]);
+        expect(Modal.alert).not.toHaveBeenCalled();
     });
 
     it('keeps a "Steer now" message in view when the Run cannot take it', async () => {

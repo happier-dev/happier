@@ -282,7 +282,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     availabilityRef.current = { canSendMessages: props.canSendMessages, disabled: props.disabled, isSendDisabled: props.isSendDisabled };
     const mountedRef = React.useRef(true);
     // The launcher can start another attempt without remounting the composer.
-    // Keep an id across retries and clear it after that attempt hands off.
+    // Keep the launcher's id across retries until that attempt hands off.
     const initialLocalId = props.initialLocalId?.trim() || null;
     const draftIdentityRef = React.useRef<{ initialLocalId: string | null; pendingLocalId: string | null } | null>(null);
     if (!draftIdentityRef.current || draftIdentityRef.current.initialLocalId !== initialLocalId) {
@@ -757,10 +757,12 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 else writeSessionAttachmentDrafts(transferDraftScope, next);
             }
         };
-        // A separate expression is its own send occurrence. The
-        // mounted draft keeps its identity for a later Send or retry.
+        // A separate expression is its own send occurrence.
         const submissionLocalId = (preserveDraft ? null : draftIdentity.pendingLocalId) ?? randomUUID();
         if (!preserveDraft) draftIdentity.pendingLocalId = submissionLocalId;
+        const releaseDraftIdentity = () => {
+            if (draftIdentity.pendingLocalId === submissionLocalId) draftIdentity.pendingLocalId = null;
+        };
         const sentMessage: SentMessageAddress | null = props.sessionId !== null && composerAccountLifetime ? {
             lifetime: composerAccountLifetime, sessionId: props.sessionId, localId: submissionLocalId,
             ...(props.recipient?.kind === 'execution_run' ? { recipient: { kind: 'execution_run', runId: props.recipient.runId } } : {}),
@@ -786,7 +788,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 admit: async (submittedSnapshot, handoff) => {
                     const onOutboundHandoff = () => {
                         if (!preserveDraft) {
-                            draftIdentity.pendingLocalId = null;
+                            releaseDraftIdentity();
                             if (props.executionRunRequestedAction) props.onExecutionRunRequestedActionSent?.(props.executionRunRequestedAction);
                         }
                         handoff.accept();
@@ -982,11 +984,22 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             // A launcher's box stays with it until the new Run takes over what is left in it.
             ...(submittedCurrentness && !props.launcherDraftKey ? { submitted: {
                 hold: () => {
+                    // The submitted message keeps its id while the box takes a new draft.
+                    releaseDraftIdentity();
                     participantComposerDocumentOwner.holdSubmitted(submittedCurrentness, submissionLocalId);
                     if (sentMessage && snapshot.text.trim()) showSentMessage(sentMessage, { text: snapshot.text.trim() });
                 },
                 restore: () => {
-                    const restore = () => { participantComposerDocumentOwner.restoreSubmitted(submittedCurrentness); };
+                    const restore = () => {
+                        const current = readParticipantDocument();
+                        const restored = participantComposerDocumentOwner.restoreSubmitted(submittedCurrentness);
+                        // Only the original input can retry under this id. A merged draft is a new send.
+                        if (restored && draftIdentity.pendingLocalId === null
+                            && !current.text.trim() && current.attachments.length === 0
+                            && transferDraftManager.getDraftsSnapshot().every(draft => submittedTransferDraftIds.has(draft.id))) {
+                            draftIdentity.pendingLocalId = submissionLocalId;
+                        }
+                    };
                     if (!sentMessage) restore();
                     else returnUnarrivedSend({ message: sentMessage, started: submissionFailure !== null, errorCode: submissionFailure?.errorCode,
                         clear: () => { participantComposerDocumentOwner.clearAccepted(submittedCurrentness); }, restore });
