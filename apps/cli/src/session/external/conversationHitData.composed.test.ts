@@ -57,21 +57,17 @@ describe('native producer → wire → conversation row data', () => {
                 });
                 if (!transcript.ok) throw new Error('Expected native transcript page');
                 items.unshift(...transcript.items);
-                expect(transcript.truncated).toBe(paginated);
-                if (paginated) expect(transcript.tailCursor).toBeNull();
+                // Without its native store, a rollout that names no earlier base is the whole conversation.
+                expect(transcript.truncated).toBe(false);
                 cursor = transcript.hasMore ? transcript.nextCursor ?? undefined : undefined;
             } while (cursor);
             expect(normalizeExternalSessionTranscriptMessages(items))
                 .toEqual(expect.arrayContaining([expect.objectContaining({ id: hit.match!.sourceItemId })]));
             expect(items).toHaveLength(2);
             if (paginated) {
-                // A selected available hit does not establish full native history
-                // or authorize starting Codex's server to backfill its database.
+                // The same conversation opens whole without the selected hit.
                 await expect(surface.pageTranscript({ source, remoteSessionId: hit.remoteSessionId,
-                    direction: 'older', maxBytes: 524_288, maxItems: 200 })).rejects.toMatchObject({ code: 'agent_unavailable' });
-                await expect(surface.pageTranscript({ source, remoteSessionId: hit.remoteSessionId,
-                    sourceItemId: 'codex:another-conversation:000000000001:000',
-                    direction: 'older', maxBytes: 524_288, maxItems: 200 })).rejects.toMatchObject({ code: 'agent_unavailable' });
+                    direction: 'older', maxBytes: 524_288, maxItems: 200 })).resolves.toMatchObject({ items, hasMore: false });
                 await expect(surface.pageTranscript({ source, remoteSessionId: hit.remoteSessionId,
                     sourceItemId: hit.match!.sourceItemId,
                     direction: 'newer', maxBytes: 524_288, maxItems: 200 })).rejects.toMatchObject({ code: 'unsupported' });
@@ -118,8 +114,7 @@ describe('native producer → wire → conversation row data', () => {
             })), { machineId: 'machine-1', agentId: 'claude', sourceKey: 'source-1' }, 'silver meadow');
             expect(rows).toHaveLength(1);
             const row = rows[0]!;
-            if (producer === 'claude') expect(row.title).toMatch(/^Stabilise CI on the release branch/);
-            else expect(row.title).toContain('happier_coding_prompt');
+            expect(row.title).toMatch(/^Stabilise CI on the release branch/);
             expect(row.cwd).toBe('/repo/happier');
             expect(row.details?.cwd).toBe('/repo/happier');
             expect(row.messageCount).toBe(2);

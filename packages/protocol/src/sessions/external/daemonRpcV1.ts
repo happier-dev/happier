@@ -11,7 +11,7 @@ import { RuntimeDescriptorV1Schema } from '../metadata/runtimeDescriptorV1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { PluginAgentExternalSessionLinkDataSchema } from '../../plugins/contributions/agentExternalSessions.js';
 import { readSessionInputPromptTitleTextV1 } from '../messages/sessionInputPromptContextV1.js';
-import { isHappierSessionTitleInstructionEchoV1 } from '../../prompts/systemPromptBaseV1.js';
+import { isHappierSessionTitleInstructionEchoV1, readSessionInputPromptUserTextV1 } from '../../prompts/systemPromptBaseV1.js';
 import {
   ExternalSessionsAgentIdSchema,
   ExternalSessionsSourceSchema,
@@ -348,6 +348,8 @@ export function projectExternalSessionCandidateTitle(title: string, options?: Re
   if (options?.source === 'prompt') {
     title = readSessionInputPromptTitleTextV1(title);
     if (isHappierSessionTitleInstructionEchoV1(title)) return '';
+    // Happier's own instructions can stand behind a framed plugin contribution too.
+    title = readSessionInputPromptUserTextV1(title);
   }
   if (title.length <= MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS) return title;
   const prefix = title.slice(0, MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS - 3)
