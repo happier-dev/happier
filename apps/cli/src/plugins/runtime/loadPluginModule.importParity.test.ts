@@ -12,12 +12,53 @@ import { describe, expect, it } from 'vitest';
 
 import {
     createPluginTypeScriptCandidateScope,
-    createPluginTypeScriptGenerationScope,
-    loadPluginAuthorSourceModule,
     loadVerifiedPluginModule,
 } from './loadPluginModule';
 
 const execute = promisify(execFile);
+// The test worker preloads tsx to resolve workspace source in native .cjs
+// files. Its own CJS namespace interop differs from native Node's.
+function executeNativeNode(entry: string, args: string[] = []) {
+    return execute(process.execPath, [entry, ...args], { env: { ...process.env, NODE_OPTIONS: '' } });
+}
+
+async function readWithNativePluginLoader(root: string, entry: string, kind: 'author' | 'generation' | 'candidate') {
+    const runner = join(root, 'read-plugin.mjs');
+    const jitiEntry = fileURLToPath(import.meta.resolve('jiti'));
+    await build({
+        stdin: {
+            contents: `
+                import {
+                    createPluginTypeScriptCandidateScope,
+                    createPluginTypeScriptGenerationScope,
+                    loadPluginAuthorSourceModule,
+                    loadVerifiedPluginModule,
+                } from './loadPluginModule';
+                const [entryPath, kind, rootPath] = process.argv.slice(2);
+                const loaded = kind === 'author'
+                    ? await loadPluginAuthorSourceModule(entryPath)
+                    : await loadVerifiedPluginModule({ entryPath, loadMode: 'source-ts',
+                        generationScope: kind === 'candidate'
+                            ? await createPluginTypeScriptCandidateScope({ rootPath })
+                            : createPluginTypeScriptGenerationScope() });
+                if (typeof loaded.read !== 'function') throw new Error('Missing parity fixture entry');
+                console.log(JSON.stringify([await loaded.read(), await loaded.read()]));
+            `,
+            resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+        },
+        outfile: runner,
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        target: 'node22',
+        conditions: ['happier-source'],
+        alias: { jiti: jitiEntry },
+        external: [jitiEntry],
+    });
+    const { stdout } = await executeNativeNode(runner, [entry, kind, root]);
+    return JSON.parse(stdout) as unknown;
+}
+
 const bunCommand = process.env.HAPPIER_BUN_PATH || 'bun';
 const hasBun = spawnSync(bunCommand, ['--version'], { encoding: 'utf8' }).status === 0;
 const cases = [
@@ -194,13 +235,12 @@ read().then(result => console.log(JSON.stringify(result)));
             }
             const oracle = join(root, 'oracle.mjs');
             await writeFile(oracle, entrySource('mjs'));
-            const { stdout } = await execute(process.execPath, [oracle]);
+            const { stdout } = await executeNativeNode(oracle);
+            const expected: unknown = JSON.parse(stdout);
             for (const extension of ['js', 'mjs']) {
                 const entry = join(root, `plugin.${extension}`);
                 await writeFile(entry, entrySource('ts'));
-                const loaded = await loadPluginAuthorSourceModule(entry);
-                if (typeof loaded.read !== 'function') throw new Error('Missing JS parity fixture entry');
-                expect(await loaded.read()).toEqual(JSON.parse(stdout));
+                expect(await readWithNativePluginLoader(root, entry, 'author')).toEqual([expected, expected]);
             }
         } finally {
             await rm(root, { recursive: true, force: true });
@@ -233,7 +273,7 @@ read().then(result => console.log(JSON.stringify(result)));
             }
             const oracle = join(root, 'oracle.mjs');
             await writeFile(oracle, entrySource('mjs'));
-            const { stdout } = await execute(process.execPath, [oracle]);
+            const { stdout } = await executeNativeNode(oracle);
             const expected: unknown = JSON.parse(stdout);
             const entryPath = join(root, 'plugin.ts');
             await writeFile(entryPath, entrySource('ts'));
@@ -243,18 +283,11 @@ read().then(result => console.log(JSON.stringify(result)));
                 // behavior is checked separately; esbuild's synthetic namespaces
                 // do not promise Node's namespace keys or namespace identity.
                 await build({ entryPoints: [oracle], outfile: bundle, bundle: false, platform: 'node', format: 'esm', target: 'node22' });
-                const actual = await execute(process.execPath, [bundle]);
+                const actual = await executeNativeNode(bundle);
                 expect(JSON.parse(actual.stdout)).toEqual(expected);
                 return;
             }
-            const loaded = kind === 'author'
-                ? await loadPluginAuthorSourceModule(entryPath)
-                : await loadVerifiedPluginModule({ entryPath, loadMode: 'source-ts', generationScope: kind === 'candidate'
-                    ? await createPluginTypeScriptCandidateScope({ rootPath: root })
-                    : createPluginTypeScriptGenerationScope() });
-            if (typeof loaded.read !== 'function') throw new Error('Missing parity fixture entry');
-            expect(await loaded.read()).toEqual(expected);
-            expect(await loaded.read()).toEqual(expected);
+            expect(await readWithNativePluginLoader(root, entryPath, kind)).toEqual([expected, expected]);
         } finally {
             await rm(root, { recursive: true, force: true });
         }
