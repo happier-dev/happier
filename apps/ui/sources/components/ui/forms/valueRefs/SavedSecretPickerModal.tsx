@@ -8,7 +8,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SavedSecretChoiceList, type SavedSecretChoiceRow } from '@/components/secrets/SavedSecretChoiceList';
 import { SavedSecretCreateEditor } from '@/components/secrets/SavedSecretCreateEditor';
-import { sharedSecretStatusLabel } from '@/components/secrets/savedSecretRowCopy';
+import { savedSecretEntryKindLabel, savedSecretHoldsValue, sharedSecretStatusLabel } from '@/components/secrets/savedSecretRowCopy';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -77,6 +77,7 @@ export function SavedSecretReferenceChoice(props: Readonly<{
         const resolution = catalog.resolveReference(entry.ref);
         if (entry.name === null || resolution.kind !== 'shared_resource') return [];
         const status = resolution.status;
+        if (!savedSecretHoldsValue(entry)) return [{ entry, disabled: true, note: savedSecretEntryKindLabel(entry) }];
         const ready = status === 'ready' && !stale;
         return [{ entry, disabled: !ready, note: resolution.resolving && status === 'temporarily_unavailable' ? t('common.loading')
             : status === 'ready' ? null : resolveActionExecutionErrorMessage(resolution.errorCause, sharedSecretStatusLabel(status), { safeToRetry: true }) }];

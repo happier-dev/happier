@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { savedSecretHoldsValue } from '@/components/secrets/savedSecretRowCopy';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { resolveConnectSheetOpening } from './connectSheetOpening';
 import { useConnectSheetKeyBindingRefs } from './useConnectSheetKeyBindingRefs';
@@ -9,7 +10,7 @@ export function useConnectKeySheetModel(request: ConnectSheetKeyRequest) {
     const catalog = useSavedSecretCatalog({ scope: request.scope, includeMaterial: false });
     const bindings = useConnectSheetKeyBindingRefs(request.bindingTarget, request.scope);
     const linkableEntries = React.useMemo(() => catalog.entries.filter(entry =>
-        entry.name !== null && catalog.resolveReference(entry.ref).status === 'ready'),
+        entry.name !== null && savedSecretHoldsValue(entry) && catalog.resolveReference(entry.ref).status === 'ready'),
     [catalog.entries, catalog.resolveReference]);
     const opening = resolveConnectSheetOpening(request, { keys: linkableEntries, sameTargetRefs: bindings.refs });
     return { catalog, linkableEntries: opening.savedKeys ?? [], initialMode: opening.initialMode,

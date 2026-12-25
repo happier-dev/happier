@@ -187,6 +187,9 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'invalid-reference':
         case 'saved-secret-unavailable':
             return t('connectedServices.errors.catalogSecretUnavailable');
+        // The chosen secret can't be read, or its value isn't what this service's field takes.
+        case 'connected_account_credential_secret_unavailable':
+            return t('connectedServices.errors.accountSavedSecretUnusable');
         case 'cancelled':
             return t('connectedServices.errors.catalogCancelled');
         case RPC_ERROR_CODES.FORBIDDEN:

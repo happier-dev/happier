@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import React from 'react';
 import { act } from 'react-test-renderer';
+import { t } from '@/text';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -227,6 +228,27 @@ describe('value ref saved secrets live updates', () => {
         expect(row?.props.onPress).toBeUndefined();
         expect(row?.props.subtitle).toBeTruthy();
         expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it.each([['connectedAccount', 'settingsVoice.realtimeProviders.authentication.account.title'], ['passkey', 'secretsSettings.kindPasskey']] as const)(
+        'offers no %s where a value is needed: named and not choosable in the picker, absent from the Connect sheet', async (kind, label) => {
+        const linked = await home!.addOwnerResource();
+        const index = home!.resources.findIndex(row => 'resourceId' in row && row.entry.ref === linked.entry.ref);
+        const resource = home!.resources[index];
+        if (!resource || !('resourceId' in resource)) throw new Error('Expected the key resource');
+        home!.resources[index] = { ...resource, entry: { ...resource.entry, storage: { kind } } };
+        await refreshSavedSecretCatalog(home!.scope, { includeMaterial: false });
+        const screen = await renderScreen(React.createElement(SavedSecretPickerModal, {
+            onClose: vi.fn(), scope: home!.scope, referenceSelection: { selected: null, onSelect: vi.fn() },
+        }));
+        const row = () => namedRow(screen, `saved-secret-picker:saved:${linked.entry.ref}`);
+        await vi.waitFor(() => expect(row()).toBeTruthy());
+        expect(row()?.props.disabled).toBe(true);
+        expect(row()?.props.subtitle).toContain(t(label));
+        const hook = await renderHook(() => useConnectKeySheetModel({ scope: home!.scope, service: { kind: 'key' }, intent: 'link' }));
+        await vi.waitFor(() => expect(hook.getCurrent().loading).toBe(false));
+        expect(hook.getCurrent().linkableEntries).toEqual([]);
+        await hook.unmount();
     });
 
     it('ValueRefEditorModal resolves saved-secret names from its live scoped catalog', async () => {

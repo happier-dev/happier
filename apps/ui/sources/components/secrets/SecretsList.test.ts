@@ -221,6 +221,22 @@ describe('SecretsList', () => {
         expect(onSelectId).not.toHaveBeenCalled();
     });
 
+    it('shows a permission that only links to a connected account as not choosable, since it holds no key', async () => {
+        const permission = SavedSecretCatalogEntryV1Schema.parse({
+            ref: 'happier:shared-secret:v1:permission-a', source: 'shared_resource', relationship: 'owner',
+            name: 'Cloud permission', kind: 'token', encryptionMode: 'e2ee', owner: null, accessSources: [],
+            audience: { accounts: [], teams: [], groups: [] }, ownerAccountId: 'owner-a', revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+            storage: { kind: 'connectedAccount' },
+        });
+        const { screen, onSelectId } = await renderSecretsList({ sharedEntries: [permission] });
+        const row = screen.findAll(node => node.props.testID === `saved-secret:${permission.ref}` && typeof node.props.subtitle === 'string')[0];
+        expect(row?.props.disabled).toBe(true);
+        expect(String(row?.props.subtitle)).toContain('settingsVoice.realtimeProviders.authentication.account.title');
+        await screen.pressByTestIdAsync(`saved-secret:${permission.ref}`).catch(() => undefined);
+        expect(onSelectId).not.toHaveBeenCalled();
+    });
+
     it('says once that the Home is out of reach instead of repeating it on every shared row', async () => {
         const base = SavedSecretCatalogEntryV1Schema.parse({
             ref: 'happier:shared-secret:v1:a', source: 'shared_resource', relationship: 'owner',

@@ -38,12 +38,21 @@ export function savedSecretUsedByCopy(reference: AccountSettingsSavedSecretRefer
 }
 
 /**
- * A resource's type, read from the catalog's value-free storage fact: a transferred passkey is saved with the
- * generic kind, so its storage says what it is. Content is never opened to label a row.
+ * A resource's type, read from the catalog's value-free storage fact: a transferred passkey, and a permission that
+ * only links to a connected account, are saved with a generic kind, so their storage says what they are. Content is never opened to label a row.
  */
 export function savedSecretEntryKindLabel(entry: SavedSecretCatalogEntryV1): string | null {
     if (entry.storage?.kind === 'passkey') return t('secretsSettings.kindPasskey');
+    if (entry.storage?.kind === 'connectedAccount') return t('settingsVoice.realtimeProviders.authentication.account.title');
     return entry.kind ? t(`secrets.catalog.kinds.${entry.kind}`) : null;
+}
+
+/**
+ * Whether a field can use this secret's value. A passkey is a key for a browser profile, and a permission only links to a
+ * connected account: neither holds one, so a picker never lets them be chosen.
+ */
+export function savedSecretHoldsValue(entry: SavedSecretCatalogEntryV1): boolean {
+    return entry.storage?.kind !== 'passkey' && entry.storage?.kind !== 'connectedAccount';
 }
 
 /** Where a vault-linked value lives, named by its admitted declaration; null for a value Happier stores. */

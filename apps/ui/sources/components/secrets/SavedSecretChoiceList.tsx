@@ -3,7 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
-import { sharedSecretProvenanceSegments } from '@/components/secrets/savedSecretRowCopy';
+import { savedSecretEntryKindLabel, sharedSecretProvenanceSegments } from '@/components/secrets/savedSecretRowCopy';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { COLLECTION_LIST_SEARCH_THRESHOLD } from '@/components/ui/lists/collection/CollectionList';
@@ -107,12 +107,10 @@ export function SavedSecretChoiceList(
               ? formatAccountDisplayName(entry.owner)
               : null;
           const kind =
-            kindsDiffer && entry.kind
-              ? t(`secrets.catalog.kinds.${entry.kind}`)
-              : null;
+            kindsDiffer ? savedSecretEntryKindLabel(entry) : null;
           const facts = [
             note,
-            kind,
+            kind === note ? null : kind,
             ...sharedSecretProvenanceSegments(entry),
           ].filter((fact): fact is string => Boolean(fact));
           return (

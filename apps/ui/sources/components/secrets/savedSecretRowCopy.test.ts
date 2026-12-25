@@ -113,6 +113,8 @@ describe('Saved Secret list row summary', () => {
         expect(savedSecretOwnedRowSummary({ ...base, audience: { accounts: [{ accountId: 'b' }], teams: [], groups: [] } } as never))
             .toContain(t('secretsSettings.accessRecipients', { count: 1 }));
         expect(savedSecretOwnedRowSummary({ ...base, kind: 'other', storage: { kind: 'passkey' } } as never)).toBe(t('secretsSettings.kindPasskey'));
+        expect(savedSecretOwnedRowSummary({ ...base, storage: { kind: 'connectedAccount' } } as never))
+            .toBe(t('settingsVoice.realtimeProviders.authentication.account.title'));
         expect(savedSecretOwnedRowSummary({ ...base, storage: { kind: 'external', provider: { pluginId: 'p', localId: 'op' }, providerLabel: '1Password' } } as never))
             .toContain(t('secretsSettings.storageLinkedTo', { provider: '1Password' }));
     });

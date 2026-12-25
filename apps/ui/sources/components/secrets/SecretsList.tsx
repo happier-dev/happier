@@ -26,7 +26,7 @@ import type { SavedSecretReferenceResolution } from '@/sync/store/settings/saved
 import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { projectSavedSecretResourceOperationError } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { alertSavedSecretOperationFailure } from './savedSecretFailureAlerts';
-import { sharedSecretProvenanceSegments, sharedSecretStatusLabel } from './savedSecretRowCopy';
+import { savedSecretEntryKindLabel, savedSecretHoldsValue, sharedSecretProvenanceSegments, sharedSecretStatusLabel } from './savedSecretRowCopy';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useModalContentId } from '@/modal/ModalProvider';
 
@@ -146,10 +146,10 @@ export function SecretsList(props: SecretsListProps) {
         const resolvedStatus = resolution?.status ?? entry.materialStatus;
         const failureMessage = resolution?.errorCause
             ? resolveActionExecutionErrorMessage(resolution.errorCause, sharedSecretStatusLabel(resolvedStatus), { safeToRetry: true }) : null;
-        // A passkey is a key for a browser profile, not a value a field can use: listed, not choosable.
-        const passkey = entry.storage?.kind === 'passkey';
-        const ready = resolvedStatus === 'ready' && entry.capabilities.use && !passkey;
-        const provenance = [...(passkey ? [t('secretsSettings.kindPasskey')] : []), ...sharedSecretProvenanceSegments(entry)];
+        // Nothing to use as a value: listed, not choosable.
+        const noValue = !savedSecretHoldsValue(entry);
+        const ready = resolvedStatus === 'ready' && entry.capabilities.use && !noValue;
+        const provenance = [...(noValue ? [savedSecretEntryKindLabel(entry)!] : []), ...sharedSecretProvenanceSegments(entry)];
         const subtitle = [...provenance, ...(failureMessage ? [failureMessage] : resolvedStatus === 'temporarily_unavailable' ? [] : [sharedSecretStatusLabel(resolvedStatus)])].join(' · ') || undefined;
         return { entry, resolution, resolvedStatus, failureMessage, provenance, subtitle, ready,
             onPress: onSelectId && ready ? () => onSelectId(entry.ref) : undefined };

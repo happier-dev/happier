@@ -218,6 +218,10 @@ describe('connected-service settings errors', () => {
     expect(resolveConnectedServiceSettingsErrorMessage(new Error('saved-secret-unavailable')))
       .toBe(t('connectedServices.errors.catalogSecretUnavailable'));
   });
+  it('says that the chosen saved secret does not fit, not that a machine lacks the action', () => {
+    expect(resolveConnectedServiceSettingsErrorMessage({ status: 'unavailable', code: 'connected_account_credential_secret_unavailable' }))
+      .toBe(t('connectedServices.errors.accountSavedSecretUnusable'));
+  });
   it.each(['plugin_setup_unavailable', 'connected_account_configuration_unavailable'])(
     'classifies the typed unavailable preparation outcome for %s without implying a save', code => {
       expect(resolveConnectedServiceSettingsErrorMessage({ status: 'unavailable', code }))

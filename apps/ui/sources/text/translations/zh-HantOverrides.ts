@@ -3846,6 +3846,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             accountConfigurationRequired: "此服務還需要更多帳號設定才能連線。請填寫必填欄位後繼續。",
             accountConfigurationChanged: '此帳戶的設定已變更。請重新整理以查看目前設定。',
             accountAlreadyConnected: "此帳戶已連線。",
+            accountSavedSecretUnusable: "此已儲存的密鑰不能用於此連線。請選擇其他密鑰。",
             accountStateUncertain: "Happier 無法確認此操作的結果。再次嘗試之前，請重新整理此頁面並檢查目前的帳號和連線狀態。",
             accountAuthenticationRestartRequired: "此連線步驟已失效。請重新開始，並在出現提示時使用新的登入連結或代碼。",
             accountOperationBusy: "另一項已連結帳號的操作仍在收尾。請等它完成，重新整理此頁面後再繼續。",

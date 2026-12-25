@@ -5351,6 +5351,7 @@ const enConnectedServices = {
     accountConfigurationChanged:
       "This account’s settings changed. Refresh to see the current settings.",
     accountAlreadyConnected: "This account is already connected.",
+    accountSavedSecretUnusable: "This saved secret can’t be used for this connection. Choose another one.",
     accountStateUncertain:
       'Happier could not confirm how this action finished. Refresh this page and check the current account and connection state before starting another attempt.',
     accountAuthenticationRestartRequired:
