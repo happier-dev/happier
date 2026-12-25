@@ -11,7 +11,7 @@ import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsageComparisonQuery, resolveUsagePageAggregation, type UsageAccountingSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { projectUsagePageCost, resolveUsageCostForSelection} from '@happier-dev/protocol/usage/usageCostFacts';
 import { repriceUsageAnalyticsResponse} from '@happier-dev/protocol/usage/usageCost';
-import { type UsageAnalyticsContribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { type UsageAnalyticsContribution, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { addUsageMeasuredTokens, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { allocateUsageOutcomes } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -83,6 +83,11 @@ function mountedCosts(unpriced: boolean | 'all' = false, tokenCount = 10) {
     freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
   return { query, slice, model, serverId: 'home' };
 }
+
+/** What a Home says about a period it read: to its end, or with history still missing. */
+const periodCoverage = (complete: boolean): NonNullable<UsageAnalyticsQueryResponse['coverage']> => ({ status: complete ? 'complete' : 'partial',
+  reasons: complete ? [] : ['incomplete_history'], missingDimensions: [], ranked: [], range: { complete },
+  sources: [{ source: 'runtime', path: 'runtime', status: 'available', eventCount: 2, historyComplete: complete }] });
 
 /** The caption a mounted body lends its frame (`useWidgetFrameBodyCaption`); a frame owner, not the body, draws it. */
 function lentCaption() {
@@ -802,13 +807,16 @@ describe('one selected money basis across Usage bodies', () => {
     // The page reads the canonical preceding-range query (totals only, no charts or insights).
     const priorQuery = resolveUsageComparisonQuery(query)!;
     let reads = 0;
-    const previous = { ...props.slice.accounting!, contributions: props.slice.accounting!.contributions!.map(row =>
+    // A model without a list price would leave the money "at least".
+    const read = { ...props.slice.accounting!, coverage: periodCoverage(true),
+      contributions: props.slice.accounting!.contributions!.map(row => ({ ...row, modelId: 'claude-haiku-4-5' })) };
+    const previous = { ...read, contributions: read.contributions.map(row =>
       new Proxy(row, { get(target, key, receiver) {
         if (key === 'cost') reads++;
         return Reflect.get(target, key, receiver);
       } })) };
     const withComparison = resolveUsagePageAggregation({ queries: [query], accounting: [
-      { query, status: 'available', value: props.slice.accounting! },
+      { query, status: 'available', value: read },
       { query: priorQuery, status: 'available', value: previous },
     ] }, bundledUsageModelPriceCatalog).results[0]!;
     expect(reads).toBeGreaterThan(0);
@@ -836,7 +844,7 @@ describe('one selected money basis across Usage bodies', () => {
       contributions: previous.contributions.map(row => ({ ...row, cost: { ...row.cost, reportedUsd: (row.cost.reportedUsd ?? 0) * 2 } })),
     }, bundledUsageModelPriceCatalog);
     const changed = resolveUsagePageAggregation({ queries: [query], accounting: [
-      { query, status: 'available', value: props.slice.accounting! },
+      { query, status: 'available', value: read },
       { query: priorQuery, status: 'available', value: changedPrevious },
     ] }, bundledUsageModelPriceCatalog).results[0]!;
     expect(changed.comparison!.accounting).not.toHaveProperty('contributions');
@@ -1159,7 +1167,7 @@ describe('one selected money basis across Usage bodies', () => {
   it.each([0, 100, 20_000])('compares Period totals honestly against a prior base of %s', async previousTokens => {
     const props = mountedCosts();
     const query = normalizeUsageQuery({ ...props.query, period: { startMs: day, endMs: 2 * day }, metric: 'tokens' });
-    const accounting = { ...props.slice.accounting!, totals: { ...props.slice.accounting!.totals,
+    const accounting = { ...props.slice.accounting!, coverage: periodCoverage(true), totals: { ...props.slice.accounting!.totals,
       tokens: { ...tokens, total: 22_804, input: 22_804 } } };
     // The page reads the canonical preceding-range query (totals only, no charts or insights).
     const priorQuery = resolveUsageComparisonQuery(query)!;
@@ -1174,10 +1182,43 @@ describe('one selected money basis across Usage bodies', () => {
     if (previousTokens === 0) expect(comparison).toBeUndefined();
     else expect(comparison).toMatchObject({ value: previousTokens === 100 ? '▲ 228×' : '▲ 14%' });
   });
+  // Happier was installed lately, or the history is still being read: the earlier period is only "at least".
+  it.each([
+    { earlier: true, now: true, scale: 40, shown: ['▲ 10×', '▲ 40×', '▲ 4×'] },
+    { earlier: false, now: true, scale: 40, shown: [undefined, undefined, undefined] },
+    // Only this period is "at least": more than before stays true, a fall would not, and a price per token can move either way.
+    { earlier: true, now: false, scale: 40, shown: ['▲ 10×', '▲ 40×', undefined] },
+    { earlier: true, now: false, scale: 0.05, shown: ['▲ 10×', undefined, undefined] },
+  ])('claims a change only as far as both periods were read (earlier $earlier, now $now, money x$scale)', async ({ earlier, now, scale, shown }) => {
+    const props = mountedCosts();
+    const read = (money: number, tokenCount: number, complete: boolean) => {
+      const { totals, contributions, ...fixture } = mountedCosts(false, tokenCount).slice.accounting!;
+      return repriceUsageAnalyticsResponse({ ...fixture, coverage: periodCoverage(complete),
+        totals: { ...totals, cost: { ...totals.cost, reportedUsd: 3 * money } },
+        contributions: contributions!.map(row => ({ ...row, modelId: 'claude-haiku-4-5', cost: { ...row.cost, reportedUsd: row.cost.reportedUsd! * money } })),
+      }, bundledUsageModelPriceCatalog);
+    };
+    const changes: unknown[] = [];
+    for (const [metric, testID] of [['tokens', 'period.hero'], ['cost', 'period.hero'], ['cost', 'efficiency.perMtok']] as const) {
+      const query = normalizeUsageQuery({ ...props.query, period: { startMs: day, endMs: 2 * day }, metric });
+      const slice = resolveUsagePageAggregation({ queries: [query], accounting: [
+        { query, status: 'available', value: read(scale, 100, now) },
+        { query: resolveUsageComparisonQuery(query)!, status: 'available', value: read(1, 10, earlier) },
+      ] }, bundledUsageModelPriceCatalog).results[0]!;
+      const screen = await renderScreen(testID === 'period.hero'
+        ? <UsagePeriodSummaryWidget {...props} query={query} slice={slice} id="usage_period_summary" testID="period" />
+        : <UsageEfficiencyWidget {...props} query={query} slice={slice} id="usage_efficiency" testID="efficiency" />);
+      const figure = screen.findAllByType(HappierDataMetric).find(row => row.props.testID === testID)!;
+      expect(figure.props.value).toBeGreaterThan(0);
+      changes.push(figure.props.comparison?.value);
+      await screen.unmount();
+    }
+    expect(changes).toEqual(shown);
+  });
   it('does not compare a reported Period total against a prior mixed measured floor', async () => {
     const props = mountedCosts();
     const query = normalizeUsageQuery({ ...props.query, period: { startMs: day, endMs: 2 * day }, metric: 'tokens' });
-    const accounting = { ...props.slice.accounting!, totals: { ...props.slice.accounting!.totals,
+    const accounting = { ...props.slice.accounting!, coverage: periodCoverage(true), totals: { ...props.slice.accounting!.totals,
       tokens: { ...tokens, total: 22_804 } } };
     const priorQuery = resolveUsageComparisonQuery(query)!;
     const previousTokens = { ...tokens, total: 100, measured: { total: 1800, fromParts: true as const } };
@@ -1540,7 +1581,7 @@ describe('one selected money basis across Usage bodies', () => {
         { ...createEmptyUsageTokens(), input: amount * 3 / 4 });
     const pricedAccounting = (amount: number) => {
       const fixture = props.slice.accounting!;
-      return repriceUsageAnalyticsResponse({ ...fixture, totals: { ...fixture.totals, tokens: measured(amount) },
+      return repriceUsageAnalyticsResponse({ ...fixture, coverage: periodCoverage(true), totals: { ...fixture.totals, tokens: measured(amount) },
         contributions: fixture.contributions!.map(row => ({ ...row, tokens: measured(amount / 2) })),
       }, bundledUsageModelPriceCatalog);
     };
@@ -1561,7 +1602,7 @@ describe('one selected money basis across Usage bodies', () => {
     const pricedAccounting = (count: number) => {
       const fixture = props.slice.accounting!;
       const measured = (n: number) => ({ ...tokens, input: n, total: n });
-      return repriceUsageAnalyticsResponse({ ...fixture, totals: { ...fixture.totals, tokens: measured(count) },
+      return repriceUsageAnalyticsResponse({ ...fixture, coverage: periodCoverage(true), totals: { ...fixture.totals, tokens: measured(count) },
         contributions: fixture.contributions!.map((row, i) => ({ ...row, tokens: measured(i === 0 ? 1 : count - 1) })),
       }, bundledUsageModelPriceCatalog);
     };

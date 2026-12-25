@@ -73,6 +73,8 @@ describe('W58-C Canonical Cached Intl.* Surface Cost Contracts', () => {
         });
         try {
             const samples: number[] = [];
+            const read = { coverage: { status: 'complete' as const, reasons: [], sources: [], missingDimensions: [], ranked: [], range: { complete: true } } };
+            const periods = { current: read, previous: read };
             for (let run = 0; run < 5; run += 1) {
                 const t0 = performance.now();
                 for (let i = 0; i < 200; i += 1) {
@@ -81,7 +83,7 @@ describe('W58-C Canonical Cached Intl.* Surface Cost Contracts', () => {
                     expect(formatPinLimit(25, 'en-US')).toBe('25');
                     expect(formatRetentionChange(90, 60, 'en-US').from).toBe('90');
                     expect(facts.alwaysOnEvents.value(limits)).toContain('25,000');
-                    expect(usageComparison(350, 100)?.value).toBe('▲ 3.5×');
+                    expect(usageComparison(350, 100, 'tokens', periods)?.value).toBe('▲ 3.5×');
                 }
                 samples.push(performance.now() - t0);
             }

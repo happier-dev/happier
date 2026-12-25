@@ -96,7 +96,8 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const { composition, efficiency } = view;
   const breakdownCaption = composition.total !== null && composition.total !== view.hero.totalTokens
     ? t('usage.board.page.tokensWithBreakdown', { tokens: formatTokenCount(composition.total) }) : null;
-  const perMtokComparison = usageComparison(efficiency.costPerMtokUsd, previousPerMtok);
+  const perMtokComparison = usageComparison(efficiency.costPerMtokUsd, previousPerMtok, 'costPerToken',
+    { current: props.slice.accounting, previous: props.slice.comparison?.accounting });
   const costCaption = usagePageCostCaption(view.pageCost, props.query.sources, basisSaid);
   const perMergedPr = selectEfficiencyPerMergedPr(props, view.pageCost.amountUsd);
   const segments = usageCompositionSegments(composition, (index) =>

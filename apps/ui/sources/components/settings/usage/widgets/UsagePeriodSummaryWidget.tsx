@@ -43,7 +43,6 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const accounting = props.slice.accounting;
   const previousAccounting = props.slice.comparison?.accounting;
   const unknown = isUsagePeriodUnwitnessed(accounting);
-  const previousUnknown = isUsagePeriodUnwitnessed(previousAccounting);
   const previousCost = useUsageComparisonCost(props.slice, props.query.costBasis,
     props.query.metric === 'cost' ? view?.pageCost.selection : null);
   const { period } = useUsageCardCaptionFacts(props.query);
@@ -99,14 +98,14 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   // the sum of the parts agents reported. "At least" qualifies it; how it was added up is the header Details' (80B M2).
   const tokens = view.hero.totalTokens;
   const current = cost ? amount : tokens;
-  // A measured floor in either period cannot establish an exact change.
+  // A total added up from parts is a floor, in either period: it cannot establish an exact change.
   const previousTokens = previousAccounting ? resolveUsageMeasuredTokens(previousAccounting.totals.tokens) : null;
-  const previous = previousAccounting && !previousUnknown
+  const previous = previousAccounting
     ? cost
       ? previousCost
       : view.hero.totalTokensFromParts || previousTokens?.fromParts ? null : previousAccounting.totals.tokens.total
     : null;
-  const comparison = usageComparison(current, previous);
+  const comparison = usageComparison(current, previous, cost ? 'cost' : 'tokens', { current: accounting, previous: previousAccounting });
   // The value line says API-priced money only: a zero-token tariff is no API price, so with only that the line is quiet,
   // as the Cost fact's "Without an API price" says (lab fidelity D15).
   const apiEquivalent = props.slice.costFactTotals?.find(fact => fact.kind === 'api_equivalent' && fact.currency === currency
