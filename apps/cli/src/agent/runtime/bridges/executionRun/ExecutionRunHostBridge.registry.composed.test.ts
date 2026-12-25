@@ -485,7 +485,9 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         expect(received).toEqual([]);
 
         // A Workflow's Action step starts its Runs without a step sink: the Run itself says what it used.
-        const readRun = (runId: string) => projectExecutionRunGetResponse(bridge.get(runId)!, {}, bridge);
+        // Read as Get and Wait do: a finished Run comes back from its stored record.
+        const readRun = async (runId: string) => projectExecutionRunGetResponse(
+          (await bridge.getForRequest(runId, null, fixture.requesterWorkAttributionV1, { refreshRetained: true }))!, {}, bridge);
         const actionChild = await fixture.start({ ...launch, workflowRunId: 'fixture-workflow' });
         await bridge.waitForTerminal(actionChild.runId);
         expect(await readRun(actionChild.runId)).toMatchObject({ run: { status: 'succeeded' }, usage: { inputTokens: 8, outputTokens: 4 } });

@@ -2699,9 +2699,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (record.ownerPid !== process.pid) this.runs.delete(runId);
       return;
     }
-    // The record carries no setup operation; a Run that waited for Project setup stays listed after it ends.
-    const projectSetup = this.runs.get(runId)?.projectSetup;
-    this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}),
+    // The record carries no setup operation and no usage; a Run that waited for Project setup stays listed after it ends,
+    // and the Workflow step that waited for a Run reads what it used.
+    const { projectSetup, workflowUsage } = this.runs.get(runId) ?? {};
+    this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}), ...(workflowUsage ? { workflowUsage } : {}),
       ...(record.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: record.requesterWorkAttributionV1 } : {}),
     });
   }
