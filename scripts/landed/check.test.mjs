@@ -238,6 +238,7 @@ async function repositoryWithTests(t) {
   const vitest = realpathSync(dirname(createRequire(import.meta.url).resolve('vitest/package.json')));
   write('apps/stack/bin/hstack-exec', `#!/bin/sh
 echo '[hstack-exec] every worker is full; waiting' >&2
+echo '[hstack-exec] running on right' >&2
 base=\${1#--base=} cwd=\${2#--cwd=}; shift 3
 copy=$(mktemp -d); trap 'rm -rf "$copy"' EXIT
 git archive "$base" | tar -x -C "$copy"
@@ -273,7 +274,7 @@ test('tests that were stopped are named and not green', async t => {
   file('two', "it('ends the run', async () => { await new Promise(next => setTimeout(next, 4_000)); process.kill(process.ppid, 'SIGKILL'); await new Promise(() => {}); });");
   commit('test: add one that ends the run', 'THREE');
   const ended = (await tests()).page;
-  assert.match(ended, /not run: tests of packages\/a: finished, but their run did not[^\n]*: src\/one\.test\.ts\n/u);
+  assert.match(ended, /not run: tests of packages\/a: finished, but their run did not[^\n]*, on right: src\/one\.test\.ts\n/u);
   assert.match(ended, /not run: tests of packages\/a: (?!finished)[^\n]*: src\/two\.test\.ts\n/u);
 });
 

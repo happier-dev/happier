@@ -306,7 +306,9 @@ async function launch(sha, folder, command) {
   const run = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} -- timeout -k 10 15m ${command}`, { minutes: 1440 });
   const [reports, said] = [[], []];
   for (const line of lines(run.output)) (/^\{"(?:numTotalTestSuites|graph)"/u.test(line) ? reports : said).push(line);
-  return { code: run.code, output: run.output, reports: reports.map(line => JSON.parse(line)), reason: run.code === 124 ? 'stopped after 15 minutes' : tail(said.join('\n')) || `exit ${run.code}` };
+  const worker = /^\[hstack-exec\] running on (\S+)/mu.exec(run.output)?.[1];
+  const reason = run.code === 124 ? 'stopped after 15 minutes' : tail(said.join('\n')) || `exit ${run.code}`;
+  return { code: run.code, output: run.output, reports: reports.map(line => JSON.parse(line)), reason: worker ? `${reason}, on ${worker}` : reason };
 }
 
 const ENTRY_LOADS = 'apps/stack/scripts/perf/entry-load.mjs';
