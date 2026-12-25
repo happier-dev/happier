@@ -52,6 +52,11 @@ it.each([0, 1])("exports redacted telemetry with tracing sample rate %s", async 
             SENTRY_TRACES_SAMPLE_RATE: String(tracesSampleRate),
             SENTRY_PROFILE_SESSION_SAMPLE_RATE: String(tracesSampleRate),
         });
+        expect(Sentry.getClient()?.getDataCollectionOptions()).toMatchObject({
+            httpBodies: [],
+            graphQL: { document: false, variables: false },
+            genAI: { inputs: false, outputs: false },
+        });
         const fastify: typeof import("fastify").default = createRequire(import.meta.url)("fastify");
         const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         closeApp = () => app.close();
