@@ -81,7 +81,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
             const profileId = randomUUID();
             const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true,
                 promptStack: [], skillSeeds: [], secretBindings: {}, definition: { kind: 'inline', profile: {
-                    v: 2, id: profileId, name: 'Concurrent Profile', extraEnvironmentVariables: [],
+                    v: 3, id: profileId, name: 'Concurrent Profile', extraEnvironmentVariables: [],
                     defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1,
                 } } });
             db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {

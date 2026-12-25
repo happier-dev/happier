@@ -1,16 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Prisma } from '@prisma/client';
 import type { MemorySearchScope } from '@happier-dev/protocol/memory/memorySearch';
 import { perfFixtureId } from '../../../../../packages/tests/src/testkit/stress/scenarios/perfProfile';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { readHomeSearchVisibleSessionConstraints } from './readHomeSearchVisibleSessionConstraints';
 import { readCanonicalSessionMessagesPage } from './homeSearchCanonicalSessionMessages';
-import { createDbMaintenanceClient, onDbClientQuery, type PrismaClientType } from '@/storage/prisma';
+import { createDbMaintenanceClient, type PrismaClientType } from '@/storage/prisma';
+import { recordDriverStatements, type DriverStatementEvent } from '@/testkit/driverStatements';
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('Home search scoped visibility query (PostgreSQL)', () => {
-    const statements: Prisma.QueryEvent[] = [];
+    const statements: DriverStatementEvent[] = [];
     let client: PrismaClientType | undefined;
 
     beforeAll(async () => {
@@ -20,8 +20,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
         }
         initDbPostgres();
         await db.$connect();
-        client = await createDbMaintenanceClient('postgres', undefined, { log: [{ emit: 'event', level: 'query' }] });
-        onDbClientQuery(client, event => statements.push(event));
+        client = await createDbMaintenanceClient('postgres', undefined, {
+            onDriverStatement: recordDriverStatements(event => statements.push(event)),
+        });
         await client.$connect();
     });
     afterAll(async () => { await client?.$disconnect(); await shutdownDbClient(); });
@@ -93,7 +94,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
                     && event.query.includes('FROM "public"."Session"'));
                 observations.push({ name, rows: constraints.length, statements: statements.length, sessionSelects: sessionSelects.length });
                 expect(sessionSelects).toHaveLength(1);
-                expect(statements.filter(({ query }) => /^SET TRANSACTION READ ONLY\b/i.test(query))).toHaveLength(1);
+                expect(statements.filter(({ query }) => /^BEGIN ISOLATION LEVEL [A-Z ]+, READ ONLY\b/i.test(query))).toHaveLength(1);
                 return constraints;
             };
             const scope = { type: 'session' as const, sessionId: selected.id };

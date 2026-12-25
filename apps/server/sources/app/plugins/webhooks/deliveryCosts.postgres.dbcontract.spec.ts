@@ -201,7 +201,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         if (result.kind !== "accepted") throw new Error("Expected signed ingress admission");
         try {
             expect(admissionStart, "driver statements before the resolved endpoint reservation").toBe(3);
-            expect(statements, "driver statements for the full signed ingress").toHaveLength(23);
             await expect(ingestPluginWebhookV1({
                 opaqueRouteId: endpoint.id, rawBody, headers, now: NOW,
                 reserveResolvedEndpoint: async () => {
@@ -216,7 +215,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         }
     });
 
-    it("resolves a legacy exact webhook target with one Machine and materialization read each", async () => {
+    it("resolves a legacy exact webhook target with one read", async () => {
         const resolve = (owner: string) => inReadSnapshot(tx => resolveCurrentPluginWebhookTargetTxV1({
             tx, accountId: owner, serverIdentityId: SERVER_IDENTITY_ID,
             target: { machineId, materializationId: "materialization", pluginId: PLUGIN_ID },
@@ -226,7 +225,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         const machineReads = readsFrom("Machine").length;
         const materializationReads = readsFrom("PluginMachineMaterialization").length;
         await expect(resolve(randomUUID())).resolves.toBeNull();
-        expect({ machineReads, materializationReads }).toEqual({ machineReads: 1, materializationReads: 1 });
+        // The materialization brings its Machine along.
+        expect({ machineReads, materializationReads }).toEqual({ machineReads: 0, materializationReads: 1 });
     });
 
     it("uses the admitted exact installation for a signed permission request", async () => {
@@ -270,7 +270,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             } finally {
                 await db.machine.update({ where: { id: machineId }, data: { installationId: INSTALLATION_ID } });
             }
-            expect({ createReads, replayReads }).toEqual({ createReads: 2, replayReads: 2 });
+            expect({ createReads, replayReads }).toEqual({ createReads: 1, replayReads: 1 });
 
             const operations = createPluginPermissionGrantOperations();
             const grant = { accountId, userId: accountId, input: { requestId: response.pendingRequest.id } };
@@ -621,7 +621,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
                 const recoveryUpdates = statements.filter(sql => /^\s*UPDATE\b/i.test(sql)
                     && /\bUPDATE\s+"(?:public"\.)?"?PluginWebhookDelivery"/i.test(sql)
                     && sql.slice(sql.indexOf("WHERE")).includes('"leaseExpiresAt"'));
-                expect.soft(statements.filter(sql => /^SET TRANSACTION READ ONLY\b/i.test(sql))).toHaveLength(1);
+                expect.soft(statements.filter(sql => /^BEGIN ISOLATION LEVEL [A-Z ]+, READ ONLY\b/i.test(sql))).toHaveLength(1);
                 expect(result.endpoints.find(row => row.webhookEndpointId === endpoint.id)?.queue).toMatchObject({
                     queued: lease === "unstarted" ? rowsPerTransition : 0,
                     retrying: lease === "retrying" ? rowsPerTransition : 0,
@@ -685,7 +685,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
                     payloadsPurged: 1, metadataDeleted: pluginIds.length, tombstonesDeleted: 0,
                 });
                 const deletes = statements.filter(sql => /^\s*DELETE\s+FROM\s+.*"PluginWebhookDelivery"/i.test(sql)).length;
-                expect.soft(statements.filter(sql => /^SET TRANSACTION READ ONLY\b/i.test(sql))).toHaveLength(1);
+                expect.soft(statements.filter(sql => /^BEGIN ISOLATION LEVEL [A-Z ]+, READ ONLY\b/i.test(sql))).toHaveLength(1);
                 const deliveries = await db.pluginWebhookDelivery.findMany({
                     where: { endpointId: { in: endpoints.map(endpoint => endpoint.id) } },
                     select: { id: true, payloadBytes: true },

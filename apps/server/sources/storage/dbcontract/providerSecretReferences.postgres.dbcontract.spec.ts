@@ -354,7 +354,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
         }
         const reference = formatSharedSavedSecretRefV1(f.ids.referenced);
         const record = { v: 1, id: 'sibling-profile', enabled: true, promptStack: [], skillSeeds: [], secretBindings: { TOKEN: reference },
-            definition: { kind: 'inline', profile: { v: 2, id: 'sibling-profile', name: 'Sibling', extraEnvironmentVariables: [],
+            definition: { kind: 'inline', profile: { v: 3, id: 'sibling-profile', name: 'Sibling', extraEnvironmentVariables: [],
                 defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 } } };
         const profileMutation = ProfileRowMutationV1Schema.parse({ operation: 'create', id: record.id, expectedRevision: 'absent',
             content: { t: 'plain', v: record }, referencedSavedSecretIds: [reference],

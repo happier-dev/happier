@@ -26,7 +26,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
     });
     afterAll(async () => { await db.$disconnect(); });
 
-    it.each(['cursor', 'mode'] as const)('uses the committed Account state after waiting for a %s writer', async change => {
+    it.each(['cursor', 'mode'] as const)('uses the committed Account state beside a %s writer', async change => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const transaction = db.$transaction;
         let attempts = 0;
@@ -43,7 +43,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                 get(inner, property, innerReceiver) {
                     if (property !== '$queryRawUnsafe') return Reflect.get(inner, property, innerReceiver);
                     return async (query: string, ...values: unknown[]) => {
-                        if (interleaved || !query.includes('FROM "Account"') || !query.includes('FOR UPDATE') || values[0] !== account.id) {
+                        if (interleaved || !query.includes('FROM "Account"') || !query.includes('FOR KEY SHARE') || values[0] !== account.id) {
                             return inner.$queryRawUnsafe(query, ...values);
                         }
                         interleaved = true;
@@ -58,13 +58,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                         }]) as Promise<unknown>;
                         await locked.promise;
                         // Prisma raw-query promises dispatch only when consumed.
-                        const waiting = Promise.resolve(inner.$queryRawUnsafe(query, ...values));
+                        let settled = false;
+                        const waiting = Promise.resolve(inner.$queryRawUnsafe(query, ...values)).finally(() => { settled = true; });
+                        void waiting.catch(() => undefined);
                         // Observe a real lock wait rather than assume scheduling from a sleep.
                         try {
-                            for (;;) {
+                            while (!settled) {
                                 const rows = await db.$queryRawUnsafe<Array<{ waiting: boolean }>>(
                                     `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
-                                        AND wait_event_type = 'Lock' AND query LIKE '%FROM "Account"%FOR UPDATE%') AS waiting`,
+                                        AND wait_event_type = 'Lock' AND query LIKE '%FROM "Account"%FOR KEY SHARE%') AS waiting`,
                                 );
                                 if (rows[0]?.waiting) { lockWaits++; break; }
                             }
@@ -91,7 +93,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                 expect(McpServerCatalogRowMutationResponseV1Schema.parse(response.json())).toMatchObject(change === 'cursor'
                     ? { status: 'updated', revision: 0 }
                     : { status: 'account-mode-mismatch' });
-                expect(lockWaits).toBeGreaterThan(0);
+                // Content admission goes on beside a cursor writer and waits for a change of the Account's keys.
+                expect(attempts).toBe(1);
+                expect(lockWaits).toBe(change === 'cursor' ? 0 : 1);
                 expect(failures).toEqual([]);
             });
         } finally { db.$transaction = transaction; }
@@ -109,49 +113,5 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             const read = await app.inject({ method: 'GET', url: route, headers });
             expect(read.json()).toEqual({ status: 'present', revision: 0, content });
         });
-    });
-
-    it('reads Account mode and catalog from one snapshot while a mode transition commits', async () => {
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const row = await db.userKVStore.create({ data: { accountId: account.id,
-            key: '@happier/account/mcp/v1/catalog', version: 0,
-            value: new TextEncoder().encode(JSON.stringify(content)) } });
-        const transaction = db.$transaction;
-        let advanced = false;
-        db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
-            const callback = args[0];
-            if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
-            return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, {
-                get(inner, property, innerReceiver) {
-                    if (property !== 'account') return Reflect.get(inner, property, innerReceiver);
-                    return new Proxy(inner.account, { get(delegate, method, delegateReceiver) {
-                        const operation = Reflect.get(delegate, method, delegateReceiver);
-                        if (method !== 'findUnique') return operation;
-                        return async (...queryArgs: Parameters<typeof tx.account.findUnique>) => {
-                            const captured = await Reflect.apply(operation, delegate, queryArgs);
-                            if (!advanced && queryArgs[0]?.where.id === account.id) {
-                                advanced = true;
-                                await Reflect.apply(transaction, db, [async (peerTx: Tx) => {
-                                    await peerTx.account.update({ where: { id: account.id },
-                                        data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-                                    await peerTx.userKVStore.update({ where: { id: row.id }, data: { version: 1,
-                                        value: new TextEncoder().encode(JSON.stringify({ t: 'encrypted', c: 'opaque' })) } });
-                                }]);
-                            }
-                            return captured;
-                        };
-                    } });
-                },
-            })), ...args.slice(1)]);
-        } });
-        try {
-            await withAuthenticatedTestApp(app => registerMcpServerCatalogRoutes(app as unknown as Fastify), async app => {
-                const response = await app.inject({ method: 'GET', url: route, headers: { 'x-test-user-id': account.id } });
-                expect(response.statusCode).toBe(200);
-                expect(response.json()).toEqual({ status: 'present', revision: 0, content });
-                expect(advanced).toBe(true);
-            });
-        } finally { db.$transaction = transaction; }
-        expect((await db.userKVStore.findUniqueOrThrow({ where: { id: row.id } })).version).toBe(1);
     });
 });

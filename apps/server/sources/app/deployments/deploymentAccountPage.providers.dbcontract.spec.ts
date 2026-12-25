@@ -41,7 +41,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('a
         else process.env.HANDY_MASTER_SECRET = previousSecret;
     });
 
-    it('uses one statement per page including Source, Team and Artifact access, and advances beyond denied candidates', async () => {
+    it('reads a page in a fixed number of statements including Source, Team and Artifact access, and advances beyond denied candidates', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -95,6 +95,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('a
         onDbClientQuery(client, event => statements.push(event.query));
         await client.$connect();
         const dataStatements = () => statements.filter(sql => !/^(BEGIN|COMMIT|ROLLBACK|SET TRANSACTION)/i.test(sql.trim()));
+        // The page with its Projects is one statement; opening its content follows the Projects in six more.
+        // None of them runs per row.
+        const expectPageStatements = (label: string) =>
+            expect(dataStatements().length, [label, ...dataStatements()].join('\n')).toBeLessThanOrEqual(7);
         try {
             for (const kind of ['domains', 'data'] as const) {
                 const read = (actorAccountId: string, cursor?: string) => kind === 'domains'
@@ -102,7 +106,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('a
                     : client.$transaction(tx => listDeploymentDataPageInTx(tx, actorAccountId, { serverId, limit: 2, ...(cursor ? { cursor } : {}) }));
                 statements.length = 0;
                 const first = await read(reader.id);
-                expect(dataStatements(), `${kind} includes every access read`).toHaveLength(1);
+                expectPageStatements(kind);
                 expect(first).toMatchObject({ ok: true, items: [{ environment: { id: environments[0]!.id } },
                     { environment: { id: environments[1]!.id } }],
                     projectSources: [{ id: ownSource.id, name: ownSource.name }, { id: sharedSource.id, name: sharedSource.name }],
@@ -116,7 +120,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('a
                 }
                 statements.length = 0;
                 const second = await read(reader.id, first.nextCursor);
-                expect(dataStatements()).toHaveLength(1);
+                expectPageStatements(`${kind}, second page`);
                 expect(second).toMatchObject({ ok: true, items: [{ environment: { id: environments[2]!.id } }],
                     projectSources: [{ id: teamSource.id, name: teamSource.name }], nextCursor: null });
                 if (!second.ok) throw new Error(second.error);
@@ -140,14 +144,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('a
             statements.length = 0;
             expect(await client.$transaction(tx => listDeploymentDataPageInTx(tx, reader.id, { serverId, limit: 2 })))
                 .toMatchObject({ ok: true, items: expect.any(Array), nextCursor: expect.any(String) });
-            expect(dataStatements()).toHaveLength(1);
+            expectPageStatements('grown inventory');
             await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: reader.id }, data: { status: 'suspended' } });
             statements.length = 0;
             const withdrawn = await client.$transaction(tx => listDeploymentDomainPageInTx(tx, reader.id, { serverId }));
             expect(withdrawn).toMatchObject({ ok: true });
             if (!withdrawn.ok) throw new Error(withdrawn.error);
             expect(withdrawn.items.some(item => item.domain.id === domains[2]!.id)).toBe(false);
-            expect(dataStatements()).toHaveLength(1);
+            expectPageStatements('withdrawn Team');
             const app = fastify().withTypeProvider<ZodTypeProvider>();
             app.setValidatorCompiler(validatorCompiler);
             app.setSerializerCompiler(serializerCompiler);
@@ -183,7 +187,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('a
             expect(stale).toMatchObject({ ok: true, coverage: 'partial' });
             if (!stale.ok) throw new Error(stale.error);
             expect(stale.artifacts.some(item => item.id === base.contentArtifactId)).toBe(false);
-            expect(dataStatements()).toHaveLength(1);
+            expectPageStatements('stale content');
         } finally { await client.$disconnect(); }
     });
 });
