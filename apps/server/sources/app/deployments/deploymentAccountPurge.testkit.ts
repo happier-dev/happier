@@ -152,7 +152,8 @@ export function deploymentAccountPurgeCases() {
         expect(await db.projectSource.findUnique({ where: { id: graph.owner.source.id }, select: {
             owner: true, createdByAccountId: true, deletedAt: true,
         } })).toEqual({ owner: { kind: 'team', teamId: graph.team.id }, createdByAccountId: null, deletedAt: expect.any(Date) });
-        expect(await db.team.findUnique({ where: { id: graph.team.id } })).toEqual(graph.team);
+        // Nobody could open a Team without members again (3da81828191).
+        expect(await db.team.findUnique({ where: { id: graph.team.id } })).toBeNull();
     });
 
     it.each(['live Source', 'live Environment', 'active direct reader', 'active Team'] as const)('preserves a Team graph with a %s', async blocker => {
@@ -283,7 +284,7 @@ export function deploymentAccountPurgeCases() {
         expect(await db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: f.source.id } }))
             .toMatchObject({ projectSourceId: f.source.id, contentArtifactId: null });
         expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).toBeNull();
-        expect(await db.team.findUnique({ where: { id: team.id } })).toEqual(team);
+        expect(await db.team.findUnique({ where: { id: team.id } })).toBeNull();
     });
 
     it('erases a personal Source by persisted owner rather than creator attribution', async () => {

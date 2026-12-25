@@ -1254,11 +1254,13 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 where: { createdByAccountId: deletedAccountId, artifact: { accountId: { not: null } } },
             });
             await deleteErasedAccountRunsInTx(publicationTx, deletedAccountId);
+            const teamIds = (await publicationTx.teamMembership.findMany({ where: { accountId: deletedAccountId }, select: { teamId: true } }))
+                .map(({ teamId }) => teamId);
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             // Recovery of an ownerless Team promotes one of its members, so without any membership nobody can open it
             // again. A Team stays while it holds files, sign-in connections, directories, GitHub Apps, Machine pools or
             // cloud computer presets: cleaning up a running cloud computer needs its preset and the Team's credential.
-            if (preflight.soleOwnerTeamIds.size > 0) await publicationTx.team.deleteMany({ where: { id: { in: [...preflight.soleOwnerTeamIds] },
+            if (teamIds.length > 0) await publicationTx.team.deleteMany({ where: { id: { in: teamIds },
                 memberships: { none: {} }, ownedArtifacts: { none: {} }, machinePools: { none: {} }, managedMachinePresets: { none: {} }, githubAppRegistrations: { none: {} },
                 identityProviderInstances: { none: {} }, identityConnections: { none: {} }, directorySources: { none: {} } } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
