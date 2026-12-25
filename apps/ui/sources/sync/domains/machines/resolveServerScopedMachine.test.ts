@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createMachineFixture } from '@/dev/testkit';
-import { resolveServerScopedMachine } from './resolveServerScopedMachine';
+import { homeProfileForTests } from '@/auth/storage/tokenStorage.testHelpers';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { publishStoragePaths } from '@/sync/domains/state/storageSubscriptions';
+import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from './resolveServerScopedMachine';
 import { adoptHomeProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
@@ -43,6 +46,22 @@ describe('resolveServerScopedMachine', () => {
         expect(rowReads).toBe(0);
         // Exact reads must not materialize an active fleet array either.
         expect(activeEnumerations).toBe(0);
+    });
+
+    it('wakes a reader when the first row of its Machine arrives under an older id of the Home', async () => {
+        const home = homeProfileForTests('current-id', 'https://renamed.example.test', {
+            serverIdentityId: 'srv_renamed_home', legacyServerIds: ['older-id'],
+        });
+        await seedPersistedHomeProfilesForTests({ profiles: [home], activeServerId: home.id });
+        const machine = createMachineFixture();
+        const empty = { machines: {}, machineListByServerId: {}, machineRecordsByServerId: {} };
+        let wakes = 0;
+        const stop = subscribeServerScopedMachineTargets(() => empty, [{ serverId: 'srv_renamed_home', machineId: machine.id }], () => { wakes += 1; });
+        const next = { ...empty, machineListByServerId: { 'older-id': [machine] }, machineRecordsByServerId: { 'older-id': { [machine.id]: machine } } };
+        publishStoragePaths(['state'], next, empty, { kind: 'state', state: next, previous: empty } as never);
+        stop();
+        expect(resolveServerScopedMachine(next, 'srv_renamed_home', machine.id)).toBe(machine);
+        expect(wakes).toBe(1);
     });
 
     it('resolves identity and profile routes from either inventory key', () => {

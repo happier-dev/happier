@@ -39,7 +39,7 @@ function collectCandidateServerKeysForTarget(
     if (profile) {
         if (profile.id) keys.add(profile.id);
         if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
-        for (const legacyId of getServerProfileLegacyServerIds(profile)) {
+        for (const legacyId of getServerProfileLegacyServerIds(profile.id)) {
             if (legacyId) keys.add(legacyId);
         }
     }
