@@ -49,6 +49,11 @@ export type TriageReviewPublicationInputBuilderV1 = (
   content: TriageReviewPublicationContentV1,
 ) => JsonValue | null;
 
+/** A finding found again has a comment per round under one title: a notice names it once. */
+function distinctTitles(proposals: readonly ReviewCommentProposalWithBodyV1[]): string {
+  return [...new Set(proposals.map(reviewPublicationFindingTitle))].join(', ');
+}
+
 /** The proposed comments' read state and their continuation, wherever comments are published. */
 export function TriageReviewProposalReadState({ read, onLoadMore = read.loadMore }: Readonly<{
   read: ReviewCommentProposalReadV1;
@@ -107,7 +112,7 @@ export type TriageReviewPublicationFormV1 = Readonly<{
  * verdict. Checking the plan never runs per summary keystroke, and nothing is read or built while the step is closed.
  */
 export function useTriageReviewPublicationFormV1({
-  input, proposals: read, open, onOpenChange, verdictRequired, linesOnly = false, answersInThread = false, buildInput, buildSingleComment,
+  input, proposals: read, open, onOpenChange, verdictRequired, linesOnly = false, buildInput, buildSingleComment,
 }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   proposals: ReviewCommentProposalReadV1;
@@ -116,8 +121,6 @@ export function useTriageReviewPublicationFormV1({
   verdictRequired: boolean;
   /** The service places comments on single lines only, never on a range or a whole file. */
   linesOnly?: boolean;
-  /** The service posts an answer to an earlier comment in that comment's thread. */
-  answersInThread?: boolean;
   buildInput: TriageReviewPublicationInputBuilderV1;
   /** For the services that can also post one checked comment without a review; a module function too. */
   buildSingleComment?: TriageReviewPublicationInputBuilderV1;
@@ -211,8 +214,8 @@ export function useTriageReviewPublicationFormV1({
     const content = contentWith(verdict === 'none' ? null : { kind: verdict, body: 'summary' });
     return content !== null && buildInput(input, content) !== null;
   }, [buildInput, input, nothingChosen, open, revision, selected, verdict]);
-  const answers = React.useMemo(() => planAccepted && answersInThread ? selected.filter((proposal) => proposal.parentCommentId !== undefined) : [],
-    [answersInThread, planAccepted, selected]);
+  const answers = React.useMemo(() => planAccepted ? selected.filter((proposal) => proposal.parentCommentId !== undefined) : [],
+    [planAccepted, selected]);
   const unplaced = React.useMemo(() => !planAccepted || revision === undefined ? [] : selected.filter((proposal) => !answers.includes(proposal) &&
     readTriageReviewPublicationPlacementV1(proposal, { baseRevision: revision.baseSha, headRevision: revision.headSha }, linesOnly).kind === 'none'),
   [answers, linesOnly, planAccepted, revision, selected]);
@@ -301,7 +304,7 @@ export function TriageReviewPublicationStep({
   }
   const blocked = form.blocked ?? serviceBlocked;
   const offLine = [...form.unplaced, ...form.answers];
-  const unplacedTitles = form.unplaced.map(reviewPublicationFindingTitle).join(', ');
+  const unplacedTitles = distinctTitles(form.unplaced);
   return (
     <Stack gap="medium">
       <ReviewPublicationSheet
@@ -320,8 +323,8 @@ export function TriageReviewPublicationStep({
             ? text(`${KEY}.unplaced.pullRequest`, 'No line on this change, posted as a comment on the whole pull request: {comments}', { comments: unplacedTitles })
             : text(`${KEY}.unplaced.summary`, 'No line on this change, posted in the review summary: {comments}', { comments: unplacedTitles })} />}
           {form.answers.length === 0 ? null : <Status tone="muted" label={text(`${KEY}.answers`,
-            'Posted in the finding’s thread on GitHub, or in the review summary if it has none: {comments}',
-            { comments: form.answers.map(reviewPublicationFindingTitle).join(', ') })} />}
+            'Posted in the finding’s thread on {forge} when it has one: {comments}',
+            { forge: forgeName, comments: distinctTitles(form.answers) })} />}
           {notices}
         </>}
         proposals={proposals}

@@ -6,6 +6,7 @@ import {
   projectTriageReviewPublicationHeadLineSpansV1,
   projectTriageSourceInvocationFailureV1,
   readTriageReviewPublicationPlacementV1,
+  readTriageReviewPublicationThreadsV1,
   type TriageReviewPublicationHeadLineSpanV1,
 } from '@happier-dev/triage-sources/runtime';
 import type {
@@ -545,8 +546,15 @@ export async function publishBitbucketReview(
       continue;
     }
     if (summaryIndexSet.has(index)) continue;
-    const projection = await inlineForEntry(entry, input.plan, readEvidence);
-    if (projection !== null && 'failure' in projection) {
+    const found = await readTriageReviewPublicationThreadsV1(claim, [index], async () => {
+      const read = await readInitialComments();
+      return read.ok ? { match: read.matchMarker } : { failure: read.failure };
+    });
+    const parentCommentId = found.failure === undefined ? found.threads.get(index) : undefined;
+    // An answer under a comment that is already there needs no line.
+    const projection = found.failure !== undefined ? found
+      : parentCommentId !== undefined ? undefined : await inlineForEntry(entry, input.plan, readEvidence);
+    if (projection && 'failure' in projection) {
       settleEntry(index, failedOutcome(projection.failure));
       firstFailure ??= dependencies.toTriageFailure(projection.failure);
       stopped = true;
@@ -576,6 +584,7 @@ export async function publishBitbucketReview(
         dependencies,
         `${body}\n\n${marker}`,
         projection ?? undefined,
+        parentCommentId,
       );
       if (written.ok) {
         outcome = { kind: 'published', externalRef: written.externalRef };

@@ -275,6 +275,7 @@
   "plugins.bitbucket.settings.sources": "PR と Issue",
   "plugins.bitbucket.settings.sources.subtitle": "PR と Issue に表示する Bitbucket Cloud アカウントとワークスペースを選択します。",
   "plugins.triage.readPartial": "これまでに読み取ったものを表示しています",
+  "plugins.triage.publication.answers": "{forge} に該当する指摘のスレッドがある場合は、そこに投稿します: {comments}",
   "plugins.triage.publication.verdict.none": "判定なし",
   "plugins.triage.publication.verdict.comment": "コメント",
   "plugins.triage.publication.verdict.approve": "承認",

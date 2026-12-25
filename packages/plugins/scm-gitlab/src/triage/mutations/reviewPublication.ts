@@ -7,6 +7,7 @@ import {
   projectTriageSourceInvocationFailureV1,
   readTriageReviewPublicationHeadAnchorV1,
   readTriageReviewPublicationPlacementV1,
+  readTriageReviewPublicationThreadsV1,
 } from '@happier-dev/triage-sources/runtime';
 import {
   createReviewCommentPublicationSettlementRequestV1,
@@ -101,7 +102,8 @@ function publicationTargetMatchesRequest(
   });
 }
 
-type RawCollectionRow = Readonly<{ id: string; body: string }>;
+/** `threadId` names the discussion a reply can go into; a note on its own, such as a review summary, has none. */
+type RawCollectionRow = Readonly<{ id: string; body: string; threadId?: string }>;
 type RawCollectionRead =
   | Readonly<{ ok: true; rows: readonly RawCollectionRow[]; discussionFound: boolean }>
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>;
@@ -178,7 +180,9 @@ async function readRawCollection(
               failure: { class: 'unsupportedContract', code: 'gitlab-publication-row-undecodable' },
             };
           }
-          if (discussionId === undefined || addressed) rows.push({ id: nestedId, body: nestedBody });
+          if (discussionId === undefined || addressed) {
+            rows.push({ id: nestedId, body: nestedBody, ...(row.individual_note === true ? {} : { threadId: id }) });
+          }
         }
       } else if (body === null) {
         return {
@@ -239,6 +243,8 @@ type DraftSpec = Readonly<{
   marker: string;
   body: string;
   position?: Readonly<Record<string, unknown>>;
+  /** The discussion this entry answers in. */
+  threadId?: string;
 }>;
 type SummaryEntrySpec = Readonly<{
   kind: 'summaryEntry';
@@ -678,11 +684,22 @@ export async function publishGitlabMergeRequestReview(
     failure,
   });
   let versionEvidence: Promise<VersionEvidence> | undefined;
-  let positionFailure: TriageSourceFailureV1 | undefined;
+  let discussions: Promise<RawCollectionRead> | undefined;
+  const readDiscussions = () => discussions ??= readRawCollection(discussionsUrl(current), current);
+  const found = await readTriageReviewPublicationThreadsV1(claim, routing.inlineEntryIndexes.filter(
+    index => claim.instructions.entries[index] === 'dispatch'), async () => {
+    const read = await readDiscussions();
+    return read.ok ? { match: indexReviewCommentPublicationMarkersV1(
+      read.rows.filter(row => row.threadId !== undefined), row => row.threadId!) } : { failure: read.failure };
+  });
+  let positionFailure: TriageSourceFailureV1 | undefined = found.failure;
   const specs = await Promise.all(plan.entries.map(async (entry, index): Promise<EntrySpec | null> => {
     if (claim.instructions.entries[index] !== 'dispatch') return null;
     const correlationId = claim.entries[index]!.publicationCorrelationId;
     if (routing.verdictSummaryEntryIndexes.includes(index)) return wholeRequestEntry(entry, correlationId, entry.body, true);
+    if (found.failure !== undefined) return null;
+    const threadId = found.threads.get(index);
+    if (threadId !== undefined) return { ...wholeRequestEntry(entry, correlationId, entry.body, false), kind: 'entry', threadId };
     const spec = await projectEntry(entry, plan, revisions.start!, correlationId,
       () => versionEvidence ??= readDiffVersionEvidence(current, revisions));
     if (spec !== null && 'failure' in spec) {
@@ -701,7 +718,8 @@ export async function publishGitlabMergeRequestReview(
         return (instruction === 'confirmed' || instruction === 'held') && prior !== undefined
           ? prior
           : {
-            ...entry,
+            happierCommentId: entry.happierCommentId,
+            publicationCorrelationId: entry.publicationCorrelationId,
             outcome: instruction !== 'dispatch'
               ? { kind: 'uncertain' }
               : specs[index] === null
@@ -728,10 +746,7 @@ export async function publishGitlabMergeRequestReview(
     && claim.instructions.entries.every((instruction) => instruction === 'dispatch')
     && (claim.instructions.verdict === null || claim.instructions.verdict === 'dispatch')
     ? { ok: true, rows: [], discussionFound: false }
-    : await readRawCollection(
-    routing.inlineEntryIndexes.length > 0 ? discussionsUrl(current) : notesUrl(current),
-    current,
-  );
+    : await (routing.inlineEntryIndexes.length > 0 ? readDiscussions() : readRawCollection(notesUrl(current), current));
   if (!publishedBefore.ok) {
     const uncertain = validateReviewCommentPublicationResultAgainstPlanV1(plan, claim, {
       publicationPlanId: claim.publicationPlanId,
@@ -834,7 +849,8 @@ export async function publishGitlabMergeRequestReview(
       const created = await sendJson(current, {
         url: draftsCollectionUrl(current),
         method: 'POST',
-        body: { note: spec.body, ...(spec.position === undefined ? {} : { position: spec.position }) },
+        body: { note: spec.body, ...(spec.position === undefined ? {} : { position: spec.position }),
+          ...(spec.threadId === undefined ? {} : { in_reply_to_discussion_id: spec.threadId }) },
       });
       if (created.kind === 'failed') {
         const failed = outcomeFailure(created);

@@ -275,6 +275,7 @@
   "plugins.bitbucket.settings.sources": "PRs & Issues",
   "plugins.bitbucket.settings.sources.subtitle": "Wähle aus, welche Bitbucket-Cloud-Konten und -Workspaces unter PRs & Issues angezeigt werden.",
   "plugins.triage.readPartial": "Bisher gelesene Inhalte werden angezeigt",
+  "plugins.triage.publication.answers": "Steht im Thread des Befunds auf {forge}, wenn es einen gibt: {comments}",
   "plugins.triage.publication.verdict.none": "Keine Entscheidung",
   "plugins.triage.publication.verdict.comment": "Kommentieren",
   "plugins.triage.publication.verdict.approve": "Freigeben",

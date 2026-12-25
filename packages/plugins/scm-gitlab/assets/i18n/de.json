@@ -384,6 +384,7 @@
   "plugins.triage.reviewSkip.authors.unsupported": "anderen Konten",
   "plugins.triage.reviewSkip.reviewAnyway": "Trotzdem prüfen",
   "plugins.triage.reviewSkip.editAutomation": "Automatisierung bearbeiten",
+  "plugins.triage.publication.answers": "Steht im Thread des Befunds auf {forge}, wenn es einen gibt: {comments}",
   "plugins.triage.publication.verdict.none": "Keine Entscheidung",
   "plugins.triage.publication.verdict.comment": "Kommentieren",
   "plugins.triage.publication.verdict.approve": "Freigeben",

@@ -5,6 +5,7 @@ import {
   isTriageReviewPublicationHeadAnchorCoveredV1,
   projectTriageSourceInvocationFailureV1,
   readTriageReviewPublicationHeadAnchorV1,
+  readTriageReviewPublicationThreadsV1,
   type TriageReviewPublicationHeadAnchorV1,
   type TriageReviewPublicationHeadLineSpanV1,
 } from '@happier-dev/triage-sources/runtime';
@@ -609,12 +610,30 @@ async function executePublication(input: Readonly<{
     return Object.freeze({ kind: 'rejected', reason: 'dispatch-claim-failed', observation: preclaim.observation });
   }
 
+  let cachedInventoryPromise: Promise<InventoryRead> | undefined = replyInitialInventory !== undefined
+    ? Promise.resolve(replyInitialInventory)
+    : undefined;
+  const getInitialInventory = (): Promise<InventoryRead> => {
+    cachedInventoryPromise ??= readThreadInventory(input.mutation, replyThreadId);
+    return cachedInventoryPromise;
+  };
+
   // A comment without a line on this comparison is still published, naming its file and line: in the summary when one
   // is posted, else as a comment on the pull request. A read Azure did not answer says nothing about where it goes.
   const readFailureFor = (index: number) => projectionFailure ?? (headCandidates.has(index) ? headEvidenceFailure : undefined);
   const unplacedBodies = new Map<number, string>();
+  /** The comment each answer goes under, as `thread:comment`. */
+  let threads: ReadonlyMap<number, string> = new Map();
   if (input.mode.kind === 'submit') {
+    // An unread inventory places nothing: the dispatch below reads the same one and stops before it sends.
+    const found = await readTriageReviewPublicationThreadsV1(claim, input.plan.entries.flatMap((_entry, index) =>
+      claim.instructions.entries[index] === 'dispatch' && !summaryEntryIndexSet.has(index) ? [index] : []), async () => {
+      const inventory = await getInitialInventory();
+      return inventory.ok ? { match: inventory.value.matchMarker } : { failure: inventory.failure };
+    });
+    if (found.failure === undefined) threads = found.threads;
     contexts = contexts.map((context, index) => {
+      if (threads.has(index)) return Object.freeze({});
       if (context !== null || readFailureFor(index) !== undefined) return context;
       unplacedBodies.set(index, buildTriageReviewPublicationUnplacedBodyV1(input.plan.entries[index]!, input.plan.headRevision));
       if (claim.instructions.verdict === 'dispatch') summaryEntryIndexSet.add(index);
@@ -623,14 +642,6 @@ async function executePublication(input: Readonly<{
   }
   const summaryEntryIndexes = [...summaryEntryIndexSet].sort((left, right) => left - right);
   const bodyOf = (index: number) => unplacedBodies.get(index) ?? input.plan.entries[index]!.body;
-
-  let cachedInventoryPromise: Promise<InventoryRead> | undefined = replyInitialInventory !== undefined
-    ? Promise.resolve(replyInitialInventory)
-    : undefined;
-  const getInitialInventory = (): Promise<InventoryRead> => {
-    cachedInventoryPromise ??= readThreadInventory(input.mutation, replyThreadId);
-    return cachedInventoryPromise;
-  };
 
   const settle = async (
     entries: readonly ReviewCommentPublicationEntryResultV1[],
@@ -781,10 +792,13 @@ async function executePublication(input: Readonly<{
       continue;
     }
     const content = `${bodyOf(index)}\n\n${exactMarker}`;
-    const written = input.mode.kind === 'reply'
+    const answered = threads.get(index)?.split(':').map(Number);
+    const parent = input.mode.kind === 'reply' ? input.mode
+      : answered === undefined ? null : { threadId: answered[0]!, parentCommentId: answered[1]! };
+    const written = parent !== null
       ? normalizeCommentWrite(await createAzurePullRequestThreadReply({
         client: input.mutation.client, address: input.mutation.address,
-        threadId: input.mode.threadId, parentCommentId: input.mode.parentCommentId,
+        threadId: parent.threadId, parentCommentId: parent.parentCommentId,
         content, signal: input.mutation.signal,
       }))
       : normalizeCommentWrite(await createAzurePullRequestThread({

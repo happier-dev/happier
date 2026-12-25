@@ -2009,10 +2009,14 @@ publish entry.
 
 A comment that answers an earlier one (a finding found again in a later round)
 carries `replyToCommentId`. The Protocol transport derives the answered comment's
-marker beside the plan and never sends it to the Home. GitHub sends the answer
-as a reply into the thread that holds that marker, after the review itself, and
-falls back to the summary when there is no such thread. It resolves and reopens
-no thread. GitLab, Azure DevOps and Bitbucket still post it in the summary.
+marker beside the plan and never sends it to the Home. Each forge sends the
+answer into the thread that holds that marker and falls back to its ordinary
+placement when there is none: GitHub as a reply after the review itself, GitLab
+as a draft note with `in_reply_to_discussion_id`, Azure DevOps as a comment in
+the thread, Bitbucket as a comment with a `parent`. The shared
+`readTriageReviewPublicationThreadsV1` finds the threads; when they cannot be
+read, no answer is sent. A GitLab note outside a discussion has no
+thread to answer in. No thread is resolved or reopened.
 
 Each finding shows the comment it posts, from the Protocol owner that builds the
 posted text (`buildReviewCommentPublicationPartsV1`). The step's one bar (the last

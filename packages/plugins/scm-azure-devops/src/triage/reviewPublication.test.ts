@@ -248,6 +248,7 @@ function harness(input: Readonly<{
           entries: candidate.entries.map((candidateEntry, index) => ({
             happierCommentId: candidateEntry.happierCommentId,
             publicationCorrelationId: String.fromCharCode(65 + index).repeat(43),
+            ...(candidateEntry.replyToCommentId === undefined ? {} : { replyToCorrelationId: 'R'.repeat(43) }),
           })),
           verdict: candidate.verdict === null
             ? null
@@ -322,6 +323,39 @@ const threadWrites = (requests: readonly Captured[]) =>
     && new URL(candidate.url).pathname.toLowerCase().includes('/threads'));
 
 describe('Azure DevOps Reviews publication', () => {
+  describe('a finding found again in a later round', () => {
+    const again = { ...entry('comment-2'), replyToCommentId: 'comment-0' };
+    const roundPlan = plan({ entries: [entry('comment-1'), again], verdict: { kind: 'comment', body: 'Round 2.' } });
+    const earlier = thread(70, [{ id: 7, content: `Round 1.\n\n${marker('R'.repeat(43))}` }]);
+    const isReply = (candidate: Captured) => candidate.method === 'POST' && candidate.url.toLowerCase().includes('/threads/70/comments');
+
+    it('is answered in the thread it already has, and a new finding gets its own', async () => {
+      const { context, requests } = harness({ threadReads: [{ value: [earlier] }] });
+      const result = await submitAzureDevOpsPullRequestReview(request(roundPlan), context);
+
+      const writes = threadWrites(requests);
+      expect(writes.map(isReply)).toEqual([false, true, false]);
+      expect(writes[1]!.body).toEqual({ content: `Body comment-2\n\n${marker('B'.repeat(43))}`, parentCommentId: 7, commentType: 1 });
+      expect(JSON.stringify(writes[2]!.body)).not.toContain('comment-2');
+      expect(result).toMatchObject({ kind: 'settled', publication: { entries: [
+        { outcome: { kind: 'published', externalRef: '900:901' } }, { outcome: { kind: 'published', externalRef: '70:902' } }] } });
+    });
+
+    it('goes where a new comment goes when its finding has no thread', async () => {
+      const { context, requests } = harness({});
+      await submitAzureDevOpsPullRequestReview(request(roundPlan), context);
+      expect(threadWrites(requests).some(isReply)).toBe(false);
+      expect(threadWrites(requests)).toHaveLength(3);
+    });
+
+    it('reads a lost answer again instead of sending it twice', async () => {
+      const { context, requests } = harness({ threadReads: [{ value: [earlier] }],
+        respond: candidate => isReply(candidate) ? { status: 503, body: {} } : undefined });
+      const result = await submitAzureDevOpsPullRequestReview(request(roundPlan), context);
+      expect(requests.filter(isReply)).toHaveLength(1);
+      expect(result).toMatchObject({ publication: { entries: [{ outcome: { kind: 'published' } }, { outcome: { kind: 'uncertain' } }] } });
+    });
+  });
 
   it.each([
     { landed: false, summary: false },

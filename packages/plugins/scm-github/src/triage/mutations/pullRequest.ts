@@ -20,6 +20,7 @@ import {
   MERGE_MESSAGE_STRIPPING_UNAVAILABLE,
   buildTriageReviewPublicationUnplacedBodyV1,
   readTriageReviewPublicationPlacementV1,
+  readTriageReviewPublicationThreadsV1,
   settleAtMostOnceProviderWrite,
   stripAgentCoAuthorTrailers,
   type TriageReviewPublicationHeadAnchorV1,
@@ -361,27 +362,6 @@ async function proveGithubPublicationAnchors(
   return { unplaced };
 }
 
-/** The review comment each answer goes under: the one this Account published for the comment it answers. */
-async function readGithubPublicationThreads(
-  input: Readonly<{ localRef: GithubTriageEntryLocalRefV1; route: GithubRepositoryRouteV1 }>,
-  answers: readonly Readonly<{ index: number; marker: string }>[],
-  dependencies: GithubMutationDependenciesV1,
-): Promise<Readonly<{ threads: ReadonlyMap<number, string>; failure?: undefined }> | Readonly<{ failure: TriageSourceFailureV1 }>> {
-  const threads = new Map<number, string>();
-  if (answers.length === 0) return { threads };
-  const { comments, failure } = await readGithubPullRequestReviewCommentRecords({
-    route: input.route, number: input.localRef.entryId,
-    repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
-  }, dependencies);
-  if (failure !== null) return { failure: toTriageFailure(failure) };
-  const match = indexReviewCommentPublicationMarkersV1(comments, row => row.providerId);
-  for (const { index, marker } of answers) {
-    const answered = match(marker);
-    if (answered.kind === 'unique') threads.set(index, answered.externalRef);
-  }
-  return { threads };
-}
-
 /**
  * Publishes one frozen canonical review plan through one provider request, then
  * each answer to an earlier comment into that comment's own thread.
@@ -515,10 +495,14 @@ export async function publishGithubPullRequestReview(
   // An answer to a comment that is already there needs no line either.
   const placing = input.publicationPlan.entries.flatMap((entry, index) =>
     claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index) ? [{ entry, index }] : []);
-  const found = await readGithubPublicationThreads(input, placing.flatMap(({ index }) => {
-    const answered = claim.entries[index]!.replyToCorrelationId;
-    return answered === undefined ? [] : [{ index, marker: formatReviewCommentPublicationMarkerV1('entry', answered) }];
-  }), dependencies);
+  const found = await readTriageReviewPublicationThreadsV1(claim, placing.map(({ index }) => index), async () => {
+    const { comments, failure } = await readGithubPullRequestReviewCommentRecords({
+      route: input.route, number: input.localRef.entryId,
+      repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
+    }, dependencies);
+    return failure !== null ? { failure: toTriageFailure(failure) }
+      : { match: indexReviewCommentPublicationMarkersV1(comments, row => row.providerId) };
+  });
   const threads: ReadonlyMap<number, string> = found.failure === undefined ? found.threads : new Map();
   const anchorProof = found.failure !== undefined ? found
     : await proveGithubPublicationAnchors(input, placing.filter(({ index }) => !threads.has(index)), dependencies);
@@ -527,7 +511,8 @@ export async function publishGithubPullRequestReview(
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(input.publicationPlan, claim, {
       publicationPlanId: claim.publicationPlanId,
       entries: claim.entries.map((entry, index) => ({
-        ...entry,
+        happierCommentId: entry.happierCommentId,
+        publicationCorrelationId: entry.publicationCorrelationId,
         outcome: claim.priorResult?.entries[index]?.outcome
           ?? (claim.instructions.entries[index] === 'dispatch'
             ? { kind: 'failed', code: failure === 'head_advanced' ? failure : failure.code }
@@ -861,7 +846,8 @@ export async function publishGithubPullRequestComment(
       const { failure: unread } = anchorProof;
       const publication = validateReviewCommentPublicationResultAgainstPlanV1(input.publicationPlan, claim, {
         publicationPlanId: claim.publicationPlanId,
-        entries: [{ ...correlation, outcome: { kind: 'failed',
+        entries: [{ happierCommentId: correlation.happierCommentId,
+          publicationCorrelationId: correlation.publicationCorrelationId, outcome: { kind: 'failed',
           code: unread === undefined ? 'unsupported_anchor' : unread === 'head_advanced' ? unread : unread.code } }],
         verdict: { kind: 'notRequested' },
       });

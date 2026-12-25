@@ -313,6 +313,7 @@
   "plugins.azureDevops.settings.sources": "PR i incidències",
   "plugins.azureDevops.settings.sources.subtitle": "Tria els comptes i projectes d’Azure DevOps que es mostren a PR i incidències.",
   "plugins.triage.readPartial": "Mostrant el que s'ha llegit fins avui",
+  "plugins.triage.publication.answers": "Es publica al fil de la troballa a {forge}, si en té: {comments}",
   "plugins.triage.publication.verdict.none": "Cap veredicte",
   "plugins.triage.publication.verdict.comment": "Comentari",
   "plugins.triage.publication.verdict.approve": "Aprova",

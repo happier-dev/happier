@@ -384,6 +384,7 @@
   "plugins.triage.reviewSkip.authors.unsupported": "其他帳號",
   "plugins.triage.reviewSkip.reviewAnyway": "仍然審查",
   "plugins.triage.reviewSkip.editAutomation": "編輯自動化",
+  "plugins.triage.publication.answers": "如果該問題在 {forge} 上有討論串，將發布在其中：{comments}",
   "plugins.triage.publication.verdict.none": "無結論",
   "plugins.triage.publication.verdict.comment": "留言",
   "plugins.triage.publication.verdict.approve": "核准",

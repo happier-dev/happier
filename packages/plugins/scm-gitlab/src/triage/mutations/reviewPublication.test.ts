@@ -177,6 +177,68 @@ function discussion(id: number, body: string, individualNote = false) {
 }
 
 describe('gitlab/merge-request/submit-review', () => {
+  describe('a finding found again in a later round', () => {
+    const marker = (id: string) => `<!-- happier-review-comment:v1:${id.repeat(43)} -->`;
+    const answered = { ...plan().entries[0]!, happierCommentId: 'comment-2', replyToCommentId: 'comment-0', body: 'Found again in round 2.' };
+    const publish = async (before: readonly unknown[], discussionsStatus = 200) => {
+      const notes: string[] = [];
+      const published: unknown[] = [...before];
+      const transport = createTransport((request) => {
+        if (request.method === 'GET' && request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
+        if (request.url === DRAFTS_LIST_URL) return { status: 200, body: [] };
+        if (request.url === DISCUSSIONS_LIST_URL) return { status: discussionsStatus, body: published };
+        if (request.url === NOTES_LIST_URL) return { status: 200, body: notes.map((body, index) => ({ id: 91 + index, body })) };
+        if (request.method === 'POST' && request.url === DRAFTS_URL) {
+          notes.push(String(bodyOf(request).note));
+          return { status: 201, body: { id: 80 + notes.length } };
+        }
+        if (request.method === 'PUT') {
+          const index = Number(request.url.split('/').at(-2)) - 81;
+          published.push(discussion(91 + index, notes[index]!));
+          return { status: 204 };
+        }
+        return undefined;
+      });
+      Object.assign(transport.context.services, { actions: { async execute() {
+        return { disposition: 'dispatch', dispatchToken: 'dispatch-token-1', publicationPlanId: PLAN_ID,
+          entries: [{ happierCommentId: 'comment-1', publicationCorrelationId: 'B'.repeat(43) },
+            { happierCommentId: 'comment-2', publicationCorrelationId: 'C'.repeat(43), replyToCorrelationId: 'R'.repeat(43) }],
+          verdict: { publicationCorrelationId: VERDICT_CORRELATION },
+          instructions: { entries: ['dispatch', 'dispatch'], verdict: 'dispatch' }, priorResult: null };
+      } } });
+      const result = await publishGitlabMergeRequestReview(actionInput({ publicationPlan: plan({
+        entries: [plan().entries[0]!, answered], verdict: { kind: 'comment', body: 'Round 2.' } }) }), transport.context);
+      return { result, drafts: transport.requests.filter(request => request.method === 'POST').map(bodyOf) };
+    };
+
+    it('is answered in the thread it already has, and a new finding gets its own', async () => {
+      const { result, drafts } = await publish([discussion(70, `Published in round 1.\n\n${marker('R')}`)]);
+      expect(drafts).toEqual([
+        expect.objectContaining({ position: expect.objectContaining({ new_line: 12 }) }),
+        { note: `Found again in round 2.\n\n${marker('C')}`, in_reply_to_discussion_id: 'thread-70' },
+        { note: expect.not.stringContaining('Found again') },
+      ]);
+      expect(result).toMatchObject({ kind: 'settled', publication: { entries: [
+        { outcome: { kind: 'published', externalRef: '91' } }, { outcome: { kind: 'published', externalRef: '92' } }] } });
+    });
+
+    it.each([
+      ['has no comment there', []],
+      ['was only named in a summary, which is no thread', [discussion(70, `Summary\n\n${marker('R')}`, true)]],
+    ])('goes where a new comment goes when its finding %s', async (_label, before) => {
+      const { drafts } = await publish(before);
+      expect(drafts).toHaveLength(3);
+      expect(drafts[1]).toMatchObject({ position: { new_line: 12 } });
+      expect(drafts[1]).not.toHaveProperty('in_reply_to_discussion_id');
+    });
+
+    it('sends nothing while the threads cannot be read', async () => {
+      const { result, drafts } = await publish([], 500);
+      expect(drafts).toEqual([]);
+      expect(result).toMatchObject({ kind: 'rejected', reason: 'admission_failed' });
+    });
+  });
+
   it('overlaps draft creation and confirms ten inline publishes with one three-page crawl', async () => {
     const entries = Array.from({ length: 10 }, (_, index) => ({
       ...plan().entries[0]!, happierCommentId: `comment-${index + 1}`,

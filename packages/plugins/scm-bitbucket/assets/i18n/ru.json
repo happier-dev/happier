@@ -275,6 +275,7 @@
   "plugins.bitbucket.settings.sources": "PR и задачи",
   "plugins.bitbucket.settings.sources.subtitle": "Выберите учетные записи и рабочие пространства Bitbucket Cloud, которые будут отображаться в разделе PR и задач.",
   "plugins.triage.readPartial": "Показано, что было прочитано",
+  "plugins.triage.publication.answers": "Публикуется в ветке этого замечания в {forge}, если она есть: {comments}",
   "plugins.triage.publication.verdict.none": "Без вердикта",
   "plugins.triage.publication.verdict.comment": "Комментарий",
   "plugins.triage.publication.verdict.approve": "Одобрить",

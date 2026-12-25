@@ -163,8 +163,7 @@ export function PullRequestReviewPublicationWrite({ input, publicationProposals,
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const form = useTriageReviewPublicationFormV1({
-    input, proposals: publicationProposals, open, onOpenChange, verdictRequired: true, answersInThread: true,
-    buildInput: buildReviewInput,
+    input, proposals: publicationProposals, open, onOpenChange, verdictRequired: true, buildInput: buildReviewInput,
   });
   const action = useGithubPublicationAction(form.onPublished);
   const unavailable = githubOperationCapabilityReason(text, capabilities, 'pullRequestSubmitReview');

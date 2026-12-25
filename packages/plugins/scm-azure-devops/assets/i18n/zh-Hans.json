@@ -313,6 +313,7 @@
   "plugins.azureDevops.settings.sources": "PR 和议题",
   "plugins.azureDevops.settings.sources.subtitle": "选择要在 PR 和议题中显示的 Azure DevOps 帐户和项目。",
   "plugins.triage.readPartial": "已显示已读取的内容",
+  "plugins.triage.publication.answers": "如果该问题在 {forge} 上有讨论串，将发布在其中：{comments}",
   "plugins.triage.publication.verdict.none": "无结论",
   "plugins.triage.publication.verdict.comment": "评论",
   "plugins.triage.publication.verdict.approve": "批准",

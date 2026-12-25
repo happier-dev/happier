@@ -2280,6 +2280,16 @@ describe('GitHub pull-request review publication', () => {
       expect(sent(retry).map(([path]) => path)).toEqual([`${PULL_REQUEST_PATH}/comments/700/replies`]);
     });
 
+    it('sends nothing while the threads cannot be read', async () => {
+      const stub = transportFor({ reads: [pullRequestBody()], beforeResponse: async request => {
+        if (request.method === 'GET' && new URL(request.url).pathname === `${PULL_REQUEST_PATH}/comments`) throw new Error('connection lost');
+      } });
+      const result = GithubPullRequestReviewPublicationResultV1Schema.parse(
+        await publishGithubPullRequestReviewAction(publicationInput({ publicationPlan: plan }), stub.context));
+      expect(result).toMatchObject({ kind: 'rejected', reason: 'admission_failed' });
+      expect(writes(stub)).toHaveLength(0);
+    });
+
     it('does not send the answer when the review was refused', async () => {
       const stub = transportFor({ reads: [pullRequestBody()], reviewCommentPublicationReads: [[thread]],
         write: json({ message: 'Validation Failed' }, 422) });

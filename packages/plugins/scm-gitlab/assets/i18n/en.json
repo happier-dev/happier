@@ -384,6 +384,7 @@
   "plugins.triage.reviewSkip.authors.unsupported": "other accounts",
   "plugins.triage.reviewSkip.reviewAnyway": "Review anyway",
   "plugins.triage.reviewSkip.editAutomation": "Edit the automation",
+  "plugins.triage.publication.answers": "Posted in the finding’s thread on {forge} when it has one: {comments}",
   "plugins.triage.publication.verdict.none": "No verdict",
   "plugins.triage.publication.verdict.comment": "Comment",
   "plugins.triage.publication.verdict.approve": "Approve",

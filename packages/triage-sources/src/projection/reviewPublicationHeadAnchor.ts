@@ -1,4 +1,9 @@
-import type { ReviewCommentPublicationEntryV1 } from '@happier-dev/plugin-sdk/reviews';
+import {
+  formatReviewCommentPublicationMarkerV1,
+  type indexReviewCommentPublicationMarkersV1,
+  type ReviewCommentClaimPublicationDispatchResponseV1,
+  type ReviewCommentPublicationEntryV1,
+} from '@happier-dev/plugin-sdk/reviews';
 import { parseUnifiedDiffHunks } from '@happier-dev/plugin-sdk/scm';
 
 export type TriageReviewPublicationHeadLineSpanV1 = Readonly<{
@@ -84,6 +89,31 @@ export function readTriageReviewPublicationPlacementV1(
     && (snapshot.commitSha === undefined || snapshot.commitSha === headSha)) return { kind: 'exact' };
   const head = readTriageReviewPublicationHeadAnchorV1(entry, revisions.headRevision);
   return head === null ? { kind: 'none' } : { kind: 'head', anchor: head };
+}
+
+/**
+ * The thread each answer to an earlier comment goes into: the one that holds the comment this Account published for it.
+ * An entry without such a thread is placed like any other. The service is read only when there is an answer.
+ */
+export async function readTriageReviewPublicationThreadsV1<Failure>(
+  claim: Pick<ReviewCommentClaimPublicationDispatchResponseV1, 'entries'>,
+  entryIndexes: readonly number[],
+  readMarkers: () => Promise<Readonly<{ match: ReturnType<typeof indexReviewCommentPublicationMarkersV1>; failure?: undefined }>
+    | Readonly<{ failure: Failure }>>,
+): Promise<Readonly<{ threads: ReadonlyMap<number, string>; failure?: undefined }> | Readonly<{ failure: Failure }>> {
+  const threads = new Map<number, string>();
+  const answers = entryIndexes.flatMap((index) => {
+    const answered = claim.entries[index]?.replyToCorrelationId;
+    return answered === undefined ? [] : [{ index, marker: formatReviewCommentPublicationMarkerV1('entry', answered) }];
+  });
+  if (answers.length === 0) return { threads };
+  const read = await readMarkers();
+  if (read.failure !== undefined) return { failure: read.failure };
+  for (const { index, marker } of answers) {
+    const answered = read.match(marker);
+    if (answered.kind === 'unique') threads.set(index, answered.externalRef);
+  }
+  return { threads };
 }
 
 /** What a comment without a line posts: its own words under the file and line they are about. */

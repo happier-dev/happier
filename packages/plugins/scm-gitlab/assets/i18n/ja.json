@@ -384,6 +384,7 @@
   "plugins.triage.reviewSkip.authors.unsupported": "その他のアカウント",
   "plugins.triage.reviewSkip.reviewAnyway": "それでもレビュー",
   "plugins.triage.reviewSkip.editAutomation": "オートメーションを編集",
+  "plugins.triage.publication.answers": "{forge} に該当する指摘のスレッドがある場合は、そこに投稿します: {comments}",
   "plugins.triage.publication.verdict.none": "判定なし",
   "plugins.triage.publication.verdict.comment": "コメント",
   "plugins.triage.publication.verdict.approve": "承認",

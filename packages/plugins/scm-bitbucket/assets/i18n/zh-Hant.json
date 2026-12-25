@@ -275,6 +275,7 @@
   "plugins.bitbucket.settings.sources": "PR 和議題",
   "plugins.bitbucket.settings.sources.subtitle": "選擇要在 PR 和議題中顯示的 Bitbucket Cloud 帳戶和工作區。",
   "plugins.triage.readPartial": "顯示到目前為止已讀取的內容",
+  "plugins.triage.publication.answers": "如果該問題在 {forge} 上有討論串，將發布在其中：{comments}",
   "plugins.triage.publication.verdict.none": "無結論",
   "plugins.triage.publication.verdict.comment": "留言",
   "plugins.triage.publication.verdict.approve": "核准",

@@ -91,6 +91,7 @@ export {
   readTriageReviewPublicationPlacementV1,
   type TriageReviewPublicationHeadAnchorV1,
   type TriageReviewPublicationHeadLineSpanV1,
+  readTriageReviewPublicationThreadsV1,
 } from './projection/reviewPublicationHeadAnchor.js';
 export {
   projectTriageSourceInvocationFailureV1,

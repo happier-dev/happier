@@ -313,6 +313,7 @@
   "plugins.azureDevops.settings.sources": "PRs & Issues",
   "plugins.azureDevops.settings.sources.subtitle": "Wähle aus, welche Azure-DevOps-Konten und -Projekte unter PRs & Issues angezeigt werden.",
   "plugins.triage.readPartial": "Bisher gelesene Inhalte werden angezeigt",
+  "plugins.triage.publication.answers": "Steht im Thread des Befunds auf {forge}, wenn es einen gibt: {comments}",
   "plugins.triage.publication.verdict.none": "Keine Entscheidung",
   "plugins.triage.publication.verdict.comment": "Kommentieren",
   "plugins.triage.publication.verdict.approve": "Freigeben",

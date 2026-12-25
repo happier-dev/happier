@@ -275,6 +275,7 @@
   "plugins.bitbucket.settings.sources": "PR e issue",
   "plugins.bitbucket.settings.sources.subtitle": "Scegli gli account e gli spazi di lavoro Bitbucket Cloud da mostrare in PR e issue.",
   "plugins.triage.readPartial": "Mostrando ciò che è stato letto finora",
+  "plugins.triage.publication.answers": "Pubblicato nel thread del rilievo su {forge}, se c’è: {comments}",
   "plugins.triage.publication.verdict.none": "Nessun verdetto",
   "plugins.triage.publication.verdict.comment": "Commento",
   "plugins.triage.publication.verdict.approve": "Approva",

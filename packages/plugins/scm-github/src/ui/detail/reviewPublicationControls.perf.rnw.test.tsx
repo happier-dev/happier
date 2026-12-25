@@ -268,7 +268,7 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
         surface: defineUiSurface(() => (
           <Tabs value="reviews" onValueChange={() => {}} ariaLabel="Pull request"><Tabs.Item value="reviews" title="Reviews"><PullRequestReviewPublicationWrite
             input={{ ...INPUT, admittedReview: undefined, linkedSessions: [] } as unknown as TriageDetailSurfaceInputV1}
-            publicationProposals={{ status: 'ready', proposals: [finding!, answer] }}
+            publicationProposals={{ status: 'ready', proposals: [finding!, answer, { ...answer, id: 'review-comment-round-3' }] }}
             capabilities={{ kind: 'ready', value: { operations: { pullRequestSubmitReview: { supported: true, allowed: true } } } as any }}
             open
             onOpenChange={() => {}}
@@ -279,7 +279,7 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
         handlers: { actionControl: createPluginUiActionControlTestHost(async () => ({ ok: true, result: null })).handler },
       });
     });
-    await expect(page!.getByText('Posted in the finding\u2019s thread on GitHub, or in the review summary if it has none: Still there in round 2')).resolves.toBeDefined();
+    await expect(page!.getByText('Posted in the finding\u2019s thread on GitHub when it has one: Still there in round 2')).resolves.toBeDefined();
     await expect(page!.getByText('1 inline comment')).resolves.toBeDefined();
   });
 });

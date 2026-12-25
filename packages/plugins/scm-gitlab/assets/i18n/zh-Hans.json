@@ -384,6 +384,7 @@
   "plugins.triage.reviewSkip.authors.unsupported": "其他账号",
   "plugins.triage.reviewSkip.reviewAnyway": "仍然审查",
   "plugins.triage.reviewSkip.editAutomation": "编辑自动化",
+  "plugins.triage.publication.answers": "如果该问题在 {forge} 上有讨论串，将发布在其中：{comments}",
   "plugins.triage.publication.verdict.none": "无结论",
   "plugins.triage.publication.verdict.comment": "评论",
   "plugins.triage.publication.verdict.approve": "批准",

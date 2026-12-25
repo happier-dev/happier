@@ -185,6 +185,7 @@ function withClaim(
             entries: publicationPlan.entries.map((candidate, index) => ({
               happierCommentId: candidate.happierCommentId,
               publicationCorrelationId: String.fromCharCode(65 + index).repeat(43),
+              ...(candidate.replyToCommentId === undefined ? {} : { replyToCorrelationId: 'R'.repeat(43) }),
             })),
             verdict: publicationPlan.verdict === null
               ? null
@@ -202,6 +203,46 @@ function withClaim(
 }
 
 describe('Bitbucket canonical review publication', () => {
+  describe('a finding found again in a later round', () => {
+    const marker = (id: string) => formatReviewCommentPublicationMarkerV1('entry', id.repeat(43));
+    const publish = async (comments: readonly unknown[], commentsStatus = 200) => {
+      const publicationPlan = plan({ entries: [entry('comment-1', 12), { ...entry('comment-2', 18), replyToCommentId: 'comment-0' }],
+        verdict: { kind: 'comment', body: 'Round 2.' } });
+      const posted: Record<string, unknown>[] = [];
+      const { http } = createHttpStub((url, init) => {
+        if (url.endsWith('/2.0/user')) return { body: { uuid: VIEWER_UUID } };
+        if (url === PULL_REQUEST_URL) return { body: pullRequest() };
+        if (!url.startsWith(`${PULL_REQUEST_URL}/comments`)) return undefined;
+        if (init?.method !== 'POST') return { status: commentsStatus, body: { values: comments } };
+        posted.push(init.body as Record<string, unknown>);
+        return { status: 201, body: { id: 500 + posted.length } };
+      });
+      const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+      const context = withClaim(createInvocationContext(connectedAccounts, http), publicationPlan);
+      return { result: await publishBitbucketPullRequestReviewAction(request(publicationPlan), context), posted };
+    };
+
+    it('is answered under the comment it already has, and a new finding gets its own', async () => {
+      const { result, posted } = await publish([{ id: 70, content: { raw: `Round 1.\n\n${marker('R')}` } }]);
+      expect(posted).toHaveLength(3);
+      expect(posted[0]).toMatchObject({ inline: { to: 12 } });
+      expect(posted[1]).toEqual({ content: { raw: `Comment comment-2\n\n${marker('B')}` }, parent: { id: '70' } });
+      expect(posted[2]).toEqual({ content: { raw: expect.not.stringContaining('comment-2') } });
+      expect(result).toMatchObject({ kind: 'settled', publication: { entries: [
+        { outcome: { kind: 'published', externalRef: '501' } }, { outcome: { kind: 'published', externalRef: '502' } }] } });
+    });
+
+    it('goes where a new comment goes when its finding has no comment there', async () => {
+      const { posted } = await publish([]);
+      expect(posted[1]).toMatchObject({ inline: { to: 18 } });
+      expect(posted[1]).not.toHaveProperty('parent');
+    });
+
+    it('sends nothing while the comments cannot be read', async () => {
+      const { posted } = await publish([], 500);
+      expect(posted).toEqual([]);
+    });
+  });
   it('publishes at the revision the entry read reports when Bitbucket abbreviates its commits', async () => {
     const commentsUrl = `${PULL_REQUEST_URL}/comments`;
     const { http, requests } = createHttpStub((url, info) => {

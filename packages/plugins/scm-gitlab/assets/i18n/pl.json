@@ -384,6 +384,7 @@
   "plugins.triage.reviewSkip.authors.unsupported": "innych kont",
   "plugins.triage.reviewSkip.reviewAnyway": "Przejrzyj mimo to",
   "plugins.triage.reviewSkip.editAutomation": "Edytuj automatyzację",
+  "plugins.triage.publication.answers": "Trafi do wątku tej uwagi w {forge}, jeśli go ma: {comments}",
   "plugins.triage.publication.verdict.none": "Brak werdyktu",
   "plugins.triage.publication.verdict.comment": "Komentarz",
   "plugins.triage.publication.verdict.approve": "Zatwierdź",

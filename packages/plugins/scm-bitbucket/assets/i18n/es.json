@@ -275,6 +275,7 @@
   "plugins.bitbucket.settings.sources": "PR e incidencias",
   "plugins.bitbucket.settings.sources.subtitle": "Elige qué cuentas y espacios de trabajo de Bitbucket Cloud aparecen en PR e incidencias.",
   "plugins.triage.readPartial": "Mostrando lo leído hasta ahora",
+  "plugins.triage.publication.answers": "Se publica en el hilo del hallazgo en {forge}, si lo tiene: {comments}",
   "plugins.triage.publication.verdict.none": "Sin veredicto",
   "plugins.triage.publication.verdict.comment": "Comentario",
   "plugins.triage.publication.verdict.approve": "Aprobar",

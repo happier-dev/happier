@@ -275,6 +275,7 @@
   "plugins.bitbucket.settings.sources": "PR-y i zgłoszenia",
   "plugins.bitbucket.settings.sources.subtitle": "Wybierz konta i obszary robocze Bitbucket Cloud wyświetlane w sekcji PR-ów i zgłoszeń.",
   "plugins.triage.readPartial": "Pokażemy, co udało nam się odczytać do tej pory",
+  "plugins.triage.publication.answers": "Trafi do wątku tej uwagi w {forge}, jeśli go ma: {comments}",
   "plugins.triage.publication.verdict.none": "Brak werdyktu",
   "plugins.triage.publication.verdict.comment": "Komentarz",
   "plugins.triage.publication.verdict.approve": "Zatwierdź",
