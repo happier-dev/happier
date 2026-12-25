@@ -233,7 +233,8 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
   );
 
   // Whether the shown scope has changes for this file; Discard and Open Changes both read it.
-  const changed = live ? Boolean(params.liveDiff) : capturedFile !== null;
+  // The checkout's own list already says so in View, where the file's diff is not read.
+  const changed = live ? Boolean(params.liveDiff || params.liveEntry) : capturedFile !== null;
   const restore = useFileChangesActions({
     target,
     messages,

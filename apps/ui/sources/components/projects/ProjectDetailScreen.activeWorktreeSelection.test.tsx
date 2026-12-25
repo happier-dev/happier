@@ -113,8 +113,9 @@ beforeEach(async () => {
         label: 'Project Alpha', projectKey: 'project-alpha', createdAtMs: 1, lastOpenedAtMs: null };
     applyProjectAccountRowsFixture(storage, { workspaceRefs: [workspaceRef,
         ...worktrees.slice(1).map(tree => ({ ...workspaceRef, id: tree.id, rootPath: tree.path }))] });
-    storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })], true,
-        { sourceServerId: runtime.serverId });
+    const connected = createMachineFixture({ id: 'machine-1', activeAt: Date.now(), presenceProtocolVersion: 1 });
+    storage.getState().applyMachines([connected], true, { sourceServerId: runtime.serverId,
+        activityUpdates: [{ id: connected.id, active: connected.active, activeAt: connected.activeAt }] });
     storage.setState({ settings: settingsParse({ ...storage.getState().settings,
         actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } }),
         sessions: {}, localSettings: { ...storage.getState().localSettings,
@@ -324,6 +325,11 @@ describe('ProjectDetailScreen active worktree selection', () => {
         try {
             const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
             await vi.waitFor(() => expect(screen.findByTestId('scm-comparison-phone-actions')).not.toBeNull());
+            // The first page of files is asked for once the review knows how many rows it can show.
+            const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
+            await vi.waitFor(() => expect(screen.findAllByType(Reflect.get(WorkspaceScmReviewBody, 'type'))).toHaveLength(1));
+            await act(async () => screen.findByType(Reflect.get(WorkspaceScmReviewBody, 'type'))
+                .findAll(node => typeof node.props.onLayout === 'function')[0]!.props.onLayout({ nativeEvent: { layout: { width: 390, height: 844 } } }));
             let menu!: ReturnType<typeof screen.root.find>;
             await vi.waitFor(() => {
                 menu = screen.root.find(node => node.type === DropdownMenu && node.props.testID === 'scm-comparison-phone-actions'
@@ -334,7 +340,8 @@ describe('ProjectDetailScreen active worktree selection', () => {
             await vi.waitFor(() => expect(screen.findByTestId('execution-run-start-form')).not.toBeNull());
             expect(screen.getTextContent()).toContain('scmComparison.scope.workingTree');
             expect(screen.getTextContent()).toContain('scmComparison.onBranch(branch=main)');
-            expect(screen.getTextContent()).toContain('/repo');
+            // The form names the reviewed folder by its own name, not its whole path.
+            expect(screen.getTextContent()).toContain('runPage.launcher.descriptions.review(folder=repo)');
         } finally {
             await act(async () => Modal.hideAll());
             await screen.unmount();

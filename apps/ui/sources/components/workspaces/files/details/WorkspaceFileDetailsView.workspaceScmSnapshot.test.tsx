@@ -667,13 +667,16 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
             />,
         );
         await act(async () => {});
-        const header = screen.findAllByType(FilePageHeader)[0];
-        expect(header?.props.displayMode).not.toBe('diff');
-        const discards = header?.props.menuActions.filter((action: { id: string }) => action.id === 'discard') ?? [];
-        expect(discards).toHaveLength(1);
+        const readHeader = () => screen.findAllByType(FilePageHeader)[0];
+        const readDiscardItems = () => readHeader()?.props.menuActions.filter((action: { id: string }) => action.id === 'discard') ?? [];
+        // The item is offered once this file's change has been read.
+        await vi.waitFor(() => expect(readDiscardItems()).toHaveLength(1));
+        const discards = readDiscardItems();
+        expect(readHeader()?.props.displayMode).not.toBe('diff');
         await act(async () => { await discards[0].onSelect(); });
-        const discardsSent = fixture.requests.filter(request => request.method === RPC_METHODS.SCM_CHANGE_DISCARD);
-        expect(discardsSent).toHaveLength(1);
+        const readDiscards = () => fixture.requests.filter(request => request.method === RPC_METHODS.SCM_CHANGE_DISCARD);
+        await vi.waitFor(() => expect(readDiscards()).toHaveLength(1));
+        const discardsSent = readDiscards();
         const request = discardsSent[0]?.payload as { entries: unknown[] };
         expect(request.entries).toEqual([expect.objectContaining({
             kind: 'comparison', path: 'src/a.txt', against: { source: { kind: 'workingTree' } }, expectedHash: createHash('sha256').update(fileText).digest('hex'),
