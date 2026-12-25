@@ -366,6 +366,8 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     'localServices.actions.restartManaged': describeLocalServiceControlApprovalSummary('Restart'),
     'localServices.publicPreview.create': describePublicPreviewApprovalSummary,
   },
+  // A finished stop or restart still names its service. Start can carry reviewed setup commands, so it keeps nothing.
+  approvalRetainsInput: ['localServices.actions.stopManaged', 'localServices.actions.restartManaged'],
   approvalTechnicalInputPaths: {
     // Chosen people read by name in the audience, so their mode says nothing more.
     'localServices.publicPreview.create': ['previewId', 'serviceTarget', 'rateLimitProfileId', 'temporaryProvider', 'confirmation',

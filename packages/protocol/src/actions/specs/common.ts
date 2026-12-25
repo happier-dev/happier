@@ -22,6 +22,8 @@ export type RuntimeActionSpecFamily = Readonly<{
   approvalInputHints?: Readonly<Partial<Record<RuntimeActionIdV1, ActionInputHints>>>;
   /** Domain-written request summaries, for Actions whose spec description is agent-facing (see ActionSpec `approvalPresentation`). */
   approvalSummaries?: Readonly<Partial<Record<RuntimeActionIdV1, (input: unknown) => string | null>>>;
+  /** Actions whose finished approval keeps the input the person reviewed (see ActionSpec `retainInputOnSettlement`); no secrets. */
+  approvalRetainsInput?: readonly RuntimeActionIdV1[];
   titles: Readonly<Partial<Record<RuntimeActionIdV1, string | Readonly<{ title: string; titleKey: string }>>>>;
   descriptions?: RuntimeActionSpecTextMap;
   /** Agent-only call instructions (ActionSpec `prompting.agentGuidance`); descriptions stay readable by people. */

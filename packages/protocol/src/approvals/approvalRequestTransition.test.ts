@@ -86,6 +86,17 @@ describe('admitted workspace link read-back settlement', () => {
   });
 });
 
+describe('local service control settlement', () => {
+  it.each([['stopManaged', 'stop_managed'], ['restartManaged', 'restart_managed']])('still names the service after %s finished', (name, action) => {
+    const base = openRequest();
+    const actionId = `localServices.actions.${name}`;
+    const actionArgs = { requestId: 'request-1', action, target: { kind: 'managed_service', managedServiceId: 'managed-1', machineId: 'machine-1',
+      declaration: { workspaceRefId: 'workspace-1', selection: { kind: 'manifest', name: 'web' } } } };
+    const request = ApprovalRequestV2Schema.parse({ ...base, actionId, actionArgs, executionOriginV1: { ...base.executionOriginV1, actionId } });
+    expect(settleApprovalRequestReplayInputs(request).actionArgs).toEqual(actionArgs);
+  });
+});
+
 describe('MCP tool review settlement', () => {
   it('keeps the approved source and tool without retaining tool arguments', () => {
     const base = openRequest();
