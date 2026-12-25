@@ -28,7 +28,9 @@ function withGrokPermission(args: string[], configuration: AgentSessionOpenReque
   const limited = permission === 'read-only' || permission === 'plan'
     || (configuration?.unlistedTools === 'deny' && Boolean(configuration.allowedTools?.length));
   const own = limited ? 'default' : permission === 'yolo' ? 'bypassPermissions' : null;
-  return own ? args.toSpliced(args.indexOf('agent'), 0, '--permission-mode', own) : args;
+  if (!own) return args;
+  const agentAt = args.indexOf('agent');
+  return [...args.slice(0, agentAt), '--permission-mode', own, ...args.slice(agentAt)];
 }
 
 export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
