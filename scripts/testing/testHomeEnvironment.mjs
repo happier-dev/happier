@@ -108,7 +108,8 @@ function isolateTestExecutables(root) {
   // Explicit binary overrides are test inputs too; opt in after setup, never
   // borrow a launcher override exported by the developer's active session.
   for (const key of Object.keys(process.env)) {
-    if (/^HAPPIER_[A-Z0-9_]+_PATH$/.test(key)) delete process.env[key];
+    // A HAPPIER_TEST_ path is no launcher: whoever started the tests handed it to them.
+    if (/^HAPPIER_(?!TEST_)[A-Z0-9_]+_PATH$/.test(key)) delete process.env[key];
   }
   const directories = [bin];
   const systemRoot = process.env.SystemRoot;

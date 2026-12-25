@@ -254,3 +254,14 @@ test('native cli-common lane isolates Home before importing its persistence owne
     assert.deepEqual(readdirSync(sentinel.root), []);
   } finally { sentinel.cleanup(); }
 });
+
+test('drops borrowed program paths but keeps a path given to the tests themselves', () => {
+  const module = JSON.stringify(new URL('./testHomeEnvironment.mjs', import.meta.url).href);
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    const { installTestHomeEnvironment } = await import(${module});
+    installTestHomeEnvironment({ isolateExecutables: true });
+    console.log(JSON.stringify([process.env.HAPPIER_QWEN_PATH, process.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH].map(value => value ?? null)));
+  `], { encoding: 'utf8', env: { ...process.env, HAPPIER_QWEN_PATH: '/borrowed/qwen', HAPPIER_TEST_IROH_NODE_ADDON_PATH: '/built/addon.node' } });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout.trim().split('\n').at(-1)), [null, '/built/addon.node']);
+});
