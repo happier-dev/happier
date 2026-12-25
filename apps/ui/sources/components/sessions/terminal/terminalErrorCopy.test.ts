@@ -54,6 +54,7 @@ describe('terminal error copy', () => {
     it.each([
         ['native_target_missing', 'terminalEmbedded.errors.projectScriptMissing'],
         ['project_script_effect_changed', 'approvals.staleFailure'],
+        ['preferences_unavailable', 'projectWorkers.policyUnavailable'],
         ['project_script_pending', 'notifications.activity.permissionFallbackBody'],
         ['approvals_not_supported', 'notifications.activity.permissionFallbackBody'],
         ['target_mismatch', 'projects.open.targetMismatch'],

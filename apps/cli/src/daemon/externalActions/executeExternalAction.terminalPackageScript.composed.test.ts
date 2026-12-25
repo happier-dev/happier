@@ -151,7 +151,7 @@ it('names the script itself when an external MCP agent files the request with a 
 
 describe('the tab that opened a package script', () => {
   /** One accepted Project with a script, and the presses its person makes on tabs of their own app. */
-  async function scriptTabs(machine: Readonly<{ machineCustodianAccountId?: string; machineRole?: 'manage' | 'use';
+  async function scriptTabs(machine: Readonly<{ machineCustodianAccountId?: string; machineRole?: 'manage' | 'use'; encryptedGuest?: true;
     additionalActionIds?: readonly ActionId[]; allowedActionIds?: readonly ActionId[] }> = {}) {
     resetServerFeaturesClientForTests();
     const h = await createHarness(terminalOpen, 'default', false, undefined, undefined, false, false,
@@ -271,6 +271,15 @@ describe('the tab that opened a package script', () => {
         expect((await listed('tab-a')).filter(terminal => !terminal.ended)).toEqual([]);
       } finally { await h.close(); }
     });
+
+  it('starts an encrypted guest\'s script on another person\'s computer', async () => {
+    const { h, openFirst, open, listed } = await scriptTabs({ machineCustodianAccountId: 'another-account', machineRole: 'manage', encryptedGuest: true });
+    try {
+      const terminalId = await openFirst('tab-a');
+      expect(await listed('tab-a')).toMatchObject([{ terminalId, ended: false }]);
+      expect(await open('tab-a')).toBe(terminalId);
+    } finally { await h.close(); }
+  });
 
   it('ends its old script before Restart starts one new one', async () => {
     const { h, tab, press, open, openFirst, terminalOf, listed } = await scriptTabs();

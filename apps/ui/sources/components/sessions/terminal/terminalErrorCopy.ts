@@ -31,6 +31,7 @@ const COPY_BY_ERROR_CODE: Record<string, TerminalErrorCopy> = {
     project_setup_effect_changed: { bodyKey: 'terminalEmbedded.errors.projectSetupEffectChanged' },
     native_target_missing: { bodyKey: 'terminalEmbedded.errors.projectScriptMissing' },
     project_script_effect_changed: { bodyKey: 'approvals.staleFailure' },
+    preferences_unavailable: { bodyKey: 'projectWorkers.policyUnavailable' },
     project_script_pending: { bodyKey: 'notifications.activity.permissionFallbackBody' },
     approvals_not_supported: { bodyKey: 'notifications.activity.permissionFallbackBody' },
     target_mismatch: { bodyKey: 'projects.open.targetMismatch' },

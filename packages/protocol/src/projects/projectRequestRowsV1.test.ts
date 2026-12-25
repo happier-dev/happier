@@ -121,6 +121,10 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
     read.length = 0;
     const one = await addProjectExecutionSettingsV1({ actionId: 'projects.script.run', input: {}, workspaceRefId: 'b' }, rows, readSettings);
     expect(read).toEqual(['b']);
+    // A script that a terminal opens with is the same work; a plain shell isn't.
+    const terminal = (launch?: object) => addProjectExecutionSettingsV1({ actionId: 'machines.terminal.open', input: { launch }, workspaceRefId: 'a' }, rows, readSettings);
+    expect((await terminal({ kind: 'package_script', runTargetId: 'dev' })).setups?.map(({ value }) => value)).toEqual([{ executionSettings: { a: saved } }]);
+    expect(await terminal()).toEqual(rows);
     // Nothing else reads them.
     expect(await addProjectExecutionSettingsV1({ actionId: 'projects.prepare', input: {} }, rows, readSettings)).toEqual(rows);
     // The request says nothing about a folder that can't be read, and another one still works.

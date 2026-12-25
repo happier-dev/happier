@@ -24,9 +24,10 @@ import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken'
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineUpdateOperationProtocolCapabilitiesRequestV1Schema,
   MachineUpdateOperationProtocolCapabilitiesResponseV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { addProjectExecutionSettingsV1, openProjectRequestSetupsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSetupContentV1Schema, projectSetupSelectionV1, projectSharedSetupDigestV1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
@@ -96,7 +97,7 @@ import * as installationStore from '@/daemon/identity/store';
 import { readStoredCredentialsForServerId, sameStoredCredentials, updateSettings, writeStoredCredentialsForServerId, encodeStoredCredentials, writeDaemonState, type StoredCredentials } from '@/persistence';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createExternalActionSourceMachineRpcExecution, projectExternalActionRequesterHttpAuthorization, verifyExternalActionExecutionAuthorizationCurrent, resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
-import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { executeExternalAction } from './executeExternalAction';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalExecutionAuthorization';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
@@ -204,6 +205,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     requireMoveChild?: true; approvalDecisionActorAccountId?: string; machineCustodianAccountId?: string; machineRole?: 'manage' | 'use';
     deploymentRuntimeMachine?: true; waiveDeploymentChild?: true; additionalActionIds?: readonly ActionId[];
     acceptedProjectSetup?: true;
+    /** The guest's Account is encrypted: this computer has their sign-in without their key, and their App sends what the request needs. */
+    encryptedGuest?: true;
     stopPolicy?: 'off' | 'ask' | 'before' | 'default';
     /** Allowed on every surface, as the Actions settings page writes it. */
     allowedActionIds?: readonly ActionId[];
@@ -326,6 +329,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     return {
       selection: projectSetupSelectionV1(acceptedSharedSetup),
       pointer: { artifactId: acceptedProjectSetupId, ...revision },
+      content,
       artifact: { id: acceptedProjectSetupId, ...revision, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
         publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -384,9 +388,29 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       approvalDecisionAdmission: projectExternalActionApprovalDecisionAdmissionV1(envelope.v === 1 ? envelope.input : {}),
     } : {}),
   });
-  const accountCurrentness = () => ({ mode: protectedMoveCredentials ? 'e2ee' as const : 'plain' as const,
+  const guestMaterial = cliPolicy?.encryptedGuest ? { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) } : undefined;
+  const guestCredentials = guestMaterial && { token: uiToken, encryption: { ...guestMaterial,
+    publicKey: new Uint8Array(tweetnacl.box.keyPair.fromSecretKey(guestMaterial.machineKey).publicKey) } };
+  if (guestCredentials) protectedMoveContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(guestCredentials.encryption.publicKey);
+  /** What the guest's own App reads and sends inside the sealed request, with the App's own Protocol functions. */
+  const guestProjectRows = async (requestedActionId: ActionId, input: unknown) => {
+    const plain = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: tweetnacl.randomBytes });
+    const organizations = rows.flatMap(({ key, content }) => {
+      const opened = key.kind === 'project-organization' && content ? plain.open(key, content) : null;
+      return opened?.key.kind === 'project-organization' ? [opened as Parameters<typeof selectProjectRequestRowsV1>[0]['organizations'][number]] : [];
+    });
+    const placed = await addProjectExecutionSettingsV1({ actionId: requestedActionId, input },
+      selectProjectRequestRowsV1({ workspaceRefs: [ref], organizations }, target.machineId), async () => ({ status: 'ready', settings: null }));
+    return await openProjectRequestSetupsV1(requestedActionId, placed, async () => acceptedSetup ? { artifactId: acceptedProjectSetupId,
+      header: { kind: PROJECT_SETUP_ARTIFACT_KIND_V1, title: 'Accepted Setup' }, body: JSON.stringify(acceptedSetup.content),
+      revision: { headerVersion: 1, bodyVersion: 1 } } : null);
+  };
+  // The computer's own Account stays plain; everybody else asking here is the guest.
+  const guestAsks = (headers: unknown) => guestCredentials && !(headers && typeof headers === 'object'
+    && Reflect.get(headers, 'Authorization') === `Bearer ${token}`) ? guestCredentials : undefined;
+  const accountCurrentness = (headers?: unknown) => ({ mode: protectedMoveCredentials || guestAsks(headers) ? 'e2ee' as const : 'plain' as const,
     version: encryptionVersion, updatedAt: encryptionVersion, signingKeyFingerprint: null,
-    contentKeyFingerprint: protectedMoveContentKeyFingerprint });
+    contentKeyFingerprint: guestMaterial && !guestAsks(headers) ? null : protectedMoveContentKeyFingerprint });
   const protectRequester = async () => {
     const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
     const recipientPublicKey = new Uint8Array(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
@@ -477,13 +501,13 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       foreignReviewerToken && options?.headers?.Authorization === `Bearer ${foreignReviewerToken}` ? cliPolicy?.approvalDecisionActorAccountId
         : options?.headers?.Authorization === `Bearer ${token}` ? cliPolicy?.machineCustodianAccountId ?? 'account' : 'account' } };
     if (path === '/v1/account/security') return { status: 200, data: AccountSecurityGetResponseV1Schema.parse({
-      v: 1, encryptionMode: accountCurrentness().mode, nativeEmail: null,
+      v: 1, encryptionMode: accountCurrentness(options?.headers).mode, nativeEmail: null,
       password: { status: 'not_enrolled', revision: null },
     }) };
-    if (path === '/v1/account/encryption') return { status: 200, data: { mode: accountCurrentness().mode, updatedAt: encryptionVersion } };
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: accountCurrentness() };
-    if (path === '/v2/account/settings') return { status: 200, data: { content: protectedMoveCredentials
-      ? prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: protectedMoveCredentials, raw: accountSettings, envelopeKind: 'encrypted' })
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: accountCurrentness(options?.headers).mode, updatedAt: encryptionVersion } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: accountCurrentness(options?.headers) };
+    if (path === '/v2/account/settings') return { status: 200, data: { content: protectedMoveCredentials ?? guestAsks(options?.headers)
+      ? prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: (protectedMoveCredentials ?? guestCredentials)!, raw: accountSettings, envelopeKind: 'encrypted' })
       : { t: 'plain', v: accountSettings }, version: 1 } };
     if (path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
     if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200,
@@ -775,8 +799,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       // This Home fixture has no persisted pending deployment for any requester.
       return { status: 200, data: ActionOperationCancelV1ResponseSchema.parse({ kind: 'not_found' }) };
     }
-    if (path === '/v1/account/encryption') return { status: 200, data: { mode: accountCurrentness().mode, updatedAt: encryptionVersion } };
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: accountCurrentness() };
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: accountCurrentness(request.headers).mode, updatedAt: encryptionVersion } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: accountCurrentness(request.headers) };
     if (path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) return { status: 200,
       data: WorkspaceExecutionConfigReadResponseV1Schema.parse(servicePlacementContent
         ? { status: 'present', revision: servicePlacementRevision, content: servicePlacementContent }
@@ -2278,8 +2302,13 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       requestId = 'original-request', signal?: AbortSignal, reviewDigest?: string, transportRequestId?: string): Promise<ActionExecuteResult> {
       const authentication = { kind: surface === 'cli' ? 'terminal' as const : 'account' as const, tokenEpoch: 1 };
       const idempotencyKey = projectExternalActionRunNowIdempotencyKeyV1(requestedActionId, input);
-      const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input,
-        ...(idempotencyKey === undefined ? {} : { idempotencyKey }) });
+      const transportMaterial = guestMaterial && { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+      const contentBinding = { serverIdentityId: homeId, accountId: 'account', actionId: requestedActionId, requestId, target, authentication };
+      const envelope: ExternalActionRequestEnvelope = transportMaterial
+        ? sealExternalActionRequestV2({ writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+          binding: contentBinding, input, material: transportMaterial, randomBytes: tweetnacl.randomBytes })
+        : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input,
+          ...(idempotencyKey === undefined ? {} : { idempotencyKey }) });
       const presentUserConfirmation = reviewDigest ? { actionId: requestedActionId, accountId: 'account', serverId: homeId,
         requestId, inputDigest: computeActionInputApprovalDigestV1(requestedActionId, input), reviewDigest, target } : undefined;
       if (proposalAtIssuer) {
@@ -2294,11 +2323,21 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       let authorization: ExternalActionExecutionAuthorizationV1 = home ? await home.mintAuthorization(requestedActionId, envelope, authentication)
         : ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'synthetic-home-root', binding: { accountId: 'account', custodianAccountId: cliPolicy?.machineCustodianAccountId ?? 'account',
         ...mintActionAdmission(requestedActionId, envelope),
-        admittedMachineRole: cliPolicy?.machineRole ?? 'manage', authentication, accountEncryptionMode: 'plain' as const, serverIdentityId: homeId, machineId: target.machineId,
-        installationId: installation.installationId, actionId: requestedActionId, requestId: envelope.requestId, target,
-        ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+        admittedMachineRole: cliPolicy?.machineRole ?? 'manage', authentication, accountEncryptionMode: guestMaterial ? 'e2ee' as const : 'plain' as const, serverIdentityId: homeId, machineId: target.machineId,
+        installationId: installation.installationId, actionId: requestedActionId, requestId, target,
+        ...(envelope.idempotencyKey === undefined ? {} : { idempotencyKey: envelope.idempotencyKey }),
+        ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
-      if (surface === 'ui' || reviewDigest || cliPolicy?.machineCustodianAccountId) {
+      if (transportMaterial) {
+        const invocation = projectExternalActionRequesterInvocationV1({ actionId: requestedActionId, account: { accountId: 'account', serverId: homeId },
+          target, authentication, context: { actionCaller: { kind: 'host' }, surface, authority, ...(presentUserConfirmation ? { presentUserConfirmation } : {}) },
+          requesterPolicy: { requestId, input, settings: normalizeActionsSettingsV1(accountSettings.actionsSettingsV1), settingsVersion: 1,
+            settingsWithheld: true, projectRows: await guestProjectRows(requestedActionId, input) } });
+        if (!invocation || 'ok' in invocation) throw new Error(`The guest's App refused: ${JSON.stringify(invocation)}`);
+        authorization = sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: uiToken }, transportMaterial,
+          accountProofKeys: resolveAccountProofKeys(guestCredentials!), invocation, purpose: { kind: 'external_action' },
+          installationPublicKey: publicKey, randomBytes: tweetnacl.randomBytes });
+      } else if (surface === 'ui' || reviewDigest || cliPolicy?.machineCustodianAccountId) {
         authorization = sealExternalActionRequesterAccountContextV1({ authorization,
           credentials: { token: surface === 'cli' ? cliToken : uiToken }, accountProofKeys: resolveAccountProofKeys(credentials),
           // UI externalActionAccountTransport seals its native confirmation for the receiving host.
@@ -2320,9 +2359,12 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       expect(result.kind, JSON.stringify({ result, networkPaths, refusals: ingressRefusals.mock.calls
         .filter(([message]) => message === '[external-action-phase]').map(([, details]) => details) })).toBe('response');
       if (result.kind !== 'response') throw new Error('External Action ingress refused');
-      if (result.response.v !== 1) throw new Error('Plain external Action ingress returned an encrypted response');
-      if (result.response.execution.ok) retainOperation(result.response.execution.result);
-      return result.response.execution;
+      const execution = transportMaterial && envelope.v === 2 && result.response.v === 2
+        ? openExternalActionResponseV2({ envelope: result.response, binding: contentBinding, material: transportMaterial, request: envelope })
+        : result.response.v === 1 ? result.response.execution : null;
+      if (!execution) throw new Error('External Action ingress answered in another form than it was asked');
+      if (execution.ok) retainOperation(execution.result);
+      return execution;
     },
     raw: (input: unknown, requestId: string | null = 'original-request') => rpc.handleRequest({ method: target.machineId + ':' + actionId,
       params: input, ...(requestId ? { requestId } : {}), callerAuthority: 'present_user', machineAdmission: admission }),

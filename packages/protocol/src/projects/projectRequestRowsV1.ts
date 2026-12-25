@@ -7,6 +7,7 @@ import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machi
 import { isProjectCheckoutRemovalActionIdV1, isProjectFiniteActionIdV1, isProjectWorkspaceSyncOpenActionV1, PROJECT_PREPARE_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
 import { PROJECT_DEFINITION_ACTION_IDS } from '../actions/projectDefinitionActionIdsV1.js';
 import type { ActionExecuteResult } from '../actions/executor/types.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveWorkspaceProjectKeyV1, resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '../workspaces/workspaceRefResolutionV1.js';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { createWorkspaceExecutionConfigClientV1, type WorkspaceExecutionSettingsReadResultV1 } from '../workspaces/workspaceExecutionConfigClientV1.js';
@@ -104,9 +105,11 @@ export async function addProjectSetupConsentsV1(actionId: string, rows: ProjectR
 }
 
 /** Adds where the person's Services and scripts run in the folder this request is for. It says nothing about a folder whose saved place can't be read. */
-export async function addProjectExecutionSettingsV1({ actionId, workspaceRefId }: ProjectRequestV1, rows: ProjectRequestRowsV1,
+export async function addProjectExecutionSettingsV1({ actionId, input, workspaceRefId }: ProjectRequestV1, rows: ProjectRequestRowsV1,
   readSettings: (input: Readonly<{ workspace: Readonly<{ serverId: string; refId: string }> }>) => Promise<WorkspaceExecutionSettingsReadResultV1>): Promise<ProjectRequestRowsV1> {
-  if (actionId !== 'localServices.launcher.start' && actionId !== 'localServices.actions.restartManaged'
+  // A terminal that opens with a package script runs that script.
+  const runsScript = isMachineTerminalOpenOrRestartActionIdV1(actionId) && readRecord(readRecord(input).launch).kind === 'package_script';
+  if (!runsScript && actionId !== 'localServices.launcher.start' && actionId !== 'localServices.actions.restartManaged'
     && (!isProjectFiniteActionIdV1(actionId) || actionId === PROJECT_PREPARE_ACTION_ID_V1)) return rows;
   const named = rows.workspaceRefs.filter(({ id }) => id === workspaceRefId);
   const folders = await Promise.all((named.length ? named : rows.workspaceRefs).map(async ref => {
