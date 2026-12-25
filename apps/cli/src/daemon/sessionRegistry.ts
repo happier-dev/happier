@@ -267,6 +267,11 @@ export async function listStoppedScopedSessions(): Promise<StoppedScopedSession[
   return [...kept.values()].filter(({ sessionId }) => !running.has(sessionId));
 }
 
+/** The scoped Sessions this Machine keeps a start of, with or without a runner. */
+export async function listKeptScopedSessionIds(): Promise<ReadonlySet<string>> {
+  return new Set((await readKeptScopedSessions()).kept.keys());
+}
+
 /** What this scoped Session runs again from. Whether a runner is still there is for the start owner to find out. */
 export async function readKeptScopedSession(sessionId: string): Promise<StoppedScopedSession | null> {
   return (await readKeptScopedSessions()).kept.get(sessionId) ?? null;

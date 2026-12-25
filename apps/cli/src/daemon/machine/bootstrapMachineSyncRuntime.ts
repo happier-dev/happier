@@ -70,7 +70,7 @@ import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/s
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
-import { readKeptScopedSession } from '../sessionRegistry';
+import { listKeptScopedSessionIds, readKeptScopedSession } from '../sessionRegistry';
 import { reopenEndedScopedSession, reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
@@ -2371,7 +2371,8 @@ export async function bootstrapMachineSyncRuntime(
               return;
             }
           })).catch(error => logger.warn('[DAEMON RUN] Requester Follow recovery remains pending', serializeAxiosErrorForLog(error)));
-          const pendingRecovery = Promise.all([...bindings.values()].map(async binding => {
+          // One read for the whole pass; its cost must not grow with the number of sign-ins.
+          const pendingRecovery = listKeptScopedSessionIds().then(kept => Promise.all([...bindings.values()].map(async binding => {
             await Promise.all([
               connectedApiMachine.requestSessionMessageReplyRecoveryForSession(binding.sessionId, { retryFailedPublications: true })
                 .catch(error => logger.warn('[DAEMON RUN] Requester reply recovery remains in original custody', error)),
@@ -2379,13 +2380,13 @@ export async function bootstrapMachineSyncRuntime(
                 await machineRpcLifecycleRegistration.restoreSessionAccountUsageLimitRecovery(binding.sessionId)
                   .catch(error => logger.warn('[DAEMON RUN] Requester usage-limit wait remains pending', serializeAxiosErrorForLog(error)));
                 // A Session with a kept start is reopened from it below, and only there.
-                if (await readKeptScopedSession(binding.sessionId)) return;
+                if (kept.has(binding.sessionId)) return;
                 await activateRequesterSession(binding, undefined, retryAfterEndpointPublication, pendingBootstraps.get(binding.sessionId)).catch(error => logger.warn('[DAEMON RUN] Requester pending recovery item failed; custody retained', {
                   sessionId: binding.sessionId, error: serializeAxiosErrorForLog(error),
                 }));
               })(),
             ]);
-          }));
+          })));
           await Promise.all([followRecovery, pendingRecovery, reopenWaitingScopedSessions(scopedReopenHost(retryAfterEndpointPublication))
             .catch(error => logger.warn('[DAEMON RUN] Stopped scoped Sessions could not be checked for waiting messages', serializeAxiosErrorForLog(error)))]);
           await refuseWaitingGuestStarts()

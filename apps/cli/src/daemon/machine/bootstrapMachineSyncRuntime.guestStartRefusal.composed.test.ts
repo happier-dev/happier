@@ -17,12 +17,17 @@ import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type Boot
 
 /** Runs right after this computer looked for a file; the file system itself is real. */
 let afterStat: ((path: string) => Promise<void>) | undefined;
+let keptSessionReads = 0;
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const stat: typeof actual.stat = (async (...input: Parameters<typeof actual.stat>) => {
     try { return await actual.stat(...input); } finally { await afterStat?.(String(input[0])); }
   }) as typeof actual.stat;
-  return { ...actual, stat, default: { ...actual, stat } };
+  const readFile: typeof actual.readFile = ((...input: Parameters<typeof actual.readFile>) => {
+    if (/daemon-(?:scoped-)?sessions/u.test(String(input[0]))) keptSessionReads += 1;
+    return actual.readFile(...input);
+  }) as typeof actual.readFile;
+  return { ...actual, stat, readFile, default: { ...actual, stat, readFile } };
 });
 
 type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
@@ -117,10 +122,10 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
   }
 
   /** Without a signed start the marker is the one of a Session with another owner, such as a Review. */
-  async function keepStart(signed = true) {
+  async function keepStart(signed = true, keptSessionId = sessionId, pid = 12_351) {
     const { installationId } = readOrCreateInstallationIdentitySync();
-    const trackingKey = legacyPidSessionTrackingKey(12_351);
-    await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
+    const trackingKey = legacyPidSessionTrackingKey(pid);
+    await writeSessionMarker({ trackingKey, pid, processStartTimeMs: 1, happySessionId: keptSessionId,
       respawn: { version: 1, directory: '/stored/folder', permissionMode: 'read-only' },
       scopedSessionRequester: { homeServerIdentityId: 'home',
         attribution: { serverId: 'home', accountId: 'guest', machineId, installationId }, sessionKeyDigest: 'c'.repeat(64), picks: {},
@@ -198,6 +203,30 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
     await f.reconnect();
     expect(reopened).toEqual(kept ? [sessionId] : []);
     expect(reported).toEqual(failed);
+  });
+
+  it('reads what it keeps of stopped Sessions as often for many sign-ins as for one', async () => {
+    const sessionIds = Array.from({ length: 8 }, (_, index) => `c12345678901234567890123${index}`);
+    for (const [index, id] of sessionIds.entries()) await removeSessionMarker(await keepStart(true, id, 12_351 + index));
+    const { installationId } = readOrCreateInstallationIdentitySync();
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId };
+    const read = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, ...rest) => {
+      const id = sessionIds.find(candidate => url.includes(`/v2/sessions/${candidate}`));
+      return id ? { status: 200, data: { session: createSessionRecordFixture({ id, encryptionMode: 'plain', metadataLayoutVersion: 1, share: null,
+        ownerMetadata: { t: 'plain', v: { v: 1 } } }), accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } } : await read(url, ...rest);
+    });
+    let signedIn: string[] = [];
+    const f = await computer({ custody: () => ({ status: 'ready', bindings: signedIn.map(id => ({ sessionId: id, attribution })) }) });
+    const readsWith = async (ids: string[]) => {
+      signedIn = ids;
+      keptSessionReads = 0;
+      await f.reconnect();
+      return keptSessionReads;
+    };
+    const one = await readsWith(sessionIds.slice(0, 1));
+    expect(one).toBeGreaterThanOrEqual(sessionIds.length);
+    expect(await readsWith(sessionIds)).toBe(one);
   });
 
   it('says nothing while a waiting hand-over becomes a sign-in here', async () => {
