@@ -79,6 +79,8 @@ export function createSessionSpawnComposedBoundary(
     accountId: string;
     credentials: StoredCredentials;
     onSpawn?: (request: SpawnSessionOptions) => void | Promise<void>;
+    /** The Machine's own sign-in, as the daemon hands it to its Session receiver. */
+    requesterBootstrapBoundary?: Parameters<typeof registerPrivateSpawnSessionRpcHandlers>[0]['requesterBootstrapBoundary'];
   }>,
 ) {
   type SessionRecord = ReturnType<
@@ -119,6 +121,7 @@ export function createSessionSpawnComposedBoundary(
   registerPrivateSpawnSessionRpcHandlers({
     rpcHandlerManager: registrar,
     requireSessionCreationOutcome: true,
+    ...(input.requesterBootstrapBoundary ? { requesterBootstrapBoundary: input.requesterBootstrapBoundary } : {}),
     spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({
       serverId: input.serverId,
       spawnSession: async (request) => {

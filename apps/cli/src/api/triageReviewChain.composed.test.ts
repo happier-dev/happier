@@ -83,6 +83,9 @@ import * as persistence from '@/persistence';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
+import { createOtherComputerSignInToken, registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { PLUGIN_ACTION_EXECUTE_PATH } from '@/plugins/daemon/controlRoutes';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import {
   createDaemonExternalActionContributedApprovalReplay,
@@ -426,6 +429,10 @@ it(
           },
         });
         app.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
+        // Work on another person's Machine runs with the sign-in Home makes for it.
+        registerOtherComputerSignInRoute(app);
+        const otherComputerToken = createOtherComputerSignInToken(accountId, machineId);
+        admittedFixtureAccounts.set(otherComputerToken, accountId);
         app.get(SESSION_FOLLOW_HTTP_PATHS_V1.preferences, async () =>
           SessionAutoFollowPreferencesResponseSchema.parse({
             ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1,
@@ -436,7 +443,7 @@ it(
         const promptLibraryReaders: Array<'requester' | 'requester-terminal' | 'installed'> = [];
         app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async (request, reply) => {
           const bearer = request.headers.authorization;
-          if (bearer === `Bearer ${credentials.token}`) promptLibraryReaders.push('requester');
+          if (bearer === `Bearer ${credentials.token}` || bearer === `Bearer ${otherComputerToken}`) promptLibraryReaders.push('requester');
           else if (bearer === `Bearer ${requesterTerminalCredentials.token}`) promptLibraryReaders.push('requester-terminal');
           else if (bearer === `Bearer ${installedCredentials.token}`) promptLibraryReaders.push('installed');
           else return reply.code(403).send();
@@ -562,6 +569,13 @@ it(
           serverId,
           accountId,
           credentials,
+          requesterBootstrapBoundary: {
+            get installedCredentials() { return installedAccount.credentials; },
+            serverId,
+            serverHttpBaseUrl: origin,
+            happyHomeDir: homeDir,
+            getObservedServerIdentityId: () => serverId,
+          },
           onSpawn: async (request) => {
             // An approved start by the installed Account itself carries no separate
             // requester; a named one can only be this same person.
@@ -813,6 +827,7 @@ it(
         let source:
           | Awaited<ReturnType<typeof createTriageGithubChainSource>>
           | undefined;
+        let terminalDaemon: ReturnType<typeof createDaemonControlApp> | undefined;
         try {
           const accountExecutor = createCliActionExecutor({
             token,
@@ -882,6 +897,9 @@ it(
           await registerMachineApprovalDecisionHomeHttp(app, machineReceiver);
           await registerMachineActionHomeHttp(app, {
             ...machineReceiver, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+          });
+          await registerMachineActionHomeHttp(app, {
+            ...machineReceiver, actionId: 'review.engines.list',
           });
           await registerMachineActionHomeHttp(app, {
             ...machineReceiver,
@@ -1227,6 +1245,46 @@ it(
             receiveMachine,
           );
           await app.ready();
+          // A typed command reaches the daemon of this computer over its private control route.
+          terminalDaemon = createDaemonControlApp({
+            getChildren: () => [],
+            machineId,
+            controlToken: 'triage-chain-control',
+            stopSession: async () => ({ status: 'not_found' }),
+            spawnSession: async () => { throw new Error('A typed command starts through the Action owner'); },
+            requestShutdown: () => {},
+            onHappySessionWebhook: () => {},
+            externalActionApi: {
+              currentServerId: serverId,
+              currentAccountId: accountId,
+              executor: requesterRoot.executor,
+              verifyPat: async () => { throw new Error('A typed command has no API token'); },
+              resolveTarget: async () => { throw new Error('A typed plugin command names no other target'); },
+              resolveInstallationId: () => installationId,
+              resolvePluginExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId }),
+            },
+            pluginChangeService: {
+              requestPluginChange: async () => { throw new Error('No plugin change'); },
+              decidePluginChange: async () => { throw new Error('No plugin change'); },
+              statusPluginChange: async () => ({ kind: 'expired' }),
+              listPendingPluginChanges: async () => ({ changes: [] }),
+              shutdown: async () => {},
+            },
+          });
+          const executeTypedCommand = async (
+            action: string | { pluginId: string; localId: string }, actionInput: unknown,
+          ) => {
+            const ref = typeof action === 'string' ? { pluginId: 'happier.triage', localId: action } : action;
+            const response = await terminalDaemon!.inject({
+              method: 'POST', url: PLUGIN_ACTION_EXECUTE_PATH,
+              headers: { 'x-happier-daemon-token': 'triage-chain-control' },
+              payload: { actionId: `${ref.pluginId}/${ref.localId}`, input: actionInput, surface: 'cli',
+                actionRequestId: randomUUID() },
+            });
+            const { result } = response.json();
+            if (!result?.ok) throw Object.assign(new Error(JSON.stringify(response.json())), { failure: result });
+            return result.result;
+          };
           await runWithServerHttpBaseUrl(origin, async () => {
             const sourceInstanceId =
               await source!.configureSource(accountExecutor);
@@ -1399,14 +1457,16 @@ it(
                 expect(runManagers).toHaveLength(managersBefore);
                 continue;
               }
-              // A terminal command is no press: without an Ask it starts nothing.
-              expect(
-                await submitTriageEntrySessionStart({ executeAction }, input),
-                JSON.stringify({ transportResults, transportFailures }),
-              ).toMatchObject({ type: 'workspacePreparationFailed' });
+              // The computer's owner types the start: that is the wish, and nothing asks for it again.
+              const typed = await submitTriageEntrySessionStart({ executeAction: executeTypedCommand }, input);
+              expect(typed, JSON.stringify({ typed, transportResults, transportFailures, homeErrors,
+                failures: spawn.failures.map(String) })).toMatchObject({
+                type: 'linked', disposition: 'created',
+                review: { observed: { baseSha, headSha }, workspace: { serverId, machineId } },
+              });
               expect(askedActions).toEqual([]);
-              expect(spawn.births).toHaveLength(0);
-              expect(runManagers).toHaveLength(0);
+              expect(spawn.births).toHaveLength(1);
+              expect(runManagers.flatMap(manager => manager.listPublic())).toEqual([]);
               // This person asks to approve both starts from a terminal.
               for (const localId of [
                 TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
@@ -1424,7 +1484,10 @@ it(
               publishAccountSettings();
               const started = await submitTriageEntrySessionStart(
                 { executeAction },
-                input,
+                source!.buildStartInput({
+                  sourceInstanceId, directory: repository.rootPath,
+                  agentTarget: { kind: 'agent', identity: CHAIN_SESSION_AGENT_IDENTITY },
+                }),
               );
               expect(
                 started,
@@ -1474,7 +1537,7 @@ it(
               });
               if (started.type !== 'linked' || !started.review)
                 throw new Error('Expected the retained Review continuation');
-              expect(spawn.births).toHaveLength(1);
+              expect(spawn.births).toHaveLength(2);
               const engineId = buildBackendTargetKeyV2({
                 kind: 'agent',
                 identity: CHAIN_REVIEWER_IDENTITY,
@@ -1722,6 +1785,7 @@ it(
           });
         } finally {
           daemonWork.abort();
+          await terminalDaemon?.close();
           sessionNetworkPeers.clear();
           for (const manager of runManagers) await manager.dispose();
           for (const session of parentSessions) await session.close();

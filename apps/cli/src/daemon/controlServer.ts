@@ -1363,6 +1363,16 @@ export function createDaemonControlApp({
     onRequest: requireAuth,
     schema: { body: DaemonAgentInstallListRequestSchema, response: { 200: DaemonAgentInstallListResponseSchema } },
   }, async () => await getDaemonAgentInstallJobOwner().list());
+  /** The owner of this computer, asking here: this private server's token stands for their own sign-in. */
+  const readLocalOwnerCustody = async (signal: AbortSignal) => {
+    let origin: Awaited<ReturnType<NonNullable<DaemonExternalActionApi['resolvePluginExecutionOriginContext']>>> = null;
+    try { origin = await externalActionApi?.resolvePluginExecutionOriginContext?.() ?? null; }
+    catch { signal.throwIfAborted(); }
+    const installationId = externalActionApi?.resolveInstallationId?.();
+    return origin?.machineId === machineId && installationId && externalActionApi?.currentAccountId ? Object.freeze({
+      serverIdentityId: origin.serverIdentityId, accountId: externalActionApi.currentAccountId, machineId, installationId,
+    }) : undefined;
+  };
   if (externalActionApi) {
     app.post(PRIVATE_ACTION_INPUT_CONTINUE_PATH, { preHandler: requireAuth }, async (request, reply) => {
       const failure = (code: string): ActionExecuteResult => ({ ok: false, errorCode: code, error: code });
@@ -1444,15 +1454,7 @@ export function createDaemonControlApp({
               surface, authority, signal: lifetime.signal,
             });
           }
-          let origin: Awaited<ReturnType<NonNullable<DaemonExternalActionApi['resolvePluginExecutionOriginContext']>>> = null;
-          try { origin = await externalActionApi.resolvePluginExecutionOriginContext?.() ?? null; }
-          catch { lifetime.signal.throwIfAborted(); }
-          const installationId = externalActionApi.resolveInstallationId?.();
-          const authenticatedLocalRootCustody = origin?.machineId === machineId && installationId
-            && externalActionApi.currentAccountId ? Object.freeze({
-              serverIdentityId: origin.serverIdentityId, accountId: externalActionApi.currentAccountId,
-              machineId, installationId,
-            }) : undefined;
+          const authenticatedLocalRootCustody = await readLocalOwnerCustody(lifetime.signal);
           const result = await approvalAcknowledgement.execute({ actionId: parsed.data.actionId, surface, signal: lifetime.signal,
             ...(streamsApproval ? { onApprovalRequested: (approval: ActionApprovalRequestCreatedResult) => {
               writeFrame({ ok: true, result: approval });
@@ -1695,6 +1697,10 @@ export function createDaemonControlApp({
         } else if (request.surface === 'cli') {
           runtimeAccountId = daemonAccountId;
         }
+        // A typed command outside a Session is its owner's own; a Session, an Agent or MCP names its requester elsewhere.
+        const authenticatedLocalRootCustody = request.surface === 'cli' && !request.defaultSessionId
+          ? await readLocalOwnerCustody(signal) : undefined;
+        const authority = resolveInvocationAuthority({ credential: 'terminal', surface: request.surface });
 
         if (externalActionApi
           && (request.actionId === 'action.spec.search'
@@ -1710,9 +1716,10 @@ export function createDaemonControlApp({
             {
               surface: request.surface,
               signal,
-              authority: resolveInvocationAuthority({ credential: 'terminal', surface: request.surface }),
+              authority,
               actionCaller: { kind: 'host' },
               ...(runtimeAccountId ? { runtimeAccountId } : {}),
+              ...(authenticatedLocalRootCustody ? { authenticatedLocalRootCustody } : {}),
               ...(request.requiredDangerLevel ? { requiredContributedActionDangerLevel: request.requiredDangerLevel } : {}),
               ...(request.defaultSessionId ? { defaultSessionId: request.defaultSessionId } : {}),
               ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
@@ -1742,6 +1749,8 @@ export function createDaemonControlApp({
         }
         return await executeAppliedDaemonPluginActionWithController(
           request, pluginReloadController, pluginActionCurrentIntent, signal, runtimeAccountId,
+          authenticatedLocalRootCustody
+            ? { surface: request.surface, authority, actionCaller: { kind: 'host' }, authenticatedLocalRootCustody } : undefined,
         );
       },
       ...(pluginActionCurrentIntent ? { requestCurrentIntent: pluginActionCurrentIntent } : {}),

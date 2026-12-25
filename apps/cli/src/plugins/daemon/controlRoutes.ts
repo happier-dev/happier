@@ -4,6 +4,7 @@ import { NpmRegistryProfileIdV1Schema } from '@happier-dev/protocol/rpc/npmRegis
 import { ExpectedMarketplaceListingV1Schema } from '@happier-dev/protocol/marketplace/internal';
 import { PluginUpdatePolicyV1Schema } from '@happier-dev/protocol/marketplace/pluginUpdatePolicyV1';
 import { PluginGitInstallSourceSchema } from '@happier-dev/protocol/plugins/source-spec';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { WorkflowRunStartedByV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 
@@ -175,6 +176,8 @@ export async function executeAppliedDaemonPluginActionWithController(
   ) => Promise<TargetActionCurrentIntentResult>,
   signal?: AbortSignal,
   runtimeAccountId?: string,
+  /** The owner of this computer typed the command, as the authenticated control route found. Never read from the request. */
+  ownerCommand?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller' | 'authenticatedLocalRootCustody'>,
 ): Promise<PluginActionExecutionAttempt> {
   const { executeContributedAction } = await import('@/plugins/runtime/invocation/actions/executeContributedAction');
   const lease = await reloadController.acquireExecutableRuntimeRegistry(signal, { recoverAccountCensus: true });
@@ -193,6 +196,7 @@ export async function executeAppliedDaemonPluginActionWithController(
       daemonHoldsApprovalWaiter: true,
       ...(runtimeAccountId || request.actionRequestId ? { approvalContext: {
         ...(runtimeAccountId ? { runtimeAccountId } : {}),
+        ...ownerCommand,
         ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
       } } : {}),
       runtimeRegistry: lease.registry,

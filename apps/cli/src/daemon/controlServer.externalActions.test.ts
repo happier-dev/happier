@@ -25,6 +25,8 @@ type ExternalActionApi = Readonly<{
   executor: ExternalActionExecutor;
   resolveTarget: ResolveExternalActionTarget;
   executeOriginalAccountAction?: (request: unknown) => Promise<ActionExecuteResult>;
+  resolveInstallationId?: () => string;
+  resolvePluginExecutionOriginContext?: () => Promise<Readonly<{ serverIdentityId: string; machineId: string }>>;
 }>;
 
 function createApp(
@@ -211,6 +213,33 @@ describe('createDaemonControlApp external Action ingress', () => {
       });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toMatchObject({ matched: true, result: { ok: true, result: { actionRequestId } } });
+    } finally { await app.close(); }
+  });
+
+  it('names the owner of this computer only for a command they typed outside a Session', async () => {
+    const custody: unknown[] = [];
+    const execute: ExternalActionExecutor['execute'] = async (_actionId, _input, context) => {
+      custody.push(context && 'authenticatedLocalRootCustody' in context ? context.authenticatedLocalRootCustody : undefined);
+      return { ok: true, result: {} };
+    };
+    const app = createApp({
+      currentServerId: 'server-local', currentAccountId: 'account-owner',
+      verifyPat: vi.fn(), executor: { execute }, resolveTarget: vi.fn(),
+      resolveInstallationId: () => 'installation-local',
+      resolvePluginExecutionOriginContext: async () => ({ serverIdentityId: 'srv_home', machineId: 'machine-local' }),
+    }, { enablePluginActionRoute: true });
+    try {
+      for (const origin of [
+        { surface: 'cli' }, { surface: 'cli', defaultSessionId: 'session-1' }, { surface: 'mcp' }, { surface: 'agent' },
+      ]) await app.inject({
+        method: 'POST', url: '/plugins/actions/execute',
+        headers: { 'x-happier-daemon-token': 'private-control-token' },
+        payload: { actionId: 'action.invoke', input: { action: { pluginId: 'acme.client', localId: 'apply' } }, ...origin },
+      });
+      expect(custody).toEqual([
+        { serverIdentityId: 'srv_home', accountId: 'account-owner', machineId: 'machine-local', installationId: 'installation-local' },
+        undefined, undefined, undefined,
+      ]);
     } finally { await app.close(); }
   });
 
