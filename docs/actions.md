@@ -13590,7 +13590,9 @@ qualified source checkout and the captured named Script/source reference. This
 source identity survives setup-before-script and is distinct from actual execution
 placement. Account/Home-scoped Scripts selectors therefore observe runs started by
 other clients, not just a local Run receipt. A directly selected native reference
-does not invent a manifest Script name. Observed PTY exit codes remain on the
+does not invent a manifest Script name. A `projectCommand` that is the setup of a
+Session start names the started Session in `destinationSessionId`; the requester
+Session stays in scope. That Session shows and counts the held setup question. Observed PTY exit codes remain on the
 attachment across failure or cancellation; arbitrary native failure details are
 not exposed. Run duration uses the first observed process start and terminal
 settlement, only when a real terminal attachment proves a launch. Queue acceptance

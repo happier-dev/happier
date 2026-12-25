@@ -436,6 +436,8 @@ export const ProjectCommandAttachmentV1Schema = lazyZodSchema(() => z.strictObje
   serverId: ActionOperationIdentifierV1Schema,
   machineId: ActionOperationIdentifierV1Schema,
   workspaceRefId: ActionOperationIdentifierV1Schema,
+  /** The started Session, when this command runs as part of a Session start. Distinct from the requester Session in scope. */
+  destinationSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   cwd: z.string().check(z.minLength(1)),
   /** Final execution-target edge, observed only after its completed clean Sync barrier. */
   lastCleanSyncAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)))),

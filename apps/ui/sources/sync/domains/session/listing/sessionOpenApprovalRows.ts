@@ -1,12 +1,14 @@
 import { addSessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import type { ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { actionOperationSelectors, readActionOperationIntervention, readActionOperationStartedSessionId } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '../../server/serverProfiles';
 import { normalizeSessionAddress, type SessionAddress } from '../sessionAddress';
 import { createSessionListRowOverlay } from './sessionArchiveState';
 import type { SessionListRenderableSession } from './sessionListRenderable';
 
-/** A request the Inbox lists (a secret, an Action) that this Session asked and still waits for. */
+/** A request the Inbox lists (a secret, an Action, a Project's setup) that this Session asked and still waits for. */
 export type SessionOpenApproval = SessionAddress & Readonly<{ observedAt: number }>;
 type ListedApprovals = Readonly<Record<string, ListedOpenApproval>>;
 type ApprovalState = Readonly<{ artifactListedOpenApprovals?: ListedApprovals }>;
@@ -29,7 +31,35 @@ function readAskingSession(entry: ListedOpenApproval): SessionOpenApproval | nul
     return approval;
 }
 
+let heldReviews = NO_OPEN_APPROVALS;
+
+/** Sessions whose own work, or whose start, a computer holds for its person. Unchanged while the same Sessions wait. */
+export function readSessionsWithHeldReview(): readonly SessionOpenApproval[] {
+    const next = actionOperationSelectors.selectActive(actionOperationStore.getSnapshot()).flatMap(({ serverId, snapshot }) =>
+        readActionOperationIntervention(snapshot) !== 'review' || !serverId ? []
+            : [...new Set([snapshot.scope.sessionId, readActionOperationStartedSessionId(snapshot)])].flatMap(sessionId => {
+                const address = sessionId ? normalizeSessionAddress(serverId, sessionId) : null;
+                return address ? [{ ...address, observedAt: snapshot.createdAt }] : [];
+            }));
+    if (next.length !== heldReviews.length || next.some((entry, index) => {
+        const known = heldReviews[index]!;
+        return known.serverId !== entry.serverId || known.sessionId !== entry.sessionId || known.observedAt !== entry.observedAt;
+    })) heldReviews = next.length > 0 ? next : NO_OPEN_APPROVALS;
+    return heldReviews;
+}
+
+let joined: Readonly<{ listed: readonly SessionOpenApproval[]; held: readonly SessionOpenApproval[]; all: readonly SessionOpenApproval[] }> | null = null;
+
 export function readSessionOpenApprovals(state: ApprovalState): readonly SessionOpenApproval[] {
+    const listed = readListedApprovals(state);
+    const held = readSessionsWithHeldReview();
+    if (held.length === 0) return listed;
+    if (listed.length === 0) return held;
+    if (joined?.listed !== listed || joined.held !== held) joined = { listed, held, all: [...listed, ...held] };
+    return joined.all;
+}
+
+function readListedApprovals(state: ApprovalState): readonly SessionOpenApproval[] {
     const listed = state.artifactListedOpenApprovals;
     if (!listed) return NO_OPEN_APPROVALS;
     let approvals = approvalsByListing.get(listed);

@@ -1494,6 +1494,37 @@ describe('finite host operation custody', () => {
       expect(executions).toBe(1);
     } finally { release(); await original; }
   });
+  it('keeps naming the started Session while its Project setup is what the start is doing', async () => {
+    const runtime = createHostActionOperationRuntime({ serverId: 'home', machineId: 'guest', resolveAccountId: async () => 'requester',
+      generateOperationId: () => 'setup-start' });
+    const input = { creationKey: 'setup-creation', executionTarget: { serverId: 'home', machineId: 'guest' },
+      directory: { kind: 'managed' as const }, agentTarget: { kind: 'agent' as const,
+        identity: { pluginId: 'acme.agent', localId: 'coding' } } };
+    const setup = { kind: 'projectCommand' as const, purpose: 'setup' as const, serverId: 'home', machineId: 'guest',
+      workspaceRefId: 'checkout', cwd: '/repo' };
+    let release!: () => void;
+    const completion = new Promise<void>(resolve => { release = resolve; });
+    let published!: () => void;
+    const setupPublished = new Promise<void>(resolve => { published = resolve; });
+    const start = runtime.observeExecution({ actionId: 'session.spawn_new', input, actionRequestId: input.creationKey,
+      execute: async ({ operationAcceptance, operationOwnerUpdate }) => {
+        operationAcceptance!.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: 'created-session' });
+        operationOwnerUpdate!.update({ domainRef: setup });
+        operationOwnerUpdate!.update({ domainRef: { ...setup, terminalId: 'setup-output' } });
+        published();
+        await completion;
+        return { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'created-session',
+          executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
+          initialInput: { status: 'notRequested' } } };
+      } });
+    try {
+      await setupPublished;
+      expect(await runtime.handlers.getV2({ operationId: 'setup-start' })).toMatchObject({ kind: 'found', operation: {
+        state: 'running', domainRef: { ...setup, terminalId: 'setup-output', destinationSessionId: 'created-session' } } });
+    } finally { release(); await start; }
+    expect(await runtime.handlers.getV2({ operationId: 'setup-start' })).toMatchObject({ kind: 'found', operation: {
+      state: 'succeeded', domainRef: { ...setup, terminalId: 'setup-output', destinationSessionId: 'created-session' } } });
+  });
   it('keeps one keyed Session creation call attached after acceptance until its operation settles', async () => {
     const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester',
       generateOperationId: () => 'settling-spawn-operation' });

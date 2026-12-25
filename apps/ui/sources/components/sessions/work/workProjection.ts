@@ -12,7 +12,7 @@ import {
 import { withOutstandingReports, type SessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
 import type { AgentActivityEntry } from '@/sync/domains/session/agentActivity';
-import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { readActionOperationStartedSessionId, type ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { resolveActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationStore';
 import { canRequestActionOperationStop } from '@/components/inbox/actionOperations/actionOperationPresentation';
@@ -506,7 +506,8 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         const attachment = snapshot.domainRef;
         if (attachment?.kind !== 'projectCommand' || !input.serverId || !input.accountId
             || serverId !== input.serverId
-            || snapshot.scope.accountId !== input.accountId || snapshot.scope.sessionId !== input.sessionId) continue;
+            || snapshot.scope.accountId !== input.accountId
+            || (snapshot.scope.sessionId !== input.sessionId && readActionOperationStartedSessionId(snapshot) !== input.sessionId)) continue;
         const key = `operation:${actionOperationAddressKey({ serverId, operationId: snapshot.operationId })}`;
         if (seenOperations.has(key)) continue;
         seenOperations.add(key);

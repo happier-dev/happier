@@ -1,6 +1,7 @@
 import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { readSessionArchivePending, readSessionArchiveOperationsForServers, projectSessionArchiveRow, projectSessionArchiveRowsByServerId } from '../domains/session/listing/sessionArchiveState';
-import { projectSessionOpenApprovalRow, projectSessionOpenApprovalRowsByServerId, readSessionOpenApproval, readSessionOpenApprovals, type SessionOpenApproval } from '../domains/session/listing/sessionOpenApprovalRows';
+import { projectSessionOpenApprovalRow, projectSessionOpenApprovalRowsByServerId, readSessionOpenApproval, readSessionOpenApprovals, readSessionsWithHeldReview, type SessionOpenApproval } from '../domains/session/listing/sessionOpenApprovalRows';
+import { actionOperationStore } from '../domains/actionOperations/actionOperationStore';
 import { resolveSessionRpcAvailabilityState } from '../domains/session/sessionRpcAvailability';
 import React from 'react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
@@ -1231,12 +1232,18 @@ export function useSessionListRenderableWithServerScope(
     () => (normalizedSessionId ? [['state', 'artifactApprovalArtifactsBySessionId', normalizedSessionId]] : EMPTY_STORAGE_PATHS),
     [normalizedSessionId],
   );
+  useSessionsWithHeldReview();
   const openApproval = useStoragePathsSelector(
     openApprovalPaths,
     (state) => (targetServerId && normalizedSessionId
       ? readSessionOpenApproval(state, { serverId: targetServerId, sessionId: normalizedSessionId }, resolveScopeId) : null),
   );
   return projectSessionArchiveRow(projectSessionOpenApprovalRow(row, openApproval), pending);
+}
+
+/** Work a computer holds for its person lives beside the storage state; a row reader follows both. */
+function useSessionsWithHeldReview(): void {
+  React.useSyncExternalStore(actionOperationStore.subscribe, readSessionsWithHeldReview, readSessionsWithHeldReview);
 }
 
 /** One fact of a Home-qualified list row; a reader subscribes to that fact, not to the whole row. */
@@ -1325,6 +1332,7 @@ export function useSessionListRowsByServerId<T>(
   select?: (rows: SessionsDomainSlice['sessionListRowsByServerId'], changes: SessionListRowChanges | null) => T,
 ) {
   const serverProfilesGeneration = useServerProfilesGeneration();
+  useSessionsWithHeldReview();
   const serverIdsKey = serverIds ? serverIds.join('\u0001') : null;
   const selectedServerIds = React.useMemo(
     () => (serverIds
@@ -1649,13 +1657,14 @@ export function useSessionListRowRenderablesForItems(
     [itemKeys, resolveScopeId],
   );
   const store = getStorage();
-  const subscribeRows = React.useCallback((listener: () => void) => (
-    subscriptionPaths.length === 0
-      ? () => {}
-      : subscribeStoragePaths(subscriptionPaths, event => {
-        if (event.kind === 'state') listener();
-      })
-  ), [subscriptionPaths]);
+  const subscribeRows = React.useCallback((listener: () => void) => {
+    if (subscriptionPaths.length === 0) return () => {};
+    const leaveRows = subscribeStoragePaths(subscriptionPaths, event => {
+      if (event.kind === 'state') listener();
+    });
+    const leaveHeldReviews = actionOperationStore.subscribe(listener);
+    return () => { leaveRows(); leaveHeldReviews(); };
+  }, [subscriptionPaths]);
   const previousMap = React.useRef(emptySessionListRowRenderablesByKey);
   const select = React.useMemo(() => {
     let previousRows: StorageState['sessionListRowsByServerId'] | undefined;

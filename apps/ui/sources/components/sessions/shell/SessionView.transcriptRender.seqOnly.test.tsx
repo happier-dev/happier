@@ -986,6 +986,31 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await screen.unmount();
     });
 
+    it('shows the transcript, where Project setup asks, for a Session without messages whose start waits on that question', async () => {
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const scope = runtime.accountScope;
+        if (!scope) throw new Error('Expected the real transcript Account scope');
+        sessionState.seq = 0;
+        const start = { version: 1 as const, operationId: 'held-start', revision: 1, actionId: 'session.spawn_new', state: 'running' as const,
+            scope: { accountId: scope.accountId, machineId: 'm1' }, title: 'Start Session', createdAt: 1, startedAt: 1,
+            cancellation: 'supported' as const, domainRef: { kind: 'projectCommand' as const, purpose: 'setup' as const, serverId: scope.serverId,
+                machineId: 'm1', workspaceRefId: 'checkout', cwd: '/repo', destinationSessionId: 's1' } };
+        const screen = await renderSessionView();
+        expect(chatListRenderSpy).not.toHaveBeenCalled();
+        try {
+            await act(async () => { actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [{ ...start, setupReview: {
+                kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed', reviewedEffect: {} } }] }); });
+            expect(chatListRenderSpy).toHaveBeenCalled();
+            chatListRenderSpy.mockClear();
+            // Answered: a Session that still has no messages says so again.
+            await act(async () => { actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [{ ...start, revision: 2 }] }); });
+            expect(chatListRenderSpy).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+            actionOperationStore.reset();
+        }
+    });
+
     it('does not re-run onSessionVisible when realtimeStatus changes', async () => {
         const screen = await renderSessionView();
         const { SessionView } = await import('./SessionView');

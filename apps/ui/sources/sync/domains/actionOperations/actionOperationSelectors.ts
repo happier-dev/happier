@@ -56,6 +56,11 @@ export function readActionOperationTaskQuestion(snapshot: ActionOperationSnapsho
 
 export type ActionOperationSection = 'inProgress' | 'needsAttention' | 'recent';
 
+/** The Session this operation started, also while the start runs the Project's setup. */
+export function readActionOperationStartedSessionId(snapshot: ActionOperationSnapshotV1): string | undefined {
+    return snapshot.domainRef && 'destinationSessionId' in snapshot.domainRef ? snapshot.domainRef.destinationSessionId : undefined;
+}
+
 export function readActionOperationIntervention(snapshot: ActionOperationSnapshotV1): 'review' | 'attendance' | null {
     if (isActionOperationTerminal(snapshot.state)) return null;
     if (snapshot.setupReview || isActionOperationReviewHeld(snapshot)) return 'review';
@@ -378,9 +383,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             const operation = all[i]!;
             const { snapshot } = operation;
             const scopeSessionId = snapshot.scope.sessionId;
-            const spawnSessionId = snapshot.domainRef?.kind === 'spawnAttempt'
-                ? snapshot.domainRef.destinationSessionId
-                : undefined;
+            const spawnSessionId = readActionOperationStartedSessionId(snapshot);
             if (scopeSessionId) {
                 const serverKey = `${encodeWorkItemKeyPart(operation.serverId)}|${encodeWorkItemKeyPart(scopeSessionId)}`;
                 append(byServer, serverKey, operation);
@@ -743,7 +746,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             ) {
                 return [{ operation, reason: 'setup_needs_attention' }];
             }
-            if (!isActionOperationTerminal(operation.snapshot.state) && isActionOperationReviewHeld(operation.snapshot)) {
+            if (readActionOperationIntervention(operation.snapshot) === 'review') {
                 return [{ operation, reason: 'review_required' }];
             }
             if (readActionOperationTaskQuestion(operation.snapshot)) return [{ operation, reason: 'attendance_required' }];
@@ -817,7 +820,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
                 if (!isSettledByLaterSuccess(state, operation)) failedWorkItems.add(readActionOperationWorkItemKey(operation));
             } else if (
                 (snapshot.state === 'succeeded' && readFollowUpAttention(state, operation) !== null)
-                || (!isActionOperationTerminal(snapshot.state) && isActionOperationReviewHeld(snapshot))
+                || readActionOperationIntervention(snapshot) === 'review'
                 || readActionOperationTaskQuestion(snapshot) !== null
                 || (!isActionOperationTerminal(snapshot.state) && state.unavailableOperationKeys.has(key))
             ) {

@@ -14,16 +14,15 @@ import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
-import { useSessionActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 
 import { decideProjectSetupConsent, type ProjectSetupDecision } from './projectSetupConsentDecision';
 import { DEFAULT_PROJECT_SETUP_SCOPE, ProjectSetupReviewFacts, ProjectSetupScopeChoice, projectSetupRunLabel } from './ProjectSetupReview';
 import { useProjectSetupMachine } from './useProjectSetupMachine';
+import { isHeldProjectSetupReview, useSessionSetupOperations } from './useSessionSetupReviews';
 
 type Decision = ProjectSetupDecision;
 
@@ -40,18 +39,7 @@ export const ProjectSetupSessionReviews = React.memo(
   ) {
     const transcriptSource = useSessionTranscriptSource();
     const interaction = transcriptSource.useInteraction();
-    const serverId = props.serverId
-      ? resolveServerProfileScopeIdForIdentifier(props.serverId)
-      : null;
-    const homes = React.useMemo(() => (serverId ? [serverId] : []), [serverId]);
-    const bindings = useServerCredentialAccountScopeBindings(homes);
-    const binding = serverId ? bindings.get(serverId) : undefined;
-    const accountId = binding?.isCurrent() ? binding.accountId : null;
-    const operations = useSessionActionOperations({
-      serverId,
-      sessionId: props.sessionId,
-      accountId,
-    });
+    const { serverId, accountId, binding, operations } = useSessionSetupOperations(props);
     // A decided review stays as its settled line after the hold clears, for this mounted transcript.
     const [decided, setDecided] = React.useState<
       ReadonlyMap<
@@ -81,11 +69,7 @@ export const ProjectSetupSessionReviews = React.memo(
     );
     if (!serverId || !accountId) return null;
     const scope: ServerAccountScope = { serverId, accountId };
-    const live = operations.filter(
-      (operation) =>
-        operation.snapshot.setupReview !== undefined &&
-        operation.snapshot.domainRef?.kind === 'projectCommand',
-    );
+    const live = operations.filter(isHeldProjectSetupReview);
     const liveKeys = new Set(live.map(reviewKey));
     const settled = [...decided.values()].filter(
       (entry) => entry.binding === binding && entry.binding.isCurrent() && !liveKeys.has(reviewKey(entry.operation)),

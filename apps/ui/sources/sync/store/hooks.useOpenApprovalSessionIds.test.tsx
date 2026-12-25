@@ -18,6 +18,7 @@ import {
     useOpenApprovalSessionReferences,
 } from '@/sync/domains/state/storage';
 import { storage } from '@/sync/domains/state/storageStore';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 
 type ApprovalTestState = ReturnType<typeof storage.getState>;
@@ -549,7 +550,7 @@ describe('session detail scoped projections', () => {
 });
 
 describe('Session list rows of Sessions with an open request', () => {
-    it('marks the asking Session as waiting for its person until the request is settled', async () => {
+    it.each(['request', 'setup'] as const)('marks the asking Session as waiting for its person until the %s is settled', async (kind) => {
         const previous = storage.getState();
         const serverId = 'waiting-home';
         const row = (id: string) => {
@@ -558,6 +559,14 @@ describe('Session list rows of Sessions with an open request', () => {
         };
         const secret = (status: string) => artifact('secret-request', { title: 'Request a secret', serverId, askingSessionId: 'asks',
             sessionId: 'about', sessions: ['about'], kind: 'approval_request.v1', approvalStatus: status } as never);
+        const start = { version: 1 as const, operationId: 'start', actionId: 'session.spawn_new', state: 'running' as const,
+            scope: { accountId: 'account', machineId: 'machine' }, title: 'Start Session', createdAt: 1, startedAt: 1, cancellation: 'supported' as const,
+            domainRef: { kind: 'projectCommand' as const, purpose: 'setup' as const, serverId, machineId: 'machine', workspaceRefId: 'checkout',
+                cwd: '/repo', destinationSessionId: 'asks' } };
+        const publish = (open: boolean) => kind === 'request'
+            ? publishApprovalTestState({ artifacts: { 'secret-request': secret(open ? 'open' : 'executed') } })
+            : actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...start, revision: open ? 1 : 2, ...(open ? { setupReview: {
+                kind: 'pendingApproval' as const, code: 'project_setup_consent_required' as const, reviewedEffectDigest: 'reviewed', reviewedEffect: {} } } : {}) }] });
         const items = ['asks', 'about'].map(sessionId => ({ type: 'session' as const, serverId, sessionId }));
         storage.setState({ isDataReady: true, sessionListRowsByServerId: { [serverId]: { asks: row('asks'), about: row('about') } } });
         const hook = await renderHook(() => ({
@@ -576,12 +585,13 @@ describe('Session list rows of Sessions with an open request', () => {
         try {
             const quiet = needsYou();
             expect(quiet.list).not.toBe('approval');
-            await act(async () => publishApprovalTestState({ artifacts: { 'secret-request': secret('open') } }));
+            await act(async () => publish(true));
             expect(needsYou()).toEqual({ list: 'approval', rows: 'approval', one: 'approval', about: quiet.about });
-            await act(async () => publishApprovalTestState({ artifacts: { 'secret-request': secret('executed') } }));
+            await act(async () => publish(false));
             expect(needsYou()).toEqual(quiet);
         } finally {
             await hook.unmount();
+            actionOperationStore.reset();
             storage.setState(previous);
         }
     });

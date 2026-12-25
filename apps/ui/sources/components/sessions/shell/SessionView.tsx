@@ -109,6 +109,7 @@ import { layout } from "@/components/ui/layout/layout";
 import { useChromeSafeAreaInsets } from "@/components/ui/layout/useChromeSafeAreaInsets";
 import { useUnistyles } from "react-native-unistyles";
 import { useHappierMaterialColorResolver } from "@happier-dev/plugin-ui/presentation";
+import { useSessionAsksProjectSetup } from '@/components/projects/projectSetup/useSessionSetupReviews';
 import { shouldRenderChatTimelineForSession, shouldOfferLocalControlRelease } from "@/sync/domains/session/control/localControlSwitch";
 import { getActiveServerSnapshot } from "@/sync/domains/server/serverRuntime";
 import { shadowLevelStyle } from "@/shadowElevation";
@@ -466,9 +467,11 @@ function resolveSessionTranscriptTimeline({
     isLocallyAttached,
     pendingMessagesCount,
     committedMessagesCount,
-}: Omit<SessionTranscriptRenderStateInput, 'sessionId'> & Readonly<{ committedMessagesCount: number }>) {
+    asksProjectSetup,
+}: Omit<SessionTranscriptRenderStateInput, 'sessionId'> & Readonly<{ committedMessagesCount: number; asksProjectSetup: boolean }>) {
     const shouldForceRenderTranscriptFooter =
         isForkedSessionV1
+        || asksProjectSetup
         || readExternalSessionLink(readSessionOwnerMetadataView(session)) !== null
         || readExternalSessionOperationPresentationFromMetadata(session.metadata) !== null
         || ((session.seq ?? 0) > 0 && committedMessagesCount === 0);
@@ -488,7 +491,8 @@ function resolveSessionTranscriptTimeline({
 /** The timeline-or-placeholder decision only: it depends on emptiness, so arriving messages do not re-render it. */
 function useSessionTranscriptTimelineDecision({ sessionId, ...input }: SessionTranscriptRenderStateInput) {
     const { hasCommittedMessages } = useSessionTranscriptCommittedPresence(sessionId);
-    return resolveSessionTranscriptTimeline({ ...input, committedMessagesCount: hasCommittedMessages ? 1 : 0 });
+    const asksProjectSetup = useSessionAsksProjectSetup(sessionId, input.session.serverId);
+    return resolveSessionTranscriptTimeline({ ...input, asksProjectSetup, committedMessagesCount: hasCommittedMessages ? 1 : 0 });
 }
 
 function useSessionTranscriptRenderState({
@@ -496,8 +500,9 @@ function useSessionTranscriptRenderState({
     ...input
 }: SessionTranscriptRenderStateInput) {
     const { ids: committedMessageIds, isLoaded } = useSessionTranscriptIds(sessionId);
+    const asksProjectSetup = useSessionAsksProjectSetup(sessionId, input.session.serverId);
     const { shouldForceRenderTranscriptFooter, shouldRenderChatTimeline } = resolveSessionTranscriptTimeline({
-        ...input, committedMessagesCount: committedMessageIds.length,
+        ...input, asksProjectSetup, committedMessagesCount: committedMessageIds.length,
     });
     return {
         committedMessagesCount: committedMessageIds.length,

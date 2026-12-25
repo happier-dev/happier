@@ -813,7 +813,10 @@ export function createActionOperationStore(options?: Readonly<{
       const parsedTitle = update.title === undefined ? undefined : ActionOperationSnapshotV1Schema.shape.title.safeParse(update.title);
       return mutate(operationId, current => {
         const title = parsedTitle?.success ? parsedTitle.data : current.title;
-        const domainRef = update.domainRef ?? current.domainRef;
+        const subject = update.domainRef ?? current.domainRef;
+        // A Session start that is running its Project setup is still the start of that Session.
+        const startedSessionId = current.domainRef && 'destinationSessionId' in current.domainRef ? current.domainRef.destinationSessionId : undefined;
+        const domainRef = subject?.kind === 'projectCommand' && startedSessionId ? { ...subject, destinationSessionId: startedSessionId } : subject;
         if (title === current.title && isDeepStrictEqual(current.domainRef, domainRef)) return current;
         return { ...current, revision: current.revision + 1, title, ...(domainRef ? { domainRef } : {}) };
       });
@@ -859,7 +862,7 @@ export function createActionOperationStore(options?: Readonly<{
       }));
     },
 
-    succeed(operationId: string, result: unknown, completedBirth?: Extract<ActionOperationDomainRefV1, { kind: 'spawnAttempt' }>): ActionOperationSnapshotV1 | null {
+    succeed(operationId: string, result: unknown, completedBirth?: Extract<ActionOperationDomainRefV1, { kind: 'spawnAttempt' | 'projectCommand' }>): ActionOperationSnapshotV1 | null {
       return mutate(operationId, (current) => {
         const settledAt = lifecycleTime(current);
         const { observation: _observation, setupReview: _review, error: _error, ...settled } = current;

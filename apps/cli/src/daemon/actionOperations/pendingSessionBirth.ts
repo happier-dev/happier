@@ -9,6 +9,7 @@ export function createPendingSessionBirth(store: ActionOperationStore, isActive:
   const destinationRef = (scope: ActionOperationScope, id: string, result: SessionSpawnNewActionResultV1) => {
     if (!('sessionId' in result) || result.sessionId === undefined) return;
     const domainRef = store.get(scope, id)?.domainRef;
+    if (domainRef?.kind === 'projectCommand') return { ...domainRef, destinationSessionId: result.sessionId };
     if (domainRef?.kind !== 'spawnAttempt') return;
     const firstTurnLocalId = result.type === 'success' && 'localId' in result.initialInput
       ? result.initialInput.localId : undefined;

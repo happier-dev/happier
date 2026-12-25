@@ -205,6 +205,23 @@ describe('projectWork', () => {
         expect(next.working.find((item) => item.key === 'session:child')).toBe(groups.working.find((item) => item.key === 'session:child'));
         expect(next.working.find((item) => item.key === 'session:child')?.level).toBe(0);
     });
+    it('counts the setup question of a Session start for the Session it started, not only for the one that asked for it', () => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        store.mergeSnapshots({ serverId: 'home', snapshots: [{
+            version: 1, operationId: 'start', revision: 1, actionId: 'session.spawn_new', state: 'running',
+            scope: { accountId: 'account', machineId: 'machine' }, title: 'Start Session', createdAt: 1, startedAt: 1, cancellation: 'supported',
+            domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: 'home', machineId: 'machine', workspaceRefId: 'workspace',
+                cwd: '/repo', destinationSessionId: 'started' },
+            setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed', reviewedEffect: {} },
+        }] });
+        const read = (sessionId: string) => projectWork(input({ serverId: 'home', accountId: 'account', sessionId,
+            actionOperations: selectors.selectForSession(store.getSnapshot(), { serverId: 'home', accountId: 'account', sessionId }) }));
+        expect(read('started').summary).toMatchObject({ outstanding: 1, needsYou: 1 });
+        expect(read('another').summary).toMatchObject({ outstanding: 0, needsYou: 0 });
+        expect(selectors.selectInbox(store.getSnapshot())).toMatchObject([{ reason: 'review_required', operation: { snapshot: { operationId: 'start' } } }]);
+        expect(selectors.selectInboxSummary(store.getSnapshot())).toEqual({ count: 1, hasAttention: true });
+    });
     it('projects an admitted Script once before output exists, retaining its exact target after failure and cancellation', () => {
         const store = createActionOperationStore();
         const selectors = createActionOperationSelectors();
