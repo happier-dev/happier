@@ -36,7 +36,7 @@ import {
     MachineOperationProtocolCapabilitiesV1Schema,
 } from '@happier-dev/protocol';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
-    EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDispatchResponseV1, createExternalActionDaemonDispatchResponse,
+    EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDispatchResponseV1, createExternalActionDaemonDispatchResponse,
     prepareExternalActionResponseEnvelopeV1, prepareExternalActionResponseV2, openExternalActionRequestV2, openExternalActionResponseV2, sealExternalActionRequestV2,
     computeActionInputApprovalDigestV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -2683,6 +2683,99 @@ describe('composed CLI managed Action origination', () => {
                 expect(await resolveMachineAccess({ actorAccountId: otherMember.account.id, machineId: target.machineId })).toBeNull();
             }
         } finally { restoreHttp(); resetActiveAccountSettingsSnapshotForTests(); await instance.close(); }
+    });
+
+    it('lets a member\'s Agent start only the Session a delegated Team Preset names, on the computer that Preset runs on', async () => {
+        const selected = await fixture(true);
+        const requester = await fixture(true);
+        const other = await fixture(true);
+        const team = await db.team.create({ data: { name: 'Agent start Team' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: selected.account.id, role: 'owner' }, { teamId: team.id, accountId: requester.account.id, role: 'member' },
+        ] });
+        const createPreset = async (teamAcquireDelegated: boolean) => {
+            const presetId = crypto.randomUUID();
+            const content = sealManagedMachinePresetContentV1({ presetId, mode: 'plain',
+                content: { v: 1, name: 'Team guest', launch: selected.input.selection.launch }, randomBytes: tweetnacl.randomBytes });
+            expect(await createMachinePreset({ accountId: selected.account.id, authentication: { authenticationAuthority: 'present_user' }, input: {
+                id: presetId, homeId, contentEncryptionMode: 'plain', ...content, owner: { kind: 'team', teamId: team.id },
+                controller: selected.controller, teamAcquireDelegated, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            } })).toMatchObject({ kind: 'saved' });
+            return presetId;
+        };
+        const presetId = await createPreset(true);
+        const withoutDelegation = await createPreset(false);
+        expect(await resolveMachineAccess({ actorAccountId: requester.account.id, machineId: selected.controller.machineId })).toBeNull();
+        const delivered: unknown[] = [];
+        const instance = await app(async request => {
+            delivered.push(ExternalActionDaemonDispatchRequestSchema.parse(request.callParams).executionAuthorization?.binding);
+            return { ok: true, result: { kind: 'invalid_request', errorCode: 'fixture_controller_reached' } };
+        }, () => {}, []);
+        const target = { kind: 'machine' as const, machineId: selected.controller.machineId };
+        const spawnWith = (id: string, machineId: string = target.machineId) => ({
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            executionTarget: { serverId: homeId, machineId }, directory: { kind: 'managed' },
+            sessionPlacement: { kind: 'preset', homeId, presetId: id } } as const);
+        const issue = async (actionId: string, input: unknown, sessionSpawnAdmission?: unknown) => {
+            const requestId = crypto.randomUUID();
+            const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input, ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}) });
+            const response = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                headers: { authorization: `Bearer ${requester.token}` }, payload: { v: 1, machineId: target.machineId, envelope, ...(sessionSpawnAdmission ? { startsWithoutSignIn: true } : {}) } });
+            return { actionId, envelope, response };
+        };
+        const start = (id: string) => issue(SESSION_SPAWN_NEW_ACTION_ID_V1, spawnWith(id), projectApiTokenSessionSpawnAdmissionV1(spawnWith(id), {
+            managedPresetAcquisition: { selection: { kind: 'preset', homeId, id, revision: 0 }, controller: selected.controller } }));
+        const relay = (actionId: string, authorization: unknown, envelope: unknown, machineId: string = target.machineId) => instance.inject({ method: 'POST',
+            url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${requester.token}` },
+            payload: { v: 1, machineId, envelope, executionAuthorization: authorization } });
+        try {
+            // Full access to that computer changes nothing: the Agent still brings no sign-in.
+            const grant = await db.machineGrant.create({ data: { principalKind: 'account', machineId: target.machineId, accountId: requester.account.id,
+                accessLevel: 'admin', accessClass: 'full', createdByAccountId: selected.account.id } });
+            const withFullAccess = await start(presetId);
+            expect(withFullAccess.response.statusCode, withFullAccess.response.body).toBe(200);
+            expect(withFullAccess.response.json().binding).toMatchObject({ restrictedTarget: true,
+                sessionPresetAcquisition: { admission: { delegated: true } } });
+            await db.machineGrant.delete({ where: { id: grant.id } });
+
+            const issued = await start(presetId);
+            expect(issued.response.statusCode, issued.response.body).toBe(200);
+            const authorization = sealManagedControllerActionCodecV1({
+                authorization: ExternalActionExecutionAuthorizationV1Schema.parse(issued.response.json()),
+                material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
+                invocation: { caller: { kind: 'session', sessionId: 'member-session', starterDepth: 1, turnDepth: 2 }, surface: 'agent', authority: 'account_automation',
+                    requesterPolicy: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: issued.envelope.requestId, approvalRequired: false } },
+                installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes });
+            await relay(issued.actionId, authorization, issued.envelope);
+            expect(delivered).toEqual([expect.objectContaining({ actionId: issued.actionId, accountId: requester.account.id,
+                custodianAccountId: selected.account.id, ...selected.controller, restrictedTarget: true,
+                sessionPresetAcquisition: expect.objectContaining({ admission: expect.objectContaining({ delegated: true }) }) })]);
+
+            // The same root reaches no other computer, no other input and no other Action.
+            const elsewhere = { ...issued.envelope, target: { kind: 'machine', machineId: other.controller.machineId } };
+            for (const [actionId, envelope, machineId] of [
+                [issued.actionId, elsewhere, other.controller.machineId],
+                [issued.actionId, { ...issued.envelope, input: spawnWith(withoutDelegation) }, target.machineId],
+                ['machines.command.run', issued.envelope, target.machineId],
+            ] as const) {
+                const changed = await relay(actionId, authorization, envelope, machineId);
+                expect(changed.statusCode, changed.body).toBeGreaterThanOrEqual(400);
+                expect(delivered, `${actionId} ${changed.statusCode} ${changed.body}`).toHaveLength(1);
+            }
+            // Nor does the Home sign anything else for this Agent on that computer.
+            const { sessionPlacement: _placement, ...plainStart } = spawnWith(presetId);
+            for (const refused of [
+                await start(withoutDelegation), await issue(SESSION_SPAWN_NEW_ACTION_ID_V1, plainStart),
+                await issue('machines.command.run', { machineId: target.machineId, command: 'true' }),
+                await issue('daemon.filesystem.readFile', { machineId: target.machineId, path: '/etc/hostname' }),
+            ]) expect(refused.response.statusCode, `${refused.actionId} ${refused.response.body}`).toBeGreaterThanOrEqual(400);
+
+            // Nothing new is signed once the member left. A start signed before gets no computer: machinePresetService.integration.spec.ts.
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: requester.account.id } });
+            const left = await start(presetId);
+            expect(left.response.statusCode, left.response.body).toBeGreaterThanOrEqual(400);
+            expect(delivered).toHaveLength(1);
+        } finally { await instance.close(); }
     });
 
     it('tells an encrypted member that a Team Preset has no encrypted start when its computer refuses the share', async () => {

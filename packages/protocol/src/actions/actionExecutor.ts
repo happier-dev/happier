@@ -690,7 +690,7 @@ import {
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
   admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, createCrewStartDocumentPortsV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
-  resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
+  resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1, isTeamPresetStartDecidedByRequesterV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
 import { readActionNamedMachinesV1, readCrewRunRowSelectorV1, readAgentMachineDriveActionV1, startsOrDrivesMachineV1 } from './agentStartActions.js';
@@ -3966,6 +3966,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const skipSessionApprovalReads = Boolean(
       sessionApproval
       || admittedRequesterPolicy?.admittedSessionCollector
+      || isTeamPresetStartDecidedByRequesterV1(requesterPolicyRoot?.actionId ?? actionId, ctx)
       || (admittedRequesterPolicy && (actionId === REVIEW_START_ACTION_ID_V1 || requesterPolicyRoot?.actionId === REVIEW_START_ACTION_ID_V1)),
     );
     if (!existingAdmission && !skipSessionApprovalReads) {

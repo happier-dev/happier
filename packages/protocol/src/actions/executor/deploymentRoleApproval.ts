@@ -2,6 +2,7 @@ import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '../../j
 import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { sessionProjectFilesOpenChildrenV1 } from '../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { MachineSetupPlanResultV1Schema, readReviewedManagedEnrollmentIdentityV1, type ManagedAcquireInputV1 } from '../../machines/managed/actionsV1.js';
+import { isDelegatedPresetStartV1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { isManagedMachineEnrollmentStepWithoutAccessV1 } from '../../machines/managed/enrollmentIdentityV1.js';
 import { readActionAccountChangeRefusalV1 } from './accountChangeRefusal.js';
@@ -170,6 +171,11 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   const projectFiles: Pick<HostReviewedChildrenPreparationV1, 'children' | 'prepareExecutionContext'> | undefined = spawn
     ? await (deps.prepareSessionSpawnProjectFilesReview?.(spawn, context) ?? { children: sessionProjectFilesOpenChildrenV1(spawn) })
     : undefined;
+  // Somebody else's computer makes a new one for this start and can't ask this person, so their Ask for that step is answered here.
+  const presetCustodian = spawn && !(context.externalActionExecutionAuthorization && isDelegatedPresetStartV1(context.externalActionExecutionAuthorization.binding))
+    ? context.sessionCreationDefaults?.managedPresetControllerAccess?.custodian : undefined;
+  const newComputerChildren: HostReviewedChildrenPlanV1['children'] = !admittedStart && presetCustodian && presetCustodian.accountId !== context.runtimeAccountId
+    ? [{ action: MANAGED_ACQUIRE_ACTION_ID_V1, role: 'acquire-session-sandbox' }] : [];
   const setup = admittedStart ? undefined : spawn?.machineSetupPlanInput;
   if (setup) {
     if (!deps.machineSetupPlan) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
@@ -183,8 +189,8 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
     });
   }
   const declaredChildren = admittedStart ? undefined : params.declaredChildren;
-  const declarations = prepared || projectFiles || declaredChildren ? {
-    children: [...(prepared?.children ?? []), ...(projectFiles?.children ?? []), ...(declaredChildren ?? [])],
+  const declarations = prepared || projectFiles || newComputerChildren.length || declaredChildren ? {
+    children: [...(prepared?.children ?? []), ...(projectFiles?.children ?? []), ...newComputerChildren, ...(declaredChildren ?? [])],
   } : undefined;
   const witness = context.presentUserApproval;
   const retained = params.approvalReplay || witness?.actionId === actionId
@@ -258,9 +264,10 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       && readExplicitActionApprovalPreferenceV1(childId, childSettings, context, scope?.approvalScope) !== true;
     // The person chose the Project's files on the Start they just pressed, and "Bring back…" opens them only to show the
     // changes before anything is applied. Only their own Ask on opening Projects asks again.
+    // The same holds for the computer a Preset makes for this start.
     const childContext = childId === 'projects.open'
       && (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1)
-      && context.surface === 'ui' && context.authority === 'present_user'
+      && context.surface === 'ui' && context.authority === 'present_user' || newComputerChildren.length > 0 && childId === MANAGED_ACQUIRE_ACTION_ID_V1
       ? { ...readChildPolicyContext(), bypassApprovals: true } : readChildPolicyContext();
     const policy = (consumesReview || answeredByCreation) && surface.kind !== 'ambiguous'
       ? { action: child.action, role: child.role, surface: surface.surface }

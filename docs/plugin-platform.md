@@ -6169,6 +6169,11 @@ contents at the same file path invalidate an old artifact. Prepared acquisition
 uses the approved physical artifact without comparing its image digest to the
 different source digest. Member instance names do not change the source receipt.
 
+A member's Session start from a delegated Team preset, their Agent's included,
+follows the member's own Off and Ask first choices for Actions, not those of the
+preset's owner: the choices travel sealed with the start to the computer the preset
+runs on, without the member's sign-in or approval profiles.
+
 For a directly reviewed one-off acquisition, native options compute the effect review and its
 digest once for the selected operands. The receipt builder puts only the digest
 in `reviewedFacts.reviewedEffectDigest`, outside the saved launch choices; the

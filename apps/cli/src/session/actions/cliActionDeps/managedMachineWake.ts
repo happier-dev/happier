@@ -3,6 +3,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { prepareManagedMachineWakeChildren, prepareManagedStartForMessage, type ManagedWakePreparationReads } from '@happier-dev/cli-common/machines/managed';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readCliManagedProvisioners } from '@/machines/managed/provisionerAdmission';
 import { openManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { executeCliManagedMachineRuntimeDemand, readCliManagedMachineTarget, type CliManagedMachineRuntimeAccount } from './managedMachineRuntime';
@@ -45,6 +46,9 @@ export async function prepareCliManagedMachineWake(
             }
         },
     };
+    // A Team's Preset lets this Account start through somebody else's computer. That computer's own state isn't theirs to read.
+    const presetController = request.context.sessionCreationDefaults?.managedPresetControllerAccess;
+    if (presetController && presetController.custodian.accountId !== readAccountIdFromToken(params.provisionerAccount.token)) return null;
     const demand = request.machineRuntimeDemand;
     if (demand?.activation === 'accepted-input' && demand.target.kind === 'session') {
         // The Home places a message, and starts the computers it can. What can't be read here stays with the Home.

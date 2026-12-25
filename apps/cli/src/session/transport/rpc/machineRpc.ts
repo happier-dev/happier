@@ -230,9 +230,12 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   const profilePromise = runWithServerHttpBaseUrl(params.serverUrl,
     () => fetchAccountProfile({ token: params.credentials.token, projection: 'self', ...(signal ? { signal } : {}) }));
   void profilePromise.catch(() => {});
-  const target = await resolveMachineRpcContentCodec({ credentials: params.credentials, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW,
-    serverUrl: params.serverUrl, timeoutMs: DEFAULT_MACHINE_RPC_TIMEOUT_MS, requireCurrentMachine: true,
-    requiredMachineKind: 'persistent', ...(signal ? { signal } : {}) });
+  // The Home already named the computer of a Team's Preset. Somebody else's isn't this person's to read.
+  const presetCustodian = params.context?.sessionCreationDefaults?.managedPresetControllerAccess?.custodian;
+  const target = presetCustodian && presetCustodian.accountId !== (await profilePromise).id ? { access: { custodian: presetCustodian } }
+    : await resolveMachineRpcContentCodec({ credentials: params.credentials, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW,
+      serverUrl: params.serverUrl, timeoutMs: DEFAULT_MACHINE_RPC_TIMEOUT_MS, requireCurrentMachine: true,
+      requiredMachineKind: 'persistent', ...(signal ? { signal } : {}) });
   if (!target.access) return null;
   const profile = await profilePromise;
   const pool = params.context?.sessionCreationDefaults?.multiProviderPool;
@@ -243,10 +246,14 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     || params.context?.actionCaller !== undefined && params.context.actionCaller.kind !== 'host'
     || Boolean(params.context?.causalPermissionAuthority);
   const before = await readRestrictedSpawnBeforeActionSelectionV1(params.context);
+  const requestId = params.context?.actionRequestId ?? randomUUID();
+  const invocation = params.context ? readExternalActionRequesterInvocation(params.context) : undefined;
   const execution = await dispatchOriginalAccountAction({ credentials: params.credentials, actionId: 'session.spawn_new',
     input: params.poolAuthoring ?? projectSessionSpawnNewActionInputV2(parsed.data), target: { kind: 'machine', machineId }, serverHttpBaseUrl: params.serverUrl,
-    serverIdentityId: params.serverIdentityId, requestId: params.context?.actionRequestId ?? randomUUID(),
-    ...(params.context ? { invocation: readExternalActionRequesterInvocation(params.context) } : {}),
+    serverIdentityId: params.serverIdentityId, requestId,
+    // The person's answer, or their "allow", was already given here. The Preset's computer can't ask them again.
+    ...(invocation ? { invocation: startsWithoutSignIn && presetCustodian
+      ? { ...invocation, requesterPolicy: { actionId: 'session.spawn_new' as const, requestId, approvalRequired: false } } : invocation } : {}),
     ...(before !== undefined ? { restrictedSpawnBeforeActionSelection: before } : {}),
     ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
     ...(params.context?.authority ? { authority: params.context.authority } : {}),

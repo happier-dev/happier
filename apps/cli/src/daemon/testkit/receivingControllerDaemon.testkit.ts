@@ -50,6 +50,7 @@ export async function createReceivingControllerDaemon(
     resolveServerFeaturesSnapshot?: DaemonParams['resolveServerFeaturesSnapshot'];
     /** The controller's provider authority, as installed daemon startup supplies it. */
     managedProviderOperationAuthority?: DaemonParams['managedProviderOperationAuthority'];
+    resolveSessionSpawnDirectTargetTransport?: DaemonParams['resolveSessionSpawnDirectTargetTransport'];
   }>,
 ) {
   await writeStoredCredentialsForServerId(input.serverId, input.credentials);
@@ -92,6 +93,9 @@ export async function createReceivingControllerDaemon(
       : {}),
     ...(input.managedProviderOperationAuthority
       ? { managedProviderOperationAuthority: input.managedProviderOperationAuthority }
+      : {}),
+    ...(input.resolveSessionSpawnDirectTargetTransport
+      ? { resolveSessionSpawnDirectTargetTransport: input.resolveSessionSpawnDirectTargetTransport }
       : {}),
     externalActionAccountId: input.custodianAccountId,
     credentials: input.credentials,

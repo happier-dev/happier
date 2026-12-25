@@ -198,7 +198,9 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     const sessionTargetFraming = readSessionActionOriginalTargetFramingV1(operation.actionId);
     let selectedMachineId = sessionTargetFraming === 'caller'
       ? params.machineId : targetMachineId ?? deploymentMachineId ?? params.machineId;
-    if (executionPlacement === 'machine') {
+    // A Team's Preset can run on somebody else's computer. This computer decides the start, and the spawn sends it on as this person's own.
+    const presetCustodianId = admittedSessionBirth?.sessionCreationDefaults?.managedPresetControllerAccess?.custodian.accountId;
+    if (executionPlacement === 'machine' && (presetCustodianId === undefined || presetCustodianId === profile.id)) {
       let ownerMachineId: string | undefined;
       if ((MANAGED_MACHINE_ACTION_IDS_V1 as readonly string[]).includes(operation.actionId)) {
         const parsed = actionSpec.inputSchema.safeParse(operation.input);
@@ -282,7 +284,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
         credentials,
         ...(actionCrypto ? { actionCrypto } : {}),
         // Another receiving computer prepares the preset again by itself.
-        ...(selectedMachineId === params.machineId && admittedSessionBirth?.sessionCreationDefaults?.managedPresetAcquisition
+        ...(selectedMachineId === params.machineId && (presetCustodianId === undefined || presetCustodianId === profile.id) && admittedSessionBirth?.sessionCreationDefaults?.managedPresetAcquisition
           ? { managedPresetAcquisition: admittedSessionBirth.sessionCreationDefaults.managedPresetAcquisition } : {}),
         serverId: params.serverId,
         serverIdentityId: origin.serverIdentityId,

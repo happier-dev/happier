@@ -6,7 +6,8 @@ import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './act
 export { actionStartTargetUnavailableV1, agentStartTeamCredentialUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 export type { AgentStartContextRefusalV1 } from './actionStartDiagnostics.js';
 export type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { admitAgentStartV1, readAgentMachineReachRefusalV1, AgentStartSessionCallerV1Schema, type AgentStartRefusalV1, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
+import { isDelegatedPresetStartV1 } from '../../auth/restrictedMachineCredentialScope.js';
+import { admitAgentStartV1, readAgentMachineReachRefusalV1, readAgentStartCallerWorkDepthV1, AgentStartSessionCallerV1Schema, type AgentStartRefusalV1, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
 import { readMachineReachDenialDetailsV1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, normalizeBackendTargetKeyV2Input, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
@@ -42,6 +43,7 @@ import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js'
 import { projectAccountRoleActionRefusalV1 } from '../../prompts/roles/accountRoleActions.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { isUnapprovedWorkForAnotherPersonV1, OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '../actionRequestAttributionV1.js';
+import { readExternalActionRequesterPolicy } from '../actionApprovalPolicy.js';
 import { actionInputIssueFailure } from './actionInputValidation.js';
 import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1 } from '../executionRunActionPermissionMode.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
@@ -131,12 +133,21 @@ export async function admitActionAgentMachineReachV1(
     return refusal ? refuse(refusal) : { ok: true as const, machineId: resolved.machineId };
 }
 
+/** An Agent's start from a Team Preset that the person's own computer decided and sealed for the Preset's computer. */
+export function isTeamPresetStartDecidedByRequesterV1(actionId: string, context: ActionExecutorContext): boolean {
+    const root = context.externalActionExecutionAuthorization?.binding;
+    return root !== undefined && isDelegatedPresetStartV1(root) && context.actionCaller?.kind === 'session'
+        && readExternalActionRequesterPolicy(actionId, context)?.approvalRequired === false;
+}
+
 /**
  * Agent starts admitted once upstream retain that stamp instead of admitting again:
  * - native Workflow leaves keep the depth stamped by materialization;
  * - a Session-origin root keeps the admission its source host decided with the
  *   requester's policy before Home signed the origin. The stamp counts only for
- *   the signed Action and the exact Session caller the origin names.
+ *   the signed Action and the exact Session caller the origin names;
+ * - a Team Preset's start brings the decision of the person's own computer, sealed for this one, and the
+ *   depth of the Session that asked. This computer can't read that Session.
  */
 export function readAdmittedAgentStartV1(actionId: string, context: ActionExecutorContext,
     input: Readonly<Record<string, unknown>>): Readonly<{ workDepth: number; workspaceWrites?: 'allow' | 'deny' }> | undefined {
@@ -145,6 +156,11 @@ export function readAdmittedAgentStartV1(actionId: string, context: ActionExecut
         // The Run was admitted for the computers its Workflow names, not for one another person brought along.
         return context.agentStartWorkDepth === undefined || context.workflowStepComputerFromRun && isUnapprovedWorkForAnotherPersonV1(context)
             ? undefined : { workDepth: context.agentStartWorkDepth };
+    }
+    if (isTeamPresetStartDecidedByRequesterV1(actionId, context)) {
+        const caller = AgentStartSessionCallerV1Schema.safeParse(context.actionCaller);
+        return caller.success ? { workDepth: readAgentStartCallerWorkDepthV1(caller.data) + 1,
+            ...(context.workspaceWrites ? { workspaceWrites: context.workspaceWrites } : {}) } : undefined;
     }
     return context.externalActionExecutionAuthorization?.binding.actionId === actionId
         && isAgentStartActionInvocationV1(actionId, input) ? readSessionOriginAgentStartAdmissionV1(context) : undefined;

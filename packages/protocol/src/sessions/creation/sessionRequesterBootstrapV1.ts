@@ -105,7 +105,7 @@ export const SessionRequesterBootstrapCredentialsV1Schema = lazyZodSchema(() => 
 /** A request in the person's own name, and its Account key proof. */
 export type ProvenRequesterRequestV1 = Readonly<{ request: unknown; proof?: RequesterAccountKeyProofV1 }>;
 
-/** An encrypted person's saved Off and Ask choices, for another person's Machine that can't open their Settings. */
+/** A person's saved Off and Ask choices, for another person's Machine that starts something for them without their sign-in. */
 export const RequesterActionChoicesV1Schema = lazyZodSchema(() => z.strictObject({
   settings: ActionsSettingsV1Schema,
   settingsVersion: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),

@@ -942,10 +942,16 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     if (sessionSpawnAdmission?.managedPresetAcquisition) {
         if (sessionSpawnAdmission.executionTarget.serverId !== sessionSpawnAdmission.managedPresetAcquisition.selection.homeId
             || sessionSpawnAdmission.executionTarget.machineId !== input.machineId) return { kind: 'denied', code: 'access_denied' };
-        return resolveSessionPresetActionMachineAdmissionInTx(reader, { ...input,
+        const started = await resolveSessionPresetActionMachineAdmissionInTx(reader, { ...input,
             acquisition: sessionSpawnAdmission.managedPresetAcquisition,
             ...(ordinary.kind === 'admitted' ? { ordinaryAdmission: ordinary } : {}),
         });
+        if (started.kind !== 'admitted' || !started.sessionPresetAcquisition?.admission?.delegated
+            || started.custodianAccountId === input.actorAccountId
+            || input.requesterStart?.kind !== 'session' || !input.requesterStart.startsWithoutSignIn) return started;
+        // The person's Agent brings no sign-in to that computer, even where the person has full access.
+        return { ...started, requesterStart: { placement: 'scoped', startsWithoutSignIn: true,
+            effectiveAccessClass: await resolveEffectiveMachineAccessClassInTx(reader, { machineId: input.machineId, actorAccountId: input.actorAccountId }) } };
     }
     if (ordinary.kind === 'admitted' && ordinary.custodianAccountId !== input.actorAccountId
         && (input.actionId === 'machines.managed.acquire' || input.actionId === 'machines.managed.cancel' || input.actionId === 'machines.managed.delete')) {

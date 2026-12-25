@@ -2639,7 +2639,9 @@ describe('captured Account Action response decoding', () => {
         if (!authorization) throw new Error(`Expected the admitted start: ${JSON.stringify(result)}`);
         const opened = openManagedControllerActionCodecV1({ authorization, serverIdentityId: homeId, ...controller,
             installationPrivateKey: controllerKeys.secretKey, includeInvocation: true });
-        expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId, requestId: binding.requestId, approvalRequired: true });
+        expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId, requestId: binding.requestId, approvalRequired: true,
+            // The computer that takes the start decides its later steps by these, too.
+            actionChoices: { settings: { actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } }, settingsVersion: 5 } });
         expect(JSON.stringify([effect?.input, opened?.invocation])).not.toContain(account.credentials.token);
         expect(result).toMatchObject({ ok: true, result: { sessionId: 'member-session' } });
     });

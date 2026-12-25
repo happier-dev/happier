@@ -1026,7 +1026,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         });
     }
     // Captures this person's own Action settings for the receiving Machine to decide by.
-    const attachRequesterPolicy = async (): Promise<ActionExecuteFailure | null> => {
+    const attachRequesterPolicy = async (settingsWithheld = recipientTransport !== undefined): Promise<ActionExecuteFailure | null> => {
         if (!('authentication' in binding) || params.invocation?.requesterPolicy) return null;
         try {
             // The receiver takes this decision as sent, so read the Settings from the Home:
@@ -1049,7 +1049,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     authority: params.invocation?.authority ?? params.authority ?? 'present_user',
                 },
                 requesterPolicy: { requestId: binding.requestId, input, settings, settingsVersion: snapshot.version,
-                    settingsWithheld: recipientTransport !== undefined,
+                    settingsWithheld,
                     ...(projectRows ? { projectRows } : {}),
                     invocation: params.invocation, ...(params.approvedAsk ? { approvedAsk: params.approvedAsk } : {}) },
             });
@@ -1315,7 +1315,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ?? (telemetryKey ? decodeBase64(telemetryKey, 'base64url') : custody?.installationPublicKey);
             if (!installationPublicKey || wake) return failure('admission_unavailable');
             if (isDelegatedPresetStartV1(root)) {
-                const refused = await attachRequesterPolicy();
+                const refused = await attachRequesterPolicy(true);
                 if (refused) return refused;
             }
             try {

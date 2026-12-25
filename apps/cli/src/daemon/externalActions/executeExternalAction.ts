@@ -1489,6 +1489,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const delegatedPresetStart = admittedAuthorization !== undefined && isDelegatedPresetStartV1(admittedAuthorization.binding);
   const context: RpcActionExecutorContext = {
     ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
+    // The steps of a Team Preset's start follow the same person's choices, which came with it.
+    ...(delegatedPresetStart && invocation?.requesterPolicy?.actionChoices
+      ? { actionsSettings: invocation.requesterPolicy.actionChoices.settings } : {}),
     ...(managedSessionCreationTag ? { managedContinuationSessionCreationTag: managedSessionCreationTag } : {}),
     ...(operationOwnerUpdate ? { operationOwnerUpdate } : {}),
     ...(!admittedAuthorization && !input.machineAdmission && !accountPrincipal && !apiTokenPrincipal

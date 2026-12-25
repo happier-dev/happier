@@ -22,6 +22,9 @@ import {
   parseExternalActionDaemonDispatchResultV1,
   projectExternalActionApprovalDecisionAdmissionV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { SessionLookupByTagsRequestV2Schema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -172,7 +175,7 @@ type AcquireCase = Readonly<{
   /** An Agent start stamps the root; without it the acquire is an ordinary unstamped Session Action. */
   agentStart?: false;
   /** The member's own Action policy for an Agent's acquire. */
-  memberPolicy: 'ask' | 'allow';
+  memberPolicy: 'ask' | 'allow' | 'off' | 'ask-for-computer';
   /** The member no longer holds a grant on the owner's controller Machine. */
   controllerGrant?: 'revoked';
   /** A Team preset whose owner delegated acquisition: the member holds no grant on its controller Machine. */
@@ -192,6 +195,14 @@ type AcquireCase = Readonly<{
   startApprovalProfileId?: null;
   /** Start under the same dispatcher with the member's own cloud preset, which no computer manages. */
   homeMadePreset?: true;
+  /** Start under the same dispatcher with the owner's delegated Team preset. */
+  teamPresetStart?: true;
+  /** The member's Ask for new computers stands in the calling Session's approval profile, not in their settings. */
+  asksInProfile?: true;
+  /** The Preset isn't delegated: the member starts it by their own access to its computer. */
+  byOwnAccess?: true;
+  /** Home finds the controller's computer without a connection when it relays. */
+  controllerOffline?: true;
   /** Whose message caused this turn: the member's when absent, a guest's, or a visitor's without an Account. */
   turnOf?: 'guest' | 'visitor';
   sessionHomeUrl?: string;
@@ -214,7 +225,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     credentialProvenance: 'stored_session' as const,
   };
   const ownerCredentials = { token: accountToken('owner'), encryption: null };
-  const actionId = acquire.startPreset || acquire.homeMadePreset ? SESSION_SPAWN_NEW_ACTION_ID_V1 : 'machines.managed.acquire';
+  const actionId = acquire.startPreset || acquire.homeMadePreset || acquire.teamPresetStart ? SESSION_SPAWN_NEW_ACTION_ID_V1 : 'machines.managed.acquire';
   if (acquire.guestEnrollment) {
     const payload = await createCliPayloadFixture();
     vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payload.payloadRoot);
@@ -223,7 +234,10 @@ async function runMemberAcquire(acquire: AcquireCase) {
       await payload.cleanup();
     });
   }
-  const policyFor = (policy: 'ask' | 'allow') => normalizeActionsSettingsV1(policy === 'ask'
+  const policyFor = (policy: 'ask' | 'allow' | 'off' | 'ask-for-computer') => normalizeActionsSettingsV1(policy === 'ask-for-computer'
+    ? { v: 1, actions: acquire.asksInProfile ? {} : { 'machines.managed.acquire': { approvalRequiredSurfaces: ['agent'] } },
+      approvalWaivedSurfaces: { [actionId]: ['agent'] } } : policy === 'off'
+    ? { v: 1, actions: { [actionId]: { disabledSurfaces: ['agent'] } } } : policy === 'ask'
     ? { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }
     : { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
   // The owner waives Agent acquires on its own Account, so an Ask at its
@@ -294,7 +308,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       }),
       accountActionCredentials: credentials,
       requesterCredentials: credentials,
-      ...(acquire.startPreset || acquire.homeMadePreset ? { resolveSessionSpawnDirectTargetTransport: () => spawnTransport } : {}),
+      ...(acquire.startPreset || acquire.homeMadePreset || acquire.teamPresetStart ? { resolveSessionSpawnDirectTargetTransport: () => spawnTransport } : {}),
       ...(acquire.homeMadePreset ? { managedProviderOperationAuthority: createControllerProviderAuthority() } : {}),
       homeServerIdentityId: homeId,
       ...(acquire.sessionHomeUrl ? { serverUrl: acquire.sessionHomeUrl } : {}),
@@ -390,6 +404,14 @@ async function runMemberAcquire(acquire: AcquireCase) {
   >[] = [];
   /** Approval Artifacts by id, with the Account whose Home stored them. */
   const artifacts = new Map<string, Record<string, unknown> & { id: string }>();
+  if (acquire.asksInProfile) {
+    const profile = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: 'Asks for computers',
+      actions: { 'machines.managed.acquire': { approvalRequiredSurfaces: ['agent' as const] } } } };
+    artifacts.set('asks-for-computers', { id: 'asks-for-computers', ownerAccountId: 'requester', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+      kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      header: encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(profile)),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify(profile) }) });
+  }
   onTestFailed(() => console.error('Member acquire boundary outcomes', JSON.stringify({ homeRequests,
     origins: mints.map(mint => mint.sessionActionOrigin), artifacts: [...artifacts.keys()] })));
   vi.mocked(axios.get).mockImplementation(async (...args) => {
@@ -427,13 +449,19 @@ async function runMemberAcquire(acquire: AcquireCase) {
     // The live calling Session records the permission mode its turn runs under,
     // through the same metadata writer its runner uses.
     if (path === `/v2/sessions/${h.sessionId}`) {
+      // The preset's owner can't open the member's Session.
+      if (account === 'owner') throw Object.assign(new axios.AxiosError('Request failed with status code 404', 'ERR_BAD_REQUEST'),
+        { response: { status: 404, data: { error: 'Session not found' } } });
       const read = await homeRead(...args);
       const session = read.data.session;
       return { ...read, data: { ...read.data, session: { ...session, metadata: JSON.stringify(
-        applyPermissionModeIntentSessionMetadata(JSON.parse(session.metadata), { permissionMode: 'default', updatedAt: 1 })) } } };
+        { ...applyPermissionModeIntentSessionMetadata(JSON.parse(session.metadata), { permissionMode: 'default', updatedAt: 1 }),
+          ...(acquire.asksInProfile ? { approvalProfileId: 'asks-for-computers' } : {}) }) } } };
     }
     // Without a grant, Home's exact Machine read answers as for any Machine the actor cannot see.
-    if (path === `/v1/machines/${OWNER_MACHINE_ID}` && (acquire.controllerGrant === 'revoked' || acquire.delegated))
+    if (path === `/v1/machines/${OWNER_MACHINE_ID}` && (acquire.controllerGrant === 'revoked' || acquire.delegated)
+      // The owner's own computer reads itself.
+      && !(acquire.teamPresetStart && readRequestAccount(args[1]) === 'owner'))
       throw Object.assign(new axios.AxiosError('Request failed with status code 404', 'ERR_BAD_REQUEST'),
         { response: { status: 404, data: { error: 'Machine not found' } } });
     // The owner's controller Machine, which the member reaches through its Team grant.
@@ -596,13 +624,18 @@ async function runMemberAcquire(acquire: AcquireCase) {
     // Home's admitted-root relay: the member's HTTP body arrives as JSON, and Home
     // forwards its closed dispatch frame to the owner's Machine socket with the
     // Action API server origin (externalActionDispatcher.ts), as Home delivers it.
-    if (path === '/v1/actions/machines.managed.acquire') {
+    if (path === '/v1/actions/machines.managed.acquire' || acquire.teamPresetStart && path === '/v1/actions/session.spawn_new') {
       const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(args[1])));
       homeRelayed.push(body);
+      if (acquire.controllerOffline) {
+        const refused = projectExternalActionHttpError('target_unavailable', body.envelope.requestId, undefined, undefined, undefined,
+          { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' });
+        return { status: refused.statusCode, data: refused.payload };
+      }
       const authorization = body.executionAuthorization;
       if (!receiverManager || !authorization) return { status: 503, data: { error: 'unavailable' } };
       const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(JSON.parse(JSON.stringify({
-        actionId: 'machines.managed.acquire', envelope: body.envelope, executionAuthorization: authorization,
+        actionId, envelope: body.envelope, executionAuthorization: authorization,
         principal: { accountId: 'requester', authority: 'account_automation', authentication: { kind: 'terminal', tokenEpoch: 0 } },
         placement: { machineId: OWNER_MACHINE_ID, target: body.envelope.target } })));
       controllerReceived.push(dispatch);
@@ -682,8 +715,12 @@ async function runMemberAcquire(acquire: AcquireCase) {
           // Home signs the preset owner's reviewed delegation; callers cannot supply it.
           ...(acquire.delegated ? { managedAcquireDelegation: true } : {}),
           ...(request.envelope.sessionSpawnAdmission?.managedPresetAcquisition ? { sessionPresetAcquisition: {
-            ...request.envelope.sessionSpawnAdmission.managedPresetAcquisition, admission: { delegated: false,
+            ...request.envelope.sessionSpawnAdmission.managedPresetAcquisition, admission: acquire.teamPresetStart ? { delegated: !acquire.byOwnAccess,
+              preset: { id: 'team-preset', homeId, revision: 1, owner: { kind: 'team', teamId: 'team' }, teamAcquireDelegated: !acquire.byOwnAccess,
+                contentEncryptionMode: 'plain', controller }, presetContent: delegatedPresetContent } : { delegated: false,
               preset: (({ content: _content, recipients: _recipients, ...preset }) => preset)(homeMade), presetContent: homeMadeContent } } } : {}),
+          // Home finds no access of this member to the computer the Preset runs on.
+          ...(acquire.teamPresetStart && !acquire.byOwnAccess && request.machineId === OWNER_MACHINE_ID ? { restrictedTarget: true } : {}),
         },
       }),
     };
@@ -709,6 +746,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       resolveServerFeaturesSnapshot: () => ({ status: 'ready',
         features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
       // The owner's installed daemon holds its provider authority, as daemon startup supplies it.
+      ...(acquire.teamPresetStart ? { resolveSessionSpawnDirectTargetTransport: () => ({ ...spawnTransport, machineId: OWNER_MACHINE_ID }) } : {}),
       ...(acquire.delegated ? { managedProviderOperationAuthority: createControllerProviderAuthority() } : {}) });
     receiverManager = receiver.manager;
     controllerMachine = receiver.machine;
@@ -743,10 +781,10 @@ async function runMemberAcquire(acquire: AcquireCase) {
     actionId,
     requestId: h.operationBase().requestId,
     toolCallId: 'tool-acquire',
-    input: acquire.homeMadePreset ? {
-      creationKey: 'agent-home-made-start', directory: { kind: 'managed' },
+    input: acquire.homeMadePreset || acquire.teamPresetStart ? {
+      creationKey: acquire.teamPresetStart ? 'agent-team-preset-start' : 'agent-home-made-start', directory: { kind: 'managed' },
       sessionPlacement: { kind: 'preset', homeId, presetId: 'team-preset', projectFiles: { kind: 'none' } },
-      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } },
+      ...(acquire.teamPresetStart ? {} : { agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } } }),
     } : acquire.startPreset ? {
       creationKey: 'agent-preset-start',
       executionTarget: { serverId: h.requester.bootstrap.attribution.serverId, machineId: 'machine' },
@@ -786,7 +824,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
           admittedPermissionCeiling: 'default', remoteApprovalMaxScope: 'off' } } } : {}),
     },
   });
-  const approvals = (accountId: string) => [...artifacts.values()].filter(artifact => artifact.ownerAccountId === accountId);
+  const approvals = (accountId: string) => [...artifacts.values()].filter(artifact => artifact.ownerAccountId === accountId && artifact.id !== 'asks-for-computers');
   const readApproval = async (artifactId: unknown) => ApprovalRequestV2Schema.parse(await createCliApprovalsArtifactStore({
     credentials, serverHttpBaseUrl: homeUrl }).approvalsGet({ artifactId: String(artifactId) }));
   /** Home requests the controller's handling of the first delivered CALL caused. */
@@ -1425,6 +1463,78 @@ it("a Session agent starts a Session with a cloud preset no computer manages: th
     managedContinuation: expect.objectContaining({ managedId: 'home-made' }) })]);
   // Nothing starts on the agent's own computer.
   expect(run.spawned).toEqual([]);
+}, 180_000);
+
+const TEAM_PRESET_START = { controller: 'owner machine', namesController: false, delegated: true, teamPresetStart: true } as const;
+type TeamPresetStartRun = Awaited<ReturnType<typeof runMemberAcquire>>;
+
+/** The preset's computer took the start as the member's own and asked its provider for exactly one computer. */
+function expectOneTeamPresetStart(run: TeamPresetStartRun) {
+  expect(run.homeRelayed, JSON.stringify(run.outcome)).toHaveLength(1);
+  const root = run.homeRelayed[0]?.executionAuthorization?.binding;
+  expect(root).toMatchObject({ accountId: 'requester', custodianAccountId: 'owner', machineId: OWNER_MACHINE_ID,
+    actionId: 'session.spawn_new', restrictedTarget: true });
+  expect(root?.sessionActionOrigin).toBeUndefined();
+  expect(run.controllerSteps.map(step => step.split(' ')[1])).toEqual(['admit', 'submit', 'report']);
+  // The fixture provider answers its one acquisition with a typed refusal, which the Agent reads.
+  expect(run.controllerReports).toEqual([expect.objectContaining({ managedId: 'delegated-guest',
+    presetContent: { t: 'plain', v: expect.objectContaining({ nativeResult: { kind: 'rejected', code: 'provider_unavailable' } }) } })]);
+  expect(run.homeRequests.filter(request => request.startsWith('requester ') && request.includes(OWNER_MACHINE_ID))).toEqual([]);
+  expect(run.approvals('owner')).toEqual([]);
+}
+
+it("a member's Agent starts a Session with the owner's delegated Team preset although the controller's computer isn't shared with them", async () => {
+  const run = await runMemberAcquire({ ...TEAM_PRESET_START, memberPolicy: 'allow' });
+  expectOneTeamPresetStart(run);
+  // The preset's computer never calls the Home with the member's sign-in.
+  const relayed = run.homeRequests.indexOf('requester POST /v1/actions/session.spawn_new');
+  expect(relayed).toBeGreaterThan(0);
+  expect(run.homeRequests.slice(relayed + 1).filter(request => request.startsWith('requester '))).toEqual([]);
+  expect(run.outcome).toMatchObject({ ok: true, result: { outcome: { ok: false, errorCode: 'provider_unavailable' } } });
+  expect(run.approvals('requester')).toEqual([]);
+}, 180_000);
+
+it("a member's Agent start with the owner's delegated Team preset waits for the member's answer, which then starts it once", async () => {
+  const run = await runMemberAcquire({ ...TEAM_PRESET_START, memberPolicy: 'ask' });
+  expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: true,
+    result: { kind: 'approval_request_created', actionId: 'session.spawn_new' } } } });
+  expect(run.homeRelayed).toEqual([]);
+  const [ask] = run.approvals('requester');
+  const decided = await run.approve(ask?.id);
+  expectOneTeamPresetStart(run);
+  expect(decided).toMatchObject({ response: { execution: { ok: true, result: { execution: { errorCode: 'provider_unavailable' } } } } });
+  expect(run.approvals('requester')).toHaveLength(1);
+}, 180_000);
+
+it.each([['in their settings', {}], ["in the Session's approval profile", { asksInProfile: true }]] as const)(
+  "a member who asks first for new computers %s answers once for their Agent's start with the owner's delegated Team preset", async (_where, choice) => {
+  const run = await runMemberAcquire({ ...TEAM_PRESET_START, memberPolicy: 'ask-for-computer', ...choice });
+  expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: true,
+    result: { kind: 'approval_request_created', actionId: 'session.spawn_new' } } } });
+  expect(run.homeRelayed).toEqual([]);
+  await run.approve(run.approvals('requester')[0]?.id);
+  expectOneTeamPresetStart(run);
+  expect(run.approvals('requester')).toHaveLength(1);
+}, 180_000);
+
+it("a member who switched the start off for their Agents starts nothing with the owner's delegated Team preset", async () => {
+  const run = await runMemberAcquire({ ...TEAM_PRESET_START, memberPolicy: 'off' });
+  expect(JSON.stringify(run.outcome)).toContain('action_disabled');
+  expect(run.homeRelayed).toEqual([]);
+  expect(run.approvals('requester')).toEqual([]);
+}, 180_000);
+
+it("a member's Agent starts nothing where the preset's computer would need the member's sign-in", async () => {
+  const run = await runMemberAcquire({ ...TEAM_PRESET_START, byOwnAccess: true, memberPolicy: 'allow' });
+  expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: false,
+    errorCode: 'requester_account_material_unavailable', error: expect.stringContaining('You can start it yourself in the app') } } });
+  expect(run.homeRelayed).toEqual([]);
+}, 180_000);
+
+it("tells a member's Agent that the computer of the owner's delegated Team preset is offline", async () => {
+  const run = await runMemberAcquire({ ...TEAM_PRESET_START, memberPolicy: 'allow', controllerOffline: true });
+  expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: false,
+    details: { reason: 'machine_offline', remedy: 'reconnect_machine' } } } });
 }, 180_000);
 
 it.each([

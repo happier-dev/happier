@@ -49,6 +49,7 @@ const allows = { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['ui'] } }
 /** 'member' starts with their Team's Preset; its controller belongs to 'owner', who shares nothing else with them. */
 it.each([
   { name: "follows the member's own rules when the owner asks first", ownerActions: asks, memberActions: allows, placement: 'remote', outcome: 'handed over' },
+  { name: "asks the provider for a new computer by the member's own rules", ownerActions: asks, memberActions: allows, placement: 'remote', outcome: 'provider_unavailable' },
   { name: "follows the member's own rules when only the member asks first", ownerActions: allows, memberActions: asks, placement: 'remote', outcome: 'action_interactive_review_required' },
   { name: "refuses a Preset that would run on the owner's own computer", ownerActions: allows, memberActions: allows, placement: 'controller-local', outcome: 'requester_account_material_unavailable' },
   { name: "is refused when it doesn't bring the member's own rules", ownerActions: allows, memberActions: null, placement: 'remote', outcome: 'requester_prepare_unavailable' },
@@ -73,6 +74,7 @@ it.each([
   native.retire();
   const provisioner = nativeManifest.contributes.machineProvisioners[0]!;
   const pluginId = 'acme.project-launch';
+  const newComputer = outcome === 'provider_unavailable';
   const needsCloudAccount = outcome === 'credential_unavailable';
   let machine: ApiMachineClient | undefined;
   let launchedHere = 0;
@@ -92,7 +94,7 @@ it.each([
       'daemon.mjs': `import { factory } from './agent.mjs';
         export function activate(api) {
           api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
-          ${nativeManifest.contributes.actions.map(({ id }) => `api.actions.register(${JSON.stringify(id)}, async () => (${JSON.stringify(roleResult(id))}));`).join('\n')}
+          ${nativeManifest.contributes.actions.map(({ id }) => `api.actions.register(${JSON.stringify(id)}, async () => (${JSON.stringify(id === 'acquire' && newComputer ? { kind: 'rejected', code: 'provider_unavailable' } : roleResult(id))}));`).join('\n')}
           ${needsCloudAccount ? `const unused = async () => { throw new Error('No cloud account is connected'); };
           api.connectedAccounts.register('cloud', { authentication: { modes: { token: { kind: 'manual', complete: unused } } },
             refresh: unused, revoke: unused, status: unused, materialize: unused });` : ''}
@@ -148,6 +150,8 @@ it.each([
   const guest = ManagedMachineV1Schema.parse({ id: 'team-guest', homeId, custodianAccountId: 'owner', controller,
     preset: { id: presetId, revision: 1, contentEncryptionMode: 'plain' }, enrolledMachineId: 'guest', allocation: 'bound',
     creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+  const { enrolledMachineId: _enrolled, ...unallocated } = guest;
+  const requested = ManagedMachineV1Schema.parse({ ...unallocated, allocation: 'unsubmitted' });
   const acquisition = { selection: { kind: 'preset' as const, homeId, id: presetId, revision: 1 }, controller };
   const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'member-preset-start',
     executionTarget: { serverId: homeId, machineId: 'machine' }, directory: { kind: 'managed' },
@@ -169,7 +173,7 @@ it.each([
     account: { accountId: 'member', serverId: homeId }, authentication: principal.authentication,
     context: { actionCaller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
       sessionCreationDefaults: { context: {}, authoredChoices: {}, managedPresetAcquisition: acquisition } },
-    ...(memberActions ? { requesterPolicy: { requestId: envelope.requestId!, input, settings: ActionsSettingsV1Schema.parse(memberActions), settingsVersion: 1 } } : {}) });
+    ...(memberActions ? { requesterPolicy: { requestId: envelope.requestId!, input, settings: ActionsSettingsV1Schema.parse(memberActions), settingsVersion: 1, settingsWithheld: true } } : {}) });
   if (!invocation || 'ok' in invocation) throw new Error(`The member's app could not project its start: ${JSON.stringify(invocation)}`);
   const executionAuthorization = sealManagedControllerActionCodecV1({ authorization: root, invocation,
     material: { type: 'dataKey', machineKey: nacl.randomBytes(32) }, randomBytes: nacl.randomBytes,
@@ -178,6 +182,7 @@ it.each([
   const guestInstallationPublicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url');
   const homePaths: string[] = [];
   const handovers: unknown[] = [];
+  const reports: unknown[] = [];
   const post = vi.mocked(axios.post).getMockImplementation();
   if (!post) throw new Error('Missing Home boundary');
   vi.mocked(axios.post).mockImplementation(async (...args) => {
@@ -189,6 +194,12 @@ it.each([
     if (path === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
     if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
     if (path === '/v1/machines/presets/get') return { status: 200, data: { kind: 'found', preset: { ...presetMetadata, ...content } } };
+    if (newComputer && path.endsWith('/controller/admit')) return { status: 200, data: { machine: requested, presetContent: content, replayed: false } };
+    if (path.endsWith('/controller/submit')) return { status: 200, data: { machine: { ...requested, allocation: 'may-exist' }, submitted: true } };
+    if (path.endsWith('/controller/report')) {
+      reports.push(args[1]);
+      return { status: 200, data: { machine: { ...requested, allocation: 'may-exist' } } };
+    }
     if (path.endsWith('/controller/admit')) return { status: 200, data: { machine: guest, presetContent: enrolledContent, replayed: true } };
     if (path.endsWith('/controller/current')) return { status: 200, data: { machine: guest } };
     if (path.endsWith('/controller/context')) return { status: 200, data: { machine: guest, requestId: envelope.requestId, presetContent: enrolledContent,
@@ -231,6 +242,13 @@ it.each([
     expect(handovers, seen).toEqual([expect.objectContaining({ envelope: expect.objectContaining({
       target: { kind: 'machine', machineId: 'guest' }, input: expect.objectContaining({ creationKey: 'member-preset-start' }) }),
       managedContinuation: expect.objectContaining({ managedId: 'team-guest' }) })]);
+    return;
+  }
+  if (newComputer) {
+    // The fixture provider answers its one acquisition with a typed refusal.
+    expect(reports, seen).toEqual([expect.objectContaining({ managedId: 'team-guest', presetContent: { t: 'plain',
+      v: expect.objectContaining({ nativeResult: { kind: 'rejected', code: 'provider_unavailable' } }) } })]);
+    expect(result, seen).toMatchObject({ response: { execution: { ok: false, errorCode: outcome } } });
     return;
   }
   // Without the member's rules the packet itself isn't valid, so nothing decides in their place.

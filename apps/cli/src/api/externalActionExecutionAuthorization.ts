@@ -1923,7 +1923,7 @@ async function prepareOriginalAccountAction(
   }
   // Captures this person's own Action settings for the receiving Machine to decide by.
   const projectRequesterPolicy = async (
-    invocation: ExternalActionRequesterInvocationV1 | undefined,
+    invocation: ExternalActionRequesterInvocationV1 | undefined, sendsChoices = transportMaterial !== undefined,
   ): Promise<ActionExecuteFailure | ExternalActionRequesterInvocationV1> => {
     try {
       const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
@@ -1946,7 +1946,7 @@ async function prepareOriginalAccountAction(
         },
         requesterPolicy: { requestId: input.requestId, input: input.input,
           settings: snapshot.settings.actionsSettingsV1, settingsVersion: snapshot.settingsVersion,
-          settingsWithheld: transportMaterial !== undefined, ...(projectRows ? { projectRows } : {}), invocation, ...(approvedAsk ? { approvedAsk } : {}) },
+          settingsWithheld: sendsChoices, ...(projectRows ? { projectRows } : {}), invocation, ...(approvedAsk ? { approvedAsk } : {}) },
       });
       if (!projected) return fail('admission_unavailable', 'dispatch.requester_policy');
       return projected;
@@ -2325,10 +2325,14 @@ async function prepareOriginalAccountAction(
       try {
         // A Team Preset's start on such a controller sends no sign-in: its invocation carries this person's Action
         // settings, captured Session defaults and references to secrets. Only the signed admission names one.
-        if (isDelegatedPresetStartV1(root) && !invocation?.requesterPolicy) {
-          const projected = await projectRequesterPolicy(invocation);
+        if (isDelegatedPresetStartV1(root) && !invocation?.requesterPolicy?.actionChoices) {
+          const decided = invocation?.requesterPolicy;
+          // The Preset's computer decides the steps of this start by them, never by its owner's.
+          const projected = await projectRequesterPolicy(invocation, true);
           if ('ok' in projected) return projected;
-          invocation = projected;
+          // An Agent's start was already asked about on this person's computer; that answer stays.
+          invocation = decided && projected.requesterPolicy
+            ? { ...projected, requesterPolicy: { ...projected.requesterPolicy, approvalRequired: decided.approvalRequired } } : projected;
         }
         const controllerCodecMaterial = controllerMaterial
           ?? (isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined);
@@ -2372,6 +2376,9 @@ async function prepareOriginalAccountAction(
             const refusal = await foreignSealRefusal(root.custodianAccountId, encryptedForeignRun);
             if (refusal) return refusal;
           }
+          // An Agent's start never takes the person's sign-in to somebody else's computer.
+          if (foreign && input.startsWithoutSignIn) return { ...fail('requester_account_material_unavailable', 'dispatch.start_without_sign_in'),
+            error: "Your Agent can't start with this Preset, because its computer would need your Account sign-in. You can start it yourself in the app." };
           // A foreign custodian's content is not ours to open; its delivered key stays Home-vouched (docs/encryption.md).
           const installationPublicKey = (encryptedForeignRun ? restrictedInstallationKey : undefined)
             ?? decodeBase64(recipientPublicKey, linkCarrierDispatch || scopedController ? 'base64url' : 'base64');

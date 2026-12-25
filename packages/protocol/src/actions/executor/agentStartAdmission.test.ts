@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionStartTargetUnavailableV1, prepareSessionStartActionInvocationV1, admitActionAgentStartV1, isAgentStartActionInvocationV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { actionStartTargetUnavailableV1, readAdmittedAgentStartV1, prepareSessionStartActionInvocationV1, admitActionAgentStartV1, isAgentStartActionInvocationV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
@@ -11,7 +11,7 @@ import { markSessionListQueryResultV1 } from '../../sessions/awareness/action.js
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import { WorkflowActionFailureV1Schema } from '../../workflows/workflowProgressV1.js';
 import { V2SessionRecordSchema } from '../../sessions/control/contract.js';
-import type { ActionExecutorDeps } from './types.js';
+import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
@@ -23,6 +23,34 @@ const roleTarget = { kind: 'agent' as const, identity: { pluginId: 'role.agent',
 const callerTarget = { kind: 'agent' as const, identity: { pluginId: 'caller.agent', localId: 'agent' } };
 
 describe('canonical Action agent-start adapter', () => {
+  describe("a Team Preset's start on another person's computer", () => {
+    const start = 'session.spawn_new';
+    const context = (changes: Readonly<{ approvalRequired?: boolean; binding?: object }> = {}) => ({
+      actionCaller: { kind: 'session', sessionId: 'asking', starterDepth: 1, turnDepth: 0 },
+      externalRequesterPolicy: { actionId: start, requestId: 'request', approvalRequired: changes.approvalRequired ?? false },
+      externalActionExecutionAuthorization: { v: 1, token: 'token', binding: { actionId: start, requestId: 'request',
+        accountId: 'member', custodianAccountId: 'owner', accountEncryptionMode: 'plain', restrictedTarget: true,
+        authentication: { kind: 'terminal', tokenEpoch: 0 }, sessionPresetAcquisition: { admission: { delegated: true } }, ...changes.binding } },
+    }) as unknown as ActionExecutorContext;
+
+    it('keeps the depth of the Session that asked', () => {
+      expect(readAdmittedAgentStartV1(start, context(), {})).toEqual({ workDepth: 2 });
+    });
+
+    it.each([
+      ['the person still has to answer', context({ approvalRequired: true })],
+      ['the Home did not admit it from a delegated Preset', context({ binding: { sessionPresetAcquisition: { admission: { delegated: false } } } })],
+      ['the person owns the computer', context({ binding: { custodianAccountId: 'member' } })],
+      ['the decision was for another request', context({ binding: { requestId: 'other' } })],
+    ])('admits nothing when %s', (_label, refused) => {
+      expect(readAdmittedAgentStartV1(start, refused, {})).toBeUndefined();
+    });
+
+    it('admits no other Action', () => {
+      expect(readAdmittedAgentStartV1('execution.run.start', context(), {})).toBeUndefined();
+    });
+  });
+
   it.each(['ensure_or_start', 'template'] as const)('admits the nested %s creation through the native start policy', kind => {
     const actionId = kind === 'template' ? BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 : 'execution.run.ensure_or_start';
     const input = kind === 'template'
