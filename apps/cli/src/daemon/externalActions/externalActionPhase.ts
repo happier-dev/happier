@@ -198,7 +198,8 @@ function readFramelessModuleErrorLocation(error: unknown): PhaseErrorLocation | 
       return { kind: 'module_parse', ...(line === undefined ? {} : { line }), ...(column === undefined ? {} : { column }),
         ...readModuleSourceLocation(sourcePrelude) };
     }
-    if (!/^ +at (?:ModuleJob\.)?(?:#asyncInstantiate|#?_instantiate) \(node:internal\/modules\/esm\/module_job:\d+:\d+\)$/u.test(frame)) return undefined;
+    // Node renames this function between versions; its own loader file is the proof.
+    if (!/^ +at [\w.#]*[iI]nstantiate\w* \(node:internal\/modules\/esm\/module_job:\d+:\d+\)$/u.test(frame)) return undefined;
     // The requested specifier can contain arbitrary URL/input data. Project
     // only the source file under the running CLI root and an identifier.
     const missingExport = /^The requested module '[^'\r\n]+' does not provide an export named '([\p{ID_Start}_$][\p{ID_Continue}$]*)'$/u.exec(message)?.[1];
