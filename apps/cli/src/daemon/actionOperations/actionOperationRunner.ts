@@ -721,11 +721,16 @@ export function createActionOperationRunner(deps: Readonly<{
           // still uncertainty and must not replace the original pending reply.
           await sessionBirth.reconcile(request.scope, operationId).catch(() => undefined);
           // A stopped start answers before its launch has ended; the launch's end is what everyone is told.
-          if (controller.signal.aborted) void sessionBirth.reconcile(request.scope, operationId, DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS).catch(() => undefined);
+          if (controller.signal.aborted) await sessionBirth.reconcile(request.scope, operationId, DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS).catch(() => undefined);
           // Store terminal callbacks synchronously acquire publication custody before this release.
           try { await releaseRequesterOperation?.(); }
           catch (error) { logger.warn('Action operation requester cleanup failed', error); }
         }
+      }).then(executionResult => {
+        if (action.actionId !== 'session.spawn_new' || !controller.signal.aborted || !executionResult.ok
+          || SessionSpawnNewActionResultV1Schema.safeParse(executionResult.result).data?.type !== 'pending') return executionResult;
+        const ended = deps.store.get(request.scope, operationId);
+        return (ended && readActionOperationTerminalResultV1(ended)) ?? executionResult;
       });
       // Retain both observations on one invocation. Each spawn caller opts in
       // independently; the receipt never changes the native/input lifecycle.

@@ -1416,7 +1416,7 @@ describe('finite host operation custody', () => {
       expect(reads).toBe(2);
     }
   });
-  it('records a stopped Session start as cancelled when its launch ends, without waiting for somebody to read it', async () => {
+  it('ends a stopped Session start as cancelled, for its caller and everyone else, when its launch ends', async () => {
     let published: unknown;
     const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester',
       publishSnapshot: snapshot => { published = snapshot; },
@@ -1445,12 +1445,12 @@ describe('finite host operation custody', () => {
       } });
     await launched;
     expect(await runtime.handlers.cancel({ operationId: 'stopped-start' })).toEqual({ kind: 'requested' });
-    await start;
     // The setup is still stopping: a read answers at once and claims no end.
     expect(await runtime.handlers.getV2({ operationId: 'stopped-start' })).toMatchObject({ kind: 'found', operation: { state: 'running' } });
     ended = true;
     endLaunch();
-    await expect.poll(() => published).toMatchObject({ state: 'cancelled', domainRef: { destinationSessionId: 'created-session' } });
+    expect(await start).toMatchObject({ ok: false, errorCode: 'cancelled' });
+    expect(published).toMatchObject({ state: 'cancelled', domainRef: { destinationSessionId: 'created-session' } });
   });
   it.each(['opted', 'terminal'] as const)('selects committed Session acceptance separately for every observer when the first caller is %s', async first => {
     const runtime = createHostActionOperationRuntime({ serverId: 'home', machineId: 'guest', resolveAccountId: async () => 'requester',

@@ -1855,8 +1855,8 @@ its launch ends, so the nonce owner answers first: a pending launch remains
 uncertain and its typed refusal settles failure. After a launch that succeeded or
 is no longer known, an authenticated Session, including an archived or inactive
 one, settles creation successfully; a missing row remains uncertain. When a
-person stops the creation, the operation waits in the background for the
-launch's end and settles with it: cancelled, unless the launch had already
+person stops the creation, the operation waits for the launch's end, settles
+with it and answers its caller with it: cancelled, unless the launch had already
 succeeded. Observation does not restore, relaunch or
 send input. A later failed turn cannot undo birth. Initial input may remain
 unconfirmed: the person can open the created Session and resend it. Explicit
