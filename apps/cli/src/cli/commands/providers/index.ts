@@ -87,7 +87,7 @@ function serializeConnectionDetail(connection: ProviderConnectionView) {
 }
 
 function throwServiceError(result: Readonly<{ status: 'error'; error: Readonly<{ code: string }> }>): never {
-  throw new ProviderCliError(result.error.code, `Provider operation failed: ${result.error.code}`, result.error);
+  throw new ProviderCliError(result.error.code, result.error.code, result.error);
 }
 
 function describeAuthoringCandidates(
@@ -307,10 +307,16 @@ export async function executeProvidersCommand(
     });
     if (result.status === 'error') throwServiceError(result);
     if (scope !== 'machine') return answer(`${name} is now ${enable ? 'on' : 'off'} for all computers.`);
+    if (!enable && result.grants.accountEnabled && connection.grants.enabledMachineIds.includes(machineId)) {
+      // The Account cannot see where the address leads or whose computer this is, so the answer names both conditions.
+      return answer(`The separate access of the computer ${JSON.stringify(machineId)} to ${name.replace(/^The/u, 'the')} was removed. `
+        + 'The connection is on for all computers, so that computer can still use it if the address is public there and the computer is not shared with you by another person. '
+        + `To turn it off everywhere, use Settings > Providers or "happier providers disable ${connection.connectionId}".`);
+    }
     if (!enable && !connection.grants.enabledMachineIds.includes(machineId)) {
       return answer(`${name} was already off on the computer ${JSON.stringify(machineId)}. Nothing was changed.`);
     }
-    return answer(`${name} is now ${enable ? 'on' : 'off'} on the computer ${JSON.stringify(machineId)}. Other computers stay as they were.`);
+    return answer(`${name} is now ${enable ? 'on for' : 'off on'} the computer ${JSON.stringify(machineId)}. Other computers stay as they were.`);
   }
   if (subcommand === 'edit') {
     assertOnlyAllowedFlags(args.slice(1), EDIT_FLAGS);

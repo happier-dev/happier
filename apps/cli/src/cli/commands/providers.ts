@@ -60,10 +60,12 @@ export async function handleProvidersCliCommand(
         if (await tryHandleApprovalRequestCreated({ envelopeKind: `providers_${String(args[0] ?? 'unknown').replaceAll('-', '_')}`,
             json, result: cliError.details })) return;
         if (json) {
+            const { describeProviderActionRefusal } = await import('@/providers/lifecycle/presentProviderCliRefusal');
+            const message = describeProviderActionRefusal(cliError.message, cliError.code, cliError.details) ?? cliError.message;
             await printJsonEnvelope({
                 ok: false,
                 kind: `providers_${String(args[0] ?? 'unknown').replaceAll('-', '_')}`,
-                error: { code: cliError.code, message: cliError.message, ...(cliError.details === undefined ? {} : { details: cliError.details }) },
+                error: { code: cliError.code, message, ...(cliError.details === undefined ? {} : { details: cliError.details }) },
             }, { exitCode: 1 });
             return;
         }

@@ -110,6 +110,9 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
     'workflow.authoring.draft.discard': loadWorkflowAuthoringPresentation,
     'workflow.run.review.draft.set': loadWorkflowAuthoringPresentation,
   } satisfies Record<WorkflowAuthoringActionId, () => Promise<ActionCliPresentation>>,
+  'providers.connections.enabled.set': async () => ({
+    classifyResult: (await import('@/providers/lifecycle/presentProviderCliRefusal')).readProviderSwitchRefusal,
+  }),
   'plugins.install': async () => (await import('./pluginDevLoopPresentation')).PLUGIN_DEV_LOOP_CLI_PRESENTATION,
   'plugins.uninstall': async () => (await import('./pluginDevLoopPresentation')).PLUGIN_DEV_LOOP_CLI_PRESENTATION,
   'plugins.enable': async () => (await import('./pluginDevLoopPresentation')).PLUGIN_DEV_LOOP_CLI_PRESENTATION,

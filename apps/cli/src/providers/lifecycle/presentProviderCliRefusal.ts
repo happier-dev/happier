@@ -193,6 +193,12 @@ function presentProviderNotEnabled({ code, connectionId, machineId }: ProviderEr
     + `Enable it for that computer in Settings > Providers, or with "happier providers enable ${connectionId} --machine ${machineId}".`;
 }
 
+/** The computer's own "no" to switching a connection arrives as an Action's output; Agents and the command line report it as the refusal it is. */
+export function readProviderSwitchRefusal(output: unknown): Readonly<{ errorCode: ProviderErrorCodeV1; details: ProviderErrorV1 }> | null {
+  const refusal = isRecord(output) && output.status === 'error' ? ProviderErrorV1Schema.safeParse(output.error).data : undefined;
+  return refusal ? { errorCode: refusal.code, details: refusal } : null;
+}
+
 /** An Action's failure carries a Provider refusal as a code; say it in words, for the command line and for Agents alike. */
 export function describeProviderActionRefusal(message: string | undefined, errorCode: string | undefined, details: unknown,
   modelId?: string): string | undefined {

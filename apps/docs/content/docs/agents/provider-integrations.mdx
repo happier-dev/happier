@@ -55,7 +55,7 @@ For a local router such as Claude Code Router:
 
 The per-machine confirmation is deliberate: `localhost` and private-network addresses can refer to different services on each machine, so Happier does not send credentials to them from another machine without an endpoint-bound machine grant.
 
-In 0.3 development builds, `happier providers disable <connection-id> --machine <machine-id>` turns such a connection off on that machine only; without `--machine` it turns the connection off everywhere. A connection with a public address is on or off for all machines together, so naming one machine is refused and changes nothing.
+In 0.3 development builds, `happier providers disable <connection-id> --machine <machine-id>` turns such a connection off on that machine only; without `--machine` it turns the connection off everywhere. A connection with a public address is on or off for all machines together, so naming one machine is refused and changes nothing. If a machine also has separate access to a connection that is on for all machines, the command removes that separate access and tells you when the machine can still use the connection.
 
 If a supported local Provider such as Ollama or LM Studio is discovered, it appears under **On this machine** and uses the same connection and machine-grant flow.
 

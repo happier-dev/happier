@@ -23,6 +23,10 @@ import { createInMemoryAccountProviderActions } from '@/providers/connections/se
 import type { ProviderConnectionServiceDeps } from '@/providers/connections/service/types';
 import type { ProviderModelLoadResult } from '@/providers/modelManagement/load';
 import { executeProvidersCommand, ProviderCliError, type ProviderCliDependencies } from './index';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { handleProvidersCliCommand } from '../providers';
+import { handleActionsCommand } from '../actions';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { routeProviderCliActions } from './actionDependencies';
@@ -888,7 +892,8 @@ describe('happier providers command domain', () => {
     const h = harness();
     await executeProvidersCommand(['add', '--custom', '--name', 'Local', '--protocol', 'openai-chat',
       '--base-url', 'http://127.0.0.1:8080/v1', '--catalog', 'manual'], h.deps);
-    await executeProvidersCommand(['enable', 'pc_1', '--machine', 'machine-a'], h.deps);
+    expect(await executeProvidersCommand(['enable', 'pc_1', '--machine', 'machine-a'], h.deps))
+      .toMatchObject({ data: { message: expect.stringMatching(/is now on for the computer "machine-a"/) } });
     const grant = settings(h.getRaw()).machineGrants[0]!;
     // Another computer's own yes, saved the way its daemon returns it.
     await h.persistence.updateProviderSettings(value => ({ ...value, machineGrants: [grant, { ...grant, machineId: 'machine-b' }] }));
@@ -925,6 +930,85 @@ describe('happier providers command domain', () => {
     expect(formatHappierMcpToolFailure(asked).content).toEqual([{ type: 'text',
       text: expect.stringMatching(/all computers together.*Nothing was changed.*providers disable pc_1.*without --machine/) }]);
     expect(settings(h.getRaw())).toEqual(on);
+  });
+
+  it.each([
+    { where: 'a public address', address: '1.1.1.1', sharedComputer: false },
+    { where: 'a computer shared with you', address: '1.1.1.1', sharedComputer: true },
+    { where: 'a company name that is still private', address: '10.0.0.2', sharedComputer: false },
+  ])('takes the separate access of one computer away and says what stays on for $where', async ({ address, sharedComputer }) => {
+    const h = harness();
+    await executeProvidersCommand(['add', contributionKey], h.deps);
+    await executeProvidersCommand(['enable', 'pc_1'], h.deps);
+    const resolved = (requiresMachineGrant: boolean) => {
+      const outcome = resolveProviderConnectionForMachine({ providerSettings: settings(h.getRaw()), registry: h.registry,
+        connectionId: ProviderConnectionIdSchema.parse('pc_1'), machineId: 'machine-a', requiresMachineGrant,
+        dnsEvidenceByEndpointUrl: new Map([['https://gateway.example/v1', [address]]]) });
+      if (outcome.status !== 'resolved') throw new Error('Expected a resolved connection');
+      return outcome.record;
+    };
+    const { connectionSecurityFingerprint } = settings(h.getRaw()).accountGrants[0]!;
+    await h.persistence.updateProviderSettings(value => ({ ...value, machineGrants: [{ v: 1 as const, machineId: 'machine-a',
+      connectionId: ProviderConnectionIdSchema.parse('pc_1'), connectionSecurityFingerprint,
+      endpointSetFingerprint: connectionSecurityFingerprint, confirmedAt: 100 }] }));
+
+    const answer = await executeProvidersCommand(['disable', 'pc_1', '--machine', 'machine-a'], h.deps);
+
+    expect(settings(h.getRaw()).machineGrants).toEqual([]);
+    expect(settings(h.getRaw()).accountGrants).toHaveLength(1);
+    expect(answer).toMatchObject({ ok: true, data: { machineId: 'machine-a', scope: 'machine', message: expect.stringMatching(
+      /separate access.*"machine-a".*removed.*on for all computers.*can still use it if.*public.*not shared with you.*"happier providers disable pc_1"/) } });
+    expect(JSON.stringify(answer)).not.toMatch(/is now off/);
+    // What the sentence leaves open is what the computer itself decides afterwards.
+    const usable = resolved(sharedComputer);
+    const endpoint = usable.endpoints[0]!;
+    expect(usable.authorization.authorized && (usable.scope === 'machine' || endpoint.endpointScope === 'account'))
+      .toBe(address === '1.1.1.1' && !sharedComputer);
+  });
+
+  it('says why one computer cannot be switched on alone, in --json, through the Action command and to an Agent', async () => {
+    const h = harness();
+    await executeProvidersCommand(['add', contributionKey], h.deps);
+    const rpc = createProviderConnectionRpcAdapter(h.connectionService);
+    const surfaces = ['cli', 'agent'] as const;
+    const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'providers.connections.enabled.set': [...surfaces] } });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readActionsSettings: () => actionsSettings,
+      providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {}, account: accountActionHost(h.persistence),
+        setDefault: async () => { throw new Error('Unexpected default mutation'); },
+        // Machine RPC is the boundary; the connection owner behind it stays real.
+        rpc: async ({ method, request }) => method === 'daemon.providers.connection.mutate'
+          ? rpc.mutateConnection(DaemonProviderConnectionMutationRequestV1Schema.parse(request.input))
+          : rpc.describeConnections(DaemonProviderConnectionsDescribeRequestV1Schema.parse(request.input)) }) });
+    const execute = (id: Parameters<typeof executor.execute>[0], input: unknown) => executor.execute(id, input, { surface: 'cli', actionsSettings });
+    const deps = routeProviderCliActions(h.deps, execute);
+    const sentence = /all computers together.*Nothing was changed.*happier providers enable pc_1/;
+    const input = { action: 'setEnabled', connectionId: 'pc_1', machineId: 'machine-a', enabled: true, scope: 'machine' };
+    const priorExitCode = process.exitCode;
+    const output = captureStdoutJsonOutput<Record<string, unknown>>();
+    try {
+      const args = ['providers', 'enable', 'pc_1', '--machine', 'machine-a', '--json'];
+      await handleProvidersCliCommand({ args, rawArgv: args, terminalRuntime: null }, async () => deps);
+      expect(output.json()).toMatchObject({ ok: false, error: {
+        code: 'provider_account_scope_required', message: expect.stringMatching(sentence) } });
+    } finally { output.restore(); process.exitCode = priorExitCode; }
+
+    const invoked = captureStdoutJsonOutput<Record<string, unknown>>();
+    try {
+      await handleActionsCommand(['invoke', 'providers.connections.enabled.set', '--input-json', JSON.stringify(input), '--yes', '--json'], {
+        readCredentialsFn: async () => ({ token: 'fixture', encryption: null, credentialProvenance: 'stored_session' }),
+        createExecutorFn: () => ({ ...executor, resolveSessionTarget: async sessionId => ({ ok: true, sessionId }) }),
+      });
+      expect(invoked.json()).toMatchObject({ ok: false, error: {
+        code: 'provider_account_scope_required', message: expect.stringMatching(sentence) } });
+    } finally { invoked.restore(); process.exitCode = priorExitCode; }
+
+    const bridge = createActionToolExecutorBridge({ surface: 'agent', executor, getActionsSettings: () => actionsSettings });
+    const told = await bridge.executeActionByToolName('action_execute', { actionId: 'providers.connections.enabled.set', input }, 'session');
+    if (told.ok) throw new Error('The Agent was told that it worked');
+    const block = formatHappierMcpToolFailure(told).content[0];
+    if (block?.type !== 'text') throw new Error('Missing refusal');
+    expect(JSON.parse(block.text)).toMatchObject({ errorCode: 'provider_account_scope_required', error: expect.stringMatching(sentence) });
+    expect(settings(h.getRaw())).toMatchObject({ accountGrants: [], machineGrants: [] });
   });
 
   it('enables a local Provider on its resolved machine rather than authoring an ineffective Account grant', async () => {
