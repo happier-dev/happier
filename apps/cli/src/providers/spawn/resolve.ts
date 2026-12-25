@@ -977,13 +977,14 @@ export function resolveProviderSpawnDefinitiveRejection(input: Readonly<{
     return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', { connectionId }) };
   }
   try {
-    // Only ambiguity and a kind of endpoint this Agent does not speak are locally
-    // definitive; the resolver's provisional capability result is ignored. Later, the
+    // Only ambiguity and a kind of endpoint or key format this Agent does not speak are
+    // locally definitive; the resolver's provisional capability result is ignored. Later, the
     // model list leaves out such a connection, which reads as an unreachable endpoint.
     const { result } = resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey: input.agentTargetKey,
       endpoints: declaration.endpointTemplates, credential: declaration.credential, agent: support.data,
       model: { id: selection.data.modelId, name: selection.data.modelId } });
-    if (result.status === 'incompatible' && result.reasons.includes('no_compatible_protocol')) {
+    if (result.status === 'incompatible' && result.reasons.every(reason =>
+      reason === 'no_compatible_protocol' || reason === 'credential_transport_unavailable')) {
       return { ok: false, error: createProviderErrorV1(providerBindingIncompatibilityCodeV1(result), { connectionId }) };
     }
   } catch (error) {

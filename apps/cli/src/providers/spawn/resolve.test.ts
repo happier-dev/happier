@@ -1219,6 +1219,21 @@ describe('provider spawn authorization resolver', () => {
       })).toMatchObject({ ok: false, error: { code: 'provider_incompatible_with_agent', action: 'choose_connection', connectionId } });
     });
 
+    it('refuses a probed connection whose key format the Agent cannot send for that, not as unreachable', () => {
+      const basicKey: ResolvedProviderContribution = { ...contribution, definition: ProviderContributionV1Schema.parse({
+        ...definition, compatibilityOverrides: [],
+        endpointTemplates: [{ ...definition.endpointTemplates[0]!, id: 'responses', protocol: 'openai-responses' }],
+        credential: { kind: 'apiKey', required: true, transports: [{ id: 'key', protocols: ['openai-responses'], uses: ['probe', 'runtime'],
+          destination: { kind: 'httpHeader', name: 'x-api-key', format: 'raw' } }] },
+        catalog: { ...definition.catalog, probes: [{ endpointTemplateId: 'responses', path: '/models', parser: 'openai-models' }] },
+      }) };
+      expect(resolveProviderSpawnDefinitiveRejection({
+        selection: definitiveSelection('probe-only'), agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
+        providerSettings: providerSettings(),
+        registry: staticPreflightRegistry(new Map([[canonicalContributionKey, basicKey]])),
+      })).toMatchObject({ ok: false, error: { code: 'provider_credential_transport_unavailable', connectionId } });
+    });
+
     it('keeps a static catalog model eligible when authorization is deferred', () => {
       const result = resolveProviderSpawnDefinitiveRejection({
         selection: definitiveSelection(),
