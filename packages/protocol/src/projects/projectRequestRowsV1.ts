@@ -4,9 +4,8 @@ import { ActionInvokeInputSchema } from '../actions/actionInvokeInput.js';
 import { readDatabaseActionMachineAdmissionV1 } from '../actions/databaseActionMetadata.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machineTerminalActionIdsV1.js';
-import { isProjectFiniteActionIdV1, isProjectWorkspaceSyncOpenActionV1 } from '../actions/projectActionIdsV1.js';
+import { isProjectCheckoutRemovalActionIdV1, isProjectFiniteActionIdV1, isProjectWorkspaceSyncOpenActionV1 } from '../actions/projectActionIdsV1.js';
 import { PROJECT_DEFINITION_ACTION_IDS } from '../actions/projectDefinitionActionIdsV1.js';
-import { PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1 } from '../actions/specs/projectWorkersActionIdsV1.js';
 import type { ActionExecuteResult } from '../actions/executor/types.js';
 import { enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveWorkspaceProjectKeyV1, resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '../workspaces/workspaceRefResolutionV1.js';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
@@ -34,7 +33,7 @@ export function readsProjectRequestRowsV1(actionId: string, input: unknown): boo
     || actionId === 'localServices.launcher.start' || actionId === 'localServices.actions.restartManaged' || actionId === 'execution.run.start'
     || isWorkflowProjectTrustReadActionIdV1(actionId) || isMachineTerminalOpenOrRestartActionIdV1(actionId)
     || PROJECT_DEFINITION_ACTION_IDS.some(id => id === actionId) || isProjectFiniteActionIdV1(actionId)
-    || actionId === PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1;
+    || isProjectCheckoutRemovalActionIdV1(actionId);
 }
 
 /** Only this computer's folders, without the names the person gave them, and what a start in those Projects uses. */

@@ -207,7 +207,9 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
         const row = parsed.data;
         return row.status === 'present' ? { status: 'present', revision: row.revision, value: await open(project, row.content, context) } : row;
     }
-    async function readCheckoutTeardownTrust(project: QualifiedProjectTrustProjectV1): Promise<ProjectTrustValueV1 | null> {
+    async function readCheckoutTeardownTrust(project: QualifiedProjectTrustProjectV1): Promise<Pick<ProjectTrustValueV1, 'reviewedEffectDigest'> | null> {
+        const sent = await readSentSetup(project);
+        if (sent) return sent.trustedSetup ? { reviewedEffectDigest: sent.trustedSetup } : null;
         const binding = input.authorization?.binding;
         const proof = binding && isProjectCheckoutRemovalActionIdV1(binding.actionId) ? {
             actionId: binding.actionId, role: PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1,
@@ -235,7 +237,7 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
         readCheckoutTeardownTrust,
         /** The accepted checkout supplies the Project before teardown can retire its rows. */
         captureCheckoutTeardownConsent(project: QualifiedProjectTrustProjectV1): ProjectCheckoutTeardownConsent {
-            let trust: Promise<ProjectTrustValueV1 | null> | undefined;
+            let trust: ReturnType<typeof readCheckoutTeardownTrust> | undefined;
             return async reviewedEffectDigest => {
                 if (!reviewedEffectDigest) return fail('project_setup_effect_unavailable');
                 trust ??= readCheckoutTeardownTrust(project);

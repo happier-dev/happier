@@ -1,4 +1,7 @@
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { prepareProjectCheckoutRemoval } from '@/workspaces/projectSetup/projectCheckoutRemoval';
 import { createProjectFiniteAction } from '@/workspaces/projectSetup/projectFiniteAction';
 import axios from 'axios';
 import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
@@ -2540,7 +2543,7 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
 
     /** An encrypted guest's request on this computer, with what their own device sent of their Projects. */
     async function asEncryptedGuest(h: Awaited<ReturnType<typeof fixture>>, projectRows: ProjectRequestRowsV1,
-        actionId: 'localServices.launcher.start' | 'localServices.actions.restartManaged' | 'projects.prepare' = 'localServices.launcher.start'): Promise<typeof h.ingress> {
+        actionId: 'localServices.launcher.start' | 'localServices.actions.restartManaged' | 'projects.prepare' | 'scm.worktree.remove' = 'localServices.launcher.start'): Promise<typeof h.ingress> {
         const channel = await createRequesterCurrentnessSocketHarness();
         cleanups.push(() => channel.close());
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
@@ -2642,6 +2645,43 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
         await h.setupStarted;
         h.setupProcesses[0]!.pty.exit(0);
         expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
+    });
+
+    it("runs an encrypted guest's clean-up steps before their worktree is removed only with their own yes to these steps", async () => {
+        const h = await fixture(true);
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'echo teardown' }] } }));
+        const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
+        cleanups.push(() => plugin.dispose());
+        const remove = async (requestId: string, unattended: boolean, trustedSetup?: string) => {
+            const ingress = await asEncryptedGuest(h, { workspaceRefs: [h.workspace], ...(trustedSetup ? { setups: [{
+                key: { kind: 'project-organization' as const, serverId: 'home', projectKey: 'project' }, value: { trustedSetup } }] } : {}) }, 'scm.worktree.remove');
+            const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home', actionRequestId: requestId };
+            return h.operationRuntime.observeExecution({ actionId: 'scm.worktree.remove', input: { cwd: h.root, worktreePath: h.root }, actionContext: context, rpcContext: ingress,
+                execute: async operation => ({ ok: true, result: { cleanup: (await prepareProjectCheckoutRemoval({
+                    runtime: h.runtime, ingress, context, operation, worktreePath: h.root, unattended })).cleanup } }) });
+        };
+        expect(await remove('without-yes', true)).toMatchObject({ ok: true, result: { cleanup: 'skipped' } });
+        const asked = remove('asks', false);
+        const reviewed = () => h.operationRuntime.store.list({ accountId: 'bob', machineId: 'machine' }).items.find(item => item.setupReview)?.setupReview?.reviewedEffectDigest;
+        await expect.poll(reviewed).toEqual(expect.any(String));
+        const digest = reviewed()!;
+        // The yes of the computer's owner is not the guest's.
+        h.trustSetupDigest(digest);
+        expect(await remove('owner-yes', true)).toMatchObject({ ok: true, result: { cleanup: 'skipped' } });
+        expect(h.setupProcesses).toEqual([]);
+        const removed = remove('own-yes', true, digest);
+        await Promise.race([h.setupStarted, removed]);
+        h.setupProcesses[0]?.pty.exit(0);
+        expect(await removed).toMatchObject({ ok: true, result: { cleanup: 'completed' } });
+        // Pressing yes on the question goes on with the removal that waits for it.
+        const { operationId } = h.operationRuntime.store.list({ accountId: 'bob', machineId: 'machine' }).items.find(item => item.setupReview)!;
+        expect(await createProjectFiniteAction(h.runtime, { ...await asEncryptedGuest(h, { workspaceRefs: [h.workspace] }, 'projects.prepare'), transportRequestId: 'guest-yes' })({
+            actionId: 'projects.prepare', input: { workspace: h.request.workspace, phase: 'teardown', heldOperationId: operationId, expectedEffectDigest: digest, consentScope: 'thisTime' },
+            context: { surface: 'ui', authority: 'present_user', serverId: 'home', actionRequestId: 'guest-yes' } })).toMatchObject({ operation: { operationId } });
+        await expect.poll(() => h.setupProcesses.length).toBe(2);
+        h.setupProcesses[1]!.pty.exit(0);
+        expect(await asked).toMatchObject({ ok: true, result: { cleanup: 'completed' } });
     });
 
     it('reviews fresh accepted bytes, starts a URL-less owned process through final Exec, and retains exact requester custody', async () => {
