@@ -243,6 +243,8 @@ function mapGoalStatus(value: unknown): 'active' | 'paused' | 'blocked' | 'compl
 
 export function createGrokSessionNotificationObserver(params: Readonly<{
   context: GrokSessionNotificationObserverContext;
+  /** The conversation's last model is no longer offered, and Grok took another. */
+  onModelGone?: () => void;
   now?: () => number;
 }>): AgentAcpNotificationExtension {
   const now = params.now ?? Date.now;
@@ -299,6 +301,10 @@ export function createGrokSessionNotificationObserver(params: Readonly<{
     const update = asRecord(notification?.update);
     if (!notification || !sessionId || !update || sessionId !== extensionContext.providerSessionId) return;
 
+    if (update.sessionUpdate === 'model_auto_switched') {
+      params.onModelGone?.();
+      return;
+    }
     if (update.sessionUpdate === 'workflow_updated') {
       const snapshot = projectGrokWorkflowUpdate(update, { now: now() });
       if (!snapshot || !workflowPublisher) return;

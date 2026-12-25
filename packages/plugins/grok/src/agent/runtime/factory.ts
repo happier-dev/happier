@@ -34,17 +34,21 @@ function withGrokPermission(args: string[], configuration: AgentSessionOpenReque
 }
 
 export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
-  createAcpAgentRuntime((context, request) => ({
-    transport: {
-      kind: 'stdio',
-      executable: { kind: 'systemTool', id: GROK_ACP_COMMAND.toolId },
-      args: withGrokPermission(buildGrokSkillArgs(request.skills), request.configuration),
-    },
-    skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
-    prepareExternalTranscriptSource: ({ environment }) => prepareOpenedGrokTranscriptSource(environment),
-    definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding),
-    sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
-    ...('workState' in context ? {
-      extensions: createGrokAcpRuntimeExtensions(context),
-    } : {}),
-  }));
+  createAcpAgentRuntime((context, request) => {
+    // The open's own notice that the conversation's model is gone, for the model the host picks next.
+    const reopened = { modelGone: false };
+    return {
+      transport: {
+        kind: 'stdio',
+        executable: { kind: 'systemTool', id: GROK_ACP_COMMAND.toolId },
+        args: withGrokPermission(buildGrokSkillArgs(request.skills), request.configuration),
+      },
+      skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
+      prepareExternalTranscriptSource: ({ environment }) => prepareOpenedGrokTranscriptSource(environment),
+      definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding, reopened),
+      sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
+      ...('workState' in context ? {
+        extensions: createGrokAcpRuntimeExtensions(context, reopened),
+      } : {}),
+    };
+  });

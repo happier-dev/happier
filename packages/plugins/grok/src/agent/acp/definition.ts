@@ -13,6 +13,7 @@ import { GROK_MCP_SERVERS_UPDATED_METHOD, handleGrokMcpServersUpdated } from './
 import {
   projectGrokModel,
   projectGrokSetModelResponse,
+  readGrokStartupModelId,
   resolveGrokReasoningEffortUpdate,
 } from './modelControls.js';
 import {
@@ -33,6 +34,7 @@ import {
 export function buildGrokAcpRuntimeDefinition(
   launchEnvironment: Readonly<Record<string, string>>,
   providerBinding?: AgentSessionOpenRequest['providerBinding'],
+  reopened: Readonly<{ modelGone: boolean }> = { modelGone: false },
 ): AgentAcpRuntimeDefinition {
   return Object.freeze({
     auth: {
@@ -40,6 +42,9 @@ export function buildGrokAcpRuntimeDefinition(
     },
     permissions: { scope: 'session' as const },
     parameterizedModelPicker: true,
+    // Grok then goes on with its built-in model, although the person may have another default.
+    isProviderBindingModel: () => reopened.modelGone,
+    readNewConversationModelId: readGrokStartupModelId,
     acceptsVerifiedImageInput: true,
     managedHooks: GROK_ACP_MANAGED_HOOKS,
     toolNameInference: createAcpToolNameInferencePreset(),
@@ -88,9 +93,11 @@ export function createGrokAcpRuntimeExtensions(
     session: AgentSessionRuntimeContext['session'];
     workState: AgentSessionRuntimeContext['workState'];
   }>,
+  reopened: { modelGone: boolean } = { modelGone: false },
 ): AgentAcpRuntimeExtensions {
   const sessionNotification = createGrokSessionNotificationObserver({
     context,
+    onModelGone: () => { reopened.modelGone = true; },
   });
   const askQuestion = async (
     params: Parameters<NonNullable<AgentAcpRuntimeExtensions['requests']>[string]>[0],

@@ -3509,7 +3509,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (initialConfiguration) initialConfiguration = leaveDefaultModelToAgent(initialConfiguration);
     if (request.kind !== 'create' && !request.providerBinding && !initialConfiguration?.model.value
       && openedModelId && options.definition?.isProviderBindingModel?.(openedModelId) && !backend.isDrainingExitedHolder()) {
-      const ownModelId = await backend.readNewSessionModelId();
+      const ownModelId = options.definition.readNewConversationModelId?.(backend.getAgentInitializationMetadata())
+        ?? await backend.readNewSessionModelId();
       if (!ownModelId) {
         const code = 'agent_own_model_unavailable';
         throw new PluginError({ code, retryable: false, effectAttempted: false,

@@ -113,6 +113,11 @@ export function resolveGrokReasoningEffortUpdate(params: Readonly<{
   return { modelId: params.currentModel.id, requestMeta: { reasoningEffort: params.value } };
 }
 
+/** Grok names the person's default model once, as it starts. */
+export function readGrokStartupModelId(initializationMetadata: unknown): string | null {
+  return readExactNonblankString(asRecord(asRecord(initializationMetadata)?.modelState)?.currentModelId);
+}
+
 export function projectGrokSetModelResponse(params: Readonly<{
   response: unknown;
   requestedModelId: string;
