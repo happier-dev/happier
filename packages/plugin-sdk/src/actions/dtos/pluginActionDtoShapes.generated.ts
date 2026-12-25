@@ -16685,9 +16685,6 @@ export type ActionDtoShape_44171693c0eafee7 = [
         style: 'agentMix';
     }
 ][0];
-export type ActionDtoShape_4417d55c4ef5688c = [
-    ActionDtoShape_1bdd9f4828c70a97 | ActionDtoShape_a1d3a29b3b887b10 | ActionDtoShape_ce30ba98202ac311 | ActionDtoShape_6cb64e423b3ca67f
-][0];
 export type ActionDtoShape_442a067d0b2b637b = [
     null | ActionDtoShape_8e5315a8381221cb | {
         status: 'missing';
@@ -38724,13 +38721,6 @@ export type ActionDtoShape_a1d306f6d4f8857f = [
         summary?: ActionDtoShape_10f700c0376705cb;
     }
 ][0];
-export type ActionDtoShape_a1d3a29b3b887b10 = [
-    {
-        ok: false;
-        errorCode: 'definition_version_changed' | 'in_use' | 'install_unavailable' | 'invalid_request' | 'job_not_found' | 'member_install_unavailable' | 'not_managed';
-        error: string;
-    }
-][0];
 export type ActionDtoShape_a1d46486e4264b7c = [
     {
         requestRef: string;
@@ -40440,6 +40430,9 @@ export type ActionDtoShape_a996694cf5cc36ac = [
         kind: 'socket';
         watcherMaterializationRef: ActionDtoShape_0de21da4479caadb;
     }
+][0];
+export type ActionDtoShape_a996ddc97005298f = [
+    ActionDtoShape_1bdd9f4828c70a97 | ActionDtoShape_b33bdc7ba7da03f4 | ActionDtoShape_ce30ba98202ac311 | ActionDtoShape_6cb64e423b3ca67f
 ][0];
 export type ActionDtoShape_a99ba8a27de494ad = [
     undefined | ActionDtoShape_c7e71b50df82213f
@@ -42880,6 +42873,14 @@ export type ActionDtoShape_b336096dc5a708af = [
 ][0];
 export type ActionDtoShape_b33bc9630fb38eb8 = [
     undefined | ActionDtoShape_dec25e05538a30c6
+][0];
+export type ActionDtoShape_b33bdc7ba7da03f4 = [
+    {
+        ok: false;
+        errorCode: 'definition_version_changed' | 'in_use' | 'install_unavailable' | 'invalid_request' | 'job_not_found' | 'member_install_unavailable' | 'not_managed';
+        error: string;
+        reason?: 'account_unconfirmed' | 'agent_list_unavailable' | 'agent_not_registered' | 'daemon_stopping' | 'definition_unavailable' | 'previous_install_unfinished' | undefined;
+    }
 ][0];
 export type ActionDtoShape_b3529407736b1063 = [
     {
