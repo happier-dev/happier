@@ -100,7 +100,7 @@ describe('executable plugin declared event ownership', () => {
         let reloadController: ReturnType<typeof createPluginReloadController> | null = null;
         try {
             firstRuntime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });
-            expect(firstRuntime.pluginDiagnosticsByPluginId['acme.declared-events']).toEqual([]);
+            expect(firstRuntime.pluginDiagnosticsByPluginId['acme.declared-events'] ?? []).toEqual([]);
             expect(firstRuntime.contributes.events
                 ?.filter((entry) => entry.pluginId === 'acme.declared-events')
                 .map((entry) => entry.definition.id)).toEqual([

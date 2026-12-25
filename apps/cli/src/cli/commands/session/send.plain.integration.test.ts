@@ -212,6 +212,14 @@ describe('happier session send plaintext sessions (integration)', () => {
         return;
       }
 
+      // A change is decided by what the person saved, so nothing is sent before the Home has answered this.
+      if (req.method === 'GET' && url.pathname === '/v2/account/settings') {
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ content: null, version: 0 }));
+        return;
+      }
+
       if (req.method === 'GET' && url.pathname === `/v2/sessions/${sessionId}/messages/reply-capability`) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ v: 1, protocolVersions: [1] }));
