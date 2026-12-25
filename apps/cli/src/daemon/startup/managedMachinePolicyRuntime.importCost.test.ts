@@ -23,9 +23,10 @@ it('loads policy scheduling without loading native acquisition or guest enrollme
         }],
     });
     const inputs = Object.entries(result.metafile.inputs);
-    // Scheduling shares only the pure retention predicate, not the native driver.
+    // Scheduling shares only the pure retention predicate and the list of running Deletes (no imports of its own), not the native driver.
     const acquisition = inputs.filter(([path]) => /^src\/machines\/managed\//.test(path)
-        && !path.endsWith('/controllerErrors.ts') && !path.endsWith('/managedRetentionPolicy.ts'));
+        && !path.endsWith('/controllerErrors.ts') && !path.endsWith('/managedRetentionPolicy.ts')
+        && !path.endsWith('/runningDeletes.ts'));
     console.info(JSON.stringify({ staticModules: inputs.length,
         staticSourceBytes: inputs.reduce((total, [, input]) => total + input.bytes, 0),
         acquisitionModules: acquisition.map(([path]) => path),

@@ -29,7 +29,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import { admitManagedAcquire } from "./managedAcquire";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
-import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
+import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
 import { isHomeProvidedMachine, isHomeRunManagedMachine } from "./managedMachineProjection";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
@@ -238,13 +238,14 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
             && carrier.payload.installationId === pending.controller.installationId && binding.expectedIntentRevision === pending.intentRevision
             && binding.requestId === pending.requestId && sameManagedInput(binding.controller, pending.controller);
         const currentAdmission = readManagedAdmissionState(row.admittedInput).currentAdmission;
-        const admittedPolicyRequest = binding.requestId === readManagedCurrentRequestId(row) && currentAdmission?.kind === 'policy'
-            && currentAdmission.request.purpose.kind === carrier.purpose.kind;
+        const acceptedDelete = carrier.purpose.kind === 'creation-cleanup' && isAcceptedManagedDelete(row);
+        const admittedPolicyRequest = binding.requestId === readManagedCurrentRequestId(row) && (acceptedDelete
+            || currentAdmission?.kind === 'policy' && currentAdmission.request.purpose.kind === carrier.purpose.kind);
         // The installed controller verifies the sealed target. Home verifies
         // signed structural custody and the existing cleanup admission.
         const structuralProof = isManagedOpaquePresetMachineV1(machine)
             && (carrier.purpose.kind !== 'creation-cleanup'
-                || (currentSigner && (isManagedCreationCleanupV1(machine) || phase === 'current' && admittedPolicyRequest) || submittedSigner));
+                || (currentSigner && (isManagedCreationCleanupV1(machine) || acceptedDelete || phase === 'current' && admittedPolicyRequest) || submittedSigner));
         const expectedResourceDigest = structuralProof ? managedPolicyDigestV1('resource', null)
             : nativeTarget && managedPolicyDigestV1('resource', nativeTarget);
         const acceptedSource = carrier.purpose.kind === 'accepted-input-start' ? carrier.purpose.target : undefined;
@@ -441,7 +442,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     // Exact observers need the terminal allocation fact to end a placed Session.
                     // Only the fleet census selects outstanding reconciliation work.
                     ...(selectedIds ? {} : { archivedAt: null, OR: [{ allocation: 'bound', creationState: 'active' },
-                        { allocation: { in: ['bound', 'may-exist'] }, creationState: 'canceled', desired: 'delete', desiredWhen: 'now' }] }),
+                        { allocation: { in: ['bound', 'may-exist'] }, desired: 'delete', desiredWhen: 'now' }] }),
                     ...(ids ? { id: { in: [...ids] } } : {}), AND: [placement] } }))
                     // Home stops the computers it runs. Offering the guest its own row would give that Stop a second owner.
                     .filter(row => row.enrolledMachineId !== controller.machineId || !isHomeRunManagedMachine(row));

@@ -31,6 +31,24 @@ export function isManagedMachineStartedOnlyByOwnDevicesV1(runtime: Readonly<{ ne
   return wake?.kind === 'unavailable' && wake.reason === 'no_controller';
 }
 
+/** An immediate Delete is recorded, but nobody has begun to ask the provider for it. A refused one is `unavailable` instead. */
+export function isManagedMachineDeleteUnstartedV1(machine: Pick<ManagedMachineV1,
+  'creationState' | 'desired' | 'desiredWhen' | 'archivedAt' | 'allocation' | 'cleanup' | 'submittedNativeEffect'>): boolean {
+  return machine.creationState === 'active' && machine.desired === 'delete' && machine.desiredWhen === 'now'
+    && machine.archivedAt === undefined && (machine.allocation === 'bound' || machine.allocation === 'may-exist')
+    && machine.cleanup?.disposition === 'pending' && machine.submittedNativeEffect === undefined;
+}
+
+/**
+ * Whether its managing computer finishes a Delete that nobody started. It proves which resource it means, by the resource,
+ * its handle or a preset's sealed content. Without any of them only a person's Delete looks for the machine by its name.
+ */
+export function doesManagingComputerFinishDeleteV1(machine: Pick<ManagedMachineV1,
+  'controller' | 'allocation' | 'preset' | 'nativeOperationRef'>): boolean {
+  return machine.controller !== undefined
+    && (machine.allocation === 'bound' || machine.preset !== undefined || machine.nativeOperationRef !== undefined);
+}
+
 /** Finite work needs its assigned installation now; accepted Session input retains Home custody. */
 export function resolveManagedWakeAvailabilityV1(
   controller: ManagedControllerV1 | undefined,

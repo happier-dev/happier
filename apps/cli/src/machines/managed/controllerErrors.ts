@@ -12,3 +12,9 @@ export function isUncertainManagedControllerRequest(error: unknown): boolean {
         || details.category === 'status' && (details.status ?? 0) >= 500
             && error.code !== 'database_transaction_conflict_exhausted');
 }
+
+/** No connection, or the Home failed before its rules could answer: the same request may go out again. */
+export function isUnansweredManagedControllerRequest(error: unknown): boolean {
+    return isUncertainManagedControllerRequest(error) && error instanceof ManagedMachineControllerError
+        && error.details?.kind === 'managedControllerRequest' && error.details.category !== 'schema';
+}

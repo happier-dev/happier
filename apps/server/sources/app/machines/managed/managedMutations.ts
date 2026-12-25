@@ -17,7 +17,7 @@ import { type ManagedControllerStoppedObservationV1, type ManagedPolicyAdmission
 import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { isMachineRetentionPolicySupportedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isMachineRetentionPolicySupportedV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
@@ -44,7 +44,7 @@ import {
     requireManagedControllerInTx,
     readManagedMachineInTx,
     type StoredManagedMachine, type ManagedDeclarationBodies,
-    readHeldRunStart, readManagedAdmissionState, readManagedCurrentRequestId, readManagedEnrollmentAccountId, markManagedBootstrapInstalled,
+    readHeldRunStart, readManagedAdmissionState, readManagedCurrentRequestId, isAcceptedManagedDelete, readManagedEnrollmentAccountId, markManagedBootstrapInstalled,
     requireReviewedManagedOneOffEnrollment,
     readManagedJsonEqualityOperand,
     inManagedMachinePublicationTx,
@@ -249,6 +249,11 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
         }
         await requireManagedControllerInTx(tx, { ...input, custodianAccountId: params.custodianAccountId });
         if (row.intentRevision !== input.expectedIntentRevision) throw new ManagedMachineError('intent_changed');
+        // The managing computer goes on with the person's own request: nothing new is admitted, so whichever of
+        // the two submits it first is the only one, and the person's call isn't displaced.
+        if (input.purpose.kind === 'creation-cleanup' && isAcceptedManagedDelete(row) && isManagedMachineDeleteUnstartedV1(projectManagedMachine(row))) {
+            return { ...projectManagedAdmissionCarrier(row), requestId: readManagedCurrentRequestId(row), replayed: true };
+        }
         const { intent, ...cause } = await requireManagedPolicyPurposeInTx(tx, row, input.purpose, { admission: true, actionOrigin: params.actionOrigin });
         const machine = projectManagedMachine(row);
         const declaration = await resolveManagedRowDeclarationInTx(tx, row);
@@ -742,8 +747,9 @@ export async function submitManagedIntent(canonical: ManagedControllerCurrentnes
         if (row.desired === 'rebuild' && await tx.sessionTeamCredentialBinding.findFirst({ where: { nativeManagedId: row.id }, select: { sessionId: true } })) {
             throw new ManagedMachineError('credential_unavailable');
         }
+        // Also one the provider has no handle for: that its look found nothing is recorded as the end of this submit.
         const pendingCleanup = row.archivedAt === null && row.desired === 'delete' && row.desiredWhen === 'now'
-            && await hasPendingManagedCleanupTargetInTx(tx, row);
+            && await hasPendingManagedCleanupTargetInTx(tx, row, true);
         if (!hasBoundManagedLifecycle(row) && !pendingCleanup) throw new ManagedMachineError("resource_mismatch");
         const admitted = readManagedAdmissionState(row.admittedInput);
         if (admitted.submittedEffect) return { machine: projectManagedMachine(row), submitted: false };

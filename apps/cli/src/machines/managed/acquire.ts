@@ -27,14 +27,14 @@ import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedCon
 import { ManagedAdmissionInputV1Schema, isManagedPresetAcquireInputV1, managedWorkspaceAttachmentIdV1, ManagedControlAdmissionInputV1Schema, MANAGED_CONTROL_ACTION_IDS_V1, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh/shellQuote';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { MANAGED_EXEC_ACTION_ID_V1, isManagedMetadataControlActionIdV1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedMetadataControlActionIdV1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMetadataControlAdmissionOutputV1Schema, projectManagedMetadataControlResultV1,
     type ManagedDeleteTailnetWarningV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { settleManagedMachineResize } from '@happier-dev/cli-common/machines/managed';
 import { ManagedControllerRequestFailureDetailsV1Schema, type ManagedControllerRequestFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { projectActionExecuteFailure, readActionFailureCauseV1, projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { invalidActionOutputFailure, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { core } from 'zod/mini';
+import { core, type z } from 'zod/mini';
 import { MANAGED_POLICY_PROOF_HEADER, createManagedPolicyProofV1, encodeManagedPolicyProofV1, isManagedCreationCleanupV1,
     ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1,
     type ManagedPolicyProofPurposeV1, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, ManagedControllerStoppedObservationOutputV1Schema,
@@ -96,7 +96,8 @@ import { readManagedMachine } from './readManagedMachine';
 import { posix } from 'node:path';
 import type { MachineSetupReportInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
-import { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeObservationFailure, isUncertainManagedControllerRequest } from './controllerErrors';
+import { holdManagedDeleteStop, trackManagedDelete, type ManagedDeleteStop } from './runningDeletes';
+import { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeObservationFailure, isUncertainManagedControllerRequest, isUnansweredManagedControllerRequest } from './controllerErrors';
 import { createManagedPresetHydrator, openManagedPresetCarrier, withManagedOpaquePresetReview,
     type ManagedPresetContentCarrier, type ManagedPresetDefinitionOpener, type ManagedPresetHydrator } from './presetHydration';
 export { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeEffectGuardRefusal } from './controllerErrors';
@@ -298,6 +299,8 @@ export type ManagedMachineExecutionOptions = Readonly<{
     onLocalSessionPlacement?: (placement: NonNullable<MachineProvisionerContributionV1['sessionPlacement']>, projectFiles?: SessionProjectFilesV1) => void;
     context?: ActionExecutorContext;
     signal?: AbortSignal;
+    /** A Stop of this Delete that the Home has to learn before the work ends. */
+    deleteStop?: ManagedDeleteStop;
     /** Scheduler retirement is separate from the independently admitted pending input. */
     policySchedulerSignal?: AbortSignal;
     policyPurpose?: ManagedPolicyPurposeV1;
@@ -406,6 +409,7 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
         return body && typeof body === 'object' && 'managedId' in body && typeof body.managedId === 'string'
             ? body.managedId : undefined;
     }
+    let repeatsUnanswered = false;
     function requestFailure(path: string, category: ManagedControllerRequestFailureDetailsV1['category'], status?: number,
         failureCode?: string, managedId?: string, schemaIssuePath?: ManagedControllerRequestFailureDetailsV1['schemaIssuePath']) {
         const base = { kind: 'managedControllerRequest' as const, path, category,
@@ -413,7 +417,8 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
         const withCode = ManagedControllerRequestFailureDetailsV1Schema.safeParse({ ...base, code: failureCode });
         const details = withCode.success ? withCode.data : ManagedControllerRequestFailureDetailsV1Schema.parse(base);
         const operationId = options.context?.operationAcceptance?.operationId;
-        logger.warn('[MANAGED MACHINE] Controller request failed', {
+        // Repeats of one unanswered request fail alike; its first failure and its answer are logged.
+        if (!repeatsUnanswered) logger.warn('[MANAGED MACHINE] Controller request failed', {
             managedId: managedId ?? null,
             ...(operationId ? { operationId } : {}),
             path: details.path,
@@ -598,14 +603,38 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
             return false;
         }
     }
+    /** Home already recorded this Delete, so nothing else would do it: the same request goes out again until Home answers it. */
+    async function submitDelete(send: () => Promise<z.infer<typeof ManagedControllerSubmitOutputV1Schema>>) {
+        const wait = createManagedNativeObservationWait(options.signal);
+        try {
+            for (;;) {
+                try {
+                    const response = await send();
+                    if (!repeatsUnanswered) return response;
+                    logger.info('[MANAGED MACHINE] Home answered the repeated Delete', { managedId: response.machine.id, requestId: options.requestId });
+                    // An earlier one arrived and only its answer was lost. The provider hasn't been asked yet, so this is still the one that asks.
+                    return response.machine.submittedNativeEffect?.requestId === options.requestId ? { ...response, submitted: true } : response;
+                } catch (error) {
+                    if (options.signal?.aborted) throw new ManagedMachineControllerError('cancelled');
+                    if (!isUnansweredManagedControllerRequest(error)) throw error;
+                    repeatsUnanswered = true;
+                }
+                await wait();
+            }
+        } finally {
+            repeatsUnanswered = false;
+            if (!options.signal?.aborted) options.deleteStop?.submitted();
+        }
+    }
     // Opaque rows are structural at Home; every claimed effect continues from the locally opened row.
     async function submitIdentity(machine: ManagedMachineFullV1, kind: 'acquire' | 'rebuild' | 'intent',
         presetContent?: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedControllerPresetContentV1, replacesPresetContentDigest?: string) {
         const provider = resolveRetainedMachineProvisioner(input.runtimeRegistry.contributes.machineProvisioners, machine.launch);
         const path = kind === 'acquire' ? 'submit' : 'submit-intent';
-        const response = await post(`/v1/machines/managed/controller/${path}`, { ...correlation(machine),
+        const send = () => post(`/v1/machines/managed/controller/${path}`, { ...correlation(machine),
             ...(presetContent === undefined ? {} : { presetContent }),
             ...(replacesPresetContentDigest === undefined ? {} : { replacesPresetContentDigest }) }, ManagedControllerSubmitOutputV1Schema);
+        const response = kind === 'intent' && machine.desired === 'delete' ? await submitDelete(send) : await send();
         const submitted = { ...response, machine: hydrator.normalize(response.machine) };
         if (kind !== 'intent' && submitted.submitted && provider) submittedIdentity = captureManagedSubmittedNativeIdentity({ kind,
             machine: hydrator.structural(submitted.machine), privateMachine: submitted.machine, provisioner: provider.definition });
@@ -1219,7 +1248,10 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             if (result.kind !== 'confirmed') throw new ManagedMachineControllerError(result.code);
         },
         async executePolicy(structuralMachine: ManagedMachineV1, purpose: ManagedPolicyPurposeV1,
-            options: ManagedMachineExecutionOptions): Promise<JsonValue> {
+            callerOptions: ManagedMachineExecutionOptions): Promise<JsonValue> {
+            // Going on with somebody's Delete, a Stop must hold like one of their own call.
+            const options = purpose.kind === 'creation-cleanup' && structuralMachine.creationState === 'active'
+                ? holdManagedDeleteStop(callerOptions) : callerOptions;
             const hydrator = createManagedPresetHydrator(input);
             if (!options.context?.operationAcceptance?.operationId || !options.context.operationOwnerUpdate
                 || options.context.externalActionCredential || options.context.externalActionExecutionAuthorization) {
@@ -1296,7 +1328,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 const runApproved = async (context?: ActionExecutorContext): Promise<ManagedMachineFullV1> => {
                     if (context) {
                         if (context.operationAcceptance?.operationId !== options.context?.operationAcceptance?.operationId
-                            || context.signal !== options.signal || context.operationOwnerUpdate !== options.context?.operationOwnerUpdate) {
+                            || context.signal !== callerOptions.signal || context.operationOwnerUpdate !== options.context?.operationOwnerUpdate) {
                             throw new ManagedMachineControllerError('admission_unavailable');
                         }
                     }
@@ -1310,7 +1342,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     const admissionCarrier = await admissionClient.post(
                         '/v1/machines/managed/controller/admit-policy', policyInput, ManagedPolicyAdmissionOutputV1Schema);
                     const admitted = await normalizeManagedPresetCarrier(admissionCarrier, hydrator, options.signal);
-                    const approvedContext = context ?? options.context!;
+                    const approvedContext = { ...(context ?? options.context!), ...(options.signal ? { signal: options.signal } : {}) };
                     const policyAction = options.runPolicyAction;
                     let initialApprovalPending = true;
                     const currentOptions: ManagedMachineExecutionOptions = { ...admissionOptions, requestId: admitted.requestId,
@@ -1387,6 +1419,11 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             }, signal, binding, undefined, requireAccountAuthorship);
         },
         async execute(action: ManagedMachineActionIdV1, body: unknown, options: ManagedMachineExecutionOptions): Promise<JsonValue | null> {
+            if (action !== MANAGED_DELETE_ACTION_ID_V1) return await this.executeNow(action, body, options);
+            const { homeId, managedId, when } = ManagedMachineActionInputSchemasV1[MANAGED_DELETE_ACTION_ID_V1].parse(body);
+            return await trackManagedDelete(homeId, managedId, () => this.executeNow(action, body, when === 'now' ? holdManagedDeleteStop(options) : options));
+        },
+        async executeNow(action: ManagedMachineActionIdV1, body: unknown, options: ManagedMachineExecutionOptions): Promise<JsonValue | null> {
             const parsed = ManagedMachineActionInputSchemasV1[action].parse(body);
             const review = 'selection' in parsed ? resolveManagedAcquireReviewV1(ManagedAcquireInputV1Schema.parse(parsed)) : parsed;
             const hydrator = createManagedPresetHydrator(input);

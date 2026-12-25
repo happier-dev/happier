@@ -368,6 +368,7 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
     let bridge = params.input.managedGuestActivity;
     let draining = false;
     let submitted = false;
+    let submitSent = false;
     let releaseDrain = !machine.submittedNativeEffect;
     const admittedMachine = machine;
     let drainMachine = machine;
@@ -391,6 +392,22 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
             } catch { throw error; }
             if (publishSettledManagedNativeOperation(undefined, machine, current, outstanding) !== true) throw error;
             return current;
+        }
+    };
+    /**
+     * An immediate Delete ends here and the provider wasn't asked. The Home has to know: otherwise the managing computer
+     * would take it up again, after a Stop or for a look that finds nothing. When this computer itself ends, it should.
+     */
+    const recordDeleteNotAsked = async (code: string): Promise<void> => {
+        if (params.action !== MANAGED_DELETE_ACTION_ID_V1 || machine.creationState !== 'active' || machine.desired !== 'delete'
+            || machine.desiredWhen !== 'now' || options.signal?.aborted) return;
+        // Asking takes a resource or a handle. Without either, one that is submitted was never asked for.
+        if (machine.submittedNativeEffect && (machine.resource || machine.nativeOperationRef || machine.submittedNativeEffect.intent !== 'delete')) return;
+        try {
+            if (!machine.submittedNativeEffect) machine = (await client.submitIntent(machine)).machine;
+            if (machine.submittedNativeEffect) await reportIntent({ ...buildSubmittedManagedIntentCorrelation(machine, machine.submittedNativeEffect), result: { kind: 'refused', code } });
+        } catch (error) {
+            logger.warn('[MANAGED MACHINE] Home did not record that a Delete ended', projectActionFailureCauseV1(error, params.action));
         }
     };
     try {
@@ -541,6 +558,7 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
                     effectContext = context;
                 }
                 assertLive(options.signal);
+                submitSent = true;
                 const submission = await client.submitIntent(machine);
                 machine = submission.machine;
                 client.assertConnection(machine);
@@ -702,6 +720,13 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
                 throw error;
             }
         }
+    } catch (error) {
+        const stopped = options.deleteStop?.pending() === true;
+        // A submit the Home refused is its own answer.
+        if (stopped || !submitSent) {
+            await recordDeleteNotAsked(stopped ? 'cancelled' : error instanceof ManagedMachineControllerError ? error.code : 'native_intent_unconfirmed');
+        }
+        throw stopped ? new ManagedMachineControllerError('cancelled') : error;
     } finally {
         // The exact guest bridge releases only unused-stop, never user refusal,
         // handoff or shutdown. A submitted effect also retains its native fact.

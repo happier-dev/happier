@@ -1,4 +1,4 @@
-import { classifyManagedMachineAllocationV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { classifyManagedMachineAllocationV1, isManagedHomeOwnedControlV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -7,7 +7,7 @@ import { describeManagedLifecycleState, type ManagedLifecycleState } from './man
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { canStartAsleepManagedMachine, type ManagedAsleepWake } from '@/sync/domains/pending/managedWakeProjection';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { resolveMachineWakeNativeIntentV1, resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { doesManagingComputerFinishDeleteV1, isManagedMachineDeleteUnstartedV1, resolveMachineWakeNativeIntentV1, resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -236,6 +236,11 @@ function managedDeletionStopped(machine: ManagedMachineReadSnapshotV1, context: 
         ...(failed ? { failedName: machine.launch?.name ?? t('common.machine') } : {}), ...(reason ? { reason } : {}) };
 }
 
+function isManagedDeleteRunning({ operation }: ManagedCreationContext): boolean {
+    return operation?.observation === 'available' && operation.snapshot.actionId === MANAGED_DELETE_ACTION_ID_V1
+        && (operation.snapshot.state === 'accepted' || operation.snapshot.state === 'running');
+}
+
 /** Allocation/enrollment facts are independent from the install task's observed stages. */
 export function managedCreationState(machine: ManagedMachineReadSnapshotV1, context: ManagedCreationContext = {}): ManagedLifecycleState {
     const name = machine.launch?.name ?? t('common.machine');
@@ -253,7 +258,10 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     if (stopped) return stopped;
     if (machine.cleanup) return machine.creationState === 'canceled' && machine.cleanup.disposition === 'pending'
         ? { kind: 'creationCanceledCleanup', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) }
-        : machine.cleanup.disposition === 'pending' ? { kind: 'deleting' }
+        : machine.cleanup.disposition === 'pending' ? { kind: 'deleting',
+            // Recorded, but nobody asked the provider yet, and no request that would do it is known to run. The Home deletes its own.
+            ...(isManagedMachineDeleteUnstartedV1(machine) && !isManagedHomeOwnedControlV1(machine, MANAGED_DELETE_ACTION_ID_V1, {}) && !isManagedDeleteRunning(context)
+                ? { notStarted: doesManagingComputerFinishDeleteV1(machine) ? 'manager' as const : 'person' as const } : {}) }
         : machine.cleanup.reason === 'manual_responsibility' ? { kind: 'cleanupManual', ...(context.provider ? { provider: context.provider } : {}) }
             : machine.cleanup.reason === 'computer_key_unavailable' ? { kind: 'cleanupUnknown', keyUnavailable: describeManagedComputerKeyUnavailable(machine, context.provider) }
             : machine.cleanup.reason === 'connected_service_credential_reconnect_required' ? { kind: 'cleanupUnknown', keyUnavailable: t('managedMachines.creation.signInEnded') }

@@ -63,7 +63,7 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'cleanupPending'; reason?: string; cost?: ManagedCost; /** Its Delete failed: whose. */ failedName?: string }>
   /** The Home is still deleting it. */
   /** `refusal`: why the Home gave up making it, so it removes what is left. */
-  | Readonly<{ kind: 'deleting'; refusal?: string }>
+  | Readonly<{ kind: 'deleting'; refusal?: string; /** Nobody has asked the provider yet: its managing computer will, or only the person can. */ notStarted?: 'manager' | 'person' }>
   /** `keyMayHaveChanged`: the provider doesn't find it, which another team's key says of every machine. */
   /** `keyUnavailable`: Happier has no key for it now, in the words that say what to do. */
   | Readonly<{ kind: 'cleanupUnknown'; keyMayHaveChanged?: true; keyUnavailable?: string }>
@@ -347,7 +347,8 @@ export function describeManagedLifecycleState(
           : t('managedMachines.creation.removalFailedTitle', { name: state.failedName }) },
       ), word: t('managedMachines.creation.cleanupPendingShort') };
     case 'deleting':
-      return present('pending', { cause: state.refusal, detail: t('managedMachines.cleanup.running') }, ['checkNow', 'remove', 'openProvider']);
+      return present('pending', { cause: state.refusal, detail: t(state.notStarted === 'manager' ? 'managedMachines.cleanup.notStartedDetail'
+        : state.notStarted === 'person' ? 'managedMachines.cleanup.notStartedPressAgain' : 'managedMachines.cleanup.running') }, ['checkNow', 'remove', 'openProvider']);
     case 'cleanupUnknown':
       return { ...present(
         'warning',

@@ -4,12 +4,13 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { Machine } from '@/api/types';
 import { isManagedOpaquePresetMachineV1, type ManagedControllerV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { doesManagingComputerFinishDeleteV1, isManagedMachineDeleteUnstartedV1, resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ManagedPresetAcquisitionWakeV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ManagedErrorV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect,
     MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT } from '@/machines/managed/managedRetentionPolicy';
+import { readRunningManagedDelete } from '@/machines/managed/runningDeletes';
 import { logger } from '@/ui/logger';
 import type { createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
 import { createManagedPolicyCensusProofV1, isManagedCreationCleanupV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema,
@@ -156,7 +157,13 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
         }
         const current = new Set<string>();
         async function reconcileRow(machine: ManagedMachineV1) {
-            const canceledCleanup = isManagedCreationCleanupV1(machine);
+            // Home recorded somebody's Delete and nobody has started it: their sign-in ended, or the computer that ran it did.
+            const unstartedDelete = doesManagingComputerFinishDeleteV1(machine) && isManagedMachineDeleteUnstartedV1(machine)
+                && !retentionContinuations.has(machine.id);
+            const canceledCleanup = isManagedCreationCleanupV1(machine) || unstartedDelete
+                // Started here, it stays this driver's until it has ended.
+                || machine.creationState === 'active' && machine.desired === 'delete'
+                    && active.get(machine.id)?.signature.purpose === 'creation-cleanup';
             const opaque = isManagedOpaquePresetMachineV1(machine);
             const bound = machine.allocation === 'bound' && (opaque || machine.resource !== undefined);
             if (machine.archivedAt !== undefined || !(bound || canceledCleanup
@@ -208,6 +215,13 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 wakeOnAcceptedMessage: machine.wakeOnAcceptedMessage, purpose: purpose.kind,
                 ...(purpose.kind === 'accepted-input-start' ? { origin: purpose.target.origin } : {}) };
             const prior = active.get(machine.id);
+            const runningDelete = unstartedDelete ? readRunningManagedDelete(machine.homeId, machine.id) : undefined;
+            if (runningDelete) {
+                // Usually their own request is still at it. Look again when it has ended.
+                if (prior && prior.signature.purpose !== 'creation-cleanup') abortPolicy(machine.id, prior.cancel, 'policy_replaced');
+                void runningDelete.then(() => notifyChanged({ managedIds: [machine.id] }));
+                return;
+            }
             const continuationRequestId = retentionContinuations.get(machine.id);
             const canPrepareRetention = canPrepareManagedRetentionPolicy(machine, continuationRequestId);
             // Home publishes an admitted retention Delete before native submission.

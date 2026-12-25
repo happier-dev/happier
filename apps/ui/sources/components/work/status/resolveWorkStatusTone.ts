@@ -227,7 +227,7 @@ export function resolveManagedMachineWorkStatus(facts: Pick<Extract<WorkStatusIn
     if (isManagedMachineResourceAbsent(managed)) {
         return workStatus('resource_absent', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.resourceAbsent'), 'blocked');
     }
-    if (lifecycle.kind === 'deleting') return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, t('managedMachines.cleanup.running'));
+    if (lifecycle.kind === 'deleting') return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, t(lifecycle.notStarted ? 'managedMachines.cleanup.notStarted' : 'managedMachines.cleanup.running'));
     if (lifecycle.kind === 'cleanupUnknown' || lifecycle.kind === 'cleanupManual' || lifecycle.kind === 'cleanupPending' && managed.cleanup) return workStatus('cleanup_unknown',
         { bucket: 'needs_you', tone: 'attention' }, t(`managedMachines.cleanup.${lifecycle.kind === 'cleanupManual' ? 'manualCause' : 'unknownCause'}`), 'blocked');
     if (!facts.online) {
