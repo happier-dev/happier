@@ -1564,6 +1564,7 @@ async function opaqueHmacRowId(input: Readonly<{
     | 'discussion-thread-input'
     | 'checkpoint'
     | 'bot-pause-notice'
+    | 'unlinked-direct-chat'
     | 'session-rotation';
   parts: readonly string[];
 }>): Promise<string> {
