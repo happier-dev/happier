@@ -88,7 +88,7 @@ describe('UI Session awareness acquisition adapter', () => {
             .not.toHaveProperty('workStatus');
     });
     it.each(['opened', 'row'] as const)("shows the status note a Session's own process keeps for its person (%s)", shape => {
-        const opened = (work: object, agentState: object | null) => createSessionFixture({ encryptionMode: 'plain', active: true, activeAt: 1_000,
+        const opened = (work: object, agentState: ReturnType<typeof createSessionFixture>['agentState']) => createSessionFixture({ encryptionMode: 'plain', active: true, activeAt: 1_000,
             agentStateVersion: 4, agentState, metadata: { path: '/work', host: 'host', work } });
         const shown = (session: ReturnType<typeof opened>) => {
             const row = buildSessionListRenderableFromSession(session, undefined, []);
@@ -99,7 +99,7 @@ describe('UI Session awareness acquisition adapter', () => {
                 ownerSession: session, serverId: 'home' });
             return { nowLine, nowLineKind, progress: progress && [progress.done, progress.total], canClearStatus };
         };
-        const agentState = writeSessionAgentStatusV1(writeSessionAgentStatusV1({ requests: {} },
+        const agentState = writeSessionAgentStatusV1(writeSessionAgentStatusV1({},
             { fieldId: 'display.statusReason', value: 'Waiting for the build' }, 20),
             { fieldId: 'display.statusProgress', value: { done: 1, total: 3 } }, 20);
         expect(shown(opened({}, agentState))).toEqual({ nowLine: 'Waiting for the build', nowLineKind: 'note', progress: [1, 3], canClearStatus: true });

@@ -6,7 +6,7 @@ const host = vi.hoisted(() => ({
     desktop: true,
     nativeFocused: false as boolean,
     handlers: new Map<string, HostEventHandler>(),
-    invokes: [] as Array<{ command: string; args?: Record<string, unknown> }>,
+    invokes: [] as Array<{ command: string; args?: Parameters<typeof import('@/utils/platform/desktopHost').invokeDesktopHost>[1] }>,
 }));
 
 // The native shell boundary: window focus events and the window focus query.
@@ -15,7 +15,7 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
     return createDesktopHostModuleMock({ importOriginal, overrides: {
         isDesktopHost: () => host.desktop,
         getDesktopHostWindowLabel: () => (host.desktop ? 'main' : null),
-        invokeDesktopHost: async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
+        invokeDesktopHost: async <T,>(command: string, args?: Parameters<typeof import('@/utils/platform/desktopHost').invokeDesktopHost>[1]): Promise<T> => {
             host.invokes.push({ command, args });
             if (command === 'plugin:window|is_focused') return host.nativeFocused as T;
             throw new Error(`unexpected command ${command}`);

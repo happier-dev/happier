@@ -397,7 +397,7 @@ describe('Action failure presentation', () => {
 
     it('explains when execution authorization says the selected Machine cannot run an Action', () => {
         const failure = { ok: false as const, error: 'target_unavailable', errorCode: 'target_unavailable',
-            failureCause: { phase: 'execution_authorization' as const, errorClass: 'Error', errorCode: 'unsupported_operation', httpStatus: null } };
+            failureCause: { phase: 'execution_authorization', errorClass: 'Error' as const, errorCode: 'unsupported_operation', httpStatus: null } };
         expect(resolveActionExecutionFailureMessage(failure, t('common.requestFailed')))
             .toBe(t('errors.machineOperationUnsupported'));
         expect(presentActionExecutionFailure(failure).technicalDetails)
@@ -406,7 +406,7 @@ describe('Action failure presentation', () => {
 
     it('explains an unsupported Action on a named Restricted Machine', () => {
         const failure = { ok: false as const, error: 'target_unavailable', errorCode: 'target_unavailable',
-            failureCause: { phase: 'execution_authorization' as const, errorClass: 'Error', errorCode: 'unsupported_operation', httpStatus: null } };
+            failureCause: { phase: 'execution_authorization', errorClass: 'Error' as const, errorCode: 'unsupported_operation', httpStatus: null } };
         expect(presentActionExecutionFailure(failure, undefined, {
             machine: { accessClass: 'restricted', displayName: 'Build VPS' },
         }).reason).toBe("Not available on a Restricted Machine. Build VPS doesn't get your Account key, which this needs.");

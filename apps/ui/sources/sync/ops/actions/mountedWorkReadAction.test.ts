@@ -97,6 +97,7 @@ it.each([false, true])('reads canonical Inbox rows with Voice approval delegatio
         workGroups: groups, targetBySessionAddress: new Map(), actionOperationEntries: [], pendingReadKeys: new Set(),
         readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,
         markAllPending: false, isLoading: false, hasPrimaryAttention: true, hasContent: true, showCaughtUp: false, spansHomes: false,
+        confirmMachineSignIn: async () => { throw new Error('Unexpected Machine sign-in confirmation'); },
         dismissUsageNotice: async () => {}, markRead: async () => {}, resolveActionOperation: () => {},
         settle: async () => {}, setReminder: async () => {},
     };
