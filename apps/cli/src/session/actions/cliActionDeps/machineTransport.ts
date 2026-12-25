@@ -27,7 +27,7 @@ import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } fro
 import { configuration } from '@/configuration';
 import { isMachineCliSignIn } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, resolveApprovedProposalAccount } from '@/api/externalActionExecutionAuthorization';
 import type { callExactMachineRpc, callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -547,9 +547,12 @@ export function createCliMachineActionTransport(
       const admittedSessionStart = retainedRoot.actionId === ACTION_INVOKE_ACTION_ID_V1 && issuedEffect
         && reviewedActionId === SESSION_SPAWN_NEW_ACTION_ID_V1
         && (input.method === RPC_METHODS.SPAWN_HAPPY_SESSION || input.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
+      // The person allowed this very Action when they approved the proposal its root asked for.
+      const approvedProposal = input.effectActionId !== undefined
+        && resolveApprovedProposalAccount({ context: input.context, effectActionId: input.effectActionId })?.ok === true;
       // Retained requester custody supplies identity, not authority for another
       // Action. Spend only this root or the existing issuer's admitted child.
-      if (!isOptionsInventoryProbe(retainedRoot.actionId, input.method, input.request, input.effectActionId)
+      if (!approvedProposal && !isOptionsInventoryProbe(retainedRoot.actionId, input.method, input.request, input.effectActionId)
         && ((!admittedReviewScmEffect && !admittedSessionStart && nativeEffect !== input.effectActionId)
           || retainedRoot.actionId !== input.effectActionId && !issuedEffect && !rootReviewScmPreparation)) {
         throw new MachineRpcTargetNotCurrentError(input.machineId, 'child_not_derived');
