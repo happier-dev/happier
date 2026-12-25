@@ -1993,7 +1993,8 @@ it.each([
   connection.abort();
   await h.daemon.onChildExited(h.tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGKILL' });
   await vi.waitFor(() => expect(told.at(-1)).toBe(expected));
-  await vi.waitFor(async () => expect(await list()).toEqual([]));
+  // Nothing stays open here, and how the Run ended can still be read.
+  await vi.waitFor(async () => expect((await list()).map(item => item.state)).toEqual(expected === 'running' ? [] : [expected]));
   await Promise.all([pendingRead, launching]);
   expect(told).not.toContain(expected === 'failed' ? 'succeeded' : 'failed');
 }, 120_000);
