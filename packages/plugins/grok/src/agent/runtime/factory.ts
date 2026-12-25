@@ -1,5 +1,5 @@
 import { createAcpAgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { AgentRuntimeFactory, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { prepareOpenedGrokTranscriptSource } from '../externalSessions/agentHostStore.js';
 
@@ -21,12 +21,21 @@ function buildGrokSkillArgs(skills: AgentSessionSkillDelivery | undefined): stri
   return [...GROK_ACP_COMMAND.args.slice(0, -1), SKILLS_PLUGIN_DIRECTORY_FLAG, skills.pluginRoot, 'stdio'];
 }
 
+// Grok's own `permission_mode` or `yolo` answers for the person in Ask. A limit chosen for this Session or Run is
+// narrower, and only this option, before `agent`, wins over that setting.
+function withGrokPermission(args: string[], configuration: AgentSessionOpenRequest['configuration']): string[] {
+  const permission = configuration?.permissionIntent.value;
+  const limited = permission === 'read-only' || permission === 'plan'
+    || (configuration?.unlistedTools === 'deny' && Boolean(configuration.allowedTools?.length));
+  return limited ? args.toSpliced(args.indexOf('agent'), 0, '--permission-mode', 'default') : args;
+}
+
 export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
   createAcpAgentRuntime((context, request) => ({
     transport: {
       kind: 'stdio',
       executable: { kind: 'systemTool', id: GROK_ACP_COMMAND.toolId },
-      args: buildGrokSkillArgs(request.skills),
+      args: withGrokPermission(buildGrokSkillArgs(request.skills), request.configuration),
     },
     skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
     prepareExternalTranscriptSource: ({ environment }) => prepareOpenedGrokTranscriptSource(environment),
