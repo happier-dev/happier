@@ -67,7 +67,9 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const storage = await createBrokerTestDatabase();
     closing.push(() => storage.close());
     const web = createBoatWeb(homeId);
-    const vendor: { calls: { key: string; call: string }[]; answersCreate?: (key: string) => Response | undefined; losesRenewal?: boolean } = { calls: [] };
+    const vendor: { calls: { key: string; call: string }[]; answersCreate?: (key: string) => Response | undefined; losesRenewal?: boolean;
+        /** Happens after the provider moved its delete time and before the Broker hears of it. */
+        onRenewed?: () => Promise<void> } = { calls: [] };
     const brokerEnv: NodeJS.ProcessEnv = { ...computeProviderSettings(lists.broker, 'boat') };
     const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId, key, computeEnv: brokerEnv,
         submissionTokens: [{ homeId, token: submitToken }],
@@ -80,7 +82,9 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
                 const answer = call === 'POST /api/v1/sandboxes' ? vendor.answersCreate?.(providerKey) : undefined;
                 if (answer) return answer;
             }
-            return await web.request(url, init);
+            const response = await web.request(url, init);
+            if (init?.method === 'PATCH') await vendor.onRenewed?.();
+            return response;
         } });
     closing.push(() => broker.close());
 
@@ -146,6 +150,10 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
         endsAt: async () => readManagedAdmissionState((await row()).admittedInput).privateProvisionBroker?.receipt?.expiresAt,
         askBrokerToRenew: async (leaseExpiresAt: number) => (await ask(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, JSON.stringify({ v: 1,
             operation: 'managed.lifecycle', intent: 'renew', brokerId, armId: arm.armId, scheduledFor, leaseExpiresAt }))).json(),
+        /** The Home erases this Account and has the Broker delete its computer. */
+        eraseAtBroker: async () => (await ask(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, JSON.stringify({ v: 1,
+            operation: 'managed.lifecycle', intent: 'cleanup', brokerId, armId: arm.armId, scheduledFor, erasureAccountId: accountId }))).json(),
+        keptByBroker: async () => (await storage.database.query('SELECT result FROM broker_computer_operation')).rows,
         start(now?: () => Date) {
             const worker = startHostedPresetWorker({ serverRole: 'all', ...(now ? { now } : {}), onError: error => errors.push(error) });
             closing.push(() => worker.stop());
@@ -334,4 +342,17 @@ it('says that the hours are used up when that ends the Run', async () => {
     start(() => end);
     await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'outcome_uncertain', errorCode: 'workflow_machine_hours_used' }); }, soon);
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
+}, 120_000);
+
+it('keeps nothing of an erased Account whose computer was just getting its next hour', async () => {
+    const { web, vendor, lease, askBrokerToRenew, eraseAtBroker, keptByBroker, start, why } = await openHomeAndBroker(
+        { home: ['first'], broker: ['first'] }, undefined, undefined, undefined, undefined, { maxLeaseSeconds: 24 * 60 * 60, credits: 167 });
+    const worker = start();
+    await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running' }); }, soon);
+    await worker.stop();
+    // The Home asks until the provider says that the computer is gone.
+    vendor.onRenewed = () => vi.waitFor(async () => { expect(await eraseAtBroker()).toEqual({ state: 'cleaned' }); }, soon);
+    expect(await askBrokerToRenew((await lease())!.expiresAt.getTime() + 60 * 60_000)).not.toHaveProperty('receipt');
+    expect(web.sandboxes.size).toBe(0);
+    expect(await keptByBroker()).toEqual([{ result: { state: 'cleaned' } }]);
 }, 120_000);
