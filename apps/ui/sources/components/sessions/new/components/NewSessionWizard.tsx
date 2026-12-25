@@ -575,7 +575,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         if (!selectedMachine) return false;
         return resolveMachineReachability(scope, selectedMachine) === 'unreachable' && !isMachineStartedOnSend(selectedMachine, scope);
     }, [reachabilityRevision, selectedMachine, scope]);
-    const selectedMachineManagedPresence = useMachineManagedPresence(serverId, selectedMachine);
+    const selectedMachineManagedPresence = useMachineManagedPresence(serverId ?? null, selectedMachine);
     const selectedMachineAbsentWord = selectedMachineManagedPresence?.offline?.state === 'resource_absent'
         ? selectedMachineManagedPresence.offline.word : null;
     const selectedMachineHomeDir = selectedMachine?.metadata?.homeDir || '/home';

@@ -186,7 +186,7 @@ import { useNewSessionRepoScmSnapshot } from '@/components/sessions/new/hooks/sc
 import { buildAcpConfigOptionOverridesV1, type AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { readRequesterSignIn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
-import { readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readBackendTargetRefV2, type BackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
@@ -1608,7 +1608,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const crewLeadSetup = leadSetup?.kind === 'custom' ? leadSetup.setup : rowPreset && isCrewRowPresetEligibleV1(rowPreset, previewCrew?.lead?.roleId) ? rowPreset : undefined;
     const startRoleId = selectedRoleId ?? previewCrew?.lead?.roleId ?? (presetStartsAs?.kind === 'role' ? presetStartsAs.roleId : null);
     const startRole = useRoleCatalogEntryValue(startRoleId, targetServerId, startRoleId !== null)?.role;
-    const toStartRouting = React.useCallback((backendTarget: BackendTargetRefV2): SessionStartRoutingV1 | undefined => {
+    const toStartRouting = React.useCallback((backendTarget: PersistedBackendTargetRefV2): SessionStartRoutingV1 | undefined => {
         const target = resolveAgentExecutionTargetForBackendTarget({ backendTarget, daemonMergedProjectionInputs: currentProjectionInputs });
         return target ? { target, key: resolveBackendTargetKeyV2(target) } : undefined;
     }, [currentProjectionInputs]);
@@ -1625,8 +1625,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return routes;
     }, [crewLeadSetup, preset, resolvedBackendEntries, startRole, toStartRouting]);
     const previewSessionStart = React.useCallback(({ accountTarget, authoredTarget }: Readonly<{
-        accountTarget: BackendTargetRefV2;
-        authoredTarget: BackendTargetRefV2 | null;
+        accountTarget: PersistedBackendTargetRefV2;
+        authoredTarget: PersistedBackendTargetRefV2 | null;
     }>) => routingByKey ? resolveSessionStartV1({
         composer: { directory: authoredDirectoryIntent ?? undefined, target: authoredTarget ? toStartRouting(authoredTarget) : undefined },
         preset,

@@ -443,7 +443,7 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
     const nativeFavorites = React.useMemo(() => browsingNative
         ? props.favoriteEntries?.filter(entry => !isSessionModelRefSourceBound(entry.ref))
         : undefined, [browsingNative, props.favoriteEntries]);
-    const onSelectNative = useEventCallback((ref: SessionModelPickerOptionValue) => {
+    const onSelectNative = useEventCallback((ref: SessionModelPickerValue) => {
         if (browseScope && browseScope === takenRequest.current?.scope) takenRequest.current.onSelect?.();
         return props.onSelect(ref);
     });
@@ -1336,11 +1336,11 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 customLabel: t('modelPickerOverlay.customTitle'),
                 customDescription: customTarget.label,
                 getCustomValue: (value: SessionModelPickerOptionValue) => value?.modelId ?? null,
-                onSubmitCustomValue: (modelId: string) => commitSelection({
+                onSubmitCustomValue: (modelId: string) => { void commitSelection({
                     agentTargetKey: props.agentTargetKey,
                     providerConnectionId: customTarget.kind === 'connection' ? customTarget.connectionId : null,
                     modelId,
-                }),
+                }); },
             } : { canEnterCustomValue: false as const })}
             favoriteOptions={favoriteOptionsWithShortcuts}
             probe={hasDiscoveryErrorLine && props.probe?.failed && !props.probe.failureCause

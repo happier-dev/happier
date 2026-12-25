@@ -374,7 +374,7 @@ function isNonTerminalRestartTimeoutError(value: unknown): boolean {
 
 function findSwitchRouting(options: readonly SwitchRouting[], serviceId: string, binding: ConnectedServicesServiceBinding): SwitchRouting | undefined {
     return options.find(option => option.selectedServiceId === serviceId
-        && areServiceBindingsEqual(option.bindings.bindingsByServiceId[serviceId], binding));
+        && areServiceBindingsEqual(option.bindings.bindingsByServiceId?.[serviceId], binding));
 }
 
 type PinnedPoolOptions = Readonly<{

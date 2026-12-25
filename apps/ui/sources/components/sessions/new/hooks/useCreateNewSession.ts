@@ -2963,7 +2963,7 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     const refusedAgentId = 'agentId' in spawnFailure ? spawnFailure.agentId : null;
                     const agentFailureCause = 'launchError' in spawnFailure ? spawnFailure.launchError?.failureCause : undefined;
-                    const installFailureCode = 'failureCause' in spawnFailure ? spawnFailure.failureCause?.errorCode : undefined;
+                    const installFailureCode = 'failureCause' in spawnFailure ? spawnFailure.failureCause?.errorCode ?? undefined : undefined;
                     if (embeddedHost?.kind === 'sideChat' && refusedAgentId && selectedMachineId
                         && isMachineAgentStartRefusalCode(spawnFailure.code)) {
                         const scopeKey = buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'agent');

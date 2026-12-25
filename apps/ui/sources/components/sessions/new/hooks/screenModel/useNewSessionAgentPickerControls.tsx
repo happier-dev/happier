@@ -12,7 +12,7 @@ import type { useNewSessionAvailabilityState } from './useNewSessionAvailability
 import type { NewSessionProfileAvailabilityReason } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import type { ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/state/newSessionInteractionSchemas';
-import { favoriteModelRefIdentityKey } from '@happier-dev/protocol/providers/modelFavoritesV1';
+import { favoriteModelRefIdentityKey, type FavoriteModelRef } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import { toggleFavoriteBackendTargetKey } from '@/sync/domains/session/authoring/favoriteBackendTargets';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import type { RememberedEngineSelectionsByScopeV1 } from '@/sync/domains/session/authoring/rememberedEngineSelections';
@@ -224,7 +224,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     ]);
 
     const handleUpdateFavoriteModelReasoningEffort = React.useCallback((
-        ref: SessionModelSelectionV1['ref'],
+        ref: FavoriteModelRef,
         reasoningEffort: string,
     ) => {
         const nextFavorites = rememberFavoriteModelReasoningEffort(params.favoriteModelSelections ?? [], ref, reasoningEffort);

@@ -23,7 +23,7 @@ export type SessionRouteSources = Readonly<{
     machineId: string | null;
     serverId: string | null;
     agentTargetKey: string;
-    shownSources: readonly (DaemonProviderModelProjectionGroupV1 | Readonly<{ connectionId: string; rows: readonly unknown[] }>)[];
+    shownSources: readonly (DaemonProviderModelProjectionGroupV1 | Readonly<{ connectionId: string; rows: readonly unknown[]; connectedAccountTarget?: undefined }>)[];
     hiddenSources: readonly Readonly<{ connectionId: string; modelCount: number }>[];
     /** The model picker's own read for this Agent, repeated while the popover is open so both list the same sources. */
     pickerRead?: Pick<Parameters<typeof useProviderModelProjection>[0], 'connectedServices' | 'includeSavedConnections' | 'favoriteSelections' | 'currentSelection'>;
@@ -86,7 +86,7 @@ export function useSessionRouteSourceSections(
             hiddenSources: [...hidden, ...(sources?.hiddenSources ?? []).filter(missed)] };
     }, [picker.data, sources?.hiddenSources, sources?.shownSources]);
     const accountGroups = React.useMemo(() => oneEndpointPerConnectedAccountModel(
-        shownSources.flatMap(source => 'connectedAccountTarget' in source && source.connectedAccountTarget ? [source] : []),
+        shownSources.flatMap(source => source.connectedAccountTarget ? [source] : []),
         { keptKeys: NO_KEPT_KEYS }), [shownSources]);
     const slotTitle = useGatewaySlotTitle(accountGroups, sources?.serverId ?? null);
     const appliedAccounts = appliedRoute?.kind === 'provider' ? appliedRoute.connectedAccountBindings : undefined;
