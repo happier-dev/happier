@@ -10642,6 +10642,7 @@ localTailscale: {
         chipLabel: ({ session }: { session: string }) => `${session} から`,
         unknownSession: "別のセッション",
         detailTitle: "別のセッションからの継続",
+        someWaitingStay: ({ session }: { session: string }) => `添付ファイル付きなど、移動できない待機中のメッセージは ${session} に残ります。`,
         detailBodyLatest: ({ session }: { session: string }) => `${session} の会話が、この新しいセッションのコンテキストとして引き継がれます。`,
         detailBodyAtMessage: ({ session }: { session: string }) => `${session} の会話が、選んだメッセージまで、この新しいセッションのコンテキストとして引き継がれます。`,
         carriedOver: "会話が引き継がれます",

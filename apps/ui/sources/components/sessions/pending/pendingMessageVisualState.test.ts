@@ -498,6 +498,17 @@ describe('getPendingMessageVisualState', () => {
         expect(pendingMessageStatesBlockedReason(gone)).toBe(false);
         const other = getPendingMessageVisualState(refused('provider_refused'), { session });
         expect(pendingMessageStatesBlockedReason(other)).toBe(true);
+        // The same cause for a message no start took: the notice says it, whichever way the Home ended its wait.
+        const neverTaken = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable' });
+        const stopped = (code: string) => ({ active: false, activeAt: 1, lastRuntimeIssue: {
+            v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const, source: 'agent_session_error' as const, occurredAt: 1, code } });
+        expect(getPendingMessageVisualState(neverTaken, { session: stopped('AGENT_RESUME_PROVIDER_STATE_MISSING') })
+            .deliveryBlockedPresentation?.statedByStartFailure).toBe(true);
+        expect(pendingMessageStatesBlockedReason(getPendingMessageVisualState(neverTaken, { session: stopped('provider_refused') }))).toBe(true);
+        // Also when this message's own start was refused: one notice, not a second one beside it.
+        expect(resolveSessionDeliveryFailure([neverTaken], { ...stopped('AGENT_RESUME_PROVIDER_STATE_MISSING'),
+            pendingActivationAuthorization: { requestId: neverTaken.localId!, requestedAt: 2, status: 'failed', failureCode: 'runtime_start_failed' },
+            pendingActivationFailureDetails: { reason: 'identity-unavailable' } }, false)).toBeNull();
         // A refused permission mode reads on the message itself, and the one after it says what it waits for.
         const presentation = resolvePendingMessagesPresentation([
             refused('agent_tool_list_unsupported'), pendingMessage({ id: 'later', localId: 'later' })], { session });

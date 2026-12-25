@@ -2451,12 +2451,15 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         tempSessionDataState.value = {
             sourceContext,
             sourceContextServerId: 'server-a',
+            carriedPendingMessages: { localIds: ['waiting-a'], someStay: false },
         };
 
         await renderNewSessionScreenModel(() => {});
 
         const signature = JSON.parse(String(useCreateNewSessionArgsRef.current?.launchIntentSignature));
         expect(signature.sourceContext).toEqual(sourceContext);
+        expect(useCreateNewSessionArgsRef.current).toMatchObject({
+            carriedPendingMessages: { sessionId: 'session-source', localIds: ['waiting-a'] } });
     });
 
     it('retains launch identity through attempt persistence and reads live typed intent before another render', async () => {

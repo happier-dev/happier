@@ -10023,6 +10023,7 @@ export const zhHans: TranslationStructure = {
         chipLabel: ({ session }: { session: string }) => `来自${session}`,
         unknownSession: "另一个会话",
         detailTitle: "从另一个会话继续",
+        someWaitingStay: ({ session }: { session: string }) => `部分等待中的消息无法移动（例如带附件的消息），会留在${session}中。`,
         detailBodyLatest: ({ session }: { session: string }) => `${session}中的对话将作为这个新会话的上下文带过来。`,
         detailBodyAtMessage: ({ session }: { session: string }) => `${session}中截至你所选消息的对话，将作为这个新会话的上下文带过来。`,
         carriedOver: "对话将被带过来",

@@ -1,3 +1,4 @@
+import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionUserMessageSendMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -76,6 +77,12 @@ function readRecord(value: unknown): Record<string, unknown> | null {
     return value && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown>
         : null;
+}
+
+/** Uploaded files and review comments belong to the sent message; a composer can't take them back. */
+export function hasContentOutsideComposer(messageMeta: unknown): boolean {
+    return readSessionAttachmentDescriptorsV1(messageMeta).length > 0
+        || readRecord(readRecord(messageMeta)?.happier)?.kind === 'review_comments.v1';
 }
 
 /**

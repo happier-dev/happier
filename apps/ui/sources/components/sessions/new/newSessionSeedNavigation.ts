@@ -8,6 +8,8 @@ import type { NewSessionTeamModelSeed } from './newSessionDraftSeed';
 export type SessionAuthoringPresentation = Pick<Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0], 'navigateToNewSession' | 'createDraftId'> & Readonly<{
     /** The requesting surface can retire while Action admission waits. */
     isCurrent?: () => boolean;
+    /** Waiting messages of the source Session the caller puts into the draft. */
+    carriedPendingMessages?: import('@/utils/sessions/tempDataStore').NewSessionData['carriedPendingMessages'];
 }>;
 
 type NewSessionSeedNavigationInput = Parameters<SessionAuthoringPresentation['navigateToNewSession']>[0];

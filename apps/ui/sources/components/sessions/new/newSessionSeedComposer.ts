@@ -111,7 +111,7 @@ export function seedAndOpenNewSession(params: Readonly<{
     /** A Machine-initiated tab handoff. Keep the executable reference local to the draft. */
     browserTabAttachment?: Readonly<{ tab: BrowserBridgeTabReferenceV1; chip: PortableComposerAttachmentV1 }>;
     /** Replay remains a one-shot continuation intent, not remembered configuration. */
-    sourceContextHandoff?: Pick<NewSessionData, 'sourceContext' | 'sourceContextServerId'>;
+    sourceContextHandoff?: Pick<NewSessionData, 'sourceContext' | 'sourceContextServerId' | 'carriedPendingMessages'>;
     admitOrigin?: (origin: NonNullable<PluginUiNewSessionSeedV1['origin']>) => boolean;
     scope: ServerAccountScope;
     signal?: AbortSignal;

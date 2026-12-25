@@ -42,6 +42,7 @@ import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissio
 import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type PermissionComposerPlacement, type PermissionRedirectTarget } from './sessionPermissionComposer';
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
 import { resendNewSessionFirstTurn } from '@/components/sessions/pending/resendNewSessionFirstTurn';
+import { readWaitingMessagesForNewSession } from '@/components/sessions/pending/waitingMessagesForNewSession';
 import { canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, offersPendingDeliverAndResume, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
@@ -218,7 +219,7 @@ import { hasBrowserContextComposerAttachments, mergeBrowserContextMessageMetaOve
 import { type SessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { tryBuildWorkspaceCacheKey } from "@/sync/domains/workspaces/workspaceScope";
 import { nowServerMs } from "@/sync/runtime/time";
-import { decidePendingMessageComposerRotation, derivePendingMessageComposerSuccessorEditState, hydratePendingMessageComposerAttachmentDrafts, readPendingMessageComposerSemanticDraftFieldsToRestore, type PendingMessageComposerEditState, type PendingMessageComposerExposedSuccessor, type PendingMessageComposerSemanticDraftSnapshot as ComposerSemanticDraftSnapshot } from "@/components/sessions/shell/pendingMessageComposerEditSnapshot";
+import { decidePendingMessageComposerRotation, derivePendingMessageComposerSuccessorEditState, hasContentOutsideComposer, hydratePendingMessageComposerAttachmentDrafts, readPendingMessageComposerSemanticDraftFieldsToRestore, type PendingMessageComposerEditState, type PendingMessageComposerExposedSuccessor, type PendingMessageComposerSemanticDraftSnapshot as ComposerSemanticDraftSnapshot } from "@/components/sessions/shell/pendingMessageComposerEditSnapshot";
 import { resolveHappierReplayConfig } from "@/sync/domains/session/resume/happierReplayPrompt";
 import { openNewSessionSourceContextNavigation } from "@/components/sessions/new/navigation/newSessionSourceContextNavigation";
 import { buildLiveSessionAuthoringContext } from "@/components/sessions/authoring/context/buildLiveSessionAuthoringContext";
@@ -315,7 +316,7 @@ import { captureSessionMessageAttachmentDrafts } from "@/components/sessions/att
 import { createSessionDraftMessageExecute, submitSessionDraft } from './submitSessionDraft';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describeAttachmentUploadSource } from "@/components/sessions/attachments/uploadAttachmentDraftsToSession";
-import { formatAttachmentSelectionSummary, readSessionAttachmentDescriptorsV1 } from "@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1";
+import { formatAttachmentSelectionSummary } from "@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1";
 import { buildScopedSessionRouteHref } from "@/hooks/session/sessionRouteServerScope";
 import { useSessionResumeRequestListener } from "@/components/sessions/model/sessionResumeRequests";
 import { useExternalSessionTakeover } from "@/components/sessions/model/useExternalSessionTakeover";
@@ -4034,8 +4035,7 @@ export function useSessionComposerController({
         const messageMeta = readObjectRecord(request.message.rawRecord)?.meta;
         const attachmentHydration = hydratePendingMessageComposerAttachmentDrafts(messageMeta, editText);
         // An edit in place keeps the message's uploaded files and review comments; the composer can't take them back.
-        const losesContent = request.mode === 'withdraw' && (readSessionAttachmentDescriptorsV1(messageMeta).length > 0
-            || readObjectRecord(readObjectRecord(messageMeta)?.happier)?.kind === 'review_comments.v1');
+        const losesContent = request.mode === 'withdraw' && hasContentOutsideComposer(messageMeta);
         if (attachmentHydration.status !== 'ready' || losesContent) {
             Modal.alert(
                 t('common.error'),
@@ -4884,10 +4884,11 @@ export function useSessionComposerController({
             serverId: sessionRouteServerId ?? null,
             accountLifetime: sessionAccountLifetime,
             continuation: true,
+            waitingMessages: readWaitingMessagesForNewSession(storage.getState().sessionPending[sessionId]?.messages ?? [], sessionAccountScope),
             navigateToNewSession: route => router.push(route),
         });
         return outcome.kind === 'opened';
-    }, [router, sessionAccountLifetime, sessionId, sessionRouteServerId]);
+    }, [router, sessionAccountLifetime, sessionAccountScope, sessionId, sessionRouteServerId]);
     // The one tap that continues with history: a failed Resume's alert and a start failure whose
     // conversation is gone both open this same continuation, so its approval rows always move.
     const continueWithHistory = React.useCallback(() => {

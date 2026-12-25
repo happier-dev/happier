@@ -67,6 +67,7 @@ const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
   return 'test-action-confirmation';
 }));
 const scopedSocketEmitWithAckSpy = vi.hoisted(() => vi.fn());
+const withdrawnPendingMessages: string[] = [];
 const nativeTriageActionHost = vi.hoisted(() => ({ enabled: false }));
 
 vi.mock('@/utils/platform/tauri/transferFetch', async importOriginal => {
@@ -179,6 +180,11 @@ async function createHarness() {
       if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json(createSessionListSourceFixture({
         sessions: [...sessionRows.values()], nextCursor: null, hasNext: false,
       }));
+      const withdrawal = /^\/v2\/sessions\/(.+)\/withdraw$/.exec(path);
+      if (withdrawal) {
+        withdrawnPendingMessages.push(withdrawal[1]);
+        return Response.json({ ok: true, outcome: 'removed' });
+      }
       const sessionRead = /^\/v2\/sessions\/([^/]+)$/.exec(path);
       if (sessionRead) {
         if (target.origin === 'https://server-b'
@@ -1424,6 +1430,29 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       status: 'accepted',
       sessionId: 'sess_new',
     });
+  });
+
+  it.each([
+    { name: 'accepted', outcome: { status: 'accepted', localId: 'first' }, prompt: 'one\n\ntwo', removed: ['old/pending/one', 'old/pending/two'] },
+    { name: 'refused', outcome: { status: 'rejected', errorCode: 'session_input_target_unavailable' }, prompt: 'one\n\ntwo', removed: [] },
+    { name: 'emptied by the person', outcome: { status: 'notRequested' }, prompt: '', removed: [] },
+    { name: 'never created', outcome: null, prompt: 'one\n\ntwo', removed: [] },
+  ] as const)('takes the messages a continued Session carried out of the old queue only once its first message is accepted ($name)', async ({ outcome, prompt, removed }) => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness({ storageState: { sessions: { sess_new: { id: 'sess_new' } } } });
+    sessionSpawnNewRpcSpy.mockImplementationOnce(async input => outcome === null
+      ? { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'no' } as never
+      : { type: 'success', disposition: 'created', sessionId: 'sess_new', executionTarget: input.executionTarget,
+        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: outcome } as SessionSpawnNewResultV1);
+    withdrawnPendingMessages.length = 0;
+    const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+      promptStore: createNewSessionPromptStore(prompt),
+      carriedPendingMessages: { sessionId: 'old', localIds: ['one', 'two'] },
+    }) as never));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
+    if (removed.length > 0) await vi.waitFor(() => expect(withdrawnPendingMessages).toHaveLength(removed.length));
+    expect(withdrawnPendingMessages).toEqual(removed);
+    await hook.unmount();
   });
 
   it('leaves accepted draft clearing to the semantic document coordinator when requested', async () => {

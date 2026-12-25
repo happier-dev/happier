@@ -113,7 +113,7 @@ import {
 } from '@/utils/errors/daemonUnavailableAlert';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { moveSessionApprovalConsentsOnContinue } from '@/sync/ops/actions/moveSessionApprovalConsentsOnContinue';
+import { moveSessionApprovalConsentsOnContinue, removeCarriedPendingMessages } from '@/sync/ops/actions/moveSessionApprovalConsentsOnContinue';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
@@ -635,6 +635,8 @@ export function useCreateNewSession(params: Readonly<{
     sourceContext?: SessionSpawnSourceContextV1 | null;
     /** Continue after a failed resume: the source Session whose approval rows move to the child. */
     continuationSourceSessionId?: string | null;
+    /** The draft's first message was waiting in this Session; it leaves there once the new Session accepted it. */
+    carriedPendingMessages?: Readonly<{ sessionId: string; localIds: readonly string[] }> | null;
     /** Canonical Temporary-computer activation owner. Automation never reaches this callback. */
     temporaryComputerLaunch?: (
         submission: NonNullable<HandleCreateSessionOptions['temporaryComputerSubmission']>,
@@ -940,6 +942,12 @@ export function useCreateNewSession(params: Readonly<{
         const typedSessionName = current.getSessionName?.() ?? current.authoringDraft?.sessionName;
         const submittedSessionName = typedSessionName || (opts?.initialTitle ?? typedSessionName);
         const submittedPrompt = opts?.inputTextOverride ?? current.promptStore.getPrompt();
+        const settleCarriedPendingMessages = (): void => {
+            const scope = current.draftScope;
+            if (!current.carriedPendingMessages || !scope || !submittedPrompt.trim()) return;
+            fireAndForget(removeCarriedPendingMessages({ scope, ...current.carriedPendingMessages }),
+                { tag: 'newSession.continuation.waitingMessages' });
+        };
         const submittedInstructionsDraft = current.getInstructionsDraft
             ? current.getInstructionsDraft() : current.authoringDraft?.instructionsDraft;
         let submittedPromptStack = current.getInstructionsPromptStack
@@ -1571,6 +1579,7 @@ export function useCreateNewSession(params: Readonly<{
                             await completion.complete();
                             launchAttempt = markNewSessionLaunchAttemptComplete(launchAttempt);
                             submittedLaunch.attempt(null);
+                            settleCarriedPendingMessages();
                             reportAfterCreatedSettlement({ status: 'accepted', sessionId });
                         } catch (error) {
                             launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
@@ -3487,6 +3496,7 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     launchedDraftCleared = isLaunchScopeStillCurrent();
                     await clearCompletedDraft(launchAttempt.attemptId);
+                    if (!initialInputWasNotAccepted) settleCarriedPendingMessages();
                     if (hasSeededPostCreateAction) handOffAdmittedLaunch();
                     if (opts?.onAfterCreatedSettled && isLaunchScopeStillActive()) {
                         reportAfterCreatedSettlement(initialInputWasNotAccepted

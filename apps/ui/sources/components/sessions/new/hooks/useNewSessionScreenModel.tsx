@@ -1007,7 +1007,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (!tempSessionData) return null;
         // A continuation-only handoff has no configuration to hydrate. Its
         // adapter defaults must not replace the durable draft's selections.
-        if (Object.keys(tempSessionData).every(key => key === 'sourceContext' || key === 'sourceContextServerId')) return null;
+        if (Object.keys(tempSessionData).every(key => key === 'sourceContext' || key === 'sourceContextServerId' || key === 'carriedPendingMessages')) return null;
         return buildNewSessionAuthoringDraftFromTempData(tempSessionData);
     }, [tempSessionData]);
     const hydratedPersistedAuthoringDraft = React.useMemo(() => {
@@ -5058,6 +5058,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         onLaunchApprovalPending: launchApproval.request,
         sourceContext: sourceContextState.sourceContext,
         continuationSourceSessionId: continuationParam === '1' ? sourceContextState.sourceContext?.sourceSessionId ?? null : null,
+        carriedPendingMessages: tempSessionData?.sourceContext && tempSessionData.carriedPendingMessages
+            ? { sessionId: tempSessionData.sourceContext.sourceSessionId, localIds: tempSessionData.carriedPendingMessages.localIds } : null,
         temporaryComputerLaunch: launchOnTemporaryComputer,
     });
     const {

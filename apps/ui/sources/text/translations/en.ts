@@ -11056,6 +11056,7 @@ const enSession = {
     chipLabel: ({ session }: { session: string }) => `From ${session}`,
     unknownSession: 'another session',
     detailTitle: 'Continuing from another session',
+    someWaitingStay: ({ session }: { session: string }) => `Waiting messages that can't move, for example with attachments, stay in ${session}.`,
     detailBodyLatest: ({ session }: { session: string }) =>
       `The conversation in ${session} will be carried over as context for this new session.`,
     detailBodyAtMessage: ({ session }: { session: string }) =>

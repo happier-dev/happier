@@ -578,6 +578,13 @@ function durablePendingRow(localId: string, action: 'send_now' | 'enqueue' = 'se
         pendingDeliveryStatus: 'server_queued', pendingRequestedAction: { v: 1, kind: action }, text: 'parked input',
         rawRecord: { role: 'user', content: { type: 'text', text: 'parked input' } } };
 }
+const conversationGone = {
+    v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const, source: 'agent_session_error' as const, occurredAt: 301,
+    code: 'AGENT_RESUME_PROVIDER_STATE_MISSING',
+    failureCause: { phase: 'thread_open' as const, failureReason: 'unclassified_provider_error' as const, retryable: false },
+};
+const refusedRow = { pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+    pendingDeliveryRuntimeIssue: conversationGone } as const;
 async function publishDurablePendingState(row: PendingMessage, authorization: Session['pendingActivationAuthorization'] = null) {
     await act(async () => {
         updateSession({ active: false, presence: 0, pendingActivationAuthorization: authorization ? {
@@ -763,15 +770,10 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         // Claude asks for its conversation with the first message, so the Session already runs when it is refused.
         { name: 'a message refused because the conversation is gone', running: true },
     ])('continues $name through the same draft flow as a failed Resume', async ({ running }) => {
-        const issue = {
-            v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const, source: 'agent_session_error' as const, occurredAt: 301,
-            code: 'AGENT_RESUME_PROVIDER_STATE_MISSING',
-            failureCause: { phase: 'thread_open' as const, failureReason: 'unclassified_provider_error' as const, retryable: false },
-        };
-        updateSession({ active: running, activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: running ? null : issue });
+        updateSession({ active: running, activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: running ? null : conversationGone });
         if (running) storage.getState().applyPendingSnapshot('s1', { messages: [{ ...durablePendingRow('refused'),
             pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
-            pendingDeliveryRuntimeIssue: issue,
+            pendingDeliveryRuntimeIssue: conversationGone,
         }], discarded: [] });
         modalMockState.current?.spies.show.mockClear();
         const screen = await renderSessionView();
@@ -783,6 +785,60 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             })));
             expect(modalMockState.current?.spies.show).not.toHaveBeenCalled();
             expect(resumeCalls()).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { name: 'whose computer was off when the message was sent', active: false, onSession: true, row: {
+            pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable' } },
+        { name: 'whose computer was on', active: true, onSession: false, row: refusedRow },
+        { name: 'whose message came from the CLI', active: false, onSession: false, row: { ...refusedRow,
+            rawRecord: { role: 'user', content: { type: 'text', text: 'parked input' }, meta: { sentFrom: 'cli' } } } },
+        { name: 'read again after a reload', active: false, onSession: true, reload: true, row: refusedRow },
+    ] satisfies readonly { name: string; active: boolean; onSession: boolean; reload?: true; row: Partial<PendingMessage> }[],
+    )('offers to continue a Session $name once its conversation is gone', async ({ active, onSession, reload, row }) => {
+        updateSession({ active, activeAt: 300, lastRuntimeIssue: onSession ? conversationGone : null, pendingActivationAuthorization: null });
+        const messages = [{ ...durablePendingRow('waiting', 'enqueue'), ...row }];
+        // A reloaded page has the Session before its queue.
+        if (reload) storage.setState(state => ({ sessionPending: Object.fromEntries(
+            Object.entries(state.sessionPending).filter(([sessionId]) => sessionId !== 's1')) }));
+        else storage.getState().applyPendingSnapshot('s1', { messages, discarded: [] });
+        const screen = await renderSessionView();
+        try {
+            if (reload) await act(async () => storage.getState().applyPendingSnapshot('s1', { messages, discarded: [] }));
+            await vi.waitFor(() => expect(screen.findByTestId('session-start-failure-continue-with-history')).not.toBeNull());
+        } finally { await screen.unmount(); }
+    });
+
+    it('puts the person\'s waiting messages into the new draft in order, and leaves them waiting until it is sent', async () => {
+        const waiting = (localId: string, patch: Partial<PendingMessage> = {}): PendingMessage => ({ ...durablePendingRow(localId, 'enqueue'),
+            text: localId, accountActor: { serverId: runtime.serverId, accountId: 'account-a' }, ...patch });
+        updateSession({ active: false, activeAt: 300, lastRuntimeIssue: conversationGone, pendingActivationAuthorization: {
+            requestId: 'never-taken', requestedAt: 302, status: 'failed', failureCode: 'runtime_start_failed' } });
+        const messages = [
+            waiting('refused', refusedRow),
+            waiting('uncertain', { pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'delivery_outcome_uncertain' }),
+            waiting('queued'),
+            waiting('with-file', { ...refusedRow, text: 'Read this\n\n[files]\n/tmp/target/notes.txt', displayText: 'Read this',
+                rawRecord: { role: 'user', content: { type: 'text', text: 'Read this' }, meta: { happier: { kind: 'attachments.v1',
+                    payload: { attachments: [{ name: 'notes.txt', path: '/tmp/target/notes.txt', sizeBytes: 3 }] } } } } }),
+            waiting('from-somebody-else', { accountActor: { serverId: runtime.serverId, accountId: 'account-b' } }),
+            waiting('never-taken', { pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable' }),
+        ];
+        storage.getState().applyPendingSnapshot('s1', { discarded: [], messages });
+        const screen = await renderSessionView();
+        try {
+            httpWrites.length = 0;
+            await screen.pressByTestIdAsync('session-start-failure-continue-with-history');
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' })));
+            const { draftId, dataId } = routerPushSpy.mock.calls.at(-1)![0].params;
+            const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            const { peekTempData } = await import('@/utils/sessions/tempDataStore');
+            expect(readNewSessionDraftFromRepository({ scope: scope(), draftId })?.input).toBe('refused\n\nqueued\n\nnever-taken');
+            // The form says that the file and the message that may have arrived stay; another person's isn't theirs to send.
+            expect(peekTempData(dataId)).toMatchObject({ carriedPendingMessages: { localIds: ['refused', 'queued', 'never-taken'], someStay: true } });
+            expect(storage.getState().sessionPending.s1.messages.map(message => message.localId)).toEqual(messages.map(message => message.localId));
+            expect(httpWrites.filter(write => write.url.pathname.includes('/pending'))).toEqual([]);
         } finally { await screen.unmount(); }
     });
 

@@ -11,6 +11,8 @@ import { readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessio
     type SessionAttachmentDraftScope } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { writeNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
+import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
+import type { WaitingMessagesForNewSession } from '@/components/sessions/pending/waitingMessagesForNewSession';
 import { interceptNewSessionEntry } from './newSessionEntry';
 
 export type NewSessionSourceContextNavigation = Readonly<{
@@ -59,6 +61,8 @@ export async function openNewSessionSourceContextNavigation(params: Readonly<{
      * so its "allow for this Session" rows move to it. Fork never sets it.
      */
     continuation?: true;
+    /** The person's messages still waiting in the source Session: the draft holds them, ready to edit and send. */
+    waitingMessages?: WaitingMessagesForNewSession;
     createDraftId?: () => string;
     navigateToNewSession: (route: NewSessionSourceContextNavigation) => void;
 }>) {
@@ -74,7 +78,10 @@ export async function openNewSessionSourceContextNavigation(params: Readonly<{
         ? await readDraftFilesForNewSession(resolveSessionAttachmentDraftScope({ serverId,
             accountId: lifetime.scope.accountId, sessionId: params.sourceSessionId }))
         : [];
+    const waiting = params.waitingMessages;
     return openSessionAuthoringSeed({
+        ...(waiting && (waiting.localIds.length > 0 || waiting.someStay)
+            ? { carriedPendingMessages: { localIds: waiting.localIds, someStay: waiting.someStay } } : {}),
         sourceSession: { serverId, sessionId: params.sourceSessionId },
         replay: params.forkPoint,
         // The seed carries words only, so a reference in them keeps its name.
@@ -82,6 +89,10 @@ export async function openNewSessionSourceContextNavigation(params: Readonly<{
         accountLifetime: lifetime,
         scope: lifetime.scope, isCurrent: lifetime.isCurrent, createDraftId: params.createDraftId,
         navigateToNewSession: ({ draftId, dataId }) => {
+            if (waiting && waiting.localIds.length > 0) {
+                createNewSessionComposerDocumentOwner({ scope: lifetime.scope, ref: { kind: 'newSession', instanceId: draftId } })
+                    .replaceDocument(waiting.document);
+            }
             if (draftFiles.length > 0) {
                 writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), draftFiles, lifetime.scope);
             }

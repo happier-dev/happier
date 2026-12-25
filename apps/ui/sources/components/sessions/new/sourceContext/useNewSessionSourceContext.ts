@@ -43,7 +43,7 @@ function normalize(value: string | null | undefined): string | null {
  */
 export function useNewSessionSourceContext(params: Readonly<{
     /** The one-shot navigation payload; already read once by the screen model. */
-    seed: Pick<NewSessionData, 'sourceContext' | 'sourceContextServerId'> | null | undefined;
+    seed: Pick<NewSessionData, 'sourceContext' | 'sourceContextServerId' | 'carriedPendingMessages'> | null | undefined;
     targetServerId: string | null;
 }>): NewSessionSourceContextState {
     const seededSourceContext = params.seed?.sourceContext ?? null;
@@ -85,9 +85,11 @@ export function useNewSessionSourceContext(params: Readonly<{
     }, [remove, serverMismatch, sourceContext, sourceSessionTitle]);
 
     // The words the chip's detail says; a continued Session states them on the page itself.
-    const carriedOver = sourceContext ? t(sourceContext.forkPoint.type === 'seq'
-        ? 'session.sourceContext.detailBodyAtMessage' : 'session.sourceContext.detailBodyLatest',
-    { session: sourceSessionTitle ?? t('session.sourceContext.unknownSession') }) : null;
+    const session = sourceSessionTitle ?? t('session.sourceContext.unknownSession');
+    const carriedOver = sourceContext ? [t(sourceContext.forkPoint.type === 'seq'
+        ? 'session.sourceContext.detailBodyAtMessage' : 'session.sourceContext.detailBodyLatest', { session }),
+    ...(params.seed?.carriedPendingMessages?.someStay ? [t('session.sourceContext.someWaitingStay', { session })] : []),
+    ].join(' ') : null;
 
     return { sourceContext, presentation, carriedOver, serverMismatch, remove };
 }

@@ -8804,6 +8804,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 chipLabel: ({ session }: { session: string }) => `來自${session}`,
                 unknownSession: '另一個工作階段',
                 detailTitle: '從另一個工作階段繼續',
+                someWaitingStay: ({ session }: { session: string }) => `部分等待中的訊息無法移動（例如帶附件的訊息），會留在${session}中。`,
                 detailBodyLatest: ({ session }: { session: string }) => `${session}中的對話將作為這個新工作階段的內容帶過來。`,
                 detailBodyAtMessage: ({ session }: { session: string }) => `${session}中截至你所選訊息的對話，將作為這個新工作階段的內容帶過來。`,
                 carriedOver: '對話將被帶過來',

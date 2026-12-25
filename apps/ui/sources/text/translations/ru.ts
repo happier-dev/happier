@@ -10870,6 +10870,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         chipLabel: ({ session }: { session: string }) => `Из ${session}`,
         unknownSession: "другой сессии",
         detailTitle: "Продолжение другой сессии",
+        someWaitingStay: ({ session }: { session: string }) => `Ожидающие сообщения, которые нельзя перенести, например с вложениями, остаются в ${session}.`,
         detailBodyLatest: ({ session }: { session: string }) => `Разговор из ${session} будет перенесён как контекст этой новой сессии.`,
         detailBodyAtMessage: ({ session }: { session: string }) => `Разговор из ${session}, до выбранного сообщения, будет перенесён как контекст этой новой сессии.`,
         carriedOver: "Разговор будет перенесён",

@@ -16,3 +16,20 @@ export async function moveSessionApprovalConsentsOnContinue(input: Readonly<{
         serverId: input.scope.serverId, expectedAccountId: input.scope.accountId,
     });
 }
+
+/**
+ * The new Session accepted these messages of the person as its first one, so they leave the queue of the old Session.
+ * One that couldn't leave stays visible there.
+ */
+export async function removeCarriedPendingMessages(input: Readonly<{
+    scope: ServerAccountScope; sessionId: string; localIds: readonly string[];
+}>): Promise<void> {
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    const execute = createFrontDoorActionExecute();
+    for (const localId of input.localIds) {
+        await execute('session.pending.withdraw', { sessionId: input.sessionId, localId, serverId: input.scope.serverId }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: input.scope.serverId, expectedAccountId: input.scope.accountId,
+        });
+    }
+}

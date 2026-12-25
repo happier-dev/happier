@@ -106,6 +106,8 @@ export interface NewSessionData {
      * match, and authoring must say so rather than silently dropping the recipe.
      */
     sourceContextServerId?: string | null;
+    /** Messages of the source Session the draft brought along; they leave it once the new Session accepted its first message. */
+    carriedPendingMessages?: Readonly<{ localIds: readonly string[]; someStay: boolean }>;
     /**
      * One-shot host → mounted New Session placement choice. Attachment requests
      * use the Account + draft keyed pre-admission owner instead, because route

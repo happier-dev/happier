@@ -68,6 +68,16 @@ afterEach(async () => {
 });
 
 describe('useNewSessionSourceContext', () => {
+    it('says that messages which could not move stay in the source Session', async () => {
+        const seed = { sourceContext: SOURCE_CONTEXT, sourceContextServerId: 'server_1' };
+        const harness = await renderHook(({ someStay }: { someStay: boolean }) => useNewSessionSourceContext({
+            seed: { ...seed, carriedPendingMessages: { localIds: ['a'], someStay } }, targetServerId: 'server_1' }), { initialProps: { someStay: true } });
+        expect(harness.getCurrent().carriedOver).toContain('session.sourceContext.someWaitingStay:{"session":"Refactor the fork modal"}');
+        await harness.rerender({ someStay: false });
+        expect(harness.getCurrent().carriedOver).not.toContain('someWaitingStay');
+        await harness.unmount();
+    });
+
     it('keeps the seeded Home title through duplicate ids, source changes, and unavailable source data', async () => {
         const sourceA = createSessionFixture({ id: 'parent_1', serverId: 'source-a', metadata: { name: 'Source A', path: '/repo-a', host: 'a.local' } });
         const sourceB = createSessionFixture({ id: 'parent_1', serverId: 'source-b', metadata: { name: 'Source B', path: '/repo-b', host: 'b.local' } });

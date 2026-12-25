@@ -398,7 +398,10 @@ export function getPendingDeliveryBlockedReasonPresentation(
     // A provider that never took the message because the Session's start failed: the start-failure banner's typed
     // cause is the one reason, with its step naming this row's Deliver (the row is the queued message).
     const conversationGoneIssue = readConversationGoneIssue(message.pendingDeliveryRuntimeIssue);
-    const startFailure = !cause && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue) && session
+    // A message no start took, because the conversation is gone, waits for the same Continue as one the Agent refused.
+    const neverTaken = reason === 'session_input_target_unavailable' && !message.pendingDeliveryRuntimeIssue && session?.active === false
+        && readConversationGoneIssue(session.lastRuntimeIssue) !== null;
+    const startFailure = !cause && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue || neverTaken) && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true,
             queuedInputDeliverable: true, conversationGoneIssue }) : null;
     const refusedStart = !cause && reason === 'session_input_target_unavailable'
@@ -407,7 +410,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const endedRun = !cause && reason === 'session_input_target_unavailable' && message.pendingDeliveryRuntimeIssue
         ? presentExecutionRunFailureSummary({ code: message.pendingDeliveryRuntimeIssue.code,
             runtimeIssueV1: message.pendingDeliveryRuntimeIssue }) : null;
-    const startNotPossible = refusedStart?.recovery === 'new_session' ? refusedStart : null;
+    const startNotPossible = !startFailure && refusedStart?.recovery === 'new_session' ? refusedStart : null;
     const lostInitialCloudReceipt = reason === 'delivery_outcome_uncertain'
         && message.pendingDeliveryRuntimeIssue?.code === 'cloud_initial_receipt_unknown';
     return {
@@ -685,6 +688,13 @@ export function isAnotherAccountsUnsentMessage(message: PendingMessage, viewer: 
         && message.pendingOutboxScope !== undefined && !isViewer(message.pendingOutboxScope);
 }
 
+/** The viewer wrote this message in this Session, so its words may return to their composer. A helper Run's message has no way back. */
+export function isPendingMessageReturnableTo(message: PendingMessage | DiscardedPendingMessage, viewer: ServerAccountScope | null): boolean {
+    const author = message.accountActor;
+    return Boolean(viewer && author && author.accountId === viewer.accountId && !message.pendingSentWithLimitedAccess && !message.recipient
+        && areServerProfileIdentifiersEquivalent(author.serverId, viewer.serverId));
+}
+
 /**
  * How Edit works for a message. Once the Session's computer has taken a message in, the transcript holds it and the Home
  * doesn't deliver a changed version, also after the agent refused it. A message under "Not sent" is no longer delivered
@@ -695,9 +705,7 @@ export function resolvePendingMessageEditMode(message: PendingMessage | Discarde
     const takenIn = 'discardedAt' in message || message.pendingDeliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
         || readSessionInputAuthority(message.rawRecord?.meta, 'stored') !== null;
     if (!takenIn) return 'edit';
-    const author = message.accountActor;
-    return viewer && author && author.accountId === viewer.accountId && !message.pendingSentWithLimitedAccess && !message.recipient
-        && areServerProfileIdentifiersEquivalent(author.serverId, viewer.serverId) ? 'withdraw' : null;
+    return isPendingMessageReturnableTo(message, viewer) ? 'withdraw' : null;
 }
 
 export function hasOrdinaryRowForFirstTurn(messages: readonly PendingMessage[], localId: string, viewer: ServerAccountScope | null): boolean {

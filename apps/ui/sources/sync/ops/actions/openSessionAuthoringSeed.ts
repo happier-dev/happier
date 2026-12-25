@@ -25,6 +25,7 @@ export async function openSessionAuthoringSeed(params: SessionAuthoringSeedInput
     }
     const execute = createFrontDoorActionExecute(undefined, { sessionAuthoringPresentation: {
         navigateToNewSession: params.navigateToNewSession, createDraftId: params.createDraftId, isCurrent: params.isCurrent,
+        carriedPendingMessages: params.carriedPendingMessages,
     } });
     const input: SessionAuthoringOpenV1 = params.sourceSession
         ? { sourceSession: params.sourceSession, seed: params.seed, replay: params.replay, connectedServices: params.connectedServices }
