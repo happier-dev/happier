@@ -408,6 +408,14 @@ still gets `approvals_not_supported`. Both refusals occur before any Artifact is
 arrives in the same sealed request as the requester's sign-in, so the Home cannot
 exchange it.
 
+The Agent in that person's own Session can still run Actions on that same Machine,
+such as a command. The Machine makes a new key for each request and seals it to its
+own installation key. It opens the request only where it made it. Three kinds are
+refused with `encryption_material_unavailable`, because only the person's own device
+can do them: an Action on another Machine, one that needs the Account's private
+data, and a Workflow start. The Machine can't read that Session's saved permission
+mode, so a request the person allows runs in the mode in which the Agent asked.
+
 That Machine can't open the requester's Account rows either. For a Sync link it runs
 for an encrypted person, their own device opens and writes those rows
 (`prepareWorkspaceSyncRequestV1` in Protocol). The device writes the new link down

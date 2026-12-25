@@ -1317,6 +1317,16 @@ export function sealExternalActionApiTokenInvocationV1(input: SealInvocationKeyI
   return { ...authorization, invocationTransportKey: sealInvocationTransportKey({ ...input, transportBinding }) };
 }
 
+/** A computer that holds the person's sign-in and none of their keys seals its own Session's request to itself. */
+export function sealExternalActionOwnInstallationInvocationV1(input: Omit<SealInvocationKeyInputV1, 'sessionDataKey' | 'executorKeyPin'> & Readonly<{
+  authorization: ExternalActionExecutionAuthorizationV1;
+}>): ExternalActionExecutionAuthorizationV1 {
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
+  const transportBinding = readInvocationTransportKeyBinding(authorization);
+  if (transportBinding?.kind !== 'external_action_invocation_key') throw new Error('invocation_transport_scope_mismatch');
+  return { ...authorization, invocationTransportKey: sealInvocationTransportKey({ ...input, transportBinding }) };
+}
+
 type OpenInvocationTransportKeyInputV1 = Omit<OpenRequesterAccountContextInput, 'purpose' | 'authorization'> & Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
 }>;

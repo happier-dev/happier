@@ -156,6 +156,8 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   resolveCurrentPermissionMode?: (
     origin: ApprovalExecutionOriginV1,
     signal?: AbortSignal,
+    /** The person allowed this stored request. */
+    answeredAsk?: boolean,
   ) => Promise<string | null>;
   /** Opens the immutable accepted ceiling for a signed Workflow root, never an editable approval assertion. */
   readWorkflowActionAdmission?: ReturnType<typeof createWorkflowActionAdmissionReader>;
@@ -467,7 +469,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         // Local Workflow callers retain their accepted authorization ceiling.
         const currentPermissionMode = origin.caller.kind === 'workflowRun'
           ? origin.caller.authorization.admittedPermissionCeiling
-          : input.resolveCurrentPermissionMode ? await input.resolveCurrentPermissionMode(origin, signal) : null;
+          : input.resolveCurrentPermissionMode ? await input.resolveCurrentPermissionMode(origin, signal, request !== undefined) : null;
         if (!doesCurrentPermissionModeAdmitApprovedMode(origin, currentPermissionMode)) return stale('permission_changed');
       }
 
@@ -582,6 +584,8 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
       ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
       ...(signal ? { signal } : {}),
     });
+    // An encrypted person's Session on somebody else's computer keeps its saved mode from that computer.
+    if (!transport.ok && transport.code === 'encryption_material_unavailable') return 'sealed' as const;
     return transport.ok && transport.sessionId === sessionId && transport.rawSession.id === sessionId
       ? transport : null;
   };
@@ -648,9 +652,11 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
     } : {}),
     readWorkflowActionAdmission: request => createCredentialedWorkflowActionAdmissionReader({
       credentials: input.credentials, serverHttpBaseUrl: input.serverApiUrl })(request),
-    resolveCurrentPermissionMode: input.resolveCurrentPermissionMode ?? (async (origin, signal) => {
+    resolveCurrentPermissionMode: input.resolveCurrentPermissionMode ?? (async (origin, signal, answeredAsk) => {
       const transport = await readCurrentSession(origin, signal);
       if (!transport) return null;
+      // The person who sets the mode has just allowed this exact request, so it stands as they asked for it.
+      if (transport === 'sealed') return answeredAsk && origin.callerPermissionMode || null;
       const metadata = tryDecryptSessionOwnerMetadataView({
         credentials: input.credentials,
         accountEncryptionMode: transport.accountEncryptionCurrentness.mode,

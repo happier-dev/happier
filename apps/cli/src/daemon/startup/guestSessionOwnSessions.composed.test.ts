@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -51,7 +51,9 @@ import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
+import { ApiMachineClient } from '@/api/apiMachine';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import axios from '@/api/client/credentialAxios';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -65,8 +67,12 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionSto
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { bindRequesterSessionRuntimeMachineAdmissionCurrentness, prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
+import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
+import { publishMachineOperationProtocolCapabilitiesOnSocket } from '@/api/machine/publishMachineOperationProtocolCapabilities';
+import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { createS0DeploymentDaemonIngress } from '@/deployments/deploymentDaemonIngress.composed.testkit';
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from '../externalActions/execution';
+import { executeExternalAction } from '../externalActions/executeExternalAction';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '../externalActions/daemonExternalActionTargetResolver';
 import { createDaemonShutdownCancellationDomains } from './shutdownCancellationDomains';
 import { readInstallationIdentityIfExistsSync } from '../identity/store';
@@ -78,6 +84,10 @@ function unmounted<T>(name: string): T {
 }
 
 /** The Home, its database and its sockets are real; only the physical Agent processes are absent. */
+/** What the owner's computer reports about itself. A new connection reports it again. */
+const computerRuns = { externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] },
+  sessionInputAdmission: { protocolVersions: [1, 2, 3] } } satisfies MachineOperationProtocolCapabilitiesV1;
+
 async function openHome() {
   const signatures: string[] = [];
   const home = await createDeploymentSocketHome({ configureApp: async app => {
@@ -93,7 +103,7 @@ async function openHome() {
   const cleanups: (() => unknown | Promise<unknown>)[] = [() => home.close()];
   onTestFinished(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); });
   vi.stubEnv('HAPPIER_SERVER_URL', home.baseUrl);
-  vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', 'guest-own-sessions');
+  vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', home.serverId);
   vi.stubEnv('HAPPIER_HOME_DIR', join(home.baseDir, 'cli'));
   reloadConfiguration();
   cleanups.push(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
@@ -111,17 +121,16 @@ async function openHome() {
     privateKey: Buffer.from(home.keys.secretKey).toString('base64url') }), { mode: 0o600 });
   const ownerCredentials: StoredCredentials = { token: home.daemonToken, encryption: null, credentialProvenance: 'stored_session' };
   await writeStoredCredentialsForServerId(serverId, ownerCredentials);
-  await db.machine.update({ where: { id: home.machineId }, data: { operationProtocolCapabilities: {
-    externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] },
-    sessionInputAdmission: { protocolVersions: [1, 2, 3] },
-  }, operationProtocolCapabilitiesRevision: 1 } });
-  return { home, serverId, signatures, cleanups, ownerCredentials,
+  await db.machine.update({ where: { id: home.machineId }, data: { operationProtocolCapabilities: computerRuns, operationProtocolCapabilitiesRevision: 1 } });
+  /** The computer's road for requests, once it is connected. */
+  const requestRoad: { current?: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>>['externalActionIngressOwner'] } = {};
+  return { home, serverId, signatures, cleanups, ownerCredentials, requestRoad,
     features: await fetchServerFeaturesSnapshot({ serverUrl: home.baseUrl, token: home.daemonToken }) };
 }
 type Home = Awaited<ReturnType<typeof openHome>>;
 
-/** A person with "Can use" on the owner's computer, and a computer of their own. */
-async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee') {
+/** A person with "Can use" on the owner's computer, or Full access, and a computer of their own. */
+async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee', level: 'view' | 'admin' = 'view') {
   const secret = encryptionMode === 'e2ee' ? nacl.randomBytes(32) : null;
   const keys = secret ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)) : null;
   const { id: accountId } = await db.account.create({ data: { encryptionMode,
@@ -135,7 +144,7 @@ async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee') {
         `${home.baseUrl}/v1/account/encryption`, payload, { headers: { Authorization: `Bearer ${token}` } })).data) });
   }
   expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: home.accountId, machineId: home.machineId,
-    principal: { kind: 'account', accountId }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+    principal: { kind: 'account', accountId }, level }))).toMatchObject({ kind: 'saved' });
   const terminal = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
   const signInId = (await auth.verifyToken(terminal))?.signIn?.id;
   if (!signInId) throw new Error('Missing guest computer sign-in');
@@ -148,9 +157,10 @@ async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee') {
       .encodeStored(machineMetadata) : encodePlainMachineStoredContent(machineMetadata),
     dataEncryptionKey: machineKey && keys ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
       recipientPublicKey: keys.publicKey, randomBytes }) : new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)) } });
-  // The owner's computer holds this person's sign-in and none of their keys.
-  const credentials: StoredCredentials = { token, encryption: null, credentialProvenance: 'stored_session' };
-  return { accountId, encryptionMode, keys, secret, credentials, machineId: ownMachine.id, machineToken: terminal, installationId: ownMachine.installationId!, installation };
+  // The owner's computer holds this person's sign-in and the public half of their key, never a private one.
+  const sealTo = secret ? await readOwnAccountXWingPublicKey({ encryption: { type: 'legacy', secret } }) : null;
+  const credentials: StoredCredentials = { token, encryption: null, credentialProvenance: 'stored_session', ...(sealTo ? { accountXWingPublicKey: sealTo } : {}) };
+  return { accountId, encryptionMode, level, keys, secret, credentials, machineId: ownMachine.id, machineToken: terminal, installationId: ownMachine.installationId!, installation };
 }
 
 /** One computer's own connection to Home. */
@@ -234,6 +244,16 @@ async function runSession({ home, cleanups }: Home, input: Readonly<{ token: str
   return runner.socket;
 }
 
+function openInstalledMachine({ home, cleanups }: Home) {
+  // The owner didn't ask for a separate system user per person.
+  const metadata = { host: 'owner computer', platform: 'linux', happyCliVersion: 'test', homeDir: home.baseDir, happyHomeDir: home.baseDir };
+  const machine = new ApiMachineClient(home.daemonToken, { id: home.machineId, encryptionMode: 'plain', metadata, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+  undefined, { resolveCurrentServerIdentityId: () => home.serverId });
+  cleanups.push(() => machine.shutdown());
+  machine.setRPCHandlers({ spawnSession: unmounted('Session start'), stopSession: async () => true, requestShutdown() {} });
+  return machine;
+}
+
 /** The daemon's own Action road for one Session on the owner's computer. */
 async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<typeof addGuest>>) {
   const { home, serverId, features, cleanups } = fixture;
@@ -251,7 +271,7 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
       boundary: { serverId, serverHttpBaseUrl: home.baseUrl, happyHomeDir: configuration.happyHomeDir },
       verifyMachineAdmissionCurrent: async () => (await resolveMachineAccess({ actorAccountId: accountId, machineId: home.machineId }))?.accessState === 'ready',
       machineAdmission: { actorAccountId: accountId, custodianAccountId: home.accountId, machineId: home.machineId,
-        installationId: home.installationId, role: 'use', encryptionMode: 'plain' },
+        installationId: home.installationId, role: guest.level === 'admin' ? 'manage' : 'use', encryptionMode: 'plain' },
     });
     if (!prepared) throw new Error('Missing guest Session bootstrap');
     cleanups.push(() => prepared.cleanupOnFailure());
@@ -285,10 +305,12 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
   // The Session's process reported its folder and Agent to the computer it runs on.
   const reported = createTestMetadata({ machineId: home.machineId, path: home.baseDir, homeDir: home.baseDir, permissionMode: 'default' });
   const readHostedSessionMetadata = (id: string) => id === sessionId ? reported : undefined;
+  // With Full access the computer's own handlers answer, and a command really runs.
+  const machine = guest?.level === 'admin' ? openInstalledMachine(fixture) : null;
   const createExecutor = createDaemonExternalActionExecution({
     readHostedSessionMetadata,
     params: { machineId: home.machineId, serverId, serverBaseUrl: home.baseUrl, credentials: fixture.ownerCredentials,
-      getApiMachineForSessions: () => null, resolveServerFeaturesSnapshot: () => features, resolveCurrentMachineExecutionOriginContext },
+      getApiMachineForSessions: () => machine, resolveServerFeaturesSnapshot: () => features, resolveCurrentMachineExecutionOriginContext },
     requiresPortableSessionSpawnServerIdentity: () => false,
     requesterAccountOperationContext: createRequesterAccountOperationContext({ machineId: home.machineId, custodianAccountId: home.accountId,
       installationIdentity: readInstallationIdentityIfExistsSync() }),
@@ -296,7 +318,8 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     shutdownCancellationDomains: createDaemonShutdownCancellationDomains(), isSessionCallerCurrent,
     externalActionApprovalExecutionOriginCurrentness: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
       credentials: fixture.ownerCredentials, serverId, serverApiUrl: home.baseUrl, machineId: home.machineId, isSessionCallerCurrent }),
-    externalActionIngressOwner: undefined, externalActionContributedApprovalReplay: null, observeContributedPluginExecution: unmounted('plugin execution'),
+    externalActionIngressOwner: { currentServerId: home.serverId, resolveTarget: unmounted('request target'), executor: unmounted('request executor'),
+      prepareRequesterAccountContext: request => fixture.requestRoad.current?.prepareRequesterAccountContext?.(request) ?? Promise.resolve(null) }, externalActionContributedApprovalReplay: null, observeContributedPluginExecution: unmounted('plugin execution'),
     relayDiscussionAgentPublication,
     externalActionInstallationIdentity: readInstallationIdentityIfExistsSync(),
     ownerRemainder: unmounted('process remainder'), isRuntimePublicationQuiescing: () => false, pluginRuntimeController: pluginReloadController,
@@ -306,6 +329,12 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     externalActionTranscriptFollowLeaseRegistry: null,
   });
   const executed: string[] = [];
+  const issued: Awaited<ReturnType<ReturnType<typeof createDaemonSessionAccountActionAuthorizationPreparer>>>[] = [];
+  const prepareAuthorization = createDaemonSessionAccountActionAuthorizationPreparer({
+    credentials, requesterRuntime, serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId, externalActionAccountId: home.accountId,
+    resolveCurrentMachineExecutionOriginContext, resolveServerFeaturesSnapshot: () => features, isSessionCallerCurrent, isRuntimeCurrent: () => true,
+    readTrackedSessionAttribution: () => undefined,
+  });
   const execute = createDaemonSessionAccountActionExecutor({
     token: credentials.token, credentials, requesterRuntime, serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId,
     readAccountEncryptionMode: async () => guest?.encryptionMode ?? 'plain', anotherAccountSession: guest !== undefined,
@@ -313,36 +342,39 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     readHostedSessionMetadata,
     resolveServerFeaturesSnapshot: () => features,
     postAgentDiscussionMessage: (request, witness, options) => relayDiscussionAgentPublication(credentials, home.baseUrl, { request, witness }, options?.signal),
-    prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({
-      credentials, requesterRuntime, serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId, externalActionAccountId: home.accountId,
-      resolveCurrentMachineExecutionOriginContext, resolveServerFeaturesSnapshot: () => features, isSessionCallerCurrent, isRuntimeCurrent: () => true,
-      readTrackedSessionAttribution: () => undefined,
-    }),
+    prepareExternalActionAuthorization: async request => {
+      const prepared = await prepareAuthorization(request);
+      issued.push(prepared);
+      return prepared;
+    },
     createExecutor: (workDepth, isCallerCurrent, postAgentDiscussionMessage, knownExecutionPlacement) => {
       const executor = createExecutor(credentials, workDepth, isCallerCurrent, undefined, requesterRuntime, undefined, undefined,
         postAgentDiscussionMessage, knownExecutionPlacement);
       return { ...executor, execute: (actionId, input, context) => { executed.push(actionId); return executor.execute(actionId, input, context); } };
     },
   });
-  const run = (actionId: ActionId, input: unknown, executionRun?: Readonly<{ runId: string; occurrenceId: string }>) => runWithServerHttpBaseUrl(home.baseUrl, () => execute({
+  const run = (actionId: ActionId, input: unknown, executionRun?: Readonly<{ runId: string; occurrenceId: string }>, inSessionId = sessionId, askedBy?: string) => runWithServerHttpBaseUrl(home.baseUrl, () => execute({
     kind: 'action.execute', actionId, input: StrictJsonValueSchema.parse(input), requestId: randomUUID(), surface: 'agent',
     ...(executionRun ? { executionRun } : {}),
     witness: projectAgentRuntimeDaemonServiceTurnWitnessV1({ turnId: randomUUID(), inputId: randomUUID(), userMessageSeq: 1, userMessageSeqs: [1],
-      callerPermissionMode: 'default', agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }),
-  }, { sessionId, isCurrent: async () => true }));
-  return { run, execute, sessionId, executed, createExecutor, socket, turn };
+      callerPermissionMode: 'default', agentStartCaller: { kind: 'session', sessionId: inSessionId, starterDepth: 0, turnDepth: 0 },
+      ...(askedBy ? { actionRequestAttributionV1: { requestRef: 'asked', requester: { serverId: home.serverId, accountId: askedBy },
+        persona: { serverId: home.serverId, sessionId: inSessionId }, origin: null } } : {}) }),
+  }, { sessionId: inSessionId, isCurrent: async () => true }));
+  return { run, execute, sessionId, executed, createExecutor, socket, turn, issued, bootstrap };
 }
 
 type Policy = Readonly<Partial<Record<ActionId, Readonly<{ approvalRequiredSurfaces?: readonly string[] }>>>>;
+type Waived = Readonly<Partial<Record<ActionId, readonly string[]>>>;
 /** Stop and Archive are off for an Agent until the person allows them. */
-const allowForAgent = (accountId: string, actions: Policy, approvalWaivedSurfaces: Readonly<Partial<Record<ActionId, readonly string[]>>> = {}) =>
+const allowForAgent = (accountId: string, actions: Policy, approvalWaivedSurfaces: Waived = {}) =>
   db.account.update({ where: { id: accountId }, data: { settingsVersion: 1, settings: JSON.stringify({ actionsSettingsV1: {
     v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions, approvalWaivedSurfaces } }) } });
 
 /** A guest's Session on the owner's computer, the guest's Session on their own, and a Session the owner didn't share. */
-async function openGuestJourney(encryptionMode: 'plain' | 'e2ee', policy?: Policy) {
+async function openGuestJourney(encryptionMode: 'plain' | 'e2ee', policy?: Policy, level?: 'view' | 'admin') {
   const fixture = await openHome();
-  const guest = await addGuest(fixture, encryptionMode);
+  const guest = await addGuest(fixture, encryptionMode, level);
   if (policy) await allowForAgent(guest.accountId, policy);
   const { home } = fixture;
   const ownId = await createSession(home, { accountId: guest.accountId, machineId: guest.machineId, active: true });
@@ -353,6 +385,34 @@ async function openGuestJourney(encryptionMode: 'plain' | 'e2ee', policy?: Polic
   await runSession(fixture, { token: home.daemonToken, sessionId: unsharedId, machineId: home.machineId }, unsharedReceived);
   return { fixture, guest, ownId, unsharedId, received, unsharedReceived, ...await openSessionActions(fixture, guest) };
 }
+/** The encrypted guest's own device. It holds their keys, which the owner's computer never does. */
+async function openGuestDevice(fixture: Home, guest: Awaited<ReturnType<typeof addGuest>>, createExecutor: Awaited<ReturnType<typeof openSessionActions>>['createExecutor'],
+  bootstrap?: Awaited<ReturnType<typeof openSessionActions>>['bootstrap']) {
+  const { home, serverId, features } = fixture;
+  const daemon = await createS0DeploymentDaemonIngress({ home, isSessionCallerCurrent: async () => true, operationProtocolCapabilities: computerRuns,
+    resolveRequesterSessionBootstrap: async id => bootstrap && id === bootstrap.getBoundSessionId() ? { ...bootstrap, release: async () => {} } : null,
+    createExternalActionExecutor: ({ credentials, requester }) =>
+      createExecutor(credentials, undefined, undefined, undefined, undefined, undefined, requester) });
+  fixture.cleanups.push(() => daemon.close());
+  fixture.requestRoad.current = daemon.externalActionIngressOwner;
+  const device: StoredCredentials = guest.secret ? { ...guest.credentials, encryption: { type: 'legacy', secret: guest.secret } } : guest.credentials;
+  const headers = { Authorization: `Bearer ${device.token}`, 'Content-Type': 'application/json', ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+  const saveActions = async (actions: Readonly<Partial<Record<ActionId, Readonly<{ disabledSurfaces?: readonly ['agent'] }>>>>,
+    approvalWaivedSurfaces: Waived = {}) => {
+    const { version, writePolicy } = await runWithServerHttpBaseUrl(home.baseUrl, () => readAccountSettingsV2Raw({ credentials: device }));
+    const saved = await axios.post(`${home.baseUrl}/v2/account/settings`, { expectedVersion: version, content: sealAccountSettingsV2RawContent({
+      writePolicy, credentials: device, envelopeKind: 'encrypted', randomBytes,
+      raw: { actionsSettingsV1: { v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions, approvalWaivedSurfaces } } }) }, { headers });
+    expect(AccountSettingsV2UpdateResponseSchema.parse(saved.data)).toMatchObject({ success: true });
+  };
+  const sendAnyRequest = () => runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({ credentials: device,
+    externalActionClient: true, serverId, serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, readCredentials: async () => device,
+    resolveServerFeaturesSnapshot: () => features }).execute('agents.models.list', { agentId: 'codex', machineId: home.machineId }, { surface: 'cli', authority: 'present_user',
+    serverId, serverIdentityId: home.serverId, runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' }, actionRequestId: randomUUID(),
+    externalActionTarget: { kind: 'machine', machineId: home.machineId } }));
+  return { saveActions, sendAnyRequest, ingress: daemon.externalActionIngressOwner, credentials: device, close: () => daemon.close() };
+}
+
 const readRow = (id: string) => db.session.findUniqueOrThrow({ where: { id } });
 
 it.each(['plain', 'e2ee'] as const)("reads the %s guest's own Sessions and computers from the owner's computer", async encryptionMode => {
@@ -445,6 +505,7 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
   const { home } = fixture;
   const computer = await connectComputer(fixture, { token: home.daemonToken, machineId: home.machineId, accountId: home.accountId,
     installationId: home.installationId, installation: home.keys });
+  await publishMachineOperationProtocolCapabilitiesOnSocket({ socket: computer, machineId: home.machineId, capabilities: computerRuns });
   fixture.cleanups.push(installDaemonMachineAdmissionTransport({ serverId: fixture.serverId, transport: (request, options) =>
     enqueueSessionPendingByMachineOnSocket({ socket: computer, machineId: home.machineId, readInstallation: readInstallationIdentityIfExistsSync, request,
       ...(options ? { options } : {}) }) }));
@@ -649,27 +710,8 @@ it("changes nothing for an encrypted guest whose choices and keys the owner's co
 
 it("a running Session of an encrypted guest obeys the Off they switched on elsewhere, from their next request to the owner's computer", async () => {
   const { fixture, guest, ownId, run, createExecutor } = await openGuestJourney('e2ee');
-  const { home, serverId, features } = fixture;
-  if (!guest.secret) throw new Error('Missing guest keys');
-  const daemon = await createS0DeploymentDaemonIngress({ home, isSessionCallerCurrent: async () => true,
-    createExternalActionExecutor: ({ credentials, requester }) =>
-      createExecutor(credentials, undefined, undefined, undefined, undefined, undefined, requester) });
-  fixture.cleanups.push(() => daemon.close());
-  // The guest's own device holds their keys; the owner's computer never does.
-  const device: StoredCredentials = { ...guest.credentials, encryption: { type: 'legacy', secret: guest.secret } };
-  const headers = { Authorization: `Bearer ${device.token}`, 'Content-Type': 'application/json', ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
-  const saveArchive = async (row: Readonly<{ disabledSurfaces?: readonly ['agent'] }>) => {
-    const { version, writePolicy } = await runWithServerHttpBaseUrl(home.baseUrl, () => readAccountSettingsV2Raw({ credentials: device }));
-    const saved = await axios.post(`${home.baseUrl}/v2/account/settings`, { expectedVersion: version, content: sealAccountSettingsV2RawContent({
-      writePolicy, credentials: device, envelopeKind: 'encrypted', randomBytes,
-      raw: { actionsSettingsV1: { v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: { 'session.archive': row } } } }) }, { headers });
-    expect(AccountSettingsV2UpdateResponseSchema.parse(saved.data)).toMatchObject({ success: true });
-  };
-  const sendAnyRequest = () => runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({ credentials: device,
-    externalActionClient: true, serverId, serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, readCredentials: async () => device,
-    resolveServerFeaturesSnapshot: () => features }).execute('agents.models.list', { agentId: 'codex', machineId: home.machineId }, { surface: 'cli', authority: 'present_user',
-    serverId, serverIdentityId: home.serverId, runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' }, actionRequestId: randomUUID(),
-    externalActionTarget: { kind: 'machine', machineId: home.machineId } }));
+  const { saveActions, sendAnyRequest } = await openGuestDevice(fixture, guest, createExecutor);
+  const saveArchive = (row: Readonly<{ disabledSurfaces?: readonly ['agent'] }>) => saveActions({ 'session.archive': row });
 
   await db.session.update({ where: { id: ownId }, data: { active: false } });
   await saveArchive({});
@@ -684,6 +726,103 @@ it("a running Session of an encrypted guest obeys the Off they switched on elsew
   await sendAnyRequest();
   expect(await run('session.archive', { sessionId: ownId })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
   expect((await readRow(ownId)).archivedAt).toBeNull();
+}, 180_000);
+
+const commandAllowed: Waived = { 'machines.command.run': ['agent'] };
+it.each(['plain', 'e2ee'] as const)("runs a command in the folder of the %s guest's Session when they have Full access", async encryptionMode => {
+  const journey = await openGuestJourney(encryptionMode, undefined, 'admin');
+  const { fixture, guest, createExecutor } = journey;
+  if (encryptionMode === 'plain') await allowForAgent(guest.accountId, {}, commandAllowed);
+  else {
+    const device = await openGuestDevice(fixture, guest, createExecutor);
+    await device.saveActions({}, commandAllowed);
+    await device.sendAnyRequest();
+    await device.close();
+  }
+  const agent = await runAgent(fixture, journey, guest.accountId);
+  await agent.ask();
+  await agent.begin('the Agent goes on by itself');
+  const before = fixture.signatures.length;
+  const ran = await agent.act('machines.command.run', { command: 'pwd' });
+  expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true, result: { exitCode: 0, stdout: `${fixture.home.baseDir}\n` } });
+  expect(fixture.signatures).toHaveLength(before + 1);
+}, 180_000);
+
+it.each(['plain', 'e2ee'] as const)('asks the %s guest before a command and runs it once after their answer', async encryptionMode => {
+  const { fixture, guest, run, bootstrap, createExecutor } = await openGuestJourney(encryptionMode, undefined, 'admin');
+  const { home, serverId, features } = fixture;
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
+  if (encryptionMode === 'e2ee') {
+    await device.saveActions({});
+    await device.sendAnyRequest();
+  }
+  const marker = join(home.baseDir, 'ran');
+  const runs = async () => (await readFile(marker, 'utf8').catch(() => '')).length / 2;
+  const asked = await run('machines.command.run', { command: `echo x >> '${marker}'` });
+  expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  expect(await runs()).toBe(0);
+  const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
+  const decide = () => runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({ credentials: device.credentials, serverId,
+    serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, readCredentials: async () => device.credentials, resolveServerFeaturesSnapshot: () => features,
+  }).execute('approval.request.decide', { artifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user', serverId,
+    runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' } }));
+  const decided = await decide();
+  expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+  expect(await runs()).toBe(1);
+  await decide();
+  expect(await runs()).toBe(1);
+}, 180_000);
+
+it("runs an encrypted guest's request only for their own Session on this computer", async () => {
+  const { fixture, guest, run, issued, bootstrap, createExecutor } = await openGuestJourney('e2ee', undefined, 'admin');
+  const { home } = fixture;
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
+  await device.saveActions({}, { ...commandAllowed, 'workflow.run.start': ['agent'] });
+  await device.sendAnyRequest();
+  const marker = join(home.baseDir, 'ran');
+  const command = { command: `echo x >> '${marker}'` };
+  const runs = async () => (await readFile(marker, 'utf8').catch(() => '')).length / 2;
+
+  const needsApp = { ok: false, errorCode: 'encryption_material_unavailable', error: "This needs your encryption key, which isn't on this computer. Do it in your App." };
+  expect(await run('agents.models.list', { agentId: 'codex', machineId: guest.machineId })).toMatchObject(needsApp);
+  expect(await run('workflow.run.start', { source: { kind: 'inline', definition: { version: 1, blocks: [
+    { kind: 'step', id: 'review', name: 'Review', document: { text: 'Review the changes', references: [], attachments: [] } }] } } })).toMatchObject(needsApp);
+  // Another guest's Session on the same computer.
+  const other = await openSessionActions(fixture, await addGuest(fixture, 'e2ee', 'admin'));
+  expect(await run('machines.command.run', command, undefined, other.sessionId)).toMatchObject({ ok: false });
+  // The computer's owner writes in the guest's Session: their turn never gets a request made for the guest.
+  const before = issued.length;
+  await expect(run('machines.command.run', command, undefined, undefined, home.accountId)).rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
+  expect(issued).toHaveLength(before);
+  expect(await runs()).toBe(0);
+
+  expect(await run('machines.command.run', command)).toMatchObject({ ok: true });
+  expect(await runs()).toBe(1);
+  const signed = issued.at(-1);
+  if (!signed || 'ok' in signed) throw new Error('Missing the signed request');
+  const { authorization, originalActionEnvelope: envelope } = signed;
+  const { binding } = authorization;
+  if (!envelope || !('authentication' in binding) || !binding.sessionActionOrigin) throw new Error('Missing the Session request');
+  const deliver = (from: Readonly<{ token: string }>) => runWithServerHttpBaseUrl(home.baseUrl, () => executeExternalAction({ ...device.ingress,
+    actionId: binding.actionId, envelope, principal: { accountId: binding.accountId, authentication: binding.authentication, sessionActionOrigin: binding.sessionActionOrigin },
+    executionAuthorization: { v: 1, token: from.token, binding, ...(authorization.invocationTransportKey ? { invocationTransportKey: authorization.invocationTransportKey } : {}) },
+    currentMachineId: home.machineId, currentInstallationId: home.installationId, currentAccountId: home.accountId,
+    verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request, privateKey: home.keys.secretKey,
+      installationId: home.installationId, serverHttpBaseUrl: home.baseUrl }) }));
+  // This computer opens such a request only where it makes it: a copy from outside stays closed, signed or not.
+  for (const token of [authorization.token, 'not-signed-by-this-computer']) {
+    expect(await deliver({ token })).toMatchObject({ kind: 'invalid_request', failureCause: { nativeErrorReason: 'reviewed_input_unavailable' } });
+  }
+  expect(await runs()).toBe(1);
+}, 180_000);
+
+it("runs no command for an encrypted guest who can only use the computer", async () => {
+  const { fixture, guest, run, createExecutor } = await openGuestJourney('e2ee');
+  const device = await openGuestDevice(fixture, guest, createExecutor);
+  await device.saveActions({}, commandAllowed);
+  await device.sendAnyRequest();
+  const refused = await run('machines.command.run', { command: 'pwd' });
+  expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, details: { reason: 'machine_manage_required' } });
 }, 180_000);
 
 it('keeps a refused signature refused, and keeps asking for one in the owner\'s own Session', async () => {

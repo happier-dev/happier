@@ -152,6 +152,22 @@ describe('registerBashHandler', () => {
         }, context)).resolves.toMatchObject({ success: true, stdout: 'custodian-agent-effect', exitCode: 0 });
     });
 
+    it.each([
+        { role: 'manage', enabled: false, runs: true }, { role: 'use', enabled: false, runs: false }, { role: 'manage', enabled: true, runs: false },
+    ] as const)("runs a guest's Agent command as the Machine's own user only with Manage and no separate users ($role, $enabled)", async ({ role, enabled, runs }) => {
+        const { handlers, registrar } = createRegistrar();
+        registerBashHandler(registrar, process.cwd(), { readAgentIsolation: () => ({ enabled }) });
+        const context: RpcHandlerContext = { ...ownerContext(), callerAuthority: 'account_automation',
+            localActionContext: { authority: 'account_automation' },
+            machineAdmission: { ...ownerContext().machineAdmission!, actorAccountId: 'member', role },
+            sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+                callerPermissionMode: 'default', sourceTurnId: 'agent-turn', requestId: 'agent-request' } };
+        await expect(handlers.get(RPC_METHODS.BASH)!({
+            argv: [process.execPath, '-e', "process.stdout.write('guest-agent-effect')"], timeout: 0,
+        }, context)).resolves.toMatchObject(runs ? { success: true, stdout: 'guest-agent-effect' }
+            : { success: false, errorCode: 'agent_isolation_unavailable' });
+    });
+
     it('preserves cancellation while owner Home admission is pending', async () => {
         const { handlers, registrar } = createRegistrar();
         const controller = new AbortController();

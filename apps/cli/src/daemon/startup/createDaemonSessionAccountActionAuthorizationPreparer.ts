@@ -18,6 +18,7 @@ import { isDeploymentEnvironmentPlacementActionV1, readDeploymentExecutionMachin
 import { ExternalActionActionIdV1Schema, type ExternalActionExecutionAuthorizationV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -89,6 +90,9 @@ export async function readDaemonSessionAccountCatalogOperation(
   return { operation, serverIdentityId: origin.serverIdentityId, accountEncryptionMode, release: operation.withdrawCatalog };
 }
 
+const ACCOUNT_KEY_NOT_HERE = { ok: false as const, errorCode: 'encryption_material_unavailable', effectAttempted: false as const,
+  error: "This needs your encryption key, which isn't on this computer. Do it in your App." };
+
 /** Original Session issuer preparation; Home remains the admission and purpose owner. */
 export function createDaemonSessionAccountActionAuthorizationPreparer(
   params: SessionAccountActionAuthorizationParams,
@@ -124,6 +128,12 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     // These reads prepare one authorization input. The Home mint below and
     // final publication retain their independent, fresh isCurrent fences.
     if (!await isCallerCurrent()) return refused('preparation', 'active_session_action');
+    // An encrypted person's Session on somebody else's computer: their sign-in is here, their Account key isn't.
+    // This computer seals such a request to itself, for the person's own turn only.
+    const keyless = requesterRuntime?.bootstrap.accountEncryptionMode === 'e2ee' && credentials.encryption === null
+      && !isUnapprovedWorkForAnotherPersonV1({ actionCaller: sessionActionOrigin.caller,
+        actionRequestAttributionV1: sessionActionOrigin.actionRequestAttributionV1,
+        runtimeAccountId: requesterRuntime.bootstrap.attribution.accountId });
     const [profile, encryption] = await runWithServerHttpBaseUrl(
       serverHttpBaseUrl,
       () => Promise.all([
@@ -132,7 +142,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
           projection: 'self',
           ...(authority.signal ? { signal: authority.signal } : {}),
         }),
-        resolveCliAccountContentStorageContext({
+        keyless ? { mode: 'e2ee' as const, material: null, settingsVersion: undefined } : resolveCliAccountContentStorageContext({
           credentials,
           serverBaseUrl: serverHttpBaseUrl,
           ...(authority.signal ? { signal: authority.signal } : {}),
@@ -158,10 +168,11 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
       tokenEpochHint < 0
     )
       return refused('preparation', 'token_epoch_hint');
-    const actionCrypto = encryption.mode === 'e2ee' ? {
+    const actionCrypto = encryption.mode === 'e2ee' && encryption.material ? {
       material: projectExternalActionAccountMaterialV2(encryption.material),
       writePolicy: encryption.admittedWritePolicy,
     } : undefined;
+    const { doesExternalActionConsumeRequesterAccountContentV1 } = await import('@happier-dev/protocol/actions/actionSpecs');
     const { loadActionSpecAsync, resolveActionExecutionPlacementForInput } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
     const actionSpec = await loadActionSpecAsync(operation.actionId)
       ?? (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(operation.actionId);
@@ -224,6 +235,9 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     const target: ExternalActionTargetV1 = addressedDrive?.target.kind === 'session' ? addressedDrive.target
       : sessionTargetFraming === 'caller' ? { kind: 'session', sessionId: sessionActionOrigin.caller.sessionId }
       : workflowTarget ?? { kind: 'machine', machineId: selectedMachineId };
+    // A Workflow Run needs a key of its own, which only the person's device makes today.
+    if (keyless && (selectedMachineId !== params.machineId || operation.actionId === 'workflow.run.start'
+      || doesExternalActionConsumeRequesterAccountContentV1({ actionId: operation.actionId, input: operation.input, target }))) return ACCOUNT_KEY_NOT_HERE;
     const isCurrent = async () => {
       const current = readInstallationIdentityIfExistsSync();
       return (
@@ -326,8 +340,10 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
       return projectSessionActionIssuerRefusal(preparedAuthorization, params.machineId, authority.signal);
     let authorization: ExternalActionExecutionAuthorizationV1 | null = preparedAuthorization.authorization;
     if (authorization && requesterRuntime)
-      authorization =
-        await requesterRuntime.bootstrap.projectExternalActionAuthorization(
+      authorization = keyless ? await projectRequesterAccountActionAuthorization({ authorization, serverIdentityId: origin.serverIdentityId,
+        bootstrap: requesterRuntime.bootstrap, accountMaterialWithheld: true,
+        ...(invocation ? { invocation } : {}), ...(authority.signal ? { signal: authority.signal } : {}) })
+        : await requesterRuntime.bootstrap.projectExternalActionAuthorization(
           authorization,
           origin.serverIdentityId,
           authority.signal,

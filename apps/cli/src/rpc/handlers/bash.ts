@@ -10,7 +10,7 @@ import { mergeProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
-import { canExecuteRequesterWorkspaceOnDaemonForHost, selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { canExecuteRequesterWorkspaceOnDaemonForHost, isRequesterOwnWorkPlacedOnDaemonForHost, selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { AgentLaunchOperationMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import { authorizeResolvedProjectExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
@@ -142,7 +142,10 @@ export function registerBashHandler(
             if (context?.signal.aborted) return cancelled;
             if (opts?.resolveHostHomeServerIdentityId && !hostHomeServerIdentityId) return unavailable;
             const identity = selectHostRequesterExecutionIdentity({ rpcContext: context, hostHomeServerIdentityId });
-            if (!canExecuteRequesterWorkspaceOnDaemonForHost(identity, opts?.readAgentIsolation)) {
+            // With Manage and no separate users on this Machine, a guest's command runs where their Agent already runs.
+            const guestRunsHere = context?.machineAdmission?.role === 'manage'
+                && isRequesterOwnWorkPlacedOnDaemonForHost(identity, opts?.readAgentIsolation);
+            if (!guestRunsHere && !canExecuteRequesterWorkspaceOnDaemonForHost(identity, opts?.readAgentIsolation)) {
                 if (identity.kind !== 'isolated' || !opts?.nativeOperationRuntime || !context) return unavailable;
                 nativeRequester = identity;
             }

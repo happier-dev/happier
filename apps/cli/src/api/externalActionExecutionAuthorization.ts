@@ -66,7 +66,7 @@ import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkf
 import { projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1, projectDeploymentPreparationAdmissionV1,
   projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentEnvironmentMachineReadAdmissionV1, isDeploymentReadCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentReadAdmissionHomeIdV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { sealExternalActionOwnInstallationInvocationV1, isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
@@ -3368,6 +3368,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
   let telemetryRead: DeploymentTelemetryReadAdmissionV1 | undefined;
   let reviewMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | undefined;
   let reviewInstalled: InstalledMachine | undefined;
+  let ownMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | undefined;
   let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
   try {
     actionId = ExternalActionActionIdV1Schema.parse(input.actionId);
@@ -3426,7 +3427,10 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       ? projectDeploymentTelemetryReadAdmissionV1(actionId, input.input) : undefined;
     if (isSessionDeploymentTelemetryReadAdmissionV1(telemetry)) telemetryRead = telemetry;
     const telemetryMaterial = telemetryRead ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
-    const invocationMaterial = telemetryMaterial ?? reviewMaterial;
+    // A Session here whose person's Account key isn't on this computer: this computer signs and opens the request itself.
+    if (sessionActionOrigin && input.accountEncryptionMode === 'e2ee' && !input.actionCrypto && !telemetryMaterial && !reviewMaterial
+      && input.sourceMachineId === input.machineId) ownMaterial = { type: 'dataKey', machineKey: randomBytes(32) };
+    const invocationMaterial = telemetryMaterial ?? reviewMaterial ?? ownMaterial;
     const presetStart = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && input.managedPresetAcquisition !== undefined;
     const projectSpawnAdmission = () => projectApiTokenSessionSpawnAdmissionV1(
       admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(input.input)),
@@ -3576,11 +3580,13 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       || !installed.machine.installationPublicKey) return refused('binding', 'receiver_installation_key');
     codecPublicKey = decodeBase64(installed.machine.installationPublicKey);
   }
-  const carried = reviewAuthorization ?? (input.controllerCodecMaterial ? sealManagedControllerActionCodecV1({
+  const ownInstallationPublicKey = () => deriveEd25519KeyPair((typeof input.privateKey === 'string'
+    ? decodeBase64(input.privateKey, 'base64url') : input.privateKey).slice(0, ED25519_PUBLIC_KEY_BYTES)).publicKey;
+  const carried = reviewAuthorization ?? (ownMaterial ? sealExternalActionOwnInstallationInvocationV1({ authorization: minted.authorization,
+    invocationSecret: ownMaterial.machineKey, installationPublicKey: ownInstallationPublicKey(), randomBytes }) : input.controllerCodecMaterial ? sealManagedControllerActionCodecV1({
     authorization: minted.authorization, material: input.controllerCodecMaterial,
     ...(input.machineSetupAppBlockIds ? { machineSetupAppBlockIds: input.machineSetupAppBlockIds } : {}),
-    installationPublicKey: codecPublicKey ?? deriveEd25519KeyPair((typeof input.privateKey === 'string'
-      ? decodeBase64(input.privateKey, 'base64url') : input.privateKey).slice(0, ED25519_PUBLIC_KEY_BYTES)).publicKey,
+    installationPublicKey: codecPublicKey ?? ownInstallationPublicKey(),
     randomBytes,
   }) : minted.authorization);
   if (remoteReceiver) return { authorization: Object.freeze(carried), envelope };
