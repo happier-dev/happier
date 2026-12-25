@@ -960,6 +960,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 },
             });
         } catch (error) {
+            // Disposed while the question was open: this process can no longer answer Claude.
+            if (this.unsubscribe === null) return;
             if (controller.signal.aborted && record.request.subtype === 'hook_callback') return;
             await this.writeRecordOrThrow(handle.client, {
                 type: 'control_response',

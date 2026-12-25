@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginProtocolClientSpec } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
 import { createJsonStreamProcessClient } from '@/plugins/runtime/exec/jsonStream';
 import { adaptStablePluginExecLegacyProcessHandle } from '@/plugins/runtime/invocation/services/exec';
@@ -17,6 +18,7 @@ import { adaptStablePluginExecLegacyProcessHandle } from '@/plugins/runtime/invo
 import { createSessionHolderSocketPath, SessionHolderChild } from './sessionHolder';
 import { createSessionHolderAdoption, JSON_STREAM_ADOPT_HANDSHAKES } from './sessionHolderAdoption';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import type { PermissionResult } from '../../../../../packages/plugins/claude/src/agent/sdk/types';
 import { createClaudeNativeSdkQueryContext } from '../../../../../packages/plugins/claude/src/agent/sdk/nativeExec';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
 import {
@@ -40,7 +42,8 @@ const cargoAvailable = Boolean(prebuiltHolder) || spawnSync('cargo', ['--version
 // Claude Code stream-json: control requests answered, a user message is echoed
 // (its receipt), then 40 text deltas and one result for that prompt. A message sent
 // while a turn runs joins it, so that turn's one result names both. A message dropped
-// before Claude read it gets a cancelled receipt and no result.
+// before Claude read it gets a cancelled receipt and no result. A message with "edit" waits
+// for a permission before its deltas; a Stop ends that wait (not when it says "deaf").
 const CLAUDE_CLI_SOURCE = String.raw`
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -48,9 +51,26 @@ const log = entry => appendFileSync(process.env.T_LOG, JSON.stringify({ pid: pro
 const send = record => process.stdout.write(JSON.stringify(record) + '\n');
 log({ type: 'started' });
 let answering = null;
+let asked = null;
+const finish = extra => {
+  send({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 'native-held-1',
+    user_message_uuids: answering, ...extra });
+  answering = null;
+};
 createInterface({ input: process.stdin }).on('line', line => {
   const record = JSON.parse(line);
-  log({ type: record.type, subtype: record.request?.subtype ?? null });
+  log({ type: record.type, subtype: record.request?.subtype ?? null, response: record.response ?? null });
+  if (record.type === 'control_response') {
+    if (record.response.request_id !== asked?.id) return;
+    asked = null;
+    return finish({ result: record.response.response?.behavior ?? 'refused' });
+  }
+  if (record.type === 'control_request' && record.request.subtype === 'interrupt') {
+    if (asked?.deaf) return;
+    if (asked) send({ type: 'control_cancel_request', request_id: asked.id });
+    asked = null;
+    return answering ? finish({ subtype: 'error_during_execution', is_error: true }) : undefined;
+  }
   if (record.type === 'control_request') {
     return send({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id, response: {} } });
   }
@@ -62,6 +82,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (answering) return void answering.push(record.uuid);
   answering = [record.uuid];
   send({ type: 'system', subtype: 'init', session_id: 'native-held-1' });
+  const text = JSON.stringify(record.message.content);
+  if (text.includes('edit')) {
+    asked = { id: 'agent-question-' + record.uuid, deaf: text.includes('deaf') };
+    return send({ type: 'control_request', request_id: asked.id, request: { subtype: 'can_use_tool',
+      tool_name: 'Edit', tool_use_id: 'call-edit', input: { file_path: '/runbook.md', new_string: 'Change window' } } });
+  }
   let n = 0;
   const timer = setInterval(() => {
     n += 1;
@@ -69,9 +95,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '[' + n + ']' } } });
     if (n === 40) {
       clearInterval(timer);
-      send({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 'native-held-1',
-        user_message_uuids: answering });
-      answering = null;
+      finish({});
     }
   }, 20);
 });
@@ -122,6 +146,7 @@ describeHolder('Claude SDK runtime adopts a held Agent after a runner crash', ()
         const specs: PluginProtocolClientSpec[] = [];
         const children: SessionHolderChild[] = [];
         const disposers: (() => void)[] = [];
+        const questions: { tool: string; toolUseId?: string; answer(result: PermissionResult): void }[] = [];
         const exec = {
             systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', toolId: 'claude-cli' } }) },
             clients: {
@@ -175,9 +200,14 @@ describeHolder('Claude SDK runtime adopts a held Agent after a runner crash', ()
         const fixture = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
             { exec: createClaudeNativeSdkQueryContext(exec) });
         const ctx = { ...fixture, agentRuntime: { ...fixture.agentRuntime,
+            toolExecution: { before: async (call: { input: unknown }) => ({ status: 'continue', input: call.input }) },
             ...(input.adoptsHeldAgent ? { adoptsHeldAgent: true } : {}) } };
         const operations = createClaudeAgentSdkTurnOperations({ ctx, directory, launchEnv: {}, happierSessionId: 'held-session',
-            permissionMode: 'default', publishTranscriptMessages: true });
+            permissionMode: 'default', publishTranscriptMessages: true,
+            permissionEngine: { canCallTool: (tool, _input, options) => new Promise(answer => {
+                questions.push({ tool, toolUseId: options?.toolUseId, answer });
+                options?.signal?.addEventListener('abort', () => answer({ behavior: 'deny', message: 'Stopped' }), { once: true });
+            }) } });
         const context = { session: { services: {
             activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
         } } } as unknown as AgentSessionRuntimeContext;
@@ -191,8 +221,8 @@ describeHolder('Claude SDK runtime adopts a held Agent after a runner crash', ()
                 for (const match of event.text.matchAll(/\[(\d+)\]/gu)) deltas.push(Number(match[1]));
             }
         });
-        const runner: Runner & Readonly<{ operations: typeof operations; specs: PluginProtocolClientSpec[]; children: SessionHolderChild[] }> = {
-            operations, specs, children, deltas, events, launches: () => launches,
+        const runner: Runner & Readonly<{ operations: typeof operations; runtime: typeof runtime; questions: typeof questions; socketPath: string; specs: PluginProtocolClientSpec[]; children: SessionHolderChild[] }> = {
+            operations, runtime, questions, socketPath: input.socketPath, specs, children, deltas, events, launches: () => launches,
             crash() {
                 crashed = true;
                 for (const child of children) child.detach();
@@ -306,4 +336,78 @@ describeHolder('Claude SDK runtime adopts a held Agent after a runner crash', ()
 
         await second.operations.disposeProviderSession();
     }, 60_000);
+
+    describe('while the held Agent waits for a permission', () => {
+        afterEach(() => { vi.unstubAllEnvs(); });
+
+        /** The Agent asks, nobody answers, and its runner is replaced (`replaced` times) before the last one's host takes over. */
+        async function takeOverQuestion(name: string, prompt: string, replaced = 1) {
+            const log = join(directory, `${name}.log`);
+            const socketPath = createSessionHolderSocketPath();
+            let runner = openRunner({ log, socketPath, holder: 'spawn', adoptsHeldAgent: false });
+            runner.operations.beginProviderTurn('host-turn-1');
+            await expect(runner.operations.sendProviderTurnPrompt(prompt)).resolves.toEqual({ kind: 'accepted' });
+            const held = runner.children[0]!;
+            if (held.pid) started.add(held.pid);
+            if (held.holderPid) started.add(held.holderPid);
+            await until(() => runner.questions.length > 0);
+            for (let count = 1; count < replaced; count += 1) {
+                runner.crash();
+                runner = openRunner({ log, socketPath, holder: 'adopt', adoptsHeldAgent: true });
+                const current = runner;
+                await until(() => current.events.some(event => event.kind === 'turn-start') && current.questions.length > 0);
+            }
+            runner.crash();
+            // Crashed runners never read again: what they had taken from the holder counts as taken.
+            const last = openRunner({ log, socketPath, holder: 'adopt', adoptsHeldAgent: true });
+            vi.stubEnv('HAPPIER_SESSION_HOLDER_ADOPTED_TURN_V1', 'host-turn-1');
+            const host = createNativeAgentSessionOperations(last.runtime, 'held-session', undefined, undefined, undefined, undefined, undefined, {
+                context: { signal: new AbortController().signal } as AgentSessionRuntimeContext, cwd: directory, connectedAccounts: [],
+                capabilities: { open: ['create'], delivery: ['newTurn', 'steer'], cancel: true },
+                cancellation: { declared: true, cancel: request => last.runtime.cancel!(request) },
+                configuration: { declared: false }, compaction: { capability: null },
+            });
+            const turns: { kind: string; turnId?: string }[] = [];
+            host.subscribeRuntimeEvents(event => { if (event.kind.startsWith('turn-')) turns.push(event as { kind: string; turnId?: string }); });
+            await until(() => turns.some(event => event.kind === 'turn-start'), 5_000);
+            const readAgentInput = async () => (await readFile(log, 'utf8')).trim().split('\n')
+                .map(line => JSON.parse(line) as { type: string; subtype: string | null; response: { request_id: string; response?: { behavior?: string } } | null });
+            return { last, host, turns, readAgentInput };
+        }
+
+        it.each([1, 3])('asks again after %i replaced runners, and the answer reaches the Agent', async replaced => {
+            const { last, turns, readAgentInput } = await takeOverQuestion(`question-${replaced}`, 'edit the runbook', replaced);
+            await until(() => last.questions.length > 0, 3_000);
+            expect(last.questions).toMatchObject([{ tool: 'Edit', toolUseId: 'call-edit' }]);
+            last.questions[0]!.answer({ behavior: 'allow', updatedInput: {} });
+            await until(() => turns.some(event => event.kind === 'turn-complete'));
+            expect(turns.map(event => [event.kind, event.turnId])).toEqual([['turn-start', 'host-turn-1'], ['turn-complete', 'host-turn-1']]);
+            expect((await readAgentInput()).filter(entry => entry.response).map(entry => entry.response?.response?.behavior)).toEqual(['allow']);
+
+            // Answered questions are not asked again by the next runner.
+            last.crash();
+            const next = openRunner({ log: join(directory, `question-${replaced}.log`), socketPath: last.socketPath, holder: 'adopt', adoptsHeldAgent: true });
+            next.operations.beginProviderTurn('host-turn-2');
+            await expect(next.operations.sendProviderTurnPrompt('next')).resolves.toEqual({ kind: 'accepted' });
+            await until(() => next.events.some(event => event.kind === 'turn-complete'));
+            expect(next.questions).toEqual([]);
+            await next.operations.disposeProviderSession();
+        }, 60_000);
+
+        it.each(['edit the runbook', 'edit deaf'])('Stop ends the turn (%s), also when the Agent says nothing to it', async prompt => {
+            const { last, host, turns, readAgentInput } = await takeOverQuestion(`stop-${prompt.length}`, prompt);
+            await host.cancelTurn('user');
+            await until(() => turns.some(event => event.kind === 'turn-cancelled'), 3_000);
+            expect(turns.map(event => [event.kind, event.turnId])).toEqual([['turn-start', 'host-turn-1'], ['turn-cancelled', 'host-turn-1']]);
+            await vi.waitFor(async () => expect((await readAgentInput()).filter(entry => entry.subtype === 'interrupt')).toHaveLength(1), 5_000);
+            if (!prompt.includes('deaf')) {
+                // The next message reaches the same Agent.
+                await host.sendTurnPrompt('go on', { localId: 'message-2', turnId: 'host-turn-2' });
+                await until(() => turns.some(event => event.turnId === 'host-turn-2' && event.kind === 'turn-complete'));
+                expect(turns.at(-1)).toMatchObject({ kind: 'turn-complete', turnId: 'host-turn-2' });
+                expect(last.launches()).toBe(1);
+            }
+            await host.resetOrDisposeRuntime('session_closed');
+        }, 60_000);
+    });
 });

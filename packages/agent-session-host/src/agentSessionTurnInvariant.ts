@@ -51,6 +51,8 @@ export type AgentSessionTurnInvariantSnapshot = Readonly<{
 export type AgentSessionTurnInvariant<TProviderContext extends object = object> = Readonly<{
     observe(event: unknown): AgentSessionTurnInvariantObservation<TProviderContext>;
     fence(): void;
+    /** The Agent runtime's own id of a turn: an adopted turn keeps its Session id here and its new one there. */
+    toRuntimeTurnId(turnId: string): string;
     read(): AgentSessionTurnInvariantSnapshot;
 }>;
 
@@ -431,6 +433,8 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
             terminalTurnsWithPendingToolCalls.clear();
             providerContinuations?.clear();
         },
+
+        toRuntimeTurnId: turnId => adoptedTurnAlias?.to === turnId ? adoptedTurnAlias.from : turnId,
 
         read() {
             return Object.freeze({

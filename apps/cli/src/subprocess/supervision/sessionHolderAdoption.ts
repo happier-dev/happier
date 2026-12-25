@@ -31,7 +31,9 @@ import { getHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent
  * - answers the handshake from the stored results instead of sending it again;
  * - moves its own request ids away from every id the Agent has seen (numbers
  *   from `nextId` up, strings tagged with this adoption's `generation`);
- * - completes the held in-flight requests (`heldRequests`).
+ * - completes the held in-flight requests (`heldRequests`);
+ * - gets the Agent's unanswered questions again: the previous runner had taken them,
+ *   so the holder no longer replays them, and the Agent waits for the answer.
  * The state is written before the request bytes on the same holder socket, so an
  * adopter never reuses an id the Agent may still answer.
  */
@@ -55,6 +57,8 @@ export type SessionHolderAdoptStateV1 = Readonly<{
     generation: number;
     /** Messages the Agent has not answered yet (codecs with `turn`), oldest first, as the last runner saw them. */
     openTurns?: readonly string[];
+    /** The Agent's own questions nobody answered yet, as it sent them, oldest first. */
+    openQuestions?: readonly Frame[];
 }>;
 
 export type SessionHolderHeldRequest = Readonly<{
@@ -110,6 +114,13 @@ export type SessionHolderHandshake = Readonly<{
      * client that already knows the Session. Empty: held until `release()`.
      */
     readyAfter: readonly string[];
+    /** The Agent's requests a person answers: an adopter asks them again. Its other requests stay with the runner that took them. */
+    questions?: Readonly<{
+        asked(incoming: Frame): WireId | null;
+        answered(outgoing: Frame): WireId | null;
+        /** The Agent no longer waits for this answer. */
+        withdrawn(incoming: Frame): WireId | null;
+    }>;
 }>;
 
 export type SessionHolderAdoption = Readonly<{
@@ -212,11 +223,25 @@ export const JSON_STREAM_COMMAND_FRAME_CODEC: SessionHolderFrameCodec = Object.f
     answerFrame: (id: WireId, result: unknown) => ({ type: 'response', id, success: true, data: result }),
 });
 
+export function createJsonRpcQuestions(methods: ReadonlySet<string>): NonNullable<SessionHolderHandshake['questions']> {
+    return Object.freeze({
+        asked(frame: Frame) {
+            const request = JSON_RPC_FRAME_CODEC.readRequest(frame);
+            return request && methods.has(request.method) ? request.id : null;
+        },
+        answered: (frame: Frame) => JSON_RPC_FRAME_CODEC.readResponse(frame)?.id ?? null,
+        withdrawn: (frame: Frame) => frame.method === 'serverRequest/resolved' ? readWireId(asRecord(frame.params)?.requestId) : null,
+    });
+}
+
 export const JSON_RPC_INITIALIZE_HANDSHAKE: SessionHolderHandshake = Object.freeze({
     codec: JSON_RPC_FRAME_CODEC,
     requests: Object.freeze({ initialize: 'initialize' }),
     notifications: Object.freeze(['initialized', 'notifications/initialized']),
     readyAfter: Object.freeze(['initialize']),
+    // Codex app-server.
+    questions: createJsonRpcQuestions(new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
+        'item/permissions/requestApproval', 'item/tool/requestUserInput', 'mcpServer/elicitation/request'])),
 });
 
 /** The stream-json `initialize` control request (hook registration) is answered locally on adopt. */
@@ -224,6 +249,14 @@ export const JSON_STREAM_CONTROL_HANDSHAKE: SessionHolderHandshake = Object.free
     codec: JSON_STREAM_CONTROL_FRAME_CODEC,
     requests: Object.freeze({ initialize: 'initialize' }),
     readyAfter: Object.freeze(['initialize']),
+    questions: Object.freeze({
+        asked(frame: Frame) {
+            const request = JSON_STREAM_CONTROL_FRAME_CODEC.readRequest(frame);
+            return request?.method === 'can_use_tool' ? request.id : null;
+        },
+        answered: (frame: Frame) => JSON_STREAM_CONTROL_FRAME_CODEC.readResponse(frame)?.id ?? null,
+        withdrawn: (frame: Frame) => frame.type === 'control_cancel_request' ? readWireId(frame.request_id) : null,
+    }),
 });
 
 /**
@@ -235,6 +268,13 @@ export const JSON_STREAM_COMMAND_HANDSHAKE: SessionHolderHandshake = Object.free
     requests: Object.freeze({ get_state: 'state' }),
     answer: (_method, _params, stored, agentExited) => agentExited ? stored : undefined,
     readyAfter: Object.freeze(['get_state']),
+    questions: Object.freeze({
+        // Pi's dialogs; its other interface requests expect no answer.
+        asked: (frame: Frame) => frame.type === 'extension_ui_request' && typeof frame.method === 'string'
+            && ['select', 'confirm', 'input', 'editor'].includes(frame.method) ? readWireId(frame.id) : null,
+        answered: (frame: Frame) => frame.type === 'extension_ui_response' ? readWireId(frame.id) : null,
+        withdrawn: () => null,
+    }),
 });
 
 /** The JSON-stream handshakes by the request shape a plugin declares (`adoptsHeldAgentTurns`). */
@@ -275,6 +315,10 @@ export function createSessionHolderAdoption(input: Readonly<{
     let generation = 0;
     let nextId = 0;
     let openTurns: readonly string[] = [];
+    const questions = input.handshake.questions;
+    const openQuestions = new Map<WireId, Frame>();
+    /** Taken over from the previous runner and not yet handed to this one. */
+    let unaskedQuestions: WireId[] = [];
     const handshake: Record<string, unknown> = {};
     const inFlight = new Map<WireId, Readonly<{ method: string; params: unknown }>>();
     const held = new Map<WireId, { method: string; settle(answer: Answer): void; response: Promise<Answer> }>();
@@ -290,6 +334,11 @@ export function createSessionHolderAdoption(input: Readonly<{
         base = nextId = state.nextId;
         generation = state.generation + 1;
         openTurns = state.openTurns ?? [];
+        if (!holder.hasExitedAgent) for (const frame of state.openQuestions ?? []) {
+            const id = questions?.asked(frame) ?? null;
+            if (id !== null) openQuestions.set(id, frame);
+        }
+        unaskedQuestions = [...openQuestions.keys()];
         Object.assign(handshake, state.handshake);
         for (const entry of state.inFlight) {
             let settle!: (answer: Answer) => void;
@@ -302,7 +351,7 @@ export function createSessionHolderAdoption(input: Readonly<{
         });
         if (!ready) {
             replayReleased = new Promise(resolve => { completeReplayRelease = resolve; });
-        }
+        } else askAgain();
         return true;
     });
     const waiting: Frame[] = [];
@@ -318,6 +367,7 @@ export function createSessionHolderAdoption(input: Readonly<{
             nextId,
             generation,
             ...(codec.turn ? { openTurns } : {}),
+            ...(openQuestions.size > 0 ? { openQuestions: [...openQuestions.values()] } : {}),
         } satisfies SessionHolderAdoptStateV1);
     };
 
@@ -329,6 +379,14 @@ export function createSessionHolderAdoption(input: Readonly<{
         return id.endsWith(suffix) ? id.slice(0, -suffix.length) : null;
     };
 
+    /** After the output that followed them: one the Agent withdrew meanwhile is not asked. */
+    const askAgain = () => {
+        for (const id of unaskedQuestions.splice(0)) {
+            const frame = openQuestions.get(id);
+            if (frame) input.deliver(frame);
+        }
+    };
+
     const release = () => {
         if (ready) return;
         ready = true;
@@ -336,6 +394,7 @@ export function createSessionHolderAdoption(input: Readonly<{
             const routed = route(frame);
             if (routed) input.deliver(routed);
         }
+        askAgain();
         completeReplayRelease?.();
     };
 
@@ -350,6 +409,16 @@ export function createSessionHolderAdoption(input: Readonly<{
                 publish();
             }
         }
+        const asked = questions?.asked(frame) ?? null;
+        if (asked !== null) {
+            // The holder replays a question the previous runner stored but had not acknowledged: one ask is enough.
+            if (openQuestions.has(asked)) return null;
+            openQuestions.set(asked, frame);
+            publish();
+            return frame;
+        }
+        const withdrawn = questions?.withdrawn(frame) ?? null;
+        if (withdrawn !== null && openQuestions.delete(withdrawn)) publish();
         const response = codec.readResponse(frame);
         if (!response) return frame;
         const range = getHolderReplayRange(frame);
@@ -406,6 +475,8 @@ export function createSessionHolderAdoption(input: Readonly<{
             const refuseExitedRequest = () => {
                 throw Object.assign(new Error('The held Agent exited before adoption'), { code: 'session_holder_agent_exited' });
             };
+            const answered = questions?.answered(frame) ?? null;
+            if (answered !== null && openQuestions.delete(answered)) publish();
             const opened = codec.turn?.opens(frame) ?? null;
             if (opened !== null) {
                 if (agentExited) return refuseExitedRequest();

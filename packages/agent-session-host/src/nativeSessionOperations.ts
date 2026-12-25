@@ -2536,7 +2536,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
             if (controls.cancellation.declared === false) return;
             const result = await controls.cancellation.cancel({
-                turnId,
+                turnId: invariant.toRuntimeTurnId(turnId),
                 reason,
             });
             if (result.status === 'requested' || result.status === 'notRunning') return;

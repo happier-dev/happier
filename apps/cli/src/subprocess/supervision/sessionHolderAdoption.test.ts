@@ -5,8 +5,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
 import { createJsonRpcProcessClient } from '@/plugins/runtime/exec/jsonRpc';
@@ -305,6 +306,17 @@ it('delivers a cached Pi Session read and the exited tail after physical stdout 
     }
 });
 
+// Sends the frames it is told to and writes down everything it reads.
+const ASKING_AGENT_SOURCE = String.raw`
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', line => {
+  const record = JSON.parse(line);
+  if (record.say) for (const frame of record.say) process.stdout.write(JSON.stringify(frame) + '\n');
+  else appendFileSync(process.env.T_LOG, line + '\n');
+});
+`;
+
 const describeHolder = cargoAvailable ? describe : describe.skip;
 
 describeHolder('per-Session holder adopt contract', () => {
@@ -317,6 +329,7 @@ describeHolder('per-Session holder adopt contract', () => {
         await writeFile(join(directory, 'app-server.mjs'), APP_SERVER_SOURCE);
         await writeFile(join(directory, 'stream-json.mjs'), STREAM_JSON_SOURCE);
         await writeFile(join(directory, 'command-response.mjs'), COMMAND_RESPONSE_SOURCE);
+        await writeFile(join(directory, 'asking-agent.mjs'), ASKING_AGENT_SOURCE);
         if (prebuiltHolder) {
             holderExecutable = prebuiltHolder;
             return;
@@ -573,6 +586,60 @@ describeHolder('per-Session holder adopt contract', () => {
         expect(sent.map(record => record.type)).toEqual(['get_state', 'prompt', 'get_state']);
         expect(new Set(sent.map(record => record.id)).size).toBe(sent.length);
         await second.supervised.dispose('caller');
+    }, 30_000);
+
+    const rpcQuestion = (method: string) => (id: string) => ({ jsonrpc: '2.0', id, method, params: { id } });
+    const rpcAnswer = (id: string) => ({ jsonrpc: '2.0', id, result: { id } });
+    it.each([
+        { shape: 'Claude', handshake: JSON_STREAM_CONTROL_HANDSHAKE,
+            question: (id: string) => ({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: 'Edit' } }),
+            answer: (id: string) => ({ type: 'control_response', response: { subtype: 'success', request_id: id, response: { behavior: 'allow' } } }),
+            withdrawal: (id: string) => ({ type: 'control_cancel_request', request_id: id }) },
+        { shape: 'Codex', handshake: JSON_RPC_INITIALIZE_HANDSHAKE, question: rpcQuestion('item/commandExecution/requestApproval'), answer: rpcAnswer,
+            withdrawal: (id: string) => ({ jsonrpc: '2.0', method: 'serverRequest/resolved', params: { requestId: id } }) },
+        { shape: 'ACP', handshake: ACP_SESSION_HOLDER_HANDSHAKE, question: rpcQuestion('session/request_permission'), answer: rpcAnswer, withdrawal: null },
+        { shape: 'Pi', handshake: JSON_STREAM_ADOPT_HANDSHAKES.commandResponse,
+            question: (id: string) => ({ type: 'extension_ui_request', id, method: 'confirm', title: 'Edit?' }),
+            answer: (id: string) => ({ type: 'extension_ui_response', id, confirmed: true }), withdrawal: null },
+    ])('$shape: only the question nobody answered is asked again, once, and its answer reaches the Agent', async ({ shape, handshake, question, answer, withdrawal }) => {
+        const log = join(directory, `asking-${shape}.log`);
+        const socketPath = createSessionHolderSocketPath();
+        const open = (sessionHolder: Parameters<typeof spawnSupervisedPluginProcess>[0]['sessionHolder']) => {
+            const supervised = spawnSupervisedPluginProcess({ command: process.execPath, args: [join(directory, 'asking-agent.mjs')],
+                env: { ...process.env, T_LOG: log }, pipeStdout: true, sessionHolder });
+            const stream = createJsonStreamProcessClient({ process: adaptStablePluginExecLegacyProcessHandle(supervised),
+                stdout: supervised.child.stdout, write: async data => supervised.handle.write(new Uint8Array(Buffer.from(data))),
+                sessionHolderAdoption: deliver => createSessionHolderAdoption({ child: supervised.child, handshake, deliver }) });
+            const records: unknown[] = [];
+            stream.client.subscribe(record => { records.push(record); });
+            return { supervised, stream, records, leave() { (supervised.child as SessionHolderChild).detach(); stream.dispose(); } };
+        };
+        const settled = () => new Promise(resolve => setTimeout(resolve, 200));
+        const asked = [question('answered'), ...(withdrawal ? [question('withdrawn')] : []), question('open')];
+
+        const first = open({ kind: 'spawn', executablePath: holderExecutable, socketPath, role: 'primary' });
+        await first.stream.client.writeRecord({ say: asked });
+        await vi.waitFor(() => expect(first.records).toEqual(asked), 5_000);
+        own(first.supervised.child as SessionHolderChild);
+        await first.stream.client.writeRecord(answer('answered'));
+        if (withdrawal) await first.stream.client.writeRecord({ say: [withdrawal('withdrawn')] });
+        await settled();
+        first.leave();
+
+        // The second runner is replaced as well before anybody answers.
+        for (const answers of [false, true, true]) {
+            const next = open({ kind: 'adopt', socketPath, role: 'primary' });
+            expect(await next.stream.sessionHolderAdoption!.adopted).toBe(true);
+            next.stream.sessionHolderAdoption!.release();
+            await settled();
+            const isFirstAnswer = !(await readFile(log, 'utf8')).includes('"open"');
+            expect(next.records.filter(record => asked.some(frame => isDeepStrictEqual(frame, record)))).toEqual(isFirstAnswer ? [question('open')] : []);
+            if (answers && isFirstAnswer) await next.stream.client.writeRecord(answer('open'));
+            await settled();
+            next.leave();
+        }
+        const read = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as unknown);
+        expect(read).toEqual([answer('answered'), answer('open')]);
     }, 30_000);
 
     it('parked ACP Agent (A2): the park\'s Session-independent initialize is recorded in the holder; the adopter is answered from it and its session/new reaches the Agent', async () => {
