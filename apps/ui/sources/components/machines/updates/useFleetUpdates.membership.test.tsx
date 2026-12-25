@@ -40,7 +40,7 @@ describe('fleet Updates membership', () => {
     const managed = (
       id: string,
       enrolledMachineId: string,
-      extra: Partial<ManagedMachineV1>,
+      extra: Pick<Partial<ManagedMachineV1>, 'archivedAt' | 'acquisitionMode'>,
     ): ManagedMachineV1 => ({
       id,
       homeId,
@@ -67,7 +67,7 @@ describe('fleet Updates membership', () => {
     });
     const sandbox = managed('kept-sandbox', 'sandbox-enrollment', {
       acquisitionMode: 'resource-bound',
-    } as Partial<ManagedMachineV1>);
+    });
     const homes = await serveAccountHomes({
       homes: [
         {

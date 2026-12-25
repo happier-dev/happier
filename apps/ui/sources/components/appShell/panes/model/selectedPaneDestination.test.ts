@@ -14,7 +14,10 @@ describe('selected pane window placement', () => {
         state = appPaneReduce(state, { type: 'restoreScope', scopeId: 's', scope: { ...retained,
             details: { ...retained.details, isOpen: false } } });
         const context: Pick<AppPaneContextValue, 'getReadState' | 'dispatch'> = {
-            getReadState: () => state, dispatch(action) { state = appPaneReduce(state, action); },
+            getReadState: () => state, dispatch(action) {
+                state = appPaneReduce(state, action);
+                return state;
+            },
         };
         activatePaneWindowTab(context, { kind: 'paneTab', serverId: 'home', accountId: 'account', layoutId: 'layout',
             scopeId: 's', tabKey: selectedPaneDestinationTabKey('detailsOverlay') });

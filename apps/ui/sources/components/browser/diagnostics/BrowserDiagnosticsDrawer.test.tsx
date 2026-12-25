@@ -184,11 +184,11 @@ describe('BrowserDiagnosticsDrawer', () => {
         let consoleReads = 0;
         let networkReads = 0;
         const base = { v: 1 as const, ...view, navigationGeneration: 2, capturedAtMs: 2000,
-            fidelity: 'cdp' as const, trusted: true, redaction: { level: 'metadataOnly' as const } };
+            fidelity: 'cdp' as const, trusted: true, redaction: { level: 'metadataOnly' as const, queryRedacted: true, headersRedacted: true, truncated: false } };
         const network = { ...base, eventId: 'network', family: 'network' as const, kind: 'network.finished' as const,
             data: { requestId: 'r', status: 200, url: '/api', get securityState() { networkReads += 1; return 'secure'; } } };
         const log = (eventId: string) => ({ ...base, eventId, family: 'console' as const, kind: 'console.entry' as const,
-            data: { level: 'log', get text() { consoleReads += 1; return eventId; } } });
+            data: { level: 'log' as const, get text() { consoleReads += 1; return eventId; } } });
         const source = createStore<BrowserDiagnosticsUiStore>(() => applyBrowserDiagnosticEvents(createBrowserDiagnosticsUiStore(), {
             events: [network, log('first')],
         }));

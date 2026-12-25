@@ -38,6 +38,7 @@ describe('Browser address Escape in a presented pane', () => {
         await act(async () => root.render(
             <MultiPaneHost
                 main={<button>Session</button>}
+                rightPane={null}
                 detailsPane={<BrowserUrlField testID="browser-address" value={authoritativeUrl} onSubmitUrl={onNavigate} />}
                 layout={{ main: 'docked', kind: 'twoPane', right: 'hidden', details: 'overlay' }}
                 rightDockWidthPx={360}
