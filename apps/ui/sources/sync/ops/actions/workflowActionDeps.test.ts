@@ -3497,9 +3497,16 @@ describe('UI Workflow Action front door', () => {
         } finally { stop(); storage.setState({ settings, settingsScope }); h.account.dispose(); }
     });
 
-    it.each(['plain', 'e2ee'] as const)('starts a schedule on another person’s computer again after Restricted access, and never after the person signed that computer out (%s)', async (mode) => {
+    it.each([
+        ['plain', 'automation_template_version_conflict', 'renew'],
+        ['e2ee', 'automation_trigger_revision_conflict', 'renew'],
+        ['plain', 'automation_template_version_conflict', 'signed_out'],
+        ['plain', 'automation_template_version_conflict', 'signed_out_before_save'],
+        ['plain', 'automation_template_version_conflict', 'already_renewed'],
+    ] as const)('rechecks a schedule after Full access returns and renewal meets a concurrent edit (%s, %s, %s)', async (mode, conflict, outcome) => {
         const h = await createHarness(mode, { sharedMachine: true, scopedStart: mode === 'e2ee' });
-        const { observeAccountsKeptElsewhere } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
+        const { observeAccountsKeptElsewhere, renewOutdatedTriggers } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
+        const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
         const { scope } = h.account.accountLifetime;
         const { machines } = storage.getState();
         machineRpc.mockResolvedValue({ ok: true });
@@ -3526,16 +3533,54 @@ describe('UI Workflow Action front door', () => {
                 showMachine('full');
                 await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
             };
-            const delivered = machineRpc.mock.calls.length;
             hold('signed_out');
             await fullAgain();
             hold('machine_restricted');
             await fullAgain();
+            expect(h.automationWrites).toEqual([`create:${automationId}`]);
+
+            const request = runtimeFetch.getMockImplementation()!;
+            const putVersions: number[] = [];
+            const detailReads = () => runtimeFetch.mock.calls.filter(([url, init]) =>
+                new URL(String(url)).pathname === `/v3/automations/${automationId}` && (!init?.method || init.method === 'GET')).length;
+            let readsAtConflict = Number.POSITIVE_INFINITY;
+            runtimeFetch.mockImplementation(async (url, init) => {
+                if (new URL(String(url)).pathname !== `/v3/automations/${automationId}` || init?.method !== 'PUT') return request(url, init);
+                const input = JSON.parse(String(init.body)) as AutomationDefinitionReconcileRequest;
+                putVersions.push(input.expectedTemplateVersion);
+                if (putVersions.length === 1) {
+                    const row = h.automationRows.get(automationId)!;
+                    h.automationRows.set(automationId, { ...row, templateVersion: row.templateVersion + 1,
+                        triggers: row.triggers.map(trigger => ({ ...trigger, revision: trigger.revision + 1 })),
+                        ...(outcome === 'already_renewed' ? { scheduleHolds: [] } : {}) });
+                    if (outcome === 'signed_out') hold('signed_out');
+                    readsAtConflict = detailReads();
+                    return json({ error: conflict }, 409);
+                }
+                expect(input.triggers).toEqual([expect.objectContaining({ triggerId, expectedRevision: 1 })]);
+                const response = await request(url, init);
+                if (response.ok) {
+                    const saved = h.automationRows.get(automationId)!;
+                    h.automationRows.set(automationId, { ...saved, scheduleHolds: [] });
+                }
+                return response;
+            });
             hold('sign_in_ended');
-            await fullAgain();
-            await vi.waitFor(() => expect(h.automationWrites).toEqual([`create:${automationId}`, `reconcile:${automationId}`]));
-            expect(machineRpc).toHaveBeenCalledTimes(delivered + 1);
-            expect(machineRpc.mock.calls.at(-1)![0]).toMatchObject({ machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY });
+            if (outcome === 'renew') {
+                await fullAgain();
+                await vi.waitFor(() => expect(h.automationWrites).toEqual([`create:${automationId}`, `reconcile:${automationId}`]));
+                expect(putVersions).toEqual([1, 2]);
+                expect(machineRpc.mock.calls.at(-1)![0]).toMatchObject({ machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY });
+            } else {
+                stop();
+                const lifetime = h.account.accountLifetime;
+                const candidates = await listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime, renewal: true });
+                if (outcome === 'signed_out_before_save') hold('signed_out');
+                await renewOutdatedTriggers(candidates, lifetime);
+                expect(putVersions).toEqual(outcome === 'signed_out_before_save' ? [] : [1]);
+                if (outcome !== 'signed_out_before_save') expect(detailReads()).toBeGreaterThan(readsAtConflict);
+                expect(h.automationWrites).toEqual([`create:${automationId}`]);
+            }
         } finally { stop(); storage.setState({ machines }); h.account.dispose(); }
     });
 

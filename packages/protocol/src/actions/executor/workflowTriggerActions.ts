@@ -114,7 +114,7 @@ import type { WorkflowDefinitionMetadataV1, WorkflowDefinitionSavedByV1 } from '
 import type { ProviderConnectionsCatalogSnapshotV1 } from '../../providers/connections/catalogSchemasV1.js';
 import { readRunProviderVersionsV1 } from '../../workflows/workflowRunProvidersV1.js';
 import { readWorkflowRunSignInNeedsV1 } from '../../workflows/workflowRunSignInsV1.js';
-import { listArmedSavedWorkflowsV1, readArmedWorkflowHolderV1, selectWorkflowActionChoicesV1, type ArmedWorkflowCopyV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
+import { createWorkflowTriggerRenewalRequestV1, listArmedSavedWorkflowsV1, readArmedWorkflowHolderV1, readHeldStartRenewalV1, selectWorkflowActionChoicesV1, type ArmedWorkflowCopyV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { readDeploymentBackupOccurrenceV1 } from '../../workflows/builtins/backupExamples.js';
@@ -748,6 +748,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if ((row.scopeSessionId ?? null) !== sessionId) refuse('content_unavailable');
     return row;
   };
+  const writeWithFreshRow = <T>(row: AutomationDefinitionDetail, write: (row: AutomationDefinitionDetail | null, reread: boolean) => Promise<T>,
+    caller?: Caller, shouldReadAgain?: (error: unknown) => boolean): Promise<T> => write(row, false).catch(async (error: unknown) => {
+    if (shouldReadAgain && !shouldReadAgain(error)) throw error;
+    caller?.signal?.throwIfAborted();
+    return write(await deps.automations.get(row.id), true);
+  });
   const readRemovalSet = async (automationId: string, caller?: Caller) => {
     // The Account census also exposes Session-scoped Manual sets. Authorize
     // their scope without opening private recipes or requiring a live runtime.
@@ -2324,11 +2330,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment);
       return writeResult(row, triggerId, false, prepared);
     },
-    update: async (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller, scope?: AdmittedSessionWrite) => {
+    update: async (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller, scope?: AdmittedSessionWrite, retained?: AutomationDefinitionDetail) => {
       const input = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
       admitArming(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller, scope);
       if ((input.patch.trigger?.kind === 'prComment' || input.patch.trigger?.kind === 'ciFailed') && !scope) refuseInput('session_trigger_scope_required');
-      const row = await read(input.automationId, scope?.sessionId, caller);
+      const row = retained ?? await read(input.automationId, scope?.sessionId, caller);
       if (row.templateVersion !== input.expectedRevision) refuse('currentness_conflict', { revision: row.templateVersion });
       if (input.triggerId && !row.triggers.some((item) => item.id === input.triggerId)) refuse('content_unavailable');
       // The form covers the whole set, so a signed schedule is its only trigger. `add` never joins one to a signed set.
@@ -2684,10 +2690,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const stillOn: unknown[] = [];
       for (const row of await automationRows(deps.automations.listDetails, {})) {
         // Another device may have changed it since the list was read, so it gets one try with what is saved now.
-        await turnOff(row).catch(async () => {
-          caller?.signal?.throwIfAborted();
-          await turnOff(await deps.automations.get(row.id));
-        }).catch((error: unknown) => {
+        await writeWithFreshRow(row, turnOff, caller).catch((error: unknown) => {
           caller?.signal?.throwIfAborted();
           stillOn.push(error);
         });
@@ -2825,7 +2828,25 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     update: async (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller) => {
       const input = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
       const row = await readRetained(input.automationId, caller);
-      if (!row.scopeSessionId) return actions.update(input, caller);
+      if (!row.scopeSessionId) {
+        const renewal = deps.automaticRenewal && !row.arming ? readHeldStartRenewalV1(row) : null;
+        if (renewal === 'never') return writeResult(row);
+        if (renewal !== 'again') return actions.update(input, caller, undefined, row);
+        return writeWithFreshRow(row, async (current, reread) => {
+          if (!current || current.scopeSessionId) refuse('content_unavailable');
+          if (!reread) return actions.update(input, caller, undefined, current);
+          if (current.arming || readHeldStartRenewalV1(current) !== 'again') return writeResult(current);
+          return actions.update(createWorkflowTriggerRenewalRequestV1({ automationId: current.id,
+            revision: current.templateVersion, enabled: current.enabled }), caller, undefined, current);
+        }, caller, error => {
+          const code = readActionErrorCodeV1(error);
+          if (code === 'currentness_conflict' && row.templateVersion !== input.expectedRevision) return true;
+          // The CLI also maps Home's code to a Workflow failure, retaining the native cause.
+          const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
+          const native = code === 'currentness_conflict' ? parseActionExecuteFailure(cause)?.failureCause?.errorCode : code;
+          return native === 'automation_template_version_conflict' || native === 'automation_trigger_revision_conflict';
+        });
+      }
       const authorized = await session(row.scopeSessionId, caller);
       const current = await opened(row, false, caller);
       const managed = readManagedMachineTriggerAction(input.patch.target ?? current.target);
