@@ -2,7 +2,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
-import type { PresetMutationResultV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 
@@ -42,15 +41,15 @@ it('reads a shelf once, counts saved items, reads one editor without history, an
     expect(home.requestsFor('/v1/machines/presets/get')).toHaveLength(1);
     expect(home.requestsFor('/v1/machines/managed/actions/list')).toHaveLength(0);
     await act(async () => {
-        let settled: PresetMutationResultV1 | undefined;
+        let settledKind: string | undefined;
         const result = await editor.getCurrent().client!.saveDraft({ preset: { ...preset, id: preset.id, revision: preset.revision }, draft: { name: 'Renamed', setup: preset.setup } },
-            { onApprovalSucceeded: value => { settled = value; } });
+            { onApprovalSucceeded: value => { settledKind = value.kind; } });
         if (result.kind === 'approval_pending') {
             await expect(decideApprovalAsInbox(serverId, result.approval.artifactId, 'approve')).resolves.toMatchObject({ ok: true });
-            await waitForHomeGovernance(() => expect(settled?.kind).toBe('saved'));
+            await waitForHomeGovernance(() => expect(settledKind).toBe('saved'));
         } else {
             expect(result).toMatchObject({ kind: 'succeeded', value: { kind: 'saved' } });
-            if (result.kind === 'succeeded') preset = result.value.preset;
+            if (result.kind === 'succeeded' && result.value.kind === 'saved') preset = result.value.preset;
         }
     });
     expect(preset.name).toBe('Renamed');

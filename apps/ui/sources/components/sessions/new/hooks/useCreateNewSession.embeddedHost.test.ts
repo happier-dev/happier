@@ -478,6 +478,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
     if (!picker?.declarationContext) throw new Error('Expected the creation model picker declaration context');
     const grantedOption = buildSessionModelPickerSections({
       ...picker,
+      selectedTeamCredentialModel: picker.selectedTeamCredentialModel ?? undefined,
       declarationContext: picker.declarationContext,
       nativeModels: picker.nativeModels ?? [],
       providerGroups: picker.providerGroups ?? [],

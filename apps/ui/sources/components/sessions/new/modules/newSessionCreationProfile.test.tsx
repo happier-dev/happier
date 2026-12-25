@@ -83,6 +83,7 @@ describe('new-session creation-profile choices', () => {
         const picker = hook.getCurrent().panel.modelPickerProps!;
         const choices = buildSessionModelPickerSections({
             ...picker,
+            selectedTeamCredentialModel: picker.selectedTeamCredentialModel ?? undefined,
             declarationContext: picker.declarationContext ?? { kind: 'account' },
             nativeModels: picker.nativeModels ?? [],
             providerGroups: picker.providerGroups ?? [],

@@ -3271,7 +3271,9 @@ describe('ApprovalDetailScreen', () => {
       execute: (input, context) => {
         expect(input).toEqual({ artifactId: currentArtifact.id, decision,
           serverIdentityId: 'srv_approval_home_a', originServerId: 'srv_approval_home_a' });
-        const approver = parseToken(homes.findByServerUrl('https://provider-settings-account.test')!.token);
+        const token = homes.findByServerUrl('https://provider-settings-account.test')?.token;
+        if (!token) throw new Error('Expected the approving Account to be signed in');
+        const approver = parseToken(token);
         expect(context.requesterAccountContext.token === createOtherComputerSignInTokenForTests(approver, 'machine-exact')).toBe(true);
         delivered = true;
         commitRemoteArtifact(remoteArtifact);

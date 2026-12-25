@@ -180,6 +180,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
         plugins: {
             enabled: false,
             webhooks: { enabled: false },
+            githubChannelsApp: { enabled: false },
             ui: {
                 enabled: false,
                 hostedWeb: { enabled: false },

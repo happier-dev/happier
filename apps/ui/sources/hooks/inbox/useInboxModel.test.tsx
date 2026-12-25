@@ -1300,7 +1300,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                     return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' },
                         ExecutionRunListResponseSchema.parse(await executionRunBoundary.list(payload.method)), request.callId) };
                 });
-            }, request: ((request: ReturnType<typeof createSessionReadBatchFetchBoundary>): typeof request => async (url, init) => {
+            }, request: ((request: ReturnType<typeof createSessionReadBatchFetchBoundary<Response | null>>): typeof request => async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (pendingCensusSessions.size > 0) {
                 if (path === '/v2/sessions' && (init?.method ?? 'GET') === 'GET') pendingCensusListReads.push(path);
@@ -1314,7 +1314,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 }
             }
             return request(url, init);
-        })(readSessions(async (url, init) => {
+        })(readSessions(async (url, init): Promise<Response | null> => {
             const path = new URL(String(url)).pathname;
             const relayed = await executionRunRelay?.handle(new URL(String(url)), init);
             if (relayed) return relayed;
@@ -1369,8 +1369,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
                 experiments: true, featureToggles: { automations: true },
             } }, version: 1 });
-            if (path === '/v3/automations/runs') return automationBoundary.request(url, init);
-            if (automationBoundary.definition && (path === '/v3/automations/query' || path === '/v3/automations/automation-1')) return automationBoundary.definition(path, init);
+            if (path === '/v3/automations/runs') return (await automationBoundary.request(url, init)) ?? null;
+            if (automationBoundary.definition && (path === '/v3/automations/query' || path === '/v3/automations/automation-1')) return (await automationBoundary.definition(path, init)) ?? null;
             if (path === '/v3/automations/runs/workflow-storage') {
                 const body = JSON.parse(String(init?.body)) as { request: Record<string, unknown> };
                 const result = await listRuns({ filter: body.request });
@@ -1399,9 +1399,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                     state: request.state, lastViewedSessionSeq: 1, didChange: true,
                 }) });
             }
-            if (path.startsWith('/v1/discussions')) return discussionBoundary.request(path, init);
+            if (path.startsWith('/v1/discussions')) return (await discussionBoundary.request(path, init)) ?? null;
             if (path.startsWith('/v1/reviews/') || path === '/v1/session-access/principals/resolve') {
-                return reviewReadBoundary.request(path, init);
+                return (await reviewReadBoundary.request(path, init)) ?? null;
             }
             if (path === '/v1/artifacts/read') {
                 const response = await artifactReadBoundary.request(path, init);

@@ -715,7 +715,7 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
                     return null;
                 }
                 expect(
-                    storyCopy.some(name => content.includes(name))
+                    storyCopy.some(name => name !== null && content.includes(name))
                     || (content.includes('Not in the demo') && content.includes('Get Happier'))
                     || (body !== null && (rendersRouteControls(key, body, content) || rendersSettingsControls(key, body, content)
                         || rendersOwnSettingsPage(navigation.pathname, body, content)
