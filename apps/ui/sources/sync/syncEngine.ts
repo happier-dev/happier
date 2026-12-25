@@ -436,9 +436,7 @@ import {
     getAutomationRunDetail,
     getAutomationSettings,
     isAutomationApiErrorCode,
-    pauseAutomationDefinition,
     replaceAutomationDefinitionAssignments,
-    resumeAutomationDefinition,
     updateAutomationSettings,
     type AutomationRequestContext,
 } from './api/automations/apiAutomations';
@@ -10708,40 +10706,6 @@ class Sync {
         }
         const { requestContext, shouldContinue } = this.prepareAppliedAutomationExecution();
         const updated = await replaceAutomationDefinitionAssignments(this.credentials, automationId, assignments, requestContext);
-        return this.projectAndUpsertAutomationDefinition(updated, shouldContinue, { replaceEqualRevision: true });
-    }
-
-    public async pauseAutomation(automationId: string): Promise<AutomationDefinition> {
-        if (!this.credentials) {
-            throw new Error('Not authenticated');
-        }
-        const { requestContext, shouldContinue } = this.prepareAppliedAutomationExecution();
-        const currentBeforeRequest = storage.getState().automations[automationId] ?? null;
-        const updated = await pauseAutomationDefinition(this.credentials, automationId, requestContext);
-        if (!shouldContinue()) {
-            throw new Error('Automation server-account scope changed');
-        }
-        const currentAfterRequest = storage.getState().automations[automationId] ?? null;
-        if (currentAfterRequest && currentAfterRequest !== currentBeforeRequest) {
-            return currentAfterRequest;
-        }
-        return this.projectAndUpsertAutomationDefinition(updated, shouldContinue, { replaceEqualRevision: true });
-    }
-
-    public async resumeAutomation(automationId: string): Promise<AutomationDefinition> {
-        if (!this.credentials) {
-            throw new Error('Not authenticated');
-        }
-        const { requestContext, shouldContinue } = this.prepareAppliedAutomationExecution();
-        const currentBeforeRequest = storage.getState().automations[automationId] ?? null;
-        const updated = await resumeAutomationDefinition(this.credentials, automationId, requestContext);
-        if (!shouldContinue()) {
-            throw new Error('Automation server-account scope changed');
-        }
-        const currentAfterRequest = storage.getState().automations[automationId] ?? null;
-        if (currentAfterRequest && currentAfterRequest !== currentBeforeRequest) {
-            return currentAfterRequest;
-        }
         return this.projectAndUpsertAutomationDefinition(updated, shouldContinue, { replaceEqualRevision: true });
     }
 

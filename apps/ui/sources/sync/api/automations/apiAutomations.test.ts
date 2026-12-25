@@ -9,10 +9,8 @@ import {
     getAutomationDefinition,
     getAutomationRunDetail,
     listAutomationDefinitions,
-    pauseAutomationDefinition,
     replaceAutomationDefinitionAssignments,
     mutateAutomationOccurrence,
-    resumeAutomationDefinition,
     runAutomationDefinitionNow,
     updateAutomationSettings,
     reconcileAutomationDefinition,
@@ -578,8 +576,6 @@ describe('apiAutomations', () => {
         });
         vi.stubGlobal('fetch', fetchSpy as unknown as typeof fetch);
 
-        await pauseAutomationDefinition(credentials, 'automation-event-1');
-        await resumeAutomationDefinition(credentials, 'automation-event-1');
         await replaceAutomationDefinitionAssignments(credentials, 'automation-event-1', [{
             machineId: 'machine-2',
             enabled: true,
@@ -595,8 +591,6 @@ describe('apiAutomations', () => {
             body: init?.body,
         }));
         expect(calls).toEqual([
-            expect.objectContaining({ url: expect.stringContaining('/v3/automations/automation-event-1/pause'), method: 'POST' }),
-            expect.objectContaining({ url: expect.stringContaining('/v3/automations/automation-event-1/resume'), method: 'POST' }),
             expect.objectContaining({
                 url: expect.stringContaining('/v3/automations/automation-event-1/assignments'),
                 method: 'POST',

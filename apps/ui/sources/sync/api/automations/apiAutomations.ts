@@ -373,29 +373,6 @@ export async function reconcileAutomationDefinition(
     }), raw => AutomationDefinitionDetailSchema.parse(raw));
 }
 
-/** Lifecycle mutations remain on the definition owner for Event Automations. */
-export async function pauseAutomationDefinition(
-    credentials: AuthCredentials,
-    automationId: string,
-    context?: AutomationRequestContext,
-): Promise<AutomationDefinitionDetail> {
-    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/pause`, {
-        method: 'POST',
-        headers: getAutomationAuthHeaders(credentials),
-    }), raw => AutomationDefinitionDetailSchema.parse(raw));
-}
-
-export async function resumeAutomationDefinition(
-    credentials: AuthCredentials,
-    automationId: string,
-    context?: AutomationRequestContext,
-): Promise<AutomationDefinitionDetail> {
-    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/resume`, {
-        method: 'POST',
-        headers: getAutomationAuthHeaders(credentials),
-    }), raw => AutomationDefinitionDetailSchema.parse(raw));
-}
-
 export async function replaceAutomationDefinitionAssignments(
     credentials: AuthCredentials,
     automationId: string,

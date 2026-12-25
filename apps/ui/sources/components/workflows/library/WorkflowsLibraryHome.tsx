@@ -89,6 +89,9 @@ const LazyAccountTriggersSection = retryableLazy(() =>
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { AccountWorkflowRowAnchor, isAccountWorkflowOff, isAccountWorkflowReviewRequired,
     type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
+import { isWorkflowLibraryTriggerSetOff } from './workflowLibraryCollection';
+import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { useWorkflowLibraryView, workflowLibraryRowTitle as rowTitle, type WorkflowLibraryRow } from './useWorkflowLibraryView';
 import { groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, useSessionFolderProjectDisplay } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { useWorkflowLibrarySpaceHeader } from './useWorkflowLibrarySpaceHeader';
@@ -107,6 +110,8 @@ const isAccountRow = (row: LibraryRow): row is AccountWorkflowLibraryRow => 'acc
 /** An Account Workflow's settings editor and the openers its rows register, for the Collection's own press. */
 type AccountWorkflowRows = Readonly<{
     editor: ReturnType<typeof useAccountWorkflowEditor>;
+    /** Your own trigger sets that start a saved Workflow, by its definition. */
+    setsByDefinition: ReadonlyMap<string, readonly WorkflowTriggerSetV1[]>;
     register: (key: string, open: () => void) => () => void;
     deepLinkAutomationId: string | null;
 }>;
@@ -204,9 +209,17 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         openers.current.set(key, open);
         return () => { if (openers.current.get(key) === open) openers.current.delete(key); };
     }, []);
-    const accountRows = React.useMemo((): AccountWorkflowRows => ({ editor: accountEditor, register,
+    const setsByDefinition = React.useMemo(() => {
+        const byDefinition = new Map<string, WorkflowTriggerSetV1[]>();
+        for (const set of accountWorkflowTriggerSets(libraryView.accountWorkflows.sets)) {
+            if (set.target?.kind !== 'workflow') continue;
+            byDefinition.set(set.target.ref, [...byDefinition.get(set.target.ref) ?? [], set]);
+        }
+        return byDefinition;
+    }, [libraryView.accountWorkflows.sets]);
+    const accountRows = React.useMemo((): AccountWorkflowRows => ({ editor: accountEditor, setsByDefinition, register,
         deepLinkAutomationId: !addressedHome && typeof params.trigger === 'string' ? params.trigger : null }),
-        [accountEditor, register, params.trigger, addressedHome]);
+        [accountEditor, setsByDefinition, register, params.trigger, addressedHome]);
     const window = React.useMemo((): HappierCollectionWindow => (library.hasMore ? {
         kind: 'partial',
         continuations: [{
@@ -724,22 +737,42 @@ function useLibraryRowActions(row: LibraryRow): CollectionRowActions {
     };
 }
 
-/** A saved, shared or plugin row's own menu: Run now, Export JSON, and Delete for workflows you own. */
+/**
+ * Switches a saved Workflow on or off as a whole, so its triggers keep their own switches. A single trigger that is off
+ * by its own switch goes on itself; which of several to switch on is chosen in the editor, so nothing is offered then.
+ */
+function readDefinitionToggle(sets: readonly WorkflowTriggerSetV1[]) {
+    const switchable = sets.filter(set => set.triggers.length > 0 && !set.turnOffPending && !set.contentLost
+        && set.legacy?.lockedReason !== 'review_required');
+    const off = switchable.every(isWorkflowLibraryTriggerSetOff);
+    const targets = switchable.filter(set => isWorkflowLibraryTriggerSetOff(set) === off).flatMap(set => {
+        if (set.triggers.some(trigger => trigger.enabled)) return [{ automationId: set.automationId, triggerId: null }];
+        return set.triggers.length === 1 ? [{ automationId: set.automationId, triggerId: set.triggers[0]!.id }] : [];
+    });
+    return targets.length === 0 ? null : { off, targets };
+}
+
+/** A saved, shared or plugin row's own menu: Run now, Turn on or off, Export JSON, and Delete for workflows you own. */
 function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibraryRow> | null): CollectionRowActions | null {
     const mention = useEntityComposerMention();
     const scope = useActiveServerAccountScope();
     const commands = React.useContext(LibraryRowCommandsContext);
+    const accountRows = React.useContext(AccountWorkflowRowsContext);
     if (row === null) return null;
     const owned = row.group === 'library';
+    const toggle = row.group === 'fromPlugins' ? null
+        : readDefinitionToggle(accountRows?.setsByDefinition.get(row.definition.definitionId) ?? []);
     const unavailable = row.group !== 'fromPlugins' && row.definition.contentStatus === 'unavailable';
     return {
-        busy: commands?.deleting.has(row.key) === true,
+        busy: commands?.deleting.has(row.key) === true
+            || toggle?.targets.some(target => accountRows?.editor.pending.has(target.automationId)) === true,
         secondaryActionAccessibilityLabel: t('workflows.destination.rowMenu.accessibility'),
         secondaryActions: [
             ...(row.group !== 'fromPlugins' && scope ? [{ id: 'mentionInComposer', label: t('entityDragDrop.composer.mentionInComposer') }] : []),
             ...(row.group !== 'fromPlugins' && commands?.workflowSections.assignmentFor(row.definition.definitionId) !== undefined
                 ? [{ id: 'moveToSection', label: t('sessionsList.moveToFolder') }] : []),
             { id: 'run', label: t('workflows.destination.rowMenu.runNow'), disabled: unavailable },
+            ...(toggle ? [{ id: 'toggle', label: t(toggle.off ? 'workflows.triggers.popover.turnOn' : 'workflows.triggers.popover.turnOff') }] : []),
             ...(owned ? [{ id: 'share', label: t('workflows.destination.rowMenu.share') }] : []),
             ...(row.group === 'fromPlugins' ? [] : [{ id: 'export', label: t('workflows.exportJson') }]),
             ...(owned && !unavailable ? [{ id: 'copyToRepository', label: t('workflows.destination.repository.copy') }] : []),
@@ -748,6 +781,10 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
         onSecondaryAction: (id, selection) => {
             if (id === 'mentionInComposer' && row.group !== 'fromPlugins' && scope) {
                 void mention({ kind: 'workflow', scope, workflowId: row.definition.definitionId }, rowTitle(row));
+                return;
+            }
+            if (id === 'toggle' && toggle !== null) {
+                for (const target of toggle.targets) void accountRows?.editor.toggle(target, toggle.off);
                 return;
             }
             if (commands === null) return;

@@ -1097,19 +1097,6 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         expect(storage.getState().workflowRunsById[workflowRunStoreKey(runSummary.id)]?.automation).toEqual(currentRun);
     });
 
-    it('does not install an equal-version pause response over newer canonical socket truth', async () => {
-        const initialDetail = eventDetail(4);
-        storage.getState().upsertAutomation(createAutomationDefinitionFromDetail(initialDetail));
-        const pending = hold(`/v3/automations/${initialDetail.id}/pause`, 'POST');
-        const operation = sync.pauseAutomation(initialDetail.id);
-        await pending.started;
-        const socketCurrent = createAutomationDefinitionFromDetail({ ...initialDetail, name: 'Current socket truth', updatedAt: initialDetail.updatedAt + 1 });
-        storage.getState().upsertAutomation(socketCurrent);
-        pending.release({ ...initialDetail, enabled: false });
-        await expect(operation).resolves.toBe(socketCurrent);
-        expect(storage.getState().automations[initialDetail.id]).toBe(socketCurrent);
-    });
-
     it('clears Account-scoped Run traversal tokens and rejects a late prior-Account token mutation', async () => {
         answer(runPath(), { runs: [runSummary], nextCursor: 'account-a-cursor' });
         await sync.fetchAutomationRuns(eventRunDetail.automationId);

@@ -1992,6 +1992,64 @@ describe('Account Workflow Library and settings', () => {
         expect(library.getCurrent().libraryRows.map(row => row.key)).toEqual([definitionId]);
     });
 
+    describe('a saved Workflow whose triggers are switched off as a whole', () => {
+        const definitionId = '00000000-0000-4000-8000-000000000164';
+        async function serveSavedWorkflow(enabled: boolean) {
+            const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+            await createWorkflowDefinition({ definitionId, definition: { version: 1, inputs: [], defaults: {},
+                blocks: [{ id: 'read', name: 'Read own Machines', kind: 'action', actionId: 'machines.list', input: {} }] },
+                metadata: { title: 'Saved once' } });
+            serve(WorkflowTriggerSetV1Schema.parse({ ...fixture(false, [trigger('t1'), trigger('t2', 19)]), enabled,
+                target: { kind: 'workflow', ref: definitionId } }));
+        }
+
+        it('goes on and off from its row in the Library, with every trigger keeping its own switch', async () => {
+            await serveSavedWorkflow(false);
+            const { ContextMenu } = await import('@happier-dev/plugin-ui');
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const { UniversalSearchRuntimeProvider } = await import('@/components/appShell/search/UniversalSearchRuntimeContext');
+            const { WorkflowEventsFilterProvider } = await import('../events/workflowEventsFilter');
+            const { WorkflowsLibraryHome } = await import('../library/WorkflowsLibraryHome');
+            const screen = await renderAccountScreen(<InjectedAuthProvider credentials={null}>
+                <UniversalSearchRuntimeProvider value={{ open: () => {}, buildCommands: () => [] }}>
+                    <WorkflowEventsFilterProvider><WorkflowsLibraryHome /></WorkflowEventsFilterProvider>
+                </UniversalSearchRuntimeProvider>
+            </InjectedAuthProvider>);
+            const row = () => screen.findAll(node => node.props.testID === `workflows-home:row:${definitionId}`
+                && Array.isArray(node.props.secondaryActions))[0];
+            const toggle = () => row()?.props.secondaryActions.find((action: Readonly<{ id: string }>) => action.id === 'toggle');
+            await waitForHomeGovernance(() => expect(toggle()).toMatchObject({ label: t('workflows.triggers.popover.turnOn') }));
+            await act(async () => { row()!.findByType(ContextMenu).props.onSelect('toggle'); });
+            await waitForHomeGovernance(() => expect(rows[0]!.enabled).toBe(true));
+            expect(rows[0]!.triggers.map(value => value.enabled)).toEqual([true, true]);
+            await waitForHomeGovernance(() => expect(toggle()).toMatchObject({ label: t('workflows.triggers.popover.turnOff') }));
+            await act(async () => { row()!.findByType(ContextMenu).props.onSelect('toggle'); });
+            await waitForHomeGovernance(() => expect(rows[0]!.enabled).toBe(false));
+            expect(rows[0]!.triggers.map(value => value.enabled)).toEqual([true, true]);
+            await waitForHomeGovernance(() => expect(toggle()).toMatchObject({ label: t('workflows.triggers.popover.turnOn') }));
+            await screen.unmount();
+        });
+
+        it.each(['card', 'sentence'] as const)('says so beside its triggers in the editor and goes on from there (%s)', async presentation => {
+            await serveSavedWorkflow(false);
+            const { useWorkflowTriggerSets } = await import('./useWorkflowTriggerSets');
+            function Editor() {
+                const read = useWorkflowTriggerSets({ workflow: definitionId });
+                return read.sets[0] ? <WorkflowTriggerSection testIDPrefix="workflow-editor" set={read.sets[0]} presentation={presentation}
+                    draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={() => {}} status="ready" onRetry={read.retry}
+                    whereTarget={project} whereSummary={null} inputs={[]} /> : null;
+            }
+            const screen = await renderAccountScreen(<Editor />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-editor-triggers-off-turn-on')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('workflows.destination.off'));
+            await screen.pressByTestIdAsync('workflow-editor-triggers-off-turn-on');
+            await waitForHomeGovernance(() => expect(rows[0]!.enabled).toBe(true));
+            expect(rows[0]!.triggers.map(value => value.enabled)).toEqual([true, true]);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-editor-triggers-off')).toBeNull());
+            await screen.unmount();
+        });
+    });
+
     it.each(['ordinary', 'shared', 'personal'] as const)('saves a %s scheduled service command through the Account trigger owner without starting an Agent', async visibility => {
         const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
         const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
