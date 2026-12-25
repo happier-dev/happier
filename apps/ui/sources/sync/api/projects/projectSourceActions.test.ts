@@ -97,6 +97,20 @@ describe('authenticated Source Action transport', () => {
         });
     });
 
+    it('keeps a Source write unknown until the Home confirms that its transaction rolled back', async () => {
+        const error = 'database_transaction_timeout';
+        let transactionOutcome: string | undefined;
+        const deps = createProjectSourceActionDeps({ ...scope, assertCurrent() {}, workflowArtifacts: { read: async () => null },
+            request: async () => Response.json({ error, statusCode: 503, transactionOutcome }, { status: 503 }),
+        });
+        const input = { serverId: scope.serverId, requestKey: 'unconfirmed', name: 'App', repository };
+        const unconfirmed = await deps.projectSourcesCreate(input);
+        expect(unconfirmed).toMatchObject({ ok: false, errorCode: 'outcome_unknown', failureCause: { errorCode: error, httpStatus: 503 } });
+        expect(unconfirmed).not.toHaveProperty('effectAttempted');
+        transactionOutcome = 'rolled_back';
+        expect(await deps.projectSourcesCreate(input)).toMatchObject({ ok: false, errorCode: error, effectAttempted: false });
+    });
+
     it('does not disclose an authenticated read after its captured Account port retires', async () => {
         let current = true;
         const deps = createProjectSourceActionDeps({ ...scope,

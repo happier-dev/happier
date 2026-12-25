@@ -28,19 +28,16 @@ import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemo
 import type { DeploymentTargetRoleResultV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
 /** Home storage refusals use its HTTP error envelope outside Deployment route outputs. */
-export function readHomeStorageRefusal(response: Readonly<{ status: number; data: unknown }>): ActionExecuteFailure | null {
+export function readHomeStorageRefusal(response: Readonly<{ status: number; data: unknown }>, errorCode = 'action_failed'): ActionExecuteFailure | null {
     if (response.status !== 503) return null;
-    const fallback: ActionExecuteFailure = { ok: false, errorCode: 'action_failed', error: 'action_failed' };
+    const fallback: ActionExecuteFailure = { ok: false, errorCode, error: errorCode };
     const projected = projectConfirmedActionHttpRefusal(fallback, response.status, response.data);
     return projected === fallback ? null : projected;
 }
 
 /** A write whose rollback the Home didn't confirm may have been saved, so its outcome is unknown; the storage cause stays. */
-export function readHomeStorageWriteRefusal(response: Readonly<{ status: number; data: unknown }>): ActionExecuteFailure | null {
-    const refusal = readHomeStorageRefusal(response);
-    return refusal && refusal.effectAttempted !== false
-        ? { ...refusal, errorCode: 'outcome_unknown', error: 'outcome_unknown' } : refusal;
-}
+export const readHomeStorageWriteRefusal = (response: Readonly<{ status: number; data: unknown }>) =>
+    readHomeStorageRefusal(response, 'outcome_unknown');
 
 /** Throwing host readers retain the Artifact owner's code-only validation cause. */
 export function refuseDeploymentArtifactRead(failure: DeploymentArtifactReadFailureV1): never {

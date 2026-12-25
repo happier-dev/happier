@@ -396,6 +396,19 @@ describe('Source Actions through the CLI Account front door', () => {
         errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 } });
   });
 
+  it('keeps a Source write unknown when the Home did not confirm that its timed-out transaction rolled back', async () => {
+    const request = vi.spyOn(axios, 'request').mockResolvedValue({ status: 503, data: { error: 'database_transaction_timeout', statusCode: 503 } });
+    const owner = createActionExecutor(deps());
+    const input = { serverId: 'source-home', requestKey: 'unconfirmed-timeout', name: source.name, repository: source.repository };
+    const unconfirmed = await owner.execute('projects.sources.create', input, { surface: 'cli', bypassApprovals: true });
+    expect(unconfirmed).toMatchObject({ ok: false, errorCode: 'outcome_unknown', failureCause: { phase: 'home.database.transaction',
+      errorCode: 'database_transaction_timeout', httpStatus: 503 } });
+    expect(unconfirmed).not.toHaveProperty('effectAttempted', false);
+    request.mockResolvedValue({ status: 503, data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } });
+    expect(await owner.execute('projects.sources.create', input, { surface: 'cli', bypassApprovals: true }))
+      .toMatchObject({ ok: false, errorCode: 'database_transaction_timeout', effectAttempted: false });
+  });
+
   it('retains the caller create request key across explicit recovery without replacing it with an Action invocation id', async () => {
     const request = vi.spyOn(axios, 'request').mockRejectedValueOnce(new Error('connection_reset'))
       .mockResolvedValueOnce({ status: 200, data: { ok: true, source, canManage: true } });

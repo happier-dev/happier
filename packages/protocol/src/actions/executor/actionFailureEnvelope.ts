@@ -31,8 +31,9 @@ export function projectConfirmedActionHttpRefusal<T>(result: T, status: number, 
   if (status === 503 && (code === 'database_transaction_conflict_exhausted'
     || code === 'database_transaction_timeout' || code === 'database_connection_unavailable')) {
     const rollback = readHomeDomainConfirmedRollbackV1(status, payload ?? { error: code, statusCode: status });
-    const replaceFallback = record.errorCode === 'outcome_unknown' || record.errorCode === 'invalid_action_output'
-      || record.errorCode === 'action_failed';
+    // A write whose rollback the Home didn't confirm may have been saved: it stays unknown and gains only the cause.
+    const replaceFallback = record.errorCode === 'outcome_unknown' ? rollback !== null
+      : record.errorCode === 'invalid_action_output' || record.errorCode === 'action_failed';
     return { ...result,
       ...(replaceFallback ? { errorCode: code, error: code } : {}),
       failureCause: { phase: 'home.database.transaction', errorClass: 'HttpStatusError', errorCode: code, httpStatus: status },

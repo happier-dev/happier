@@ -121,13 +121,10 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
                 const code = response.status === 404 || response.status === 405 ? 'unsupported_action'
                     : response.status === 401 ? 'action_home_signed_out' : response.status === 403 ? 'action_forbidden' : null;
                 if (code) return { ok: false, errorCode: code, error: code };
-                const refusal = projectConfirmedActionHttpRefusal<ActionExecuteFailure>(
-                    { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' }, response.status, payload,
+                const fallback = method === 'GET' ? 'invalid_action_output' : 'outcome_unknown';
+                return projectConfirmedActionHttpRefusal<ActionExecuteFailure>(
+                    { ok: false, errorCode: fallback, error: fallback }, response.status, payload,
                 );
-                if (method === 'GET' && refusal.errorCode === 'outcome_unknown') {
-                    return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
-                }
-                return refusal;
             }
             if (method === 'GET') {
                 context?.signal?.throwIfAborted();
