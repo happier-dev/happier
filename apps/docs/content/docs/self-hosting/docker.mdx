@@ -49,6 +49,9 @@ afterwards. If you want one, stop Happier and make a backup before you update.
 Let running answers finish before you update: the update from 0.2 can cut off an
 answer that is just being written.
 
+After the update, open the app once if your Account is encrypted. Scheduled work
+from 0.2 waits until then, and then goes on by itself.
+
 - **SQLite and PostgreSQL:** an interrupted upgrade goes on at the next start.
 - **MySQL:** an interrupted upgrade can't go on, so you need a backup:
   1. Stop all Happier servers.
