@@ -696,7 +696,8 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             });
             const path = '/v1/machines/managed/controller/context';
             const input = { homeId, managedId: row.id, sessionId: session.id, expectedIntentRevision: 0, controller };
-            const context = (body: typeof input = input) => f.app.inject({ method: 'POST', url: path, payload: body,
+            type ContextInput = Omit<typeof input, 'sessionId'> & Partial<Pick<typeof input, 'sessionId'>>;
+            const context = (body: ContextInput = input) => f.app.inject({ method: 'POST', url: path, payload: body,
                 headers: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
                     [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
                     [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(authorization.binding.target),
@@ -712,7 +713,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             expect(response.statusCode, response.body).toBe(200);
             expect(authorization.binding.requestId).not.toBe(row.admittedActionRequestId);
             expect(response.json()).toMatchObject({ requestId: row.admittedActionRequestId, machine: { id: row.id } });
-            const expectRefused = async (body: typeof input = input) => {
+            const expectRefused = async (body: ContextInput = input) => {
                 const response = await context(body);
                 expect(response.statusCode, response.body).toBe(401);
                 expect(response.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'managed_bound_session_setup' });

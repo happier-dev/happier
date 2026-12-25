@@ -179,10 +179,7 @@ describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview re
                 previewPullRequestIds: ['42'],
                 includeNativePreviewAvailability: true,
             }));
-            expect(optIn.ok).toBe(true);
-            if (optIn.ok) {
-                expect(optIn.nativePreviewAvailable).toBe(true);
-            }
+            expect(optIn).toMatchObject({ ok: true, nativePreviewAvailable: true });
 
             const optInHttp = await app.inject({
                 method: 'GET',

@@ -1,3 +1,4 @@
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializeAutomationStoredDefinitionExecutionRecipeV1 } from "@happier-dev/protocol";
@@ -130,7 +131,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         const lifecycle = encodeAutomationSessionLifecycleConfiguration(
             projectAutomationSessionLifecycleStructuralTrigger(definition),
         );
-        const triggerId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         return await db.automationTrigger.create({
             data: {
                 id: triggerId,

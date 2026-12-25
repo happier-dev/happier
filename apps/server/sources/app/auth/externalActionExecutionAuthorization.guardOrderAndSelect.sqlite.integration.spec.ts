@@ -590,6 +590,7 @@ describe('External Action backup HTTP guard order, batching, and contributed rec
                     encodedTarget: encodeExternalActionResolvedTargetV1(minted.target),
                     method: 'GET',
                     path,
+                    body: undefined,
                     routeInput: { id: artifactId },
                     machineSignature: signExternalActionMachineRequestV1({
                         authorizationToken: minted.authorization.token,

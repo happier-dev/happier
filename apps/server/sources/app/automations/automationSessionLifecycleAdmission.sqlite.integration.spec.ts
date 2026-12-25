@@ -166,7 +166,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const controllerId = `controller-${randomUUID()}`;
         const installationId = randomUUID();
         await db.machine.create({ data: { id: controllerId, accountId,
-            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId, installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
         const poolId = randomUUID();
         await db.machinePool.create({ data: { id: poolId, accountId,
@@ -322,7 +322,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const machineOwner = await db.account.create({ data: { publicKey: `m-${randomUUID()}`, encryptionMode: 'plain' } });
         const machineId = `machine-${randomUUID()}`;
         // The tuple path reads only Machine presence from the socket server.
-        const socket = createFakeSocket({ nsp: { server: poolTransport.io as unknown as Server }, data: {
+        const socket = createFakeSocket({ nsp: { server: poolTransport.io as unknown as Server, sockets: new Map<string, never>() }, data: {
             authAuthority: 'session_runtime', userId: current.accountId, signedCredential: { accountId: machineOwner.id },
             sessionScopedBinding: { accountId: current.accountId, sessionId: current.sessionId, machineId, proof: 'machine-access-key' },
             ephemeralRunnerAdmission: { kind: 'restricted-session', sessionId: current.sessionId,
@@ -366,7 +366,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const controllerMachineId = `controller-${randomUUID()}`;
         const controllerInstallationId = randomUUID();
         await db.machine.create({ data: { id: controllerMachineId, accountId: custodian.id,
-            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: controllerInstallationId,
             installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
         const poolId = randomUUID();
@@ -537,7 +537,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             await attachAccountPoolPreset(current.accountId, attached.automationId);
         const sourceMachineId = `source-${randomUUID()}`;
         await db.machine.create({ data: { id: sourceMachineId, accountId: current.accountId,
-            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } });
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         await db.accessKey.create({ data: { accountId: current.accountId, machineId: sourceMachineId,
             sessionId: current.sessionId, data: 'encrypted' } });
         const presence = createSessionPublisherPresence({ poolTransport: () => poolTransport });
@@ -561,7 +561,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const sourceMachineId = `managed-guest-${randomUUID()}`;
         const sourceInstallationId = randomUUID();
         await db.machine.create({ data: { id: sourceMachineId, accountId: current.accountId,
-            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: sourceInstallationId } });
         await db.session.update({ where: { id: current.sessionId }, data: { runtimeMachineTarget: {
             homeId: serverId, machineId: sourceMachineId, installationId: sourceInstallationId,
@@ -577,7 +577,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const nativeControllerId = `native-controller-${randomUUID()}`;
         const nativeInstallationId = randomUUID();
         await db.machine.create({ data: { id: nativeControllerId, accountId: current.accountId,
-            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: nativeInstallationId } });
         const managed = await db.managedMachine.create({ data: { homeId: serverId,
             custodianAccountId: current.accountId, controllerMachineId: nativeControllerId,
@@ -1361,7 +1361,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             kind: "sessionLifecycle" as const,
             enabled: true,
             definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-                mode: "plain", binding: { v: 1, automationId: automation.id, triggerId: `fan-out-trigger-${automation.id}`, triggerRevision: 1, triggerKind: "sessionLifecycle" },
+                mode: "plain", binding: { v: 1, automationId: automation.id, triggerId: AutomationTriggerIdSchema.parse(`fan-out-trigger-${automation.id}`), triggerRevision: 1, triggerKind: "sessionLifecycle" },
                 definition,
             })),
             ...lifecycle,

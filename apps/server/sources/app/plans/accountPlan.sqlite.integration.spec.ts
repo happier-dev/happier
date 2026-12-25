@@ -104,7 +104,7 @@ describe("Account plan state on a real database", () => {
         expect(plan.plan).toBeNull();
         expect(plan.quota).toBeUndefined();
         expect(plan.limits.sessionRetentionDays).toBeNull();
-        expect(plan.offers.plans.map(offer => offer.id)).toEqual(['plus', 'pro']);
+        expect(plan.offers?.plans.map(offer => offer.id)).toEqual(['plus', 'pro']);
     });
 
     it("loads current-month quota only when the person requests it", async () => {
@@ -795,7 +795,7 @@ describe("Account plan state on a real database", () => {
             expect(Number(projection?.used)).toBe(24);
             const [leases, sqlLeases] = await Promise.all([
                 db.voiceSessionLease.findMany({ where: { accountId: account.id },
-                    select: { id: true, expiresAt: true, purpose: true, reservedSeconds: true,
+                    select: { id: true, expiresAt: true, purpose: true, grantedBy: true, reservedSeconds: true,
                         packReservedSeconds: true, attestedDurationSeconds: true } }),
                 client.$transaction(tx => readVoiceUnsettledRowsInTx(tx, account.id, "2026-12", now)),
             ]);

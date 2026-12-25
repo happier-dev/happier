@@ -267,10 +267,10 @@ describe('W27-F Server Public Profiles & Community Index cost contracts', () => 
                     sinceMs: now - 86_400_000,
                     avatar: { kind: 'planet', reason: 'account_image_unavailable' },
                 },
-                metadata: { bio: null, links: [], projects: [] },
+                metadata: { links: [], projects: [] },
                 snapshot: {
                     computedAtMs: now,
-                    period: { kind: 'relative', days: 30, startMs: now - 30 * 86_400_000, endMs: now },
+                    period: { startMs: now - 30 * 86_400_000, endMs: now, timeZoneOffsetMinutes: 0 },
                     facts: { tokens: 123456, activeDays: 14, currentStreakDays: 7 },
                     widgets: {},
                 },

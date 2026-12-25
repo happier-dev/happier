@@ -58,9 +58,9 @@ describe("Home-written seals after Account recovery key rotation", () => {
         if (!accountBinding) throw new Error("Expected an enrolled Account");
         const { homeId, mlDsa65Pk } = accountBinding.binding;
         const scope = { accountId, machineId: randomUUID(), installationId: randomUUID() };
-        const installationPublicKey = tweetnacl.sign.keyPair().publicKey;
+        const installationPublicKey = new Uint8Array(tweetnacl.sign.keyPair().publicKey);
         const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
-        const installationXWingPublicKey = installationRecipient.publicKey;
+        const installationXWingPublicKey = new Uint8Array(installationRecipient.publicKey);
         installationRecipient.secretKey.fill(0);
         const installationEd25519Pk = encodeBase64(installationPublicKey, "base64url");
         const installationXWingPk = encodeBase64(installationXWingPublicKey, "base64url");
@@ -82,7 +82,7 @@ describe("Home-written seals after Account recovery key rotation", () => {
         expect((await read({ ...scope, installationId: randomUUID() }))?.installation).toBeUndefined();
         expect((await read({ ...scope, accountId: randomUUID() }))?.installation).toBeUndefined();
 
-        await db.machine.update({ where: { id: scope.machineId }, data: { installationPublicKey: tweetnacl.sign.keyPair().publicKey } });
+        await db.machine.update({ where: { id: scope.machineId }, data: { installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
         expect((await read(scope))?.installation).toBeUndefined();
     });
 

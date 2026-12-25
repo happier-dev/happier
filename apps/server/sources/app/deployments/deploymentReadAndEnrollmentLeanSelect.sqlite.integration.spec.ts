@@ -550,7 +550,7 @@ describe("W8-3 — Lean column projections on Deployment reads, account pages, a
         const pairingPublicKey = privacyKit.encodeBase64(pairKeyPair.publicKey);
         const authRequest = await db.terminalAuthRequest.create({
             data: {
-                publicKey: privacyKit.encodeHex(pairKeyPair.publicKey),
+                publicKey: privacyKit.encodeHex(new Uint8Array(pairKeyPair.publicKey)),
                 responseAccountId: f.owner.id,
                 response: "sentinel-response-payload",
                 authenticationEvidence: { sentinel: "large-auth-evidence" },

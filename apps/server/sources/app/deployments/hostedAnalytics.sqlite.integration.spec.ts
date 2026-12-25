@@ -318,7 +318,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         await app.register(cors, { origin: '*' });
         return registerHostedAnalyticsRoutes(app);
     }
-    function ingest(f: Fixture, headers: Record<string, string> = {}, events = [{ name: 'purchase', actorId }]) {
+    function ingest(f: Fixture, headers: Record<string, string> = {}, events: readonly Readonly<{ name: string; actorId: string; id?: string }>[] = [{ name: 'purchase', actorId }]) {
         return app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers, payload: { events } });
     }
     function query(f: Fixture, target = f, operation = 'trend') {

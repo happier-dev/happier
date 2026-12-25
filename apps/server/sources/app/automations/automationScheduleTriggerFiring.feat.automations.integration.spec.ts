@@ -497,7 +497,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         const controller = await db.machine.create({ data: { id: `pool-controller-${randomUUID()}`,
             accountId: owner.id, metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey),
             pluginMaterializationRevision: BigInt(1) } });
         const poolId = randomUUID();
         await db.machinePool.create({ data: { id: poolId, accountId: owner.id, teamId: team.id,

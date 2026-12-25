@@ -33,6 +33,7 @@ import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudA
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import type { AutomationCurrentDefinitionInput } from './automationTypes';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
@@ -263,7 +264,7 @@ describe('Cloud Automation occurrence', () => {
         const free = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const pro = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain',
             plan: 'pro', planSource: 'manual' } });
-        const requestFor = async (accountId: string): Promise<Parameters<typeof createAutomationInTx>[1]['input']> => {
+        const requestFor = async (accountId: string): Promise<AutomationCurrentDefinitionInput> => {
             const siteId = randomUUID();
             await createHostedGrowthStore(accountId).createPlacement(siteId, { kind: 'cloud' });
             return {
@@ -316,13 +317,13 @@ describe('Cloud Automation occurrence', () => {
         const created = await inTx(tx => createAutomationInTx(tx, { accountId: account.id, input: {
             automationId: randomUUID(), name: 'Search Console daily', enabled: true, assignments: [],
             cloudGrowth,
-            executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+            executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1, triggerEvidence: null,
                 workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
                     executionTarget: { kind: 'detached_run' }, inlineDefinition: WorkflowDefinitionV1Schema.parse({
                         version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me', input: {
                             message: { kind: 'literal', value: 'Search Console' },
                         } }],
-                    }) } } },
+                    }) } } }),
             triggers: [{ triggerId, ...(isPrivate ? { intervalStartsAt: startsAt } : {}),
                 trigger: { kind: 'schedule', enabled: true, schedule } }],
         } }));

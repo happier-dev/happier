@@ -220,7 +220,7 @@ describe('signed Account Action transport purpose', () => {
     enableAuthentication(app);
     registerProjectAccountRowRoutes(app);
     registerMachinePoolRoutes(app, { io });
-    const signed = (path: string, body: unknown) => app.inject({ method: 'POST', url: path, payload: body,
+    const signed = (path: string, body: object) => app.inject({ method: 'POST', url: path, payload: body,
       headers: { ...currentAccountStoredContentCompatibilityHeaders,
         [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
         [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'machines.pools.resolve',
@@ -1851,7 +1851,7 @@ describe('signed Account Action transport purpose', () => {
     };
     const invokeInput = (invokedPluginId: string) => ({ action: { pluginId: invokedPluginId, localId: 'run' }, input: {} });
     it('admits only the signed Klipy role to its Home media route and refuses an unrelated signer', async () => {
-      const source = klipyManifest.contributes.mediaSource[0]!;
+      const source = klipyManifest.contributes.mediaSource![0]!;
       const action = { pluginId: klipyManifest.id, localId: source.search };
       const requester = await createRequesterMachine({ actionsOnly: true, foreignCustodian: true,
         extraActionIds: [formatQualifiedPluginActionId(action)] });

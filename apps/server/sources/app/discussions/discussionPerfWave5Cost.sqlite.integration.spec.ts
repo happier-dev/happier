@@ -103,7 +103,7 @@ describe("Discussion Wave 5 performance cost contracts (W5-LOCAL-2, W5-LOCAL-5, 
         });
 
         const attachmentCount = 5;
-        const prepared = [];
+        const prepared: Awaited<ReturnType<typeof prepareDiscussionAttachmentWrite>>[] = [];
         for (let i = 0; i < attachmentCount; i += 1) {
             const bytes = new Uint8Array([10 + i, 20 + i, 30 + i]);
             prepared.push(await prepareDiscussionAttachmentWrite({
@@ -137,6 +137,7 @@ describe("Discussion Wave 5 performance cost contracts (W5-LOCAL-2, W5-LOCAL-5, 
         };
         const plainReferences = prepared.map(item => ({
             blobId: item.row.blobId,
+            mime: "image/png",
             sizeBytes: item.sizeBytes,
             sha256: item.contentSha256,
         }));

@@ -56,18 +56,20 @@ function normalizedPoolDescription(description: TestMachinePoolLabel | null | un
 }
 
 function toCreateInput(input: TestMachinePoolCreateInput): MachinePoolCreateInputV1 {
-    const description = normalizedPoolDescription(input.description);
+    const { description: authored, ...rest } = input;
+    const description = normalizedPoolDescription(authored);
     return {
-        ...input,
+        ...rest,
         name: normalizedPoolLabel(input.name),
         ...(description === undefined ? {} : { description }),
     };
 }
 
 function toUpdateInput(input: TestMachinePoolUpdateInput): MachinePoolUpdateInputV1 {
-    const description = normalizedPoolDescription(input.description);
+    const { description: authored, ...rest } = input;
+    const description = normalizedPoolDescription(authored);
     return {
-        ...input,
+        ...rest,
         name: normalizedPoolLabel(input.name),
         ...(description === undefined ? {} : { description }),
     };

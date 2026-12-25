@@ -1,3 +1,4 @@
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
@@ -118,8 +119,8 @@ describe('automation schedule create cursor SQL cost contract (SQLite integratio
                 revision: 1,
             },
         });
-        const scheduleTriggerId = randomUUID();
-        const lifecycleTriggerId = randomUUID();
+        const scheduleTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const lifecycleTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
 
         const created = await createAutomation({
             accountId: account.id,

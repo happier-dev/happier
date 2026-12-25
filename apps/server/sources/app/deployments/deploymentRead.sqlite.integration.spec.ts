@@ -617,6 +617,7 @@ describe('deployment detail admission cost', () => {
     it('routes a Plain Source viewer to the exact collector when the private Environment body cannot open', async () => {
         const owner = await createEnrolledE2eeFixtureAccount();
         const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.id]))).get(owner.id)?.recipient;
+        if (!recipient) throw new Error('Expected the owner recipient');
         if (!recipient) throw new Error('Expected the enrolled Environment owner recipient');
         const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Capture readers' } });
@@ -887,11 +888,14 @@ describe('deployment detail admission cost', () => {
         });
     });
 
-    it.each([['Domains', listDeploymentDomainPageInTx], ['Data', listDeploymentDataPageInTx]] as const)(
-        'retains the Home mismatch cause on the Account %s page without exposing it publicly', async (_page, listPage) => {
+    it.each(['Domains', 'Data'] as const)(
+        'retains the Home mismatch cause on the Account %s page without exposing it publicly', async page => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-            expect(await inTx(tx => listPage(tx, owner.id, { serverId }))).toMatchObject({ ok: true });
-            const failure = await inTx(tx => listPage(tx, owner.id, { serverId: `srv_${'x'.repeat(32)}` }));
+            const listPage = (homeId: string) => page === 'Domains'
+                ? inTx(tx => listDeploymentDomainPageInTx(tx, owner.id, { serverId: homeId }))
+                : inTx(tx => listDeploymentDataPageInTx(tx, owner.id, { serverId: homeId }));
+            expect(await listPage(serverId)).toMatchObject({ ok: true });
+            const failure = await listPage(`srv_${'x'.repeat(32)}`);
             expect(failure).toEqual({ ok: false, error: 'deployment_unavailable' });
             expect(readActionOutputDiagnostic(failure)).toMatchObject({
                 phase: 'deployment.account.page.server', causeKind: 'server_mismatch',
@@ -931,7 +935,7 @@ describe('deployment detail admission cost', () => {
             items: [{ environment: { id: environment.id } }, { environment: { id: environment.id } }] });
         const project = await inTx(tx => listDeploymentEnvironmentsInTx(tx, owner.id, { serverId, projectSourceId: source.source.id }));
         const exact = await inTx(tx => listDeploymentDomainsInTx(tx, owner.id, { serverId, environmentId: environment.id }));
-        if (!project.ok || !exact.ok) throw new Error('Expected both admitted Domain reads');
+        if (!project.ok || !exact.ok || !('liveAddressDomains' in project)) throw new Error('Expected both admitted Domain reads');
         expect(project.liveAddressDomains?.map(item => item.contentArtifactId))
             .toEqual(exact.domains.map(item => item.contentArtifactId));
         expect(new Set(exact.domains.map(item => item.contentArtifactId)))

@@ -138,7 +138,7 @@ describe('deployment App enrollment through ordinary registration', () => {
             const claim = await app.inject({ method: 'POST', url: '/v1/auth/request/claim', payload: { publicKey, claimSecret } });
             expect(claim.statusCode, claim.body).toBe(200);
             const terminalBearer = claim.json().token as string;
-            const pairingRequest = await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: privacyKit.encodeHex(pairing.publicKey) } });
+            const pairingRequest = await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: privacyKit.encodeHex(new Uint8Array(pairing.publicKey)) } });
             const machineId = randomUUID(), installationId = randomUUID(), signing = nacl.sign.keyPair();
             const keys = createMachineDataEncryptionKeyV1({ contentRoot, randomBytes });
             const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(Buffer.from(enrolledAccount.binding.xWingDraft11Pk, 'base64url'));

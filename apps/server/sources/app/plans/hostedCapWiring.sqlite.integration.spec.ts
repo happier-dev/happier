@@ -91,7 +91,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         await expect(register(second.id)).rejects.toMatchObject({
             code: 'registered_persistent_machines_limit', limit, current: limit,
         });
-        expect((await getPlanQuotaSnapshot({ accountId: second.id, env: process.env }))?.live.connectedMachines).toBe(limit);
+        expect((await getPlanQuotaSnapshot({ accountId: second.id, env: process.env }))?.live?.connectedMachines).toBe(limit);
         expect((await register(personalPro.id)).machine.accountId).toBe(personalPro.id);
     });
 

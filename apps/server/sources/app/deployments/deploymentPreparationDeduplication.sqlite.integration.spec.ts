@@ -423,7 +423,6 @@ describe('Item 2 P03 proof conditions', () => {
                 installationId: f.controller.installationId!,
                 requestId: `req-${randomUUID()}`,
                 deploymentPreparationAdmission: {
-                    v: 1,
                     operation: 'template',
                     mode: 'apply',
                     machineId: f.controller.id,

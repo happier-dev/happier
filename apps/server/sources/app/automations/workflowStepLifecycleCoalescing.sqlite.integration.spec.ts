@@ -531,6 +531,7 @@ describe("Wave 6A server step lifecycle coalescing (sqlite)", () => {
             expectedContentRevision: 0n,
             expectedLifecycle: "admitting",
             lifecycle: "completed",
+            resolution: "observed_terminal_execution",
             contentEnvelope: ctx.sealChild(child3Id, "3", "2", "act-3", "obs"),
             accountCurrentness: ctx.witness,
             rootProgress: {

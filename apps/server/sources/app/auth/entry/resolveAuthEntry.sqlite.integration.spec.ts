@@ -949,11 +949,12 @@ describe('resolveAuthEntry', () => {
             env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1' },
             principal: { accountId: suspended.id },
         };
-        for (const scope of [{ kind: 'invitation', token: INVITATION_TOKEN }, { kind: 'team', teamId: team.id }] as const) {
-            expect(await resolveAuthEntry({ v: 1, scope }, context)).toMatchObject({
-                state: 'unavailable', scope: { kind: scope.kind }, reason: 'membership_suspended',
+        for (const entry of [{ v: 1, scope: { kind: 'invitation', token: INVITATION_TOKEN } },
+            { v: 1, scope: { kind: 'team', teamId: team.id } }] as const) {
+            expect(await resolveAuthEntry(entry, context)).toMatchObject({
+                state: 'unavailable', scope: { kind: entry.scope.kind }, reason: 'membership_suspended',
             });
-            expect(await resolveAuthEntry({ v: 1, scope }, { env: context.env })).not.toMatchObject({ reason: 'membership_suspended' });
+            expect(await resolveAuthEntry(entry, { env: context.env })).not.toMatchObject({ reason: 'membership_suspended' });
         }
     });
 

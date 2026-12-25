@@ -1047,7 +1047,7 @@ describe('deployment storage real SQLite boundary', () => {
                 if (!spec.serverTransport) throw new Error('Expected existing storage route');
                 const wire = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
                     inputSchema: DeploymentActionInputSchemasV1[actionId], input: value });
-                const response = await injectJson(app, { method: wire.method, url: wire.path,
+                const response = await injectJson(app, { method: spec.serverTransport.method, url: wire.path,
                     headers: { 'x-test-user-id': owner.id }, ...(wire.body ? { payload: wire.body } : {}) });
                 return DeploymentActionOutputSchemasV1[actionId].parse(response.json());
             };

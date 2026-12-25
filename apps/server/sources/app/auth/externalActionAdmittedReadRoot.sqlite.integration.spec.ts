@@ -166,7 +166,7 @@ describe('admitted read-root requester reads', () => {
             const path = `/v1/machines/${fixture.machine.id}`;
             const signedBy = (privateKey: Uint8Array, installationId: string) => verifyExternalActionDomainExecutionRequest({
                 authorizationToken: hosted.token, effectActionId: 'machines.roles.get',
-                encodedTarget: encodeExternalActionResolvedTargetV1(hosted.binding.target), method: 'GET', path,
+                encodedTarget: encodeExternalActionResolvedTargetV1(hosted.binding.target), method: 'GET', path, body: undefined,
                 resolveCurrentSessionMachine: async () => host.id,
                 machineSignature: signExternalActionMachineRequestV1({ authorizationToken: hosted.token,
                     effectActionId: 'machines.roles.get', target: hosted.binding.target, installationId,

@@ -164,7 +164,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const binding = { v: 1 as const, automationId, triggerId, triggerRevision: 0, triggerKind };
         const definition = triggerKind === "action"
-            ? { kind: triggerKind, phase: "after", actionIds: ["session.stop"] }
+            ? { kind: triggerKind, phase: "after" as const, actionIds: ["session.stop"] }
             : { kind: triggerKind, pullRequest: { repository: "happier-dev/happier", number: 42 } };
         const sourceDefinition = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
             mode: "plain", binding, definition,
