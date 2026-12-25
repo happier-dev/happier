@@ -257,20 +257,21 @@ needed_memory() { [ "$1" = small ] && echo 12 || echo 24; }
 # the highest number gets the run. It is the free memory in GB, or four times the disk above those 20 GB if that is less:
 # a run takes up to 3 GB of disk where it takes 12 GB of memory. When it cannot take one, it prints the reason.
 # A Mac is used only by name: it cannot limit the memory of a run, and tests that need Linux would skip there unnoticed.
-probe_worker() { # caller size places
+probe_worker() { # caller size docker|- places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null && command -v rsync >/dev/null || { echo 'pnpm or rsync is missing'; return; }
   disk=$(( $(free_disk_mb "$HOME") / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk free, needs 20"; return; }
   memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB of memory free, needs $(needed_memory "$2")"; return; }
+  [ "$3" = - ] || docker info >/dev/null 2>&1 || { echo 'Docker does not answer, a journey test needs it'; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
-  for place in $(seq "${3:-$(default_places "$2")}"); do
+  for place in $(seq "${4:-$(default_places "$2")}"); do
     if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then
       room=$(( (disk - 20) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
       echo "$room"; return
     fi
   done
-  echo "all ${3:-$(default_places "$2")} places for $2 runs are taken"
+  echo "all ${4:-$(default_places "$2")} places for $2 runs are taken"
 }
 
 # The programs that CLI tests expect to find: the Go process helper and the Rust Session holder.
@@ -430,12 +431,12 @@ run_there() {
       [ -z "$one" ] || git -C "$root" apply --cached "$one" || { say "$one does not apply to $base"; exit 1; }
     done <<<"$patches"
   fi
-  size=large; [ -z "$base" ] || size=small
+  size=large needs=-; [ -z "$base" ] || size=small
   case "$folder $*" in
     # Builds every package before the first test.
     *apps/cli*vitest.integration.config*) size=large ;;
-    # Starts a Server, a daemon and an Agent.
-    *.slow.e2e.test.*) size=large ;;
+    # Starts a Server, a daemon and an Agent, often with a database in Docker.
+    *.slow.e2e.test.*) size=large needs=docker ;;
     *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;;
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
@@ -457,7 +458,7 @@ run_there() {
     if [ -z "$name" ]; then
       while IFS=$'\t' read -r one host ssh_config places path auto; do
         [ "$auto" = true ] || continue
-        (name=$one; { prelude; [ "$size" = large ] || places=-; echo "probe_worker $(hostname) $size ${places#-}"; } | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
+        (name=$one; { prelude; [ "$size" = large ] || places=-; echo "probe_worker $(hostname) $size $needs ${places#-}"; } | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
           2>/dev/null >"$own/probe.$one") &
       done <"$own/workers"
       wait

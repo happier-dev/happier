@@ -347,21 +347,24 @@ test('a worker uses the pnpm set up for it, and one without pnpm says so before 
 test('of several workers that fit, the one with the most room for runs is taken, in memory and on the disk', { skip }, t => {
   const { base, run } = checkout(t);
   const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
-  const fake = (name, freeDiskGb) => {
+  const fake = (name, freeDiskGb, dockerStatus) => {
     const bin = join(base, name);
     mkdirSync(bin);
     symlinkSync(pnpm, join(bin, 'pnpm'));
     writeFileSync(join(bin, 'df'), `#!/bin/sh\necho head; echo disk 0 0 ${freeDiskGb * 1e6} 0% /\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'docker'), `#!/bin/sh\nexit ${dockerStatus}\n`, { mode: 0o755 });
     return { name, ssh: name, remotePath: [bin, join(base, 'worker-bin'), dirname(process.execPath)] };
   };
-  const order = names => {
+  const order = (names, ...command) => {
     writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: names },
-      targets: [fake(names[0], 500), fake(names[1], 21)] }));
-    return run('--worker', '--', 'true').stderr.match(/running on (\w+)/)?.[1];
+      targets: [fake(names[0], 500, 1), fake(names[1], 21, 0)] }));
+    return run('--worker', '--', 'true', ...command).stderr.match(/running on (\w+)/)?.[1];
   };
   // Both have the same memory. The names must not decide.
   assert.equal(order(['a', 'b']), 'a');
   assert.equal(order(['d', 'c']), 'd');
+  // A journey starts its database in Docker, which the first of the two does not have.
+  assert.equal(order(['e', 'f'], 'suites/a.slow.e2e.test.ts'), 'f');
 });
 
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
