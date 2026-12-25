@@ -74,7 +74,8 @@ export async function runDeploymentBackupV1(input: DeploymentBackupRunInputV1): 
         }
         throw error;
     }
-    await input.onSettled?.('succeeded', input.configuration.configRevision, ...(result.missingServices ? [undefined, result.missingServices] : []));
+    if (result.missingServices) await input.onSettled?.('succeeded', input.configuration.configRevision, undefined, result.missingServices);
+    else await input.onSettled?.('succeeded', input.configuration.configRevision);
     return result;
 }
 
