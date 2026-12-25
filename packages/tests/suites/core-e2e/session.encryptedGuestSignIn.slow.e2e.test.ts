@@ -9,6 +9,7 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessRes
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
@@ -17,6 +18,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -147,7 +149,8 @@ async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspa
   const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
   await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
-  const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: SHOP_NAMES, logFullStdin: true, scenario, keepLaunchConfigDir: true });
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: SHOP_NAMES, logFullStdin: true, scenario, keepLaunchConfigDir: true,
+    captureStartupInstructions: true });
   const machine = await fixture.enrollDaemon(owner, { ...(workspaceDir ? { workspaceDir } : {}), env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
@@ -383,4 +386,54 @@ it("saves an encrypted guest's Review from somebody else's computer where the gu
   const secrets = [guest.auth.accountSigningSeed, deriveAccountContentRootV2(guest.auth.accountSigningSeed)]
     .flatMap(secret => (['base64', 'base64url', 'hex'] as const).map(encoding => Buffer.from(secret).toString(encoding)));
   expect(await filesContaining(machine.homeDir, secrets)).toEqual([]);
+}, 900_000);
+
+it("gives a template Bot of an encrypted guest its memory rule, its Skill and its greeting on somebody else's computer", async () => {
+  const shared = await shareComputer('echo-user-text');
+  const { guest, agent, machine, connectedServices } = shared;
+  const [rule, skillText, firstTask] = ['rule', 'skill', 'task'].map(name => `guest-template-${name}-${randomUUID()}`) as [string, string, string];
+  const skill = `---\nname: shop-guide\ndescription: How the shop is checked\n---\n${skillText}\n`;
+
+  await guest.withPersonActionClient(async execute => {
+    const { act, start } = guestCalls(execute, shared);
+    const draft = BotTemplateDraftResultV1Schema.parse(await act('template.draft', {
+      sourceSessionRef: { serverId: machine.target.serverId, sessionId: await start() },
+      content: { v: 1, identity: { name: 'Shop helper', description: '' }, firstTask,
+        startsAs: {
+          preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Shop helper', createdAt: 1, updatedAt: 1 }),
+          role: { name: 'Shop helper', instructions: [{ kind: 'inline', id: 'intro', scope: 'session', text: 'Help in the shop.' }],
+            runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true },
+          skills: [{ key: 'guide', title: 'Shop guide', bundleSchemaId: 'skills.skill_md_v1',
+            entries: [{ path: 'SKILL.md', contentBase64: Buffer.from(skill).toString('base64'), contentKind: 'utf8' }] }],
+        },
+        memoryRules: [{ key: 'rule', text: rule }], pausedWorkflows: [{ kind: 'memoryUpkeep', key: 'upkeep' }],
+        needs: { software: [], connectedAccounts: [], mcpServers: [] } } }));
+    const released = BotTemplateReleaseResultV1Schema.parse(await act('template.release', { draftArtifactId: draft.draftArtifactId,
+      expectedRevision: draft.revision, version: '1.0.0', changelog: '' }));
+
+    // What "Make my own Bot" sends.
+    const copy = BotTemplateInstantiateResultV1Schema.parse(await act('template.instantiate', {
+      source: { kind: 'artifact', serverId: machine.target.serverId, artifactId: released.artifactId },
+      expectedVersion: '1.0.0', expectedRevision: released.revision,
+      creation: { creationKey: randomUUID(), executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget, connectedServices, terminal: { mode: 'plain' } } }));
+    if (copy.type !== 'success') throw new Error(`The Bot didn't start: ${JSON.stringify(copy)}`);
+
+    const greeting = await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(firstTask));
+    const answer = fakeClaudeEchoResponseText(greeting);
+    await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId: copy.sessionId })).includes(answer),
+      { timeoutMs: 60_000, intervalMs: 1_000, context: 'the guest reads the answer to the greeting' });
+
+    // The Agent that answered had both from its start.
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    const received = events.find(event => event.type === 'sdk_stdin' && JSON.stringify(event).includes(firstTask));
+    const launch = events.find(event => event.type === 'invocation' && event.invocationId === received?.invocationId);
+    const launchedWith = launch?.argv as readonly string[];
+    expect(events.filter(event => event.type === 'startup_instructions' && String(event.text).includes(rule))).toHaveLength(1);
+    const skillFolders = launchedWith.filter((_, index) => launchedWith[index - 1] === '--plugin-dir');
+    expect((await Promise.all(skillFolders.map(folder => filesContaining(folder, [skillText])))).flat()).toHaveLength(1);
+
+    // Its weekly upkeep waits, switched off, until the guest switches it on.
+    expect(await act('workflow.trigger.list', { lifetimeSession: { sessionId: copy.sessionId } })).toMatchObject({ sets: [{ triggers: [{ kind: 'schedule', enabled: false }] }] });
+  });
 }, 900_000);
