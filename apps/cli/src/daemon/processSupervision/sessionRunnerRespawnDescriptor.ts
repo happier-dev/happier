@@ -354,6 +354,8 @@ export const SessionRunnerRespawnDescriptorSchema = lazyZodSchema(() => (<I exte
     version: z.union([z.literal(1), z.literal(2)]),
     directory: z.string(),
     directoryKind: z.optional(z.enum(['path', 'managed'])),
+    /** Kept only when the start refused it: a restart may then not create a missing folder either. */
+    approvedNewDirectoryCreation: z.optional(z.boolean()),
     sessionCreationTag: z.optional(SessionCreationTagV1Schema),
     agentTarget: z.optional(AgentExecutionTargetV1Schema),
     backendTarget: z.optional(z.union([BackendTargetRefSchema, BackendTargetRefV2Schema])),
@@ -633,6 +635,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
     version: selectedProviderConnectionId ? 2 : 1,
     directory,
     ...(spawnOptions.directoryKind ? { directoryKind: spawnOptions.directoryKind } : {}),
+    ...(spawnOptions.approvedNewDirectoryCreation === false ? { approvedNewDirectoryCreation: false } : {}),
     ...(spawnOptions.sessionCreationTag ? { sessionCreationTag: spawnOptions.sessionCreationTag } : {}),
     ...(spawnOptions.agentTarget ? { agentTarget: spawnOptions.agentTarget } : {}),
     ...(backendTarget ? { backendTarget } : {}),
@@ -682,6 +685,11 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
 
   const parsed = SessionRunnerRespawnDescriptorV1Schema.safeParse(descriptor);
   return parsed.success ? parsed.data : null;
+}
+
+/** A restart may bring back a missing folder of the person's, unless the start itself was not allowed to create one. */
+export function mayRestartCreateDirectory(start: Pick<SpawnSessionOptions, 'directoryKind' | 'approvedNewDirectoryCreation'>): boolean {
+  return start.directoryKind !== 'managed' && start.approvedNewDirectoryCreation !== false;
 }
 
 export function buildSpawnSessionOptionsFromRespawnDescriptorV1(
@@ -777,6 +785,6 @@ function buildSpawnSessionOptions(
     ...(descriptor.capabilitySelection ? { capabilitySelection: descriptor.capabilitySelection } : {}),
     ...(descriptor.runtimeDescriptorV1 ? { runtimeDescriptorV1: descriptor.runtimeDescriptorV1 } : {}),
     ...(descriptor.managedTargetPlacement ? { managedTargetPlacement: descriptor.managedTargetPlacement } : {}),
-    approvedNewDirectoryCreation: descriptor.directoryKind !== 'managed',
+    approvedNewDirectoryCreation: mayRestartCreateDirectory(descriptor),
   };
 }

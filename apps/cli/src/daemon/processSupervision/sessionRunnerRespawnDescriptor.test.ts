@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,6 +12,9 @@ import {
   SessionRunnerRespawnDescriptorV1Schema,
   writeSessionRunnerRespawnDescriptorForPersistence,
 } from './sessionRunnerRespawnDescriptor';
+import { createSessionRunnerRespawnManager } from './sessionRunnerRespawn';
+import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/respawn';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import {
@@ -117,6 +120,39 @@ describe('sessionRunnerRespawnDescriptor', () => {
       definitionId: 'my-acp',
     });
     expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(restored).agentTarget).toEqual(restored.agentTarget);
+  });
+
+  it.each([
+    ['refused', false, false],
+    ['allowed', true, true],
+    ['left open', undefined, true],
+  ] as const)('keeps a start that %s creating its folder that way after a daemon restart and a crash', async (_label, approved, expected) => {
+    const descriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({
+      directory: '/workspace/project', approvedNewDirectoryCreation: approved,
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+    });
+    const restored = buildSpawnSessionOptionsFromRespawnDescriptorV1(
+      SessionRunnerRespawnDescriptorV1Schema.parse(JSON.parse(JSON.stringify(descriptor))),
+    );
+    expect(restored.approvedNewDirectoryCreation).toBe(expected);
+    vi.useFakeTimers();
+    try {
+      const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({ type: 'success' as const, sessionId: 'sess-1' }));
+      const manager = createSessionRunnerRespawnManager({
+        enabled: true, maxRestarts: null, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0, random: () => 0,
+        isSessionAlreadyRunning: () => false, logDebug: () => {}, logWarn: () => {},
+        resolveSpawnOptions: async ({ sessionId, spawnOptions, vendorResumeId, defaultOptions }) => (
+          resolveRespawnSessionOptionsWithRuntimeSnapshot({ sessionId, spawnOptions, vendorResumeId, defaultOptions,
+            readPersistedSessionMetadata: async () => ({ path: '/workspace/project', flavor: 'codex', codexSessionId: 'native-1' }) })),
+        spawnSession,
+      });
+      manager.handleUnexpectedExit({ startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
+        happySessionId: 'sess-1', spawnOptions: { ...restored, resume: 'native-1' } }, { reason: 'process-missing', code: null, signal: null });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(spawnSession.mock.calls[0]?.[0]).toMatchObject({ directory: '/workspace/project', approvedNewDirectoryCreation: expected });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('retains managed directory classification across daemon restart without retaining recreation consent', () => {

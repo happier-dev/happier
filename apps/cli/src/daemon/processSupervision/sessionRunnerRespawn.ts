@@ -19,6 +19,7 @@ import {
 import type { TrackedSession } from '@/daemon/types';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE } from '@/mcp/pluginToolCatalogError';
+import { mayRestartCreateDirectory } from './sessionRunnerRespawnDescriptor';
 
 import {
   DEFAULT_INTENDED_RESTART_WINDOW_MS,
@@ -178,7 +179,7 @@ function buildRespawnOptions(params: Readonly<{
     ...(effectiveResume ? { resume: effectiveResume } : {}),
     existingSessionId: params.sessionId,
     sessionId: undefined,
-    approvedNewDirectoryCreation: params.spawnOptions.directoryKind !== 'managed',
+    approvedNewDirectoryCreation: mayRestartCreateDirectory(params.spawnOptions),
   };
 }
 
