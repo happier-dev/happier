@@ -17,6 +17,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { Typography } from '@/constants/Typography';
+import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { t, usePreferredLanguage } from '@/text';
 
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
@@ -268,6 +269,13 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     );
 });
 
+function OpenReviewerSession(props: Readonly<{ rowId: string; label: string; session: Readonly<{ sessionId: string; serverId: string | null }> }>) {
+    const { sessionId, serverId } = props.session;
+    const navigateToSession = useNavigateToSession();
+    return <TextLinkButton size="meta" testID={`review-finding-open-reviewer-session:${props.rowId}`} label={props.label}
+        onPress={() => { void navigateToSession(sessionId, serverId ? { serverId } : undefined); }} />;
+}
+
 /** "Updated after your question · High → Medium": a reviewer's answer changed the finding. */
 function ReviewFindingUpdatedNotice(props: Readonly<{ rowId: string; finding: ReviewFinding; original: ReviewFinding | null; findBlockPrefix?: string }>) {
     const { theme } = useUnistyles();
@@ -362,7 +370,9 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
     ) : props.threadEntries.length > 0 || (followUp !== null && !followUp.available) ? (
         <>
             {props.threadEntries.length > 0 ? <ReviewFindingThreadHistory entries={props.threadEntries} /> : null}
-            {followUp !== null && !followUp.available ? (
+            {followUp !== null && !followUp.available ? followUp.session ? (
+                <OpenReviewerSession rowId={rowId} label={followUp.reason} session={followUp.session} />
+            ) : (
                 <Text testID={`review-finding-ask-unavailable:${rowId}`} style={styles.note}>{followUp.reason}</Text>
             ) : null}
         </>

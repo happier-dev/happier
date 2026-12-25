@@ -31,11 +31,12 @@ const finding = { id: 'f1', title: 'Owner check is inverted', summary: 'Stranger
 const runRef = { runId, callId: 'call', backendId: 'claude', retentionPolicy: 'resumable' as const };
 
 /** A finished Review its Workflow started from a pull request: its reviewer ran on a computer, in no Session. */
-async function openBackgroundReview(name: string, input: Readonly<{ access?: 'owner' | 'view'; unavailable?: boolean }> = {}, answering = { ended: false }) {
+async function openBackgroundReview(name: string, input: Readonly<{ access?: 'owner' | 'view'; unavailable?: boolean; reviewerSessionId?: string }> = {}, answering = { ended: false }) {
   const reviewId = `ask-${name}`;
   const root = buildReviewCommentFixture({ id: `${name}-root`, threadId: `${name}-root`, accountId: 'alice', reviewId, runId, findingId: finding.id,
     finding, findingIdentity: 'a'.repeat(64), roundOrdinal: 1, author: { kind: 'workflow', runId: 'workflow-run' },
-    appearances: [{ roundOrdinal: 1, reviewerId: 'first', runId, machineId: 'm1' }] });
+    appearances: [{ roundOrdinal: 1, reviewerId: 'first', machineId: 'm1',
+      ...(input.reviewerSessionId ? { runId: 'workflow-run', sessionId: input.reviewerSessionId } : { runId }) }] });
   const stored = [storePlainReviewCommentFixture(root)];
   let prepared: ReviewCommentPreparedRecordV1[] = [];
   const serverUrl = `https://${reviewId}.test`;
@@ -176,6 +177,16 @@ it('says why a finding\'s reviewer can\'t be asked, and reads no reviewer before
     expect(opened.getTextContent()).toContain(t('runPage.review.followUpUnavailable.resumeUnavailable'));
     expect(opened.findByTestId(`review-finding-ask-field:${review.root.id}`)).toBeNull();
   } finally { await opened.unmount(); }
+});
+
+it('leads to the Session of a reviewer that worked in one, instead of calling it unreachable', async () => {
+  const review = await openBackgroundReview('session', { reviewerSessionId: 'reviewer-session' });
+  const screen = await review.open();
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId(`review-finding-open-reviewer-session:${review.root.id}`)).not.toBeNull());
+    expect(screen.getTextContent()).not.toContain(t('runPage.review.followUpUnavailable.resumeUnavailable'));
+    expect(review.calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toEqual([]);
+  } finally { await screen.unmount(); }
 });
 
 it('offers a reader no question and reads no reviewer for them', async () => {

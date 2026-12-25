@@ -6,7 +6,8 @@ import { t } from '@/text';
 
 export type ReviewFollowUpAvailability =
     | Readonly<{ available: true }>
-    | Readonly<{ available: false; reason: string }>;
+    /** `session`: the reviewer worked in this Session, so it is asked there. */
+    | Readonly<{ available: false; reason: string; session?: Readonly<{ sessionId: string; serverId: string | null }> }>;
 
 /**
  * Project the Run lifecycle when available. Older responses and sealed summaries

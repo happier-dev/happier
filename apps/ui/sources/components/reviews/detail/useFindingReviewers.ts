@@ -11,6 +11,8 @@ export type FindingReviewers = Readonly<{
     members: readonly ReviewFindingsMember[];
     /** The opened finding once its reviewers have answered, or couldn't be reached. */
     settledFindingId: string | null;
+    /** The Session its reviewer worked in, when no reviewer has a Run of its own to ask. */
+    reviewerSessionId: string | null;
 }>;
 
 /**
@@ -29,9 +31,13 @@ export function useFindingReviewers(params: Readonly<{
     const appearances = React.useMemo(() => finding?.appearances?.filter(appearance => appearance.roundOrdinal === round?.ordinal
         && (round.reviewerQuestionSummaries !== undefined
             || !round.runs.some(run => run.kind === 'execution' && run.runId === appearance.runId))) ?? [], [finding?.appearances, round]);
-    const runs = React.useMemo(() => appearances.flatMap((appearance): ReviewRunReferenceV1[] => appearance.machineId
+    // A Workflow's step that opens a Session names the Workflow's own Run: that reviewer is asked in its Session.
+    const inOwnSession = React.useCallback((appearance: (typeof appearances)[number]) => Boolean(appearance.sessionId)
+        && round?.runs.some(run => run.kind === 'workflow' && run.runId === appearance.runId) === true, [round]);
+    const reviewerSessionId = appearances.length > 0 && appearances.every(inOwnSession) ? appearances[0]?.sessionId ?? null : null;
+    const runs = React.useMemo(() => appearances.flatMap((appearance): ReviewRunReferenceV1[] => appearance.machineId && !inOwnSession(appearance)
         ? [{ kind: 'execution', runId: appearance.runId, machineId: appearance.machineId,
-            ...(appearance.sessionId ? { sessionId: appearance.sessionId } : {}) }] : []), [appearances]);
+            ...(appearance.sessionId ? { sessionId: appearance.sessionId } : {}) }] : []), [appearances, inOwnSession]);
     const enabled = params.enabled && appearances.length > 0;
     const { members: read, state } = useReviewQuestionRuns({ runs, accountLifetime: params.accountLifetime, enabled });
     // The finding itself says which reviewer each Run was.
@@ -40,5 +46,5 @@ export function useFindingReviewers(params: Readonly<{
         return reviewerId ? { ...member, reviewerLabel: reviewRoundReviewerName(round, reviewerId, roster) } : member;
     }), [appearances, read, roster, round]);
     const settledFindingId = enabled && state.kind !== 'loading' ? finding?.id ?? null : null;
-    return React.useMemo(() => ({ members, settledFindingId }), [members, settledFindingId]);
+    return React.useMemo(() => ({ members, settledFindingId, reviewerSessionId }), [members, reviewerSessionId, settledFindingId]);
 }

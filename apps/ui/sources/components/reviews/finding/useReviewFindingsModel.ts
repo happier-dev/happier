@@ -147,7 +147,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         roster?: ReturnType<typeof reviewRosterOf>;
         comments: readonly ReviewCommentV1[] }>;
     /** The opened finding's reviewers, which a finished round doesn't read by itself. */
-    openedReviewers?: Readonly<{ members: readonly Member[]; settledFindingId: string | null }>;
+    openedReviewers?: Readonly<{ members: readonly Member[]; settledFindingId: string | null; reviewerSessionId: string | null }>;
     reviewerCount: number;
     scope: ServerAccountScope | null;
     accountLifetime: ServerAccountScopeLifetime | null;
@@ -565,13 +565,15 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         recipient: recipientOf(asked), waitingLabel: waitingLabelOf(asked), endedRun: endedRunByRowId.get(rowId),
     } : null, [accountLifetime, canAct, endedRunByRowId, serverId]);
     const settledFindingId = openedReviewers?.settledFindingId ?? null;
+    const reviewerSessionId = openedReviewers?.reviewerSessionId ?? null;
     /** What the opened finding's own row adds: its reviewer's field, or why it can't be asked. */
     const openedConversation = React.useMemo(() => {
         if (settledFindingId === null) return null;
         const asked = openedSourcesByRowId.get(settledFindingId)?.map(source => source.member) ?? [];
         return { rowId: settledFindingId, askContext: askContextOf(asked, settledFindingId), followUp: asked.length > 0 ? followUpOf(asked)
+            : reviewerSessionId !== null ? { available: false as const, reason: t('runs.openSession'), session: { sessionId: reviewerSessionId, serverId } }
             : { available: false as const, reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') } };
-    }, [askContextOf, openedSourcesByRowId, settledFindingId]);
+    }, [askContextOf, openedSourcesByRowId, reviewerSessionId, serverId, settledFindingId]);
     const baseRowViews = React.useMemo(() => {
         const noOriginal: (typeof rows)[number]['sources'][number]['member']['originalByFindingId'][string] | null = null;
         const noFixCommit: ReturnType<typeof readReviewFindingFixCommitV1> = null;
