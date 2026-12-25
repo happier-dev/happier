@@ -24604,6 +24604,7 @@ const it: WorkflowTriggersCopy = {
         offStateDescription: "Niente conserva l’accesso di questo workflow mentre i suoi trigger sono disattivati, quindi non viene eseguito da solo. Attiva un trigger e salva per configurarlo di nuovo.",
         stepCannotRun: ({ step }: { step: string }) => `Questo trigger non può essere attivato qui a causa del passaggio “${step}”.`,
         olderVersion: "Esegue una versione precedente di questo workflow o di uno al suo interno. Salva di nuovo questo trigger per usare la più recente.",
+        olderAccounts: "Alcuni account IA di questo trigger sono cambiati da quando è stato salvato. Salvalo di nuovo per usarli come sono ora.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} ha bisogno del tuo permesso per “${account}”. Potrà leggere questo accesso, lo userà per questi passaggi e le tue sessioni cloud e vedrà quali workflow lo usano. Puoi revocarlo nella pagina dell’account.`,
         accountCannotBeHeld: "Il suo account IA non può essere usato mentre i tuoi computer sono offline. Scegli uno dei tuoi account che accede con una chiave, o l’accesso proprio dell’agente.",
         stepWithoutAccount: ({ step }: { step: string }) => `Il passaggio “${step}” non ha lì un account IA. Scegline uno, a meno che la configurazione della preimpostazione non faccia accedere il suo agente.`,

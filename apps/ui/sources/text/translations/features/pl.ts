@@ -24632,6 +24632,7 @@ const pl: WorkflowTriggersCopy = {
         offStateDescription: "Gdy wyzwalacze są wyłączone, nic nie przechowuje dostępu tego workflow, więc nie uruchamia się sam. Włącz wyzwalacz i zapisz, aby skonfigurować go ponownie.",
         stepCannotRun: ({ step }: { step: string }) => `Tego wyzwalacza nie można tu włączyć z powodu kroku „${step}”.`,
         olderVersion: "Uruchamia starszą wersję tego przepływu pracy lub przepływu, który on zawiera. Zapisz ten wyzwalacz ponownie, aby używać najnowszej.",
+        olderAccounts: "Niektóre konta AI tego wyzwalacza zmieniły się od czasu jego zapisania. Zapisz go ponownie, aby używać ich w obecnej postaci.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} potrzebuje Twojej zgody dla „${account}”. Będzie wtedy móc odczytać to logowanie, użyje go w tych krokach i w Twoich sesjach w chmurze oraz zobaczy, które przepływy pracy go używają. Możesz to wycofać na stronie konta.`,
         accountCannotBeHeld: "Jego konta AI nie można używać, gdy Twoje komputery są offline. Wybierz jedno z własnych kont, które loguje się kluczem, albo własne logowanie agenta.",
         stepWithoutAccount: ({ step }: { step: string }) => `Krok „${step}” nie ma tam konta AI. Wybierz je, chyba że konfiguracja ustawienia wstępnego loguje jego agenta.`,

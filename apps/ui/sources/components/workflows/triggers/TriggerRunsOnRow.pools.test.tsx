@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 
-import { createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import {
@@ -27,6 +27,7 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
 const { TriggerRunsOnRow } = await import('./TriggerRunsOnRow');
+const { useTriggerPresetCustody } = await import('./TriggerArmCustodyRow');
 const { t } = await import('@/text');
 
 const HOME_ID = 'srv_trigger_pools';
@@ -81,6 +82,29 @@ describe('trigger Runs on a Machine Pool', () => {
         else expect(screen.getTextContent()).not.toContain(hint);
         await screen.update(row({ machineId: 'studio', directory: '/repo' }));
         expect(screen.getTextContent()).not.toContain(hint);
+        await screen.unmount();
+    });
+
+    it.each(['e2ee', 'plain'] as const)('names the step another person\'s computer would refuse before the save (%s)', async (mode) => {
+        const secret = mode === 'e2ee' ? new Uint8Array(32).fill(9) : undefined;
+        const studio = createMachineFixture({ id: 'studio', access: { custodian: { accountId: 'ada', displayName: 'Ada' }, role: 'use',
+            resourceMode: 'plain', accessState: 'ready' } });
+        const { serverId } = await account.restore({ currentAccount: true, serverIdentityId: HOME_ID, machines: [studio],
+            ...(secret ? { e2eeSecret: secret, httpAnswers: { '/v1/account/encryption/currentness': {
+                body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: HOME_ID, accountId: 'account-a' }) } } } : {}) });
+        const credentials = await TokenStorage.getCredentialsForServerUrl(getServerProfileById(serverId)!.serverUrl, { serverId });
+        const custody: { current: ReturnType<typeof useTriggerPresetCustody> } = { current: null };
+        const definition = { defaults: {}, blocks: [{ kind: 'action' as const, id: 'list', actionId: 'projects.sources.list', input: {} }] };
+        function Probe() {
+            custody.current = useTriggerPresetCustody({ target: { machineId: 'studio', directory: '/repo' }, definition });
+            return null;
+        }
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
+        const { getCachedAccountEncryptionMode } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        await vi.waitFor(() => expect(getCachedAccountEncryptionMode(credentials!)).toBe(mode));
+        if (mode === 'e2ee') await vi.waitFor(() => expect(custody.current).toMatchObject({ cannotStart: true,
+            description: expect.stringContaining(t('workflows.problem.placementCannotRunStep')) }));
+        else expect(custody.current).toBeNull();
         await screen.unmount();
     });
 

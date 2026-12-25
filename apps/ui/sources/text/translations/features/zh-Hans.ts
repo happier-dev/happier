@@ -24480,6 +24480,7 @@ const zhHans: WorkflowTriggersCopy = {
         offStateDescription: "触发器关闭期间，没有任何地方保管此工作流的访问权限，因此它不会自行运行。打开一个触发器并保存即可重新设置。",
         stepCannotRun: ({ step }: { step: string }) => `由于步骤“${step}”，无法在此处开启此触发器。`,
         olderVersion: "当前运行的是此工作流或其中某个工作流的旧版本。再次保存此触发器即可使用最新版本。",
+        olderAccounts: "自保存此触发器以来，它使用的部分 AI 账户已发生变化。再次保存即可使用它们的当前状态。",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} 需要你允许使用“${account}”。允许后，它可以读取此登录信息，将其用于这些步骤和你的云会话，并能看到哪些工作流使用它。你可以在该账号的页面撤回。`,
         accountCannotBeHeld: "你的电脑离线时，无法使用该步骤的 AI 账号。请选择一个用密钥登录的自有账号，或代理自己的登录。",
         stepWithoutAccount: ({ step }: { step: string }) => `步骤“${step}”在那里没有 AI 账号。请选择一个，除非预设的设置会为其代理登录。`,

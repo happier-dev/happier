@@ -5,6 +5,7 @@ import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 
 import type { StoredCredentials } from '@/persistence';
+import { readKeptSignInsForStart } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { WorkflowClaimCoordinationResult } from './production';
 import { readHeldWorkflowRun } from './requesterCustody';
@@ -39,8 +40,9 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
     : cause?.kind === 'trigger' && cause.triggerKind === 'schedule' && cause.triggerId === triggerId ? String(cause.evidence.scheduledFor) : undefined;
   if (!automationId || !startedFor) return saveRequired;
   const { accountId, machineId, installationId } = attribution;
-  const material = await openRetainedArmedWorkflowV1({ sealedStart, installationXWingSeed,
+  const saved = await openRetainedArmedWorkflowV1({ sealedStart, installationXWingSeed,
     holder: { homeId, accountId, automationId, triggerId, machineId, installationId } });
+  const material = saved?.signIns ? { ...saved, signIns: readKeptSignInsForStart(saved.signIns, Date.now()) } : saved;
   if (!material) return saveRequired;
   const runDataKey = deriveKey(installationXWingSeed, 'Happier retained Workflow schedule occurrence',
     [homeId, accountId, automationId, triggerId, runId, startedFor]);

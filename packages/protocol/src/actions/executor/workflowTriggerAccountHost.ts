@@ -108,8 +108,10 @@ import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
 import type { AutomationStoredContentEnvelopeV1 } from '../../automations/automationStoredContentEnvelopeV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
-import type { ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
-import type { KeptWorkflowStartV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
+import { readWorkflowSessionContentPlacementRefusalV1 } from '../../workflows/workflowSessionContentPlacementV1.js';
+import { mayRenewArmedWorkflowV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import type { KeptWorkflowStartV1, ReadKeptWorkflowSignInsV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
 
 function unavailable(code = 'content_unavailable', details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
@@ -180,6 +182,8 @@ type RequesterScopeTrigger = Readonly<{
   enabled: boolean;
   definition: AutomationTriggerDefinitionInput | AutomationDefinitionListItem['triggers'][number];
 }>;
+
+type ReadKeptWorkflow = NonNullable<Parameters<NonNullable<WorkflowAccountRunActionDeps['workflowRequesterCustody']>['retain']>[1]>['readKeptWorkflow'];
 
 type WorkflowRequesterScopeTarget = Readonly<{
   scopeId: string;
@@ -1126,9 +1130,9 @@ if (trigger.kind === 'sessionLifecycle') {
     const recipe = kept?.recipe;
     if (!kept || recipe?.v !== 2 || recipe.visibleTeamId || recipe.placement || recipe.presetTarget || recipe.poolTarget || kept.scopeSessionId
       || kept.triggers.find(({ id }) => id === scope.scopeId)?.definition.kind !== 'schedule') return undefined;
-    return async (computer: Readonly<{ accountId: string; installationId: string }>): Promise<KeptWorkflowStartV1> => {
+    return async (computer: Parameters<NonNullable<ReadKeptWorkflow>>[0], readSignIns: ReadKeptWorkflowSignInsV1): Promise<KeptWorkflowStartV1> => {
       const { context } = sealedWorkflowRecipes.get(recipe) ?? await openWorkflowDefinition(recipe);
-      const { display: _display, armedWorkflow: _armedWorkflow, ...content } = context;
+      const { display: _display, armedWorkflow: held, ...content } = context;
       const { workspace, inlineDefinition } = content;
       const resolveWorkflow = (ref: string) => params.resolveWorkflow(ref,
         workspace ? { project: { machineId: scope.machineId, directory: workspace.directory } } : undefined);
@@ -1136,8 +1140,18 @@ if (trigger.kind === 'sessionLifecycle') {
       const read = inlineDefinition ? { target: { kind: 'inline' as const, definition: inlineDefinition }, source: { definition: inlineDefinition } }
         : ref ? { target: { kind: 'workflow' as const, ref }, source: await resolveWorkflow(ref) } : unavailable('source_unavailable');
       const { workflowCopy, versions } = await readTriggerWorkflowCopy({ ...read, resolveWorkflow });
-      left({ ...versions, holder: { kind: 'computer', machineId: scope.machineId, ...computer } });
-      return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy };
+      // That computer starts it without the Account's keys, so its start would refuse the same step every time.
+      const refusal = readWorkflowSessionContentPlacementRefusalV1(
+        [read.source.definition, ...Object.values(workflowCopy.children).map(child => child.definition)], 'restricted');
+      if (refusal) unavailable(refusal.code, refusal);
+      const holder = { kind: 'computer' as const, machineId: scope.machineId, ...computer };
+      // Nobody pressed Save: only the very computer the person saved it for gets a newer copy, with a Workflow only they saved.
+      if (params.automaticRenewal && !(sameStrictJsonValue(held?.holder ?? null, holder)
+        && mayRenewArmedWorkflowV1(workflowCopy, held, params.automaticRenewal.accountId))) unavailable('automation_rearm_required');
+      const { signIns, accounts } = await readSignIns({ definition: content, workflowCopy });
+      left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}) });
+      return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
+        ...(signIns ? { signIns } : {}) };
     };
   };
   const commitRequesterScopes = async (

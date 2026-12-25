@@ -24681,6 +24681,7 @@ const fr: WorkflowTriggersCopy = {
         offStateDescription: "Rien ne conserve l’accès de ce workflow tant que ses déclencheurs sont désactivés, il ne s’exécute donc pas seul. Activez un déclencheur et enregistrez pour le reconfigurer.",
         stepCannotRun: ({ step }: { step: string }) => `Ce déclencheur ne peut pas être activé ici à cause de l’étape « ${step} ».`,
         olderVersion: "Exécute une ancienne version de ce workflow ou d’un workflow qu’il contient. Enregistrez à nouveau ce déclencheur pour utiliser la plus récente.",
+        olderAccounts: "Certains comptes IA de ce déclencheur ont changé depuis son enregistrement. Enregistrez-le à nouveau pour les utiliser tels qu’ils sont maintenant.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} a besoin de votre autorisation pour « ${account} ». Il pourra lire cette connexion, l’utilisera pour ces étapes et vos sessions dans le cloud, et verra quels workflows l’utilisent. Vous pouvez la retirer sur la page du compte.`,
         accountCannotBeHeld: "Son compte d’IA ne peut pas être utilisé pendant que vos ordinateurs sont hors ligne. Choisissez l’un de vos propres comptes qui se connecte avec une clé, ou la propre connexion de l’agent.",
         stepWithoutAccount: ({ step }: { step: string }) => `L’étape « ${step} » n’y a pas de compte d’IA. Choisissez-en un, sauf si la configuration du préréglage connecte son agent.`,

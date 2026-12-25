@@ -3,13 +3,14 @@ import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { RetainedArmedWorkflowV1Schema, sealRetainedArmedWorkflowV1,
-  type RetainedArmedWorkflowHolderV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+  type RetainedArmedWorkflowHolderV1, type RetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 /** What a person's device leaves on somebody else's computer for one schedule, and the Run that is due there. */
-export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWorkflowHolderV1, installationXWingSeed: Uint8Array) {
+export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWorkflowHolderV1, installationXWingSeed: Uint8Array,
+  signIns?: RetainedArmedWorkflowV1['signIns']) {
   const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'guest-content-key' };
   const accountXWingPublicKey = (await createXWingDraft11Recipient(new Uint8Array(32).fill(1))).publicKey;
   const { homeId, accountId, automationId, triggerId } = holder;
@@ -18,7 +19,7 @@ export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWo
     definition: { inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
       blocks: [{ id: 'step', kind: 'step', input: [], document: { text: 'private words', references: [], attachments: [] }, result: { kind: 'text' } }] },
       workspace: { directory: '/workspace' }, executionTarget: { kind: 'session' } },
-    workflowCopy: { children: {} },
+    workflowCopy: { children: {} }, ...(signIns ? { signIns } : {}),
     launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
     runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: accountCurrentness,
       ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(accountXWingPublicKey), bindingFingerprint: `content-public-key-sha256:${'a'.repeat(64)}` } } });

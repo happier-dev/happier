@@ -24543,6 +24543,7 @@ const es: WorkflowTriggersCopy = {
         offStateDescription: "Nada conserva el acceso de este workflow mientras sus disparadores están desactivados, así que no se ejecuta solo. Activa un disparador y guarda para volver a configurarlo.",
         stepCannotRun: ({ step }: { step: string }) => `Este disparador no se puede activar aquí por el paso «${step}».`,
         olderVersion: "Ejecuta una versión anterior de este flujo de trabajo o de uno que contiene. Guarda de nuevo este activador para usar la más reciente.",
+        olderAccounts: "Algunas cuentas de IA de este activador han cambiado desde que se guardó. Guárdalo de nuevo para usarlas como están ahora.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} necesita tu permiso para «${account}». Podrá leer este inicio de sesión, lo usará para estos pasos y tus sesiones en la nube, y verá qué flujos de trabajo lo usan. Puedes retirarlo en la página de la cuenta.`,
         accountCannotBeHeld: "Su cuenta de IA no se puede usar mientras tus ordenadores están desconectados. Elige una de tus propias cuentas que inicie sesión con una clave, o el propio inicio de sesión del agente.",
         stepWithoutAccount: ({ step }: { step: string }) => `El paso «${step}» no tiene ahí ninguna cuenta de IA. Elige una, salvo que la configuración del preajuste inicie la sesión de su agente.`,

@@ -228,7 +228,7 @@ export async function listWorkflowTriggerPage(
                 isTriggerListCurrent: () => publication.current && !options.signal?.aborted
                     && options.isTriggerListCurrent?.() !== false });
         throwIfAborted(options.signal);
-        if (lifetime && !options.renewal && result.sets.some(set => set.armedWorkflowOutdated)) {
+        if (lifetime && !options.renewal && result.sets.some(set => set.armedWorkflowOutdated || set.context?.armedWorkflow?.accounts)) {
             void import('./renewTriggersAfterKeyChange').then(({ renewOutdatedTriggers }) => renewOutdatedTriggers(result.sets, lifetime));
         }
         return result;

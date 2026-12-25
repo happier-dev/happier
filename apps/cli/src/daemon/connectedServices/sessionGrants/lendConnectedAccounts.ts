@@ -1,9 +1,11 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { readConnectedAccountAccessOnlyExpiryMsV1, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1,
   readWorkflowRunPoolAccountsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
@@ -24,27 +26,32 @@ type Lender = Readonly<{
   signal?: AbortSignal | undefined;
 }>;
 
+/** The mode an account was established with, as this computer's plugins declare it. */
+function readAccountMode({ pluginId, localId }: QualifiedConnectedAccountRef['service'], modeId: string) {
+  return [...readCurrentContributionRegistry().connectedAccountDescriptorsById.values()].find(candidate =>
+    candidate.pluginId === pluginId && candidate.definition.id === localId)
+    ?.definition.authentication.modes.find(candidate => candidate.id === modeId);
+}
+
 type LentContent = ReturnType<typeof projectConnectedServiceSessionGrantContentV1>;
 
 /** One account read as this person and cut to what its mode may lend, before anything starts on the other Machine. */
 export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, accountMode, signal }: Lender,
-  { service, accountId }: QualifiedConnectedAccountRef): Promise<Extract<LentContent, { ok: true }>
-    | Readonly<{ ok: false; code: Extract<LentContent, { ok: false }>['code'] | 'connected_service_credential_reconnect_required'; label?: string }>> {
+  { service, accountId }: QualifiedConnectedAccountRef): Promise<(Extract<LentContent, { ok: true }> & Readonly<{ credentialRevision: string | null }>)
+    | Readonly<{ ok: false; credentialRevision: string | null; code: Extract<LentContent, { ok: false }>['code'] | 'connected_service_credential_reconnect_required'; label?: string }>> {
   const material = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountCredentialMaterial({ credentials,
     account: { service, accountId }, getAccountEncryptionMode: async () => accountMode, signal }));
-  if (!material) return { ok: false, code: 'connected_service_credential_reconnect_required' };
-  const { displayName } = material.snapshot.metadata;
+  if (!material) return { ok: false, credentialRevision: null, code: 'connected_service_credential_reconnect_required' };
+  const { metadata: { displayName } } = material.snapshot;
+  const credentialRevision = readKeptAccountVersionV1(material.snapshot);
   const label = displayName ? { label: displayName } : {};
-  // The mode the account was established with, as this computer's plugins declare it.
-  const mode = [...readCurrentContributionRegistry().connectedAccountDescriptorsById.values()].find(candidate =>
-    candidate.pluginId === service.pluginId && candidate.definition.id === service.localId)
-    ?.definition.authentication.modes.find(candidate => candidate.id === material.snapshot.authenticationModeId);
-  if (!mode) return { ok: false, code: 'connected_account_not_lendable', ...label };
+  const mode = readAccountMode(service, material.snapshot.authenticationModeId);
+  if (!mode) return { ok: false, credentialRevision, code: 'connected_account_not_lendable', ...label };
   const configuration = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountConfigurationMaterial({ credentials, material, signal }));
   const lent = projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
     authenticationModeId: material.snapshot.authenticationModeId, credentialRevision: material.snapshot.credentialRevision,
     credential: material.credential, configuration, nowMs: Date.now() });
-  return lent.ok ? lent : { ...lent, ...label };
+  return { credentialRevision, ...(lent.ok ? lent : { ...lent, ...label }) };
 }
 
 /** This person's default accounts for one Agent. */
@@ -64,8 +71,9 @@ type RunLender = Lender & Readonly<{ isCurrent(): Promise<boolean> }>;
 
 /** The accounts named and this person's default for each Agent, as they are now. One that can't be lent keeps its reason. */
 async function readSignIns(lender: RunLender,
-  { agentTargets, connectedServices }: ReturnType<typeof readArmedWorkflowSignInNeedsV1>): Promise<WorkflowRunSignInsV1 | undefined> {
-  if (agentTargets.size === 0 && connectedServices.length === 0) return undefined;
+  { agentTargets, connectedServices }: ReturnType<typeof readArmedWorkflowSignInNeedsV1>): ReturnType<ReadKeptWorkflowSignInsV1> {
+  const versions: Awaited<ReturnType<ReadKeptWorkflowSignInsV1>>['accounts'] = [];
+  if (agentTargets.size === 0 && connectedServices.length === 0) return { accounts: versions };
   const defaultsByAgentTargetKey: Record<string, ConnectedServiceBindingsV2> = {};
   for (const [key, target] of agentTargets) {
     const defaults = await readAgentSignInDefault(lender, target);
@@ -77,15 +85,16 @@ async function readSignIns(lender: RunLender,
     readQualifiedConnectedAccountGroupV4({ token: lender.credentials.token, group, ...(lender.signal ? { signal: lender.signal } : {}) })))?.activeConnectedAccountId ?? null);
   for (const account of listWorkflowRunLentAccountsV1(choices, pools)) {
     const lent = await lendConnectedAccount(lender, account);
+    versions.push({ account, credentialRevision: lent.credentialRevision });
     accounts.push({ account, content: lent.ok ? lent.content
       : { refusal: lent.code, ...(lent.label ? { label: lent.label } : {}) } });
   }
-  return { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}), accounts };
+  return { accounts: versions, signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}), accounts } };
 }
 
 /** What one background Run on another person's Machine needs: the account it names, or this person's default for its Agent. */
 export async function readBackgroundRunSignIns(lender: RunLender, input: unknown): Promise<WorkflowRunSignInsV1 | undefined> {
-  const signIns = await readSignIns(lender, readBackgroundRunSignInNeedsV1(input));
+  const { signIns } = await readSignIns(lender, readBackgroundRunSignInNeedsV1(input));
   const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
   if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal, error: refusal, effectAttempted: false });
   return signIns;
@@ -98,5 +107,20 @@ export async function readBackgroundRunSignIns(lender: RunLender, input: unknown
  */
 export async function readDueStartSignIns(lender: RunLender,
   start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0]): Promise<WorkflowRunSignInsV1 | undefined> {
+  return (await readKeptWorkflowSignIns(lender, start)).signIns;
+}
+
+/** The same for a start another person's computer keeps, and which version of each account that is. */
+export async function readKeptWorkflowSignIns(lender: RunLender,
+  start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0]): ReturnType<ReadKeptWorkflowSignInsV1> {
   return await readSignIns(lender, readArmedWorkflowSignInNeedsV1(start));
+}
+
+/** The accounts a schedule was saved with, for a start that is due now. A token that has ended since says so by its account's name. */
+export function readKeptSignInsForStart(signIns: WorkflowRunSignInsV1, nowMs: number): WorkflowRunSignInsV1 {
+  return { ...signIns, accounts: signIns.accounts.map(({ account, content }) => {
+    const declaration = 'refusal' in content ? undefined : readAccountMode(account.service, content.authenticationModeId)?.accessOnlyExport;
+    const endsAt = declaration && !('refusal' in content) ? readConnectedAccountAccessOnlyExpiryMsV1(declaration, content.payload) : null;
+    return { account, content: endsAt !== null && endsAt <= nowMs ? { refusal: 'access_only_expired' as const, label: account.accountId } : content };
+  }) };
 }

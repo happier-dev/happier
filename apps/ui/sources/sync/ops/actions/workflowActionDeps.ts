@@ -291,8 +291,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         readKeptWorkflow: NonNullable<NonNullable<Parameters<typeof deliverRequesterCustody>[1]>['readKeptWorkflow']>) => {
         const homeId = account.serverIdentityId;
         if (!homeId || !access || !installationXWingPublicKey) targetUnavailable();
+        const { readKeptWorkflowSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
         const [start, settings, census] = await Promise.all([
-            readKeptWorkflow({ accountId: access.custodian.accountId, installationId }), account.readSettings(),
+            readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
+                start => readKeptWorkflowSignInsInContext(account, start, machineId, account.invocationSignal)), account.readSettings(),
             runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
                 { signal: account.invocationSignal }),
         ]);

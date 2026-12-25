@@ -6,6 +6,7 @@ import { createMachineFixture, createRenderCommitCounter, renderScreen, standard
 import { SelectionList } from '@/components/ui/selectionList';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { storage } from '@/sync/domains/state/storage';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installNewSessionComponentsCommonModuleMocks } from '@/components/sessions/new/components/newSessionComponentsTestHelpers';
@@ -76,7 +77,7 @@ describe('trigger Runs on', () => {
         const shared = createMachineFixture({ id: 'studio', access: {
             custodian: { accountId: 'machine-owner', displayName: 'Machine owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } });
         storage.getState().applyMachines([shared, machines[1]!], true, { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
-        const read = async (machineId: string, state: Readonly<{ outdated?: boolean; off?: boolean }>) => {
+        const read = async (machineId: string, state: Omit<Parameters<typeof useTriggerPresetCustody>[0], 'target'>) => {
             const custody: { current: ReturnType<typeof useTriggerPresetCustody> } = { current: null };
             function Probe() {
                 custody.current = useTriggerPresetCustody({ target: { machineId, directory: '/repo' }, ...state });
@@ -89,6 +90,15 @@ describe('trigger Runs on', () => {
         expect(await read('studio', {})).toBeNull();
         expect(await read('studio', { outdated: true, off: true })).toBeNull();
         expect(await read('linux', { outdated: true })).toBeNull();
+
+        storage.getState().applyProfile({ ...profileDefaults, id: 'artifact-account' });
+        // The same for an AI account that has been signed in to again since.
+        const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' };
+        const holder = { kind: 'computer' as const, accountId: 'machine-owner', machineId: 'studio', installationId: 'there', installationXWingPublicKey: 'key' };
+        const kept = (credentialRevision: string | null) => ({ enabled: true,
+            placements: [{ machineId: 'studio' }], context: { armedWorkflow: { bodyVersions: {}, holder, accounts: [{ account, credentialRevision }] } } });
+        expect(await read('studio', { kept: kept('csr_123456789ABCDEFGHJKMNPQRST') })).toBe(t('workflows.triggers.custody.olderAccounts'));
+        expect(await read('studio', { kept: kept(null) })).toBeNull();
     });
     it('says before the save that a run cannot start a machine only the person\'s devices can start', async () => {
         if (!home) throw new Error('Expected a bound Home');

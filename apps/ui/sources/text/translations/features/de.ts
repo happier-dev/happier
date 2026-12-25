@@ -24120,6 +24120,7 @@ const de: WorkflowTriggersCopy = {
         offStateDescription: "Solange die Auslöser aus sind, verwahrt nichts den Zugriff dieses Workflows, also läuft er nicht von selbst. Schalte einen Auslöser ein und speichere, um ihn wieder einzurichten.",
         stepCannotRun: ({ step }: { step: string }) => `Dieser Auslöser lässt sich hier wegen des Schritts „${step}“ nicht einschalten.`,
         olderVersion: "Führt eine ältere Version dieses Workflows oder eines darin enthaltenen aus. Speichere diesen Auslöser erneut, um die neueste zu verwenden.",
+        olderAccounts: "Einige KI-Konten dieses Auslösers haben sich seit dem Speichern geändert. Speichere ihn erneut, um sie in ihrem jetzigen Stand zu verwenden.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} braucht deine Erlaubnis für „${account}“. Es kann diese Anmeldung dann lesen, verwendet sie für diese Schritte und deine Cloud-Sessions und sieht, welche Workflows sie nutzen. Du kannst das auf der Seite des Kontos widerrufen.`,
         accountCannotBeHeld: "Sein KI-Konto lässt sich nicht verwenden, während deine Computer offline sind. Wähle eines deiner eigenen Konten, das sich mit einem Schlüssel anmeldet, oder die eigene Anmeldung des Agenten.",
         stepWithoutAccount: ({ step }: { step: string }) => `Der Schritt „${step}“ hat dort kein KI-Konto. Wähle eines, außer die Einrichtung der Vorlage meldet seinen Agenten an.`,

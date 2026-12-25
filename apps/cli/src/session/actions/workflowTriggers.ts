@@ -86,14 +86,17 @@ function createCliTriggerRequesterCustody(params: Readonly<{
       // The receiving Machine has its own saved profile id for this Home; only the Home identity is shared.
       const serverId = options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(options.serverId) ?? options.serverId;
       const armedWorkflow = encrypted && readKeptWorkflow ? await runWithServerHttpBaseUrl(serverUrl, async () => {
-        const [start, installationXWingPublicKey, census, { settings }] = await Promise.all([
-          readKeptWorkflow({ accountId: custodian.accountId, installationId }),
+        const [installationXWingPublicKey, { readKeptWorkflowSignIns }] = await Promise.all([
           readMachineInstallationXWingPublicKey(machineId, credentials, signal),
+          import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts')]);
+        if (!installationXWingPublicKey) return unavailable('admission_unavailable');
+        const [start, census, { settings }] = await Promise.all([
+          readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, start => readKeptWorkflowSignIns({
+            credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start)),
           options.readRunKeyCensus?.(signal),
           import('@/settings/accountSettings/bootstrapAccountSettingsContext').then(({ bootstrapAccountSettingsContext }) =>
             bootstrapAccountSettingsContext({ credentials, mode: 'blocking', publication: 'invocation', signal })),
         ]);
-        if (!installationXWingPublicKey) return unavailable('admission_unavailable');
         return await sealKeptWorkflowStartV1({ start, settings, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
           computer: { homeId: serverId, accountId, machineId, installationId, installationXWingPublicKey },
           armingGrantId: randomUUID(), randomBytes: getRandomBytes });

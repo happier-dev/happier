@@ -1,4 +1,5 @@
 import { readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
+import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -7,6 +8,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, readWorkflowRunSignInNeedsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
@@ -21,7 +23,7 @@ import { HappyError } from '@/utils/errors/errors';
 
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
 
-type LentAccount = Readonly<{ account: QualifiedConnectedAccountRef;
+type LentAccount = Readonly<{ account: QualifiedConnectedAccountRef; credentialRevision: string | null;
     result: ReturnType<typeof projectConnectedServiceSessionGrantContentV1> }>;
 
 /** Each account read once as this person and cut to what its mode may lend, before anything starts on the other Machine. */
@@ -51,7 +53,7 @@ export async function lendConnectedAccountsInContext(account: LazyActionAccountC
         const mode = material && declarations.find(declaration => declaration.service.pluginId === service.pluginId
             && declaration.service.localId === service.localId)?.descriptor.authentication.modes
             .find(candidate => candidate.id === material.snapshot.authenticationModeId);
-        lent.push({ account: { service, accountId }, result: material && mode
+        lent.push({ account: { service, accountId }, credentialRevision: readKeptAccountVersionV1(material?.snapshot), result: material && mode
             ? projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
                 authenticationModeId: material.snapshot.authenticationModeId, credentialRevision: material.snapshot.credentialRevision,
                 credential: material.credential, nowMs: Date.now(),
@@ -116,12 +118,14 @@ export async function readSignInChoicesInContext(account: LazyActionAccountConte
 
 /** What one Run on another person's Machine needs: those accounts, read now. */
 async function readSignInsInContext(account: LazyActionAccountContext,
-    needs: ReturnType<typeof readArmedWorkflowSignInNeedsV1>, machineId: string, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
+    needs: ReturnType<typeof readArmedWorkflowSignInNeedsV1>, machineId: string, signal?: AbortSignal):
+    ReturnType<ReadKeptWorkflowSignInsV1> {
     const chosen = await readSignInChoicesInContext(account, needs, machineId, signal);
-    if (!chosen) return undefined;
+    if (!chosen) return { accounts: [] };
     const lent = await lendConnectedAccountsInContext(account, chosen.accounts, signal);
-    return { ...chosen.signIns, accounts: lent.map(entry => ({ account: entry.account,
-        content: entry.result.ok ? entry.result.content : { refusal: entry.result.code } })) };
+    return { accounts: lent.map(({ account, credentialRevision }) => ({ account, credentialRevision })),
+        signIns: { ...chosen.signIns, accounts: lent.map(entry => ({ account: entry.account,
+            content: entry.result.ok ? entry.result.content : { refusal: entry.result.code } })) } };
 }
 
 /** The accounts a saved start names for its steps. It holds none of them, and there is no computer to ask yet. */
@@ -130,15 +134,21 @@ export function readArmedWorkflowSignInChoicesInContext(account: LazyActionAccou
     return readSignInChoicesInContext(account, readArmedWorkflowSignInNeedsV1(start), '', signal);
 }
 
-export function readWorkflowRunSignInsInContext(account: LazyActionAccountContext,
+/** The accounts themselves, for a saved start that another person's computer keeps, and which version of each that is. */
+export function readKeptWorkflowSignInsInContext(account: LazyActionAccountContext,
+    start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], machineId: string, signal?: AbortSignal) {
+    return readSignInsInContext(account, readArmedWorkflowSignInNeedsV1(start), machineId, signal);
+}
+
+export async function readWorkflowRunSignInsInContext(account: LazyActionAccountContext,
     input: Parameters<typeof readWorkflowRunSignInNeedsV1>[0], machineId: string, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
-    return readSignInsInContext(account, readWorkflowRunSignInNeedsV1(input), machineId, signal);
+    return (await readSignInsInContext(account, readWorkflowRunSignInNeedsV1(input), machineId, signal)).signIns;
 }
 
 /** The same for one background Run. An account that can't be lent stops the start here, by its reason. */
 export async function readBackgroundRunSignInsInContext(account: LazyActionAccountContext,
     input: unknown, machineId: string, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
-    const signIns = await readSignInsInContext(account, readBackgroundRunSignInNeedsV1(input), machineId, signal);
+    const { signIns } = await readSignInsInContext(account, readBackgroundRunSignInNeedsV1(input), machineId, signal);
     const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
     if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal, error: refusal, effectAttempted: false });
     return signIns;

@@ -1,7 +1,9 @@
+import { readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { Modal } from '@/modal';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { getStorage } from '@/sync/domains/state/storage';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { doesPresetArmHoldCloudKeyV1, type ChangedCloudKeyV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
@@ -11,28 +13,70 @@ import { joinList } from '@/utils/text/joinList';
 import { listWorkflowTriggerSets, updateWorkflowTrigger } from './workflowTriggerActions';
 
 const renewing = new Set<string>();
+/** The AI accounts a kept copy was last renewed for, so one that still reads as older isn't saved over and over. */
+const renewedFor = new Map<string, string>();
+
+/** This person's AI accounts as their Home last named them; `null` until it has. */
+function readOwnAccounts(scope: ServerAccountScope) {
+    const { profile, profileScope } = getStorage().getState();
+    return profile.id === scope.accountId && areServerAccountScopesEqual(profileScope, scope) ? profile.connectedAccountsV4 : null;
+}
 
 /** Saves a trigger as it is, so its sealed start holds what this device opens now. Nobody is asked and nobody gets more. */
 async function renewTrigger(set: WorkflowTriggerSetV1, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
-    if (!set.arming) return;
     await updateWorkflowTrigger({ automationId: set.automationId, expectedRevision: set.revision,
-        armingCustody: set.arming.kind, patch: {} }, { accountLifetime, confirmed: true, renewal: true });
+        ...(set.arming ? { armingCustody: set.arming.kind, patch: {} } : { patch: { enabled: set.enabled } }) },
+    { accountLifetime, confirmed: true, renewal: true });
 }
 
 /**
- * Renews the triggers whose sealed start holds an older version of their Workflow than this device just opened. One that
- * can't be renewed keeps running the older version, which its trigger says, and the next read tries again.
+ * Renews the triggers whose sealed start holds an older version of their Workflow, or of an AI account beside it, than
+ * this person has now. One that can't be renewed keeps the older one, which its trigger says, and the next read tries again.
  */
 export async function renewOutdatedTriggers(sets: readonly WorkflowTriggerSetV1[], accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+    const accounts = readOwnAccounts(accountLifetime.scope);
     await Promise.all(sets.map(async set => {
         const key = `${accountLifetime.scope.serverId}:${set.automationId}`;
-        if (!set.enabled || !set.arming || !set.armedWorkflowOutdated || renewing.has(key)) return;
+        const kept = accounts ? readKeptAccountsStateV1(set, accounts) : null;
+        const now = kept === 'outdated' ? readAccountVersions(accounts ?? []) : null;
+        const outdated = set.armedWorkflowOutdated ? set.arming !== undefined || kept === 'current' || kept === 'outdated'
+            : now !== null && renewedFor.get(key) !== now;
+        if (!set.enabled || !outdated || renewing.has(key)) return;
         renewing.add(key);
-        await renewTrigger(set, accountLifetime).catch(() => undefined).finally(() => { renewing.delete(key); });
+        await renewTrigger(set, accountLifetime).then(() => { if (now !== null) renewedFor.set(key, now); })
+            .catch(() => undefined).finally(() => { renewing.delete(key); });
     }));
 }
 
-/** After a Workflow was saved: reading the triggers finds the ones that start it, also from inside another Workflow. */
+const readAccountVersions = (accounts: NonNullable<ReturnType<typeof readOwnAccounts>>) =>
+    JSON.stringify(accounts.map(({ ref, credentialRevision }) => [ref.service.pluginId, ref.service.localId, ref.accountId, credentialRevision]));
+
+/**
+ * A trigger on another person's computer runs with the AI accounts it was saved with. When one gets a new token, is
+ * disconnected or signed in to again, on any device, the triggers that hold it are saved again as they are.
+ */
+export function observeAccountsKeptElsewhere({ scope, isCurrent }: ServerAccountScopeLifetime): () => void {
+    let seen: ReturnType<typeof readOwnAccounts> = null;
+    let versions = '';
+    let running = false;
+    let stopped = false;
+    const check = () => {
+        const accounts = readOwnAccounts(scope);
+        if (stopped || running || !accounts || accounts === seen
+            || !Object.values(getStorage().getState().machines).some(machine => (machine.access?.custodian.accountId ?? scope.accountId) !== scope.accountId)) return;
+        seen = accounts;
+        const now = readAccountVersions(accounts);
+        if (now === versions) return;
+        versions = now;
+        running = true;
+        void renewTriggersAfterWorkflowSave(scope).catch(() => undefined).finally(() => { running = false; if (isCurrent()) check(); });
+    };
+    const unsubscribe = getStorage().subscribe(check, { profileScope: true, profile: ['connectedAccountsV4'], machines: true });
+    check();
+    return () => { stopped = true; unsubscribe(); };
+}
+
+/** Reading the triggers finds the ones that hold something older, also a Workflow inside another one. */
 export async function renewTriggersAfterWorkflowSave(scope: ServerAccountScope): Promise<void> {
     const account = await captureLazyActionAccountContext(scope.serverId);
     try {

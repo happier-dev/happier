@@ -9,10 +9,12 @@ import {
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
+import { readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { readHeldWorkflowSetupRefusalV1, readWorkflowSessionContentPlacementRefusalV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useHostedWorkflowCustody, type HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
+import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -21,7 +23,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { projectPresetArmingPlacement, type PendingDeviceArmingPlacement } from '@/sync/domains/workflows/triggerArmingCustody';
-import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useProfile } from '@/sync/store/hooks';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 
@@ -220,6 +222,8 @@ export function useTriggerPresetCustody(props: Readonly<{
   arming?: AutomationArmingReadbackV1;
   /** The saved start holds an older version of the Workflow, or of one inside it. */
   outdated?: boolean;
+  /** The saved set, whose copy on another person's computer may hold older AI accounts than the person has now. */
+  kept?: Parameters<typeof readKeptAccountsStateV1>[0];
   /** Every trigger in the set is off, so a save withdraws the arm instead of requesting one. */
   off?: boolean;
   /** The steps the trigger starts: a draft source while they are being edited, else the saved ones. */
@@ -247,9 +251,15 @@ export function useTriggerPresetCustody(props: Readonly<{
   const homeServerUrl = profile?.serverUrl ?? '';
   const hostedWorkflowCustody = useHostedWorkflowCustody(kind === 'hosted-workflow' && !props.arming && !props.off ? scope : null, homeServerUrl);
   const custody = useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined, props.off);
+  const keptAccounts = useProfile(profile => props.kept && requester && !props.off && profile.id === scope?.accountId
+    ? readKeptAccountsStateV1(props.kept, profile.connectedAccountsV4) : null, ['id', 'connectedAccountsV4']);
+  // Another person's computer starts an encrypted Account's Workflow without the Account's keys, as one that Happier starts does.
+  const activeLifetime = useActiveServerAccountScopeLifetime(requester !== null && !accountLifetime);
+  const account = usePluginSurfaceAccountEncryptionMode({ accountLifetime: requester ? accountLifetime ?? activeLifetime : null });
+  const encryptedElsewhere = requester !== null && account.status === 'ready' && account.mode === 'e2ee';
   // A computer that Happier starts holds no Account key. One started by the person's own computer usually may.
   const setupRefusal = kind === 'hosted-workflow' ? readHeldWorkflowSetupRefusalV1(preset?.setup) : undefined;
-  const readRefusal = () => kind !== 'hosted-workflow' ? null
+  const readRefusal = () => kind !== 'hosted-workflow' ? encryptedElsewhere ? readStepRefusal(props.definitionSource?.get() ?? props.definition) : null
     : setupRefusal ? t(SETUP_REFUSAL_KEYS[setupRefusal])
       : readStepRefusal(props.definitionSource?.get() ?? props.definition);
   const subscribe = props.definitionSource?.subscribe ?? subscribeToNothing;
@@ -261,8 +271,10 @@ export function useTriggerPresetCustody(props: Readonly<{
     ? `${t('workflows.triggers.custody.stepCannotRun', { step: signIns.unusableStep })}\n${t('workflows.triggers.custody.accountCannotBeHeld')}` : null);
   if (refusal === null) {
     // A schedule on another person's computer runs the copy it was saved with; the disclosure says what stays there.
-    if (!custody) return requester && props.outdated && !props.off
-      ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: t('workflows.triggers.custody.olderVersion'), action: null } : null;
+    const older = [...(props.outdated && !props.off ? [t('workflows.triggers.custody.olderVersion')] : []),
+      ...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : [])];
+    if (!custody) return requester && older.length > 0
+      ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: older.join('\n'), action: null } : null;
     const saved = savedArm && props.outdated ? { ...custody, description: `${custody.description}\n${t('workflows.triggers.custody.olderVersion')}` } : custody;
     // First whether this Home may hold the Workflow at all, then each account its steps use there.
     if (saved.action || props.off) return saved;
@@ -274,7 +286,8 @@ export function useTriggerPresetCustody(props: Readonly<{
     return signIns?.stepWithoutAccount
       ? { ...saved, description: `${saved.description}\n${t('workflows.triggers.custody.stepWithoutAccount', { step: signIns.stepWithoutAccount })}` } : saved;
   }
-  return { value: t(readCustodyCopy('hosted-workflow', homeServerUrl).value), description: refusal, cannotStart: true, action: null };
+  return { value: requester && kind !== 'hosted-workflow' ? formatRequesterRunsOn(requester.owner, requester.machine)
+    : t(readCustodyCopy('hosted-workflow', homeServerUrl).value), description: refusal, cannotStart: true, action: null };
 }
 
 /** The custody row for a trigger set that runs on a preset. */

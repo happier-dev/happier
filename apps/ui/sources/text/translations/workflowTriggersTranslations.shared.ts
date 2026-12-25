@@ -600,6 +600,7 @@ export const en = {
         offStateDescription: "Nothing keeps this workflow’s access while its triggers are off, so it doesn’t run on its own. Turn a trigger on and save to set it up again.",
         stepCannotRun: ({ step }: { step: string }) => `This trigger can’t be turned on here because of the step “${step}”.`,
         olderVersion: "Runs an older version of this workflow or of one inside it. Save this trigger again to use the newest.",
+        olderAccounts: "Some of this trigger's AI accounts have changed since it was saved. Save it again to use them as they are now.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} needs your Allow for “${account}”. It can then read this sign-in, uses it for these steps and your cloud Sessions, and sees which workflows use it. You can withdraw this on the account’s page.`,
         accountCannotBeHeld: "Its AI account can’t be used while your computers are offline. Choose one of your own accounts that signs in with a key, or its agent’s own sign-in.",
         stepWithoutAccount: ({ step }: { step: string }) => `The step “${step}” has no AI account there. Choose one, unless the preset’s setup signs its agent in.`,

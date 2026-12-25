@@ -198,7 +198,20 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     await expect(open({}, new Uint8Array(32).fill(42))).resolves.toBeNull();
     await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, material: (await open())!, use: async claim => claim.definition }))
       .resolves.toEqual(material.definition);
-
+    // Their device puts in the accounts its steps sign in with; each start there brings them along as they were saved.
+    const lent = { ...signIns, accounts: [{ account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'usual' },
+      content: { kind: 'connectedService' as const, authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`,
+        payload: { v: 1 as const, values: { apiKey: 'fixture' } } } }] };
+    const withAccounts = await armMaterial.sealKeptWorkflowStartV1({ randomBytes, armingGrantId: scope.armingGrantId,
+      start: { automationId: holder.automationId, triggerId: holder.triggerId, templateVersion: scope.templateVersion,
+        content: material.definition, workflowCopy: { children: {} }, signIns: lent },
+      computer: { homeId: holder.homeId, accountId: holder.accountId, machineId: holder.machineId, installationId: holder.installationId,
+        installationXWingPublicKey: encodeBase64((await createXWingDraft11Recipient(computerSeed)).publicKey, 'base64url') },
+      settings: AccountSettingsSchema.parse({}), runKeyCensus: material.runKeyCensus });
+    const openedWithAccounts = await armMaterial.openRetainedArmedWorkflowV1({ sealedStart: withAccounts, holder, installationXWingSeed: computerSeed });
+    if (!openedWithAccounts) throw new Error('Expected the kept Workflow with its accounts');
+    await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, material: openedWithAccounts, use: async claim => claim.signIns }))
+      .resolves.toEqual(lent);
     const controllerSecret = new Uint8Array(32).fill(22);
     const controllerAccountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(controllerSecret)), 'base64url');
     const installationSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(23));

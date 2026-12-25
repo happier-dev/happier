@@ -36,8 +36,15 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
   try {
     const installationXWingSeed = new Uint8Array(32).fill(41);
     const holder = { homeId, accountId: 'guest', automationId, triggerId, machineId: 'machine', installationId: 'installation' };
+    // Their device read these when they saved: one that has ended since, and one that has not.
+    const account = (accountId: string, expiresAtMs: number) => ({ account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId },
+      content: { kind: 'connectedService' as const, authenticationModeId: 'oauth', credentialRevision: `csr_${accountId.padEnd(22, '0')}`,
+        payload: { v: 1 as const, values: { accessToken: 'lent', expiresAtMs: String(expiresAtMs) } } } });
+    const current = account('current', Date.now() + 86_400_000);
+    const ended = account('ended', Date.now() - 1);
     const { material, armedWorkflow, automationCause: cause, accountXWingPublicKey: guestKey } =
-      await createRetainedArmedWorkflowFixture(holder, installationXWingSeed);
+      await createRetainedArmedWorkflowFixture(holder, installationXWingSeed, { defaultsByAgentTargetKey: {}, accounts: [current, ended] });
+    const usable = { defaultsByAgentTargetKey: {}, accounts: [current, { account: ended.account, content: { refusal: 'access_only_expired', label: 'ended' } }] };
     const credentials: StoredCredentials = { token: 'guest-token', encryption: null };
     const retained = await retainWorkflowRequesterCredentials({ happyHomeDir, scopeId: triggerId, automationId, attribution,
       credentials, machineAdmission: admission, armedWorkflow });
@@ -62,7 +69,7 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     if (!('held' in first)) throw new Error('The due schedule did not start');
     expect(first.opened.restrictedFirstStart).toMatchObject({ definition: material.definition, retainedTriggerId: triggerId });
     expect(first.held).toMatchObject({ token: 'guest-token', encryption: null, accountXWingPublicKey: guestKey,
-      heldWorkflowRun: { runId, birth: { runDataKey: first.runKey } } });
+      heldWorkflowRun: { runId, birth: { runDataKey: first.runKey, signIns: usable } } });
     // Before its first saved snapshot the Run already has its own record; the same Run opens with the same key and seal.
     await retainWorkflowRequesterCredentials({ happyHomeDir, scopeId: runId, attribution, credentials: first.held, machineAdmission: admission, fromRunClaim: true });
     const again = await start();
@@ -82,6 +89,7 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     if (!('held' in now)) throw new Error('Run now did not start');
     expect(now.opened.restrictedFirstStart).toMatchObject({ definition: material.definition, retainedTriggerId: triggerId });
     expect(now.runKey).not.toBe(first.runKey);
+    expect(now.held.heldWorkflowRun?.birth.signIns).toEqual(usable);
     for (const [change, from] of [
       [{ automationId: 'other' }], [{ automationCause: { ...cause, triggerId: runId } }],
       [{ accountCurrentness: { ...witness, contentKeyFingerprint: 'changed-key' } }], [{}, { accountId: 'custodian' }], [{}, { installationId: 'replacement' }],

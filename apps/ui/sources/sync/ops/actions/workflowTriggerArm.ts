@@ -7,8 +7,7 @@ import {
     selectAdmittedMachinePresetReadProjectionV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
-import { listArmedSavedWorkflowsV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
-import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
+import { mayRenewArmedWorkflowV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
@@ -96,13 +95,6 @@ function requireStepsStartTheirSessions({ workflowCopy, context: { inlineDefinit
     throw Object.assign(new Error(details.code), { code: details.code, details });
 }
 
-/** Nobody pressed Save, so only versions the owner or their own Agent saved go along, and never an older one than the start holds. */
-function mayRenew({ workflowCopy, replacedWorkflow }: WorkflowArmInput, ownerAccountId: string): boolean {
-    const saved = listArmedSavedWorkflowsV1(workflowCopy);
-    return isWorkflowVersionOfOwnerV1(saved.map(({ savedBy }) => savedBy), ownerAccountId)
-        && saved.every(({ ref, bodyVersion }) => bodyVersion >= (replacedWorkflow?.bodyVersions[ref] ?? 0));
-}
-
 /**
  * The UI's arm for one exact trigger definition. It reads the current facts the
  * arm pins (the preset row, the owner's Run recipient census and launch
@@ -125,7 +117,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     const renewal = params.observedPreset !== undefined && observedPreset === undefined;
     return async (input, signal) => {
         if (input.presetTarget) requireStepsStartTheirSessions(input);
-        if (renewal && (!input.presetTarget || !mayRenew(input, account.accountId))) return null;
+        if (renewal && (!input.presetTarget || !mayRenewArmedWorkflowV1(input.workflowCopy, input.replacedWorkflow, account.accountId))) return null;
         if (input.presetTarget && input.armingIssuer === 'private_provision_broker') {
             if (!canArmWorkflowAwayFromOwnComputers()) refuse('automation_hosted_escrow_not_supported');
             // The Broker's keys are held by Happier too: the same Allow decides before anything is sealed to them.

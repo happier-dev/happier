@@ -336,6 +336,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         off: props.set?.enabled === false || !rows.some(row => row.enabled),
         arming: props.draft.context?.project === undefined ? props.set?.arming : undefined,
         outdated: props.set?.armedWorkflowOutdated,
+        kept: props.set ?? undefined,
         definition: props.definition,
         definitionSource: props.definitionSource,
     });

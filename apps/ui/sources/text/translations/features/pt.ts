@@ -24589,6 +24589,7 @@ const pt: WorkflowTriggersCopy = {
         offStateDescription: "Nada guarda o acesso deste workflow enquanto os gatilhos estão desativados, por isso ele não é executado sozinho. Ative um gatilho e salve para configurá-lo de novo.",
         stepCannotRun: ({ step }: { step: string }) => `Este gatilho não pode ser ativado aqui por causa do passo “${step}”.`,
         olderVersion: "Executa uma versão anterior deste fluxo de trabalho ou de um que ele contém. Guarde novamente este acionador para usar a mais recente.",
+        olderAccounts: "Algumas contas de IA deste acionador mudaram desde que foi guardado. Guarde-o novamente para as usar como estão agora.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} precisa da sua permissão para “${account}”. Poderá ler este início de sessão, vai usá-lo nestes passos e nas suas sessões na nuvem, e verá quais fluxos de trabalho o usam. Pode revogar isto na página da conta.`,
         accountCannotBeHeld: "A conta de IA dele não pode ser usada enquanto os seus computadores estão offline. Escolha uma das suas próprias contas que inicie sessão com uma chave, ou o próprio login do agente.",
         stepWithoutAccount: ({ step }: { step: string }) => `O passo “${step}” não tem lá nenhuma conta de IA. Escolha uma, a não ser que a configuração da predefinição inicie a sessão do agente.`,

@@ -1035,7 +1035,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         runsOn: ({ owner, machine, nameOnly }: { owner: string; machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "在 "}${owner} 的 ${machine}${nameOnly ? "" : " 上執行"}`,
         runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "在"}其他人的 ${machine}${nameOnly ? "" : " 上執行"}`,
         scopedSignIn: ({ machine }: { machine: string }) => `Happier 會為 ${machine} 提供僅適用於此工作階段的登入憑證。`,
-        fullSignIn: ({ machine, retention }: { machine: string; retention?: 'run' | 'trigger' }) => `${retention === 'trigger' ? `在你關閉觸發器之前，此工作流程的副本和你的 Happier 登入憑證會儲存在 ${machine} 上。` : `${retention === 'run' ? '此工作流程執行期間' : '此工作階段執行期間'}，你的 Happier 登入憑證會儲存在 ${machine} 上。`}在那裡擁有終端機或代理程式存取權限的人可能會用它存取你的 Happier 帳號。`,
+        fullSignIn: ({ machine, retention }: { machine: string; retention?: 'run' | 'trigger' }) => `${retention === 'trigger' ? `在你關閉觸發器之前，此工作流程的副本、你的 Happier 登入憑證以及其步驟使用的 AI 帳戶會儲存在 ${machine} 上。` : `${retention === 'run' ? '此工作流程執行期間' : '此工作階段執行期間'}，你的 Happier 登入憑證會儲存在 ${machine} 上。`}在那裡擁有終端機或代理程式存取權限的人可能會用它存取你的 Happier 帳號。`,
         osVisibility: ({ owner, machine }: { owner: string; machine: string }) => `${owner} 以及任何能登入 ${machine} 的人都可以在那裡看到此工作階段的檔案和輸出。`,
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `其擁有者以及任何能登入 ${machine} 的人都可以在那裡看到此工作階段的檔案和輸出。`,
         howShared: "共用機器如何運作",

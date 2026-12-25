@@ -1274,21 +1274,36 @@ An encrypted Account's schedule on somebody else's Full Machine also needs its
 Workflow there, because that Machine never receives an Account key or recovery
 key. At save, the person's device seals one copy to the installation's X-Wing key
 (`sealKeptWorkflowStartV1`): the Workflow and the Workflows inside it, the folder,
-the launch facts a start reads from their settings, and the public key each Run is
-sealed for. No saved secret or Provider key is in it. The box opens only for that
+the launch facts a start reads from their settings, the public key each Run is
+sealed for, and the AI accounts its steps use: those a step names, or the person's
+default for its Agent. An account comes along as it does for a Run they start
+there: an access token without what renews it, or an API key. No other saved secret
+is in it, and never an account of the Machine's owner. The box opens only for that
 Home, Account, Automation, trigger, Machine and installation, and it is kept in the
 trigger's own requester custody, so turning the trigger off or losing access
-deletes both. For each due start, and for "Run now", the Machine derives one Run
+deletes both. A step such a start always refuses is named at the save
+(`readWorkflowSessionContentPlacementRefusalV1`). For each due start, and for "Run now", the Machine derives one Run
 key from its installation key, bound to the Account, trigger, Run and due time, and
-seals it to the person. The trigger's encrypted content records which versions were
-sent, so their devices can say when the copy is older; saving the trigger again
-replaces it. Only schedules work this way. A trigger visible to a Team, one that
+seals it to the person. A step whose account's token has ended stops and names that
+account; the schedule stays on.
+
+The trigger's encrypted content records what was sent: the versions of the Workflows,
+which version of which account, and the Machine, installation and public key it was
+sealed to. When a Workflow or an account changed, or an account was disconnected, the
+person's App saves the trigger again as it is (`observeAccountsKeptElsewhere`). Without
+the person, that goes only to exactly the recorded Machine, installation and key, and
+only with Workflow versions they or their own Agent saved. Otherwise nothing is sent,
+and the trigger says that it needs their save. Only schedules work this way. A trigger visible to a Team, one that
 belongs to a Session, and every other kind of start stay refused there.
 
 Accepted limits: whoever controls that Machine can read the Workflow from the save
 on, and can work out the keys of the Runs it started for this schedule. The Home
 decides when a start is due, and names the installation key it is sealed to, as it
-does for a Run the person starts there themselves. After the person's Account key
+does for a Run the person starts there themselves. Whoever controls that Machine can
+use the AI accounts in the copy until their token ends, and an API key until the person
+replaces it at the provider. The Home can show the person's App an older copy of the
+trigger's content, so a renewal could go to a Machine they chose earlier for this
+trigger, never to one they didn't choose. After the person's Account key
 changes, the schedule waits until it is saved again.
 
 The Automation association stays inside the sealed message and protected local

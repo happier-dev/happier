@@ -36,7 +36,7 @@ import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBr
   type PrivateProvisionBrokerArmV1, type PrivateProvisionBrokerPublicKeyV1 } from '../machines/managed/privateProvisionBrokerV1.js';
 import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey,
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
-import { ArmedWorkflowCopyV1Schema } from '../workflows/armedWorkflowCopyV1.js';
+import { ArmedWorkflowCopyV1Schema, type ArmedWorkflowVersionsV1 } from '../workflows/armedWorkflowCopyV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../workflows/workflowRunSignInsV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
@@ -119,13 +119,16 @@ export type ArmedWorkflowRunMaterialScopeV1 = ArmedWorkflowRunMaterialV1['scope'
 
 /**
  * The same start, kept on somebody else's computer the person has Full access to, for one schedule. That computer
- * can't open the person's Library, so the Workflow goes along. No Preset and no secret does.
+ * can't open the person's Library, so the Workflow goes along, and so do the AI accounts its steps sign in with.
+ * No Preset does.
  */
 export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => {
   const { scopedPreset: _scopedPreset, hostedWakeCredential: _hostedWakeCredential, ...kept } = ArmedWorkflowRunMaterialV1Schema.shape;
   return z.strictObject({ ...kept,
     scope: z.omit(armMaterialScopeSchema, { presetId: true }),
     workflowCopy: ArmedWorkflowCopyV1Schema,
+    /** The accounts themselves, as the person's device read them when it saved this: nobody can hand them over when a start is due. */
+    signIns: z.optional(WorkflowRunSignInsV1Schema),
   }).check(z.refine(({ scope, runKeyCensus: { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } }) =>
     ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee' && ownerWriteRecipient?.kind === 'other'));
 });
@@ -167,7 +170,13 @@ export type KeptWorkflowStartV1 = Readonly<{
   automationId: string; triggerId: string; templateVersion: number;
   content: z.input<typeof RetainedArmedWorkflowV1Schema>['definition'];
   workflowCopy: z.input<typeof RetainedArmedWorkflowV1Schema>['workflowCopy'];
+  /** The accounts its steps sign in with, as they are now. */
+  signIns?: WorkflowRunSignInsV1;
 }>;
+
+/** Reads, as the person, the accounts a start's steps sign in with, and which version of each that is. */
+export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content']; workflowCopy: KeptWorkflowStartV1['workflowCopy'] }>) =>
+  Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']> }>>;
 
 /** Adds what only the person's own sign-in can read, and seals it for that one computer. */
 export function sealKeptWorkflowStartV1(input: Readonly<{
@@ -179,12 +188,13 @@ export function sealKeptWorkflowStartV1(input: Readonly<{
   armingGrantId: string;
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<string> {
-  const { start: { automationId, triggerId, templateVersion, content, workflowCopy }, runKeyCensus } = input;
+  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, signIns }, runKeyCensus } = input;
   const { installationXWingPublicKey, ...computer } = input.computer;
   return sealRetainedArmedWorkflowV1({ holder: { ...computer, automationId, triggerId },
     installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url'), randomBytes: input.randomBytes,
     material: { v: 1, scope: { homeId: computer.homeId, accountId: computer.accountId, automationId, templateVersion,
       armingGrantId: input.armingGrantId }, definition: content, workflowCopy,
+    ...(signIns ? { signIns } : {}),
     launchFacts: projectWorkflowMaterializationLaunchFacts(input.settings),
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId, ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness,
       ownerWriteRecipient: runKeyCensus.ownerWriteRecipient } } });
@@ -605,8 +615,8 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
       v: 1, accountId, automationId, templateVersion, armingGrantId, runId, automationRunId: runId, accountCurrentness,
       definition: material.definition, launchFacts: material.launchFacts,
       ...(material.workflowCopy ? { workflowCopy: material.workflowCopy } : {}),
-      // Without an account yet: a step that needs one stops until it was handed over for this Run.
-      ...(material.signIns ? { signIns: { ...material.signIns, accounts: [] } } : {}),
+      // An arm held by Happier names its accounts only: a step that needs one stops until it was handed over for this Run.
+      ...(material.signIns ? { signIns: { accounts: [], ...material.signIns } } : {}),
       triggerEvidence: trigger?.evidence ?? null, triggerDefinition: trigger?.triggerApproval ?? null,
       resources: [], runDataKey, recipientKeyEnvelopes: [owner], ownerWriteRecipient,
       ...(setsUp ? { creationSetup: { setup, preset: { id: scopedPreset!.id, revision: scopedPreset!.revision,

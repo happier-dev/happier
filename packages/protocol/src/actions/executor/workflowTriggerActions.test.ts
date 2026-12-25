@@ -1030,7 +1030,12 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
   f.saveSourceAs(savedBy, 100);
   const kept: KeptWorkflowStartV1[] = [];
   const offered: boolean[] = [];
-  const host = createAccountWorkflowTriggerActions({
+  // The computer as the Home names it now, and the AI accounts as the person's device reads them now.
+  let computer = { accountId: 'friend', installationId: 'friend-install', installationXWingPublicKey: 'friend-key' };
+  const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' };
+  let credentialRevision: string | null = 'first';
+  const createHost = (automaticRenewal?: { accountId: string }) => createAccountWorkflowTriggerActions({
+    ...(automaticRenewal ? { automaticRenewal } : {}),
     automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
     newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
     resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
@@ -1040,9 +1045,11 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
     // Stands for a computer that can't open this Account's Library.
     workflowRequesterCustody: { retire: async () => {}, retain: async (_scope, options) => {
       offered.push(options?.readKeptWorkflow !== undefined);
-      if (options?.readKeptWorkflow) kept.push(await options.readKeptWorkflow({ accountId: 'friend', installationId: 'friend-install' }));
+      if (options?.readKeptWorkflow) kept.push(await options.readKeptWorkflow(computer,
+        async () => ({ accounts: [{ account, credentialRevision }] })));
     } },
   });
+  const host = createHost();
   const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
   const { set } = await host.add({ target: { kind: 'workflow', ref: workflow }, project, trigger }, caller);
   const row = () => f.rows.get(set.automationId)!;
@@ -1061,10 +1068,45 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
     patch: { target: { kind: 'workflow', ref: workflow } } }, caller);
   expect(kept[1]).toMatchObject({ templateVersion: row().templateVersion, workflowCopy: { target: { revision: { bodyVersion: 3 } } } });
   expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+
+  // Without the person, a new token goes only to the very computer they saved for, with a Workflow only they saved.
+  const left = async () => (await read()).context?.armedWorkflow;
+  const saved = await left();
+  expect(saved).toMatchObject({ holder: { kind: 'computer', machineId: project.machineId, ...computer },
+    accounts: [{ account, credentialRevision: 'first' }] });
+  const renew = async () => createHost({ accountId: 'owner' }).update({ automationId: set.automationId, expectedRevision: (await read()).revision, patch: { enabled: true } }, caller);
+  credentialRevision = 'second';
+  await renew();
+  expect(kept).toHaveLength(3);
+  expect(await left()).toEqual({ ...saved, accounts: [{ account, credentialRevision: 'second' }] });
+  credentialRevision = null;
+  await renew();
+  expect((await left())?.accounts).toEqual([{ account, credentialRevision: null }]);
+  const chosen = computer;
+  for (const other of [{ installationXWingPublicKey: 'key-the-home-chose' }, { installationId: 'reinstalled' }, { accountId: 'somebody' }]) {
+    computer = { ...chosen, ...other };
+    await expect(renew(), JSON.stringify(other)).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  }
+  computer = chosen;
+  f.saveSourceAs({ kind: 'person', accountId: 'teammate' }, 250);
+  await expect(renew()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  expect(kept).toHaveLength(4);
+  // The person saves it themselves: then it holds that version, and the computer as it is now.
+  computer = { ...chosen, installationXWingPublicKey: 'new-key' };
+  await host.update({ automationId: set.automationId, expectedRevision: (await read()).revision, patch: { enabled: true } }, caller);
+  expect(await left()).toMatchObject({ holder: computer });
   // The same schedule on the person's own computer again: nothing is kept elsewhere, so nothing is old.
   f.saveSourceAs(savedBy, 300);
   f.rows.set(row().id, { ...row(), assignments: row().assignments.map(assignment => ({ ...assignment, machineId: 'own' })) });
   expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+
+  // A step that computer refuses for this person is named at the save, not at every due start.
+  const written = f.rows.size;
+  const cannotRun = await host.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: definition.defaults, blocks: [
+    { kind: 'action', id: 'list', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }] }) }, project, trigger }, caller)
+    .catch(error => normalizeWorkflowActionThrownError(error, undefined, true, 'workflow.trigger.add'));
+  expect(cannotRun).toMatchObject({ ok: false, errorCode: 'placement_cannot_run_step', details: { blockId: 'list' } });
+  expect(f.rows.size).toBe(written);
 
   offered.length = 0;
   await host.add({ target: { kind: 'inline', definition }, project, trigger: { kind: 'action', enabled: true, phase: 'before', mode: 'notify',

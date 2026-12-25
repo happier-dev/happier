@@ -90,6 +90,10 @@ import { encodeBase64 } from '@/encryption/base64';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ManagedMachinePresetGetResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAnsweredMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -533,6 +537,11 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         if (otherComputerSignIn) return otherComputerSignIn;
         if (target.pathname === '/v1/account/entity-rows/prompt-library' && mode === 'plain') return json({ status: 'listed',
             rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) });
+        // This person chose no AI account for any Agent.
+        if (target.pathname === '/v1/account/entity-rows/connected-accounts/purposes' && options.scopedStart) return json({ status: 'present', revision: 1,
+            content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', record: { key: 'purposes', value: { v: 1, bindings: [] } },
+                material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }, randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) });
         if (target.pathname === '/v2/changes') return json({ changes: [], nextCursor: 0 });
         if (target.pathname === '/v2/sessions' || target.pathname === '/v2/sessions/active') {
             return json({ sessions: [], nextCursor: null, hasNext: false });
@@ -3156,6 +3165,55 @@ describe('UI Workflow Action front door', () => {
             expect(kept).toMatchObject({ definition: { inlineDefinition: { blocks: definition.blocks.map(({ id }) => ({ id })) }, workspace: { directory: '/repo' } } });
             expect(Object.keys(kept!.launchFacts).sort()).toEqual(['allowLists', 'policy', 'workDepthLimit']);
         } finally { h.account.dispose(); }
+    });
+
+    it('gives another person’s computer the AI account again once it changed, and takes a disconnected one out at once', async () => {
+        const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
+        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+        const { observeAccountsKeptElsewhere } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
+        const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' };
+        let credentialRevision: string | null = 'csr_123456789ABCDEFGHJKMNPQRST';
+        const content = await createUiConnectedAccountContent(h.account).seal('credential', 'e2ee', { v: 1, values: { token: 'a-key' } });
+        const home = runtimeFetch.getMockImplementation()!;
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            if (new URL(String(url)).pathname !== '/v4/connect/qualified/credential') return home(url, init);
+            return credentialRevision === null ? json({ error: 'connect_credential_not_found' }, 404) : json({ ref: account, credentialRevision,
+                revisionSemantics: 'revisioned', configurationRevision: null, authenticationModeId: 'token', content, metadata: { scopes: [] },
+                health: { v: 1, status: 'connected', reconnectRequired: false } });
+        });
+        machineRpc.mockResolvedValue({ ok: true });
+        const publishProfile = () => storage.getState().applyProfileForScope(h.account.accountLifetime.scope, { ...profileDefaults, id: accountId,
+            connectedAccountsV4: credentialRevision === null ? [] : [QualifiedConnectedAccountProfileV4Schema.parse({ ref: account, status: 'connected',
+                authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null,
+                kind: 'token', expiresAt: null, displayName: 'Work' })] });
+        let stop = () => {};
+        try {
+            const [block] = definition.blocks;
+            if (block?.kind !== 'step') throw new Error('Expected a step');
+            const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition: { ...definition, blocks: [{ ...block, execution: {
+                connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'work' } } } } }] } },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            const held = async () => {
+                const listed = await h.execute('workflow.trigger.list', { scope: 'account_inline' }, h.context);
+                const { WorkflowTriggerListResultV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+                return WorkflowTriggerListResultV1Schema.parse((listed as { result: unknown }).result).sets[0]?.context?.armedWorkflow?.accounts;
+            };
+            expect(await held()).toEqual([{ account, credentialRevision }]);
+            storage.setState({ machines: { 'machine-a': createAnsweredMachineFixture({ id: 'machine-a', access: { custodian: { accountId: 'custodian', displayName: 'Ada' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready' } }) } });
+            storage.getState().activateProfileScope(h.account.accountLifetime.scope);
+            publishProfile();
+            stop = observeAccountsKeptElsewhere(h.account.accountLifetime);
+            // Signed in to again, then disconnected: each reaches that computer without the person saving anything.
+            for (const next of ['csr_223456789ABCDEFGHJKMNPQRST', null]) {
+                credentialRevision = next;
+                const delivered = machineRpc.mock.calls.length;
+                publishProfile();
+                await vi.waitFor(async () => expect(await held()).toEqual([{ account, credentialRevision: next }]));
+                expect(machineRpc).toHaveBeenCalledTimes(delivered + 1);
+            }
+        } finally { stop(); h.account.dispose(); }
     });
 
     it.each(['plain'] as const)('privately retains and retires a %s shared Machine schedule without relaying Account authoring', async (mode) => {
