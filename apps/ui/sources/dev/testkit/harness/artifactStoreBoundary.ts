@@ -590,7 +590,8 @@ export function createArtifactStoreBoundary(params: Readonly<{
             return row ? { ...row } : null;
         },
         replaceStoredRow(artifact: Artifact): void {
-            const row = { ...artifact, ...(artifact.kind === undefined ? kindProjection(artifact.header, undefined) : {}) };
+            // A Home always says whether a document has a public link.
+            const row = { publicAudience: 'none' as const, ...artifact, ...(artifact.kind === undefined ? kindProjection(artifact.header, undefined) : {}) };
             rows.set(artifact.id, row);
             acceptedUpdates.delete(artifact.id);
             publish(row);

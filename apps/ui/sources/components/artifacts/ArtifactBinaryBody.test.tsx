@@ -258,12 +258,12 @@ describe('ArtifactBinaryBody', () => {
         vi.mocked(router.push).mockClear();
         const hook = await renderHook(() => useArtifactBinaryActions());
         await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
+        const review = await renderScreen(<ModalProvider>{null}</ModalProvider>);
         let pending: ReturnType<ArtifactActionsClient['exportArtifact']> | undefined;
         act(() => {
             pending = hook.getCurrent().actions?.exportArtifact({ artifactId: 'approved-export', destination: 'client',
                 reference: source.reference, fileName: 'approved.zip' });
         });
-        const review = await renderScreen(<ModalProvider>{null}</ModalProvider>);
         await waitForHomeGovernance(() => expect(review.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
         expect(hook.getCurrent().approval.approvalId).toBeNull();
         expect(anchor.click).not.toHaveBeenCalled();
