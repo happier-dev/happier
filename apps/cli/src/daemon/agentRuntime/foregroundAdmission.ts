@@ -1,4 +1,5 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import {
@@ -78,6 +79,7 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
         sensitiveEnvironmentVariableNames: readonly string[];
         transcriptSecretValues?: readonly string[];
         invocationContext: RunnerAgentInvocationContext;
+        spawnOptions?: SpawnSessionOptions;
         materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
         connectedServiceRuntimeTarget?: Pick<ConnectedServiceRuntimeTargetInput,
           | 'materializationKey'
@@ -179,6 +181,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
   isProcessAlive?(pid: number): boolean;
   getHttpPort?(): number;
   promoteDaemonServiceAuthority?(input: Readonly<{
+    spawnOptions?: SpawnSessionOptions;
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
     materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
     canonicalSessionId: string;
@@ -635,6 +638,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
               capabilityDigest:
                 claimed.authority.capabilityDigest,
               invocationContext,
+              ...(claimed.spawnOptions ? { spawnOptions: claimed.spawnOptions } : {}),
             });
           if (!promoted) {
             throw new Error(

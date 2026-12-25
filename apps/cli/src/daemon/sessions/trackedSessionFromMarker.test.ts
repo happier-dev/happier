@@ -50,6 +50,22 @@ describe('buildTrackedSessionFromMarker', () => {
     }).runnerAgentInvocationContext?.profileId).toBe('row-preset');
   });
 
+  it('keeps the saved key picked for this start instead of its Preset\'s own', () => {
+    const picked = { ref: 'picked-secret' };
+    const sessionCreationCorrespondenceV1 = buildSessionCreationCorrespondence({
+      identity: { sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'picked' }) },
+      recipe: { execution: { machineId: 'machine', directory: { kind: 'path', path: '/tmp/project' } }, organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, profileId: 'preset',
+        admittedPresetSecretBindingsV1: { requirements: [{ name: 'TOKEN', required: true }, { name: 'OTHER', required: false }],
+          bindings: { TOKEN: picked, OTHER: { ref: 'preset-secret' } }, exactNames: ['TOKEN'] } } });
+    expect(buildTrackedSessionFromMarker({
+      marker: { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, happySessionId: 'picked', happyHomeDir: '/tmp/happier', createdAt: 1, updatedAt: 1,
+        startedBy: 'terminal', cwd: '/tmp/project', agentRuntimeDaemonServiceAuthorityFilePath: '/tmp/happier/authority.json',
+        metadata: { sessionCreationCorrespondenceV1 } },
+      startedByFallback: 'reattached', reattachedFromDiskMarker: true, spawnOptions: { directory: '/tmp/project', profileId: 'preset' },
+    }).runnerAgentInvocationContext).toMatchObject({ profileId: 'preset', secretReferenceOverlay: { v: 1, bindings: { TOKEN: picked } } });
+  });
+
   it('reads captured observation custody only from one exact, unretired tracked Session', () => {
     const binding: NonNullable<TrackedSession['materializedStateObservationBinding']> = {
       agentId: 'fixture-agent', pluginId: 'fixture-plugin',

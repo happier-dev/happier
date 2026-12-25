@@ -2093,6 +2093,16 @@ export async function prepareForegroundAgentRuntimeAdmission(
                     },
                   }
                 : {}),
+              spawnOptions: {
+                directory: request.directory,
+                backendTarget: request.backendTarget,
+                ...(request.selection ? { modelSelection: request.selection } : {}),
+                ...(activeProviderLaunch?.kind === 'provider'
+                  ? { providerBindingMetadataV1: activeProviderLaunch.bindingMetadata } : {}),
+                ...(materializedConnectedServices ? { connectedServices: materializedConnectedServices } : {}),
+                ...(request.profileId ? { profileId: request.profileId } : {}),
+                ...(request.secretReferenceOverlay ? { secretReferenceOverlay: request.secretReferenceOverlay } : {}),
+              },
               invocationContext: Object.freeze({
                 cwd: request.directory,
                 environment: Object.freeze({}),

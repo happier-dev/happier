@@ -68,7 +68,8 @@ export async function reconcileAgentRuntimeRestartDisposition(params: Readonly<{
     tracked.agentRuntimeRunnerRestartDisposition =
       'runner_authority_unavailable';
     const sessionId = tracked.happySessionId?.trim() ?? '';
-    if (sessionId) restartUnavailableSessionIds.add(sessionId);
+    // A terminal Session keeps running in its own terminal; only its person ends it.
+    if (sessionId && tracked.startedBy !== 'terminal') restartUnavailableSessionIds.add(sessionId);
   };
   for (const tracked of survivors) {
     // The Agent reaches a Connected Account model through an address of the daemon that
@@ -76,7 +77,7 @@ export async function reconcileAgentRuntimeRestartDisposition(params: Readonly<{
     if (
       tracked.agentRuntimeRunnerRestartDisposition
         === 'runner_authority_unavailable'
-      || usesConnectedAccountModel(tracked)
+      || (tracked.startedBy !== 'terminal' && usesConnectedAccountModel(tracked))
     ) {
       rememberRestartUnavailableSession(tracked);
     }

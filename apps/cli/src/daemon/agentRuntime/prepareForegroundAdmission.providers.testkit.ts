@@ -87,6 +87,7 @@ type FixtureOptions = Readonly<{
   projectManifest?: ProjectManifestV1;
   providersFeatureEnabled?: boolean;
   configFileAgent?: boolean;
+  additionalProviderConnection?: boolean;
   agentId?: 'codex' | 'claude' | 'copilot' | 'gemini' | 'pi' | 'fx';
   runtimeOptions?: NonNullable<Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]>['runtimeOptions'];
   settings?: SettingsOptions;
@@ -101,6 +102,7 @@ type FixtureOptions = Readonly<{
 }>;
 
 const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
+const additionalConnectionId = ProviderConnectionIdSchema.parse('pc_other_gateway');
 const contributionKey = 'acme.gateway/gateway';
 const sharedReference = 'happier:shared-secret:v1:resource-profile-shared';
 const providerSecretReference = 'happier:shared-secret:v1:resource-provider';
@@ -118,7 +120,10 @@ function providerPlugin(agentTargetKey: string, claude: boolean) {
       capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } }],
     credential: { kind: 'apiKey', required: !claude, transports: [{ id: 'bearer', protocols: [protocol], uses: ['runtime'],
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
-    catalog: { source: 'static', manualModelPolicy: 'allowed', staticModels: [{ id: 'model-a', name: 'Model A', capabilities: { toolRoundTrips: 'supported' } }] },
+    catalog: { source: 'static', manualModelPolicy: 'allowed', staticModels: [
+      { id: 'model-a', name: 'Model A', capabilities: { toolRoundTrips: 'supported' } },
+      { id: 'model-b', name: 'Model B', capabilities: { toolRoundTrips: 'supported' } },
+    ] },
     compatibilityOverrides: [{ agentTargetKey, protocol, status: 'verified', reason: 'Physical foreground fixture',
       evidence: { sourceUrls: ['https://example.test/provider'], verifiedAt: '2026-07-10', testIds: ['foreground-admission'] } }],
   });
@@ -210,6 +215,7 @@ function sharedMaterial(options: FixtureOptions, settings: SettingsOptions, acco
 
 type ProviderContext = BaseContext & Readonly<{
   connectionId: typeof connectionId;
+  additionalConnectionId: typeof additionalConnectionId;
   contributionKey: string;
   sharedReference: string;
   ownProfileSecretReference: string;
@@ -384,20 +390,26 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
       const initialProviderSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
         v: 1, id: connectionId, source: { kind: 'contribution', contributionKey }, role: 'default', displayName: 'Gateway',
         displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
-      }] });
+      }, ...(options.additionalProviderConnection ? [{
+        v: 1, id: additionalConnectionId, source: { kind: 'contribution', contributionKey }, role: 'named',
+        displayName: 'Other Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+      }] : [])] });
       const providersByContributionKey = base.runtime.registry.contributes.providersByContributionKey;
       if (!providersByContributionKey) throw new Error('Actual admitted Provider registry is unavailable');
       const registry = { providersByContributionKey };
-      const dnsEvidenceByEndpointUrl = await collectProviderConnectionDnsEvidence({ connectionId, machineId: 'machine-1',
-        providerSettings: initialProviderSettings, registry,
-        lifetime: createProviderOperationLifetime({}),
-      });
-      const resolved = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-1',
-        providerSettings: initialProviderSettings, registry, dnsEvidenceByEndpointUrl });
-      if (resolved.status !== 'resolved') throw new Error('Physical Provider connection did not resolve');
+      const accountGrants = await Promise.all(initialProviderSettings.connections.map(async ({ id }) => {
+        const dnsEvidenceByEndpointUrl = await collectProviderConnectionDnsEvidence({ connectionId: id, machineId: 'machine-1',
+          providerSettings: initialProviderSettings, registry, lifetime: createProviderOperationLifetime({}),
+        });
+        const resolved = resolveProviderConnectionForMachine({ connectionId: id, machineId: 'machine-1',
+          providerSettings: initialProviderSettings, registry, dnsEvidenceByEndpointUrl });
+        if (resolved.status !== 'resolved') throw new Error('Physical Provider connection did not resolve');
+        return { v: 1, connectionId: id, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 };
+      }));
       const providerSettings = ProviderSettingsV1Schema.parse({ ...initialProviderSettings,
-        accountGrants: [{ v: 1, connectionId, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }],
-        secretBindingsByConnectionId: options.agentId === 'claude' ? {} : { [connectionId]: { account: { apiKey: providerSecretReference } } },
+        accountGrants,
+        secretBindingsByConnectionId: options.agentId === 'claude' ? {} : Object.fromEntries(accountGrants.map(({ connectionId }) =>
+          [connectionId, { account: { apiKey: providerSecretReference } }])),
       });
       providerRow = ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
         content: sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, catalog: splitProviderSettingsV1(providerSettings).catalog }),
@@ -488,7 +500,7 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
           ...overrides,
         });
       };
-      return await run({ ...base, connectionId, contributionKey, sharedReference, ownProfileSecretReference, agentId, agentPluginId, agentTargetKey,
+      return await run({ ...base, connectionId, additionalConnectionId, contributionKey, sharedReference, ownProfileSecretReference, agentId, agentPluginId, agentTargetKey,
         get scopeKey() { return scopeKey; }, request, publishSettings,
         publishProfileRecord(record, revision) {
           profileRow = { id: record.id, revision, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record }) };

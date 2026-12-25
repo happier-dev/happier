@@ -73,7 +73,7 @@ describe('reconcileAgentRuntimeRestartDisposition', () => {
     expect(acquireRegistryLease).not.toHaveBeenCalled();
   });
 
-  it('retires a survivor whose Connected Account model address ended with the previous daemon, and only that one', async () => {
+  it('retires only the daemon-started survivor whose Connected Account model address ended with the previous daemon', async () => {
     const attached = (sessionId: string, pid: number, ref: Record<string, unknown>) => tracked({
       pid,
       trackingKey: legacyPidSessionTrackingKey(pid),
@@ -89,13 +89,21 @@ describe('reconcileAgentRuntimeRestartDisposition', () => {
     const connected = attached('session-connected', 1001, { ...model, source: 'connected_account', endpointTemplateId: 'api',
       purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' } });
     const native = attached('session-native', 1002, { ...model, source: 'native' });
+    const terminalConnected: TrackedSession = {
+      ...connected,
+      trackingKey: legacyPidSessionTrackingKey(1003),
+      pid: 1003,
+      happySessionId: 'session-terminal-connected',
+      startedBy: 'terminal',
+    };
     const retireSession = vi.fn(async () => ({ status: 'stopped' }) as never);
 
-    await reconcileAgentRuntimeRestartDisposition({ trackedSessions: [connected, native], retireSession,
+    await reconcileAgentRuntimeRestartDisposition({ trackedSessions: [connected, native, terminalConnected], retireSession,
       acquireRegistryLease: vi.fn() as never });
 
     expect(retireSession.mock.calls).toEqual([['session-connected']]);
     expect(native.agentRuntimeRunnerRestartDisposition).toBeUndefined();
+    expect(terminalConnected.agentRuntimeRunnerRestartDisposition).toBeUndefined();
   });
 
   it('fails closed for a catalogued native Agent before its lazy runtime registration activates', async () => {
@@ -146,6 +154,15 @@ describe('reconcileAgentRuntimeRestartDisposition', () => {
 
     expect(current.agentRuntimeRunnerRestartDisposition)
       .toBe('runner_authority_unavailable');
+  });
+
+  it('leaves an older terminal running and still says why its Session can\'t be resumed beside it', async () => {
+    const current = tracked({ startedBy: 'terminal' });
+    const retireSession = vi.fn();
+    await reconcileAgentRuntimeRestartDisposition({ trackedSessions: [current], retireSession,
+      acquireRegistryLease: (async () => ({ registry: { contributes: { agentDefinitionsById: new Map() } }, release: async () => undefined })) as never });
+    expect(current.agentRuntimeRunnerRestartDisposition).toBe('runner_authority_unavailable');
+    expect(retireSession).not.toHaveBeenCalled();
   });
 
   it('marks only a current daemon-owned native Agent runtime unavailable after restart', async () => {

@@ -38,19 +38,26 @@ export function resolveReattachedRunnerAgentInvocationContext(
   spawnOptions?: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'>,
 ): TrackedSession['runnerAgentInvocationContext'] {
   if (
-    marker.startedBy !== 'daemon'
+    (marker.startedBy !== 'daemon' && !(marker.startedBy === 'terminal' && spawnOptions))
     || !marker.agentRuntimeDaemonServiceAuthorityFilePath
     || typeof marker.cwd !== 'string'
     || !marker.cwd.trim()
   ) return undefined;
 
   // The Session's own admitted start, which its runner reported, names the Preset of its Crew row.
-  const profileId = readLaunchValuesPresetIdV1({ profileId: spawnOptions?.profileId,
-    admittedPreset: readSessionCreationCorrespondence(marker.metadata)?.recipe.admittedPresetSecretBindingsV1 });
+  const admittedPreset = readSessionCreationCorrespondence(marker.metadata)?.recipe.admittedPresetSecretBindingsV1;
+  const profileId = readLaunchValuesPresetIdV1({ profileId: spawnOptions?.profileId, admittedPreset });
+  // The keys picked for this start; the marker's launch record leaves them out.
+  const picked = (admittedPreset?.exactNames ?? []).flatMap(name => {
+    const binding = admittedPreset?.bindings[name];
+    return binding ? [[name, binding] as const] : [];
+  });
+  const secretReferenceOverlay = spawnOptions?.secretReferenceOverlay
+    ?? (picked.length > 0 ? { v: 1 as const, bindings: Object.fromEntries(picked) } : undefined);
   return Object.freeze({
     cwd: marker.cwd,
     ...(profileId ? { profileId } : {}),
-    ...(spawnOptions?.secretReferenceOverlay ? { secretReferenceOverlay: spawnOptions.secretReferenceOverlay } : {}),
+    ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
     environment: Object.freeze({}),
     providerBindingActive: Boolean(
       marker.runnerManagedDependencyRetentionV1

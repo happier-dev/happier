@@ -22,6 +22,7 @@ import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protoc
 import { CATALOG_AGENT_IDS } from '@/agent/catalog/ids';
 import {
   SessionRunnerRespawnDescriptorV1Schema,
+  type SessionRunnerRespawnDescriptorV1,
   replaceSessionRunnerRespawnModelBinding,
   writeSessionRunnerRespawnDescriptorForPersistence,
 } from './processSupervision/sessionRunnerRespawnDescriptor';
@@ -465,6 +466,7 @@ export type WriteSessionMarkerOptions = Readonly<{
   preserveRunnerManagedDependencyRetention?: boolean;
   preserveMaterializedStateObservationBinding?: boolean;
   preserveCommandSecretCustody?: boolean;
+  preserveAgentRuntimeDaemonServiceAuthorityPath?: boolean;
   /** The held-Agent owner replaces the list itself; every other writer keeps it. */
   preserveHeldAgents?: boolean;
   adoptCanonicalSessionIdFromPidPlaceholder?: boolean;
@@ -679,11 +681,9 @@ async function writeSessionMarkerUnlocked(
       ? existingMarkerFromDisk
           .runnerManagedDependencyRetentionV1
       : undefined;
-  const preservedRespawn =
-    marker.respawn === undefined
-    && existingMarkerFromDisk?.respawn
-    && marker.startedBy === 'daemon'
-    && existingMarkerFromDisk.startedBy === 'daemon'
+  const sameStartedRunner =
+    (marker.startedBy === 'daemon' || marker.startedBy === 'terminal')
+    && existingMarkerFromDisk?.startedBy === marker.startedBy
     && marker.processStartTimeMs !== undefined
     && sessionMarkerProcessOwnershipMatches(
       existingMarkerFromDisk,
@@ -691,9 +691,12 @@ async function writeSessionMarkerUnlocked(
         happySessionId: marker.happySessionId,
         processStartTimeMs: marker.processStartTimeMs,
       },
-    )
-      ? existingMarkerFromDisk.respawn
-      : undefined;
+    );
+  const preservedRespawn = sameStartedRunner && marker.respawn === undefined
+    ? existingMarkerFromDisk?.respawn : undefined;
+  const preservedAuthorityPath = options.preserveAgentRuntimeDaemonServiceAuthorityPath
+    && sameStartedRunner && marker.agentRuntimeDaemonServiceAuthorityFilePath === undefined
+    ? existingMarkerFromDisk?.agentRuntimeDaemonServiceAuthorityFilePath : undefined;
   const existingRunnerAgentSourceCustody =
     options.preserveRunnerAgentSourceCustody !== false
     &&
@@ -829,6 +832,7 @@ async function writeSessionMarkerUnlocked(
         }
       : {}),
     ...(preservedRespawn ? { respawn: preservedRespawn } : {}),
+    ...(preservedAuthorityPath ? { agentRuntimeDaemonServiceAuthorityFilePath: preservedAuthorityPath } : {}),
     ...(marker.sessionRunnerStartingMode === undefined
       && existingMarkerFromDisk?.sessionRunnerStartingMode !== undefined
       && marker.processStartTimeMs !== undefined
@@ -1125,6 +1129,7 @@ export async function updateSessionMarkerRunnerAgentCustody(
     processStartTimeMs: number;
     sourceCustody: PluginSourceCustodyV1;
     retention: RunnerManagedDependencyRetentionV1;
+    respawn?: SessionRunnerRespawnDescriptorV1;
     materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
     commandSecretCustody?: StoredSessionCommandSecretCustody;
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
@@ -1155,6 +1160,7 @@ export async function updateSessionMarkerRunnerAgentCustody(
     } = existing;
     await writeSessionMarkerUnlocked({
       ...rest,
+      ...(params.respawn ? { respawn: params.respawn } : {}),
       runnerAgentSourceCustodyV1: params.sourceCustody,
       runnerManagedDependencyRetentionV1:
         withRunnerManagedProviderAuthorityRetention(

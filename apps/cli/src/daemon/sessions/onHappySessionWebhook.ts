@@ -180,7 +180,7 @@ async function persistForegroundSessionMarker(input: Readonly<{
   });
   await (input.writeSessionMarkerFn ?? writeSessionMarker)({ trackingKey: input.tracked.trackingKey, pid: input.tracked.pid, happySessionId: input.sessionId,
     startedBy: input.metadata.startedBy ?? 'terminal', cwd: input.metadata.path, metadata: input.metadata,
-    processCommand, processCommandHash, processStartTimeMs });
+    processCommand, processCommandHash, processStartTimeMs }, { preserveAgentRuntimeDaemonServiceAuthorityPath: true });
   if (isCurrentTrackedSession(input.trackedSessionsByKey, input.tracked)) {
     invalidateProcessLaunchDiscovery(input.trackedSessionsByKey);
   }

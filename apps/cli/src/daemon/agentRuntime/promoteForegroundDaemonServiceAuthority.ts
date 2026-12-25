@@ -2,6 +2,8 @@ import type {
   RunnerAgentInvocationContext,
   TrackedSession,
 } from '@/daemon/types';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
 import {
   clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwned,
   updateSessionMarkerAgentRuntimeDaemonServiceAuthorityPath,
@@ -75,6 +77,7 @@ function resolveRetainedAgentCurrentnessProof(
 }
 
 export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
+  spawnOptions?: SpawnSessionOptions;
   requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
   materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
   happyHomeDir: string;
@@ -312,6 +315,9 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
       processStartTimeMs: runner.processStartTimeMs,
       sourceCustody: input.retainedAgent.sourceCustody,
       retention: runnerManagedDependencyRetentionV1,
+      respawn: input.spawnOptions
+        ? buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(input.spawnOptions) ?? undefined
+        : undefined,
       ...(input.materializedStateObservationBinding
         ? { materializedStateObservationBinding: input.materializedStateObservationBinding } : {}),
       ...(input.invocationContext.commandSecretCustody
@@ -377,6 +383,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     await removeStaleAuthority();
     return false;
   }
+  if (input.spawnOptions) tracked.spawnOptions = input.spawnOptions;
   tracked.commandSecretCustody = input.invocationContext.commandSecretCustody;
   if (requester) {
     tracked.requesterSessionRuntimeContext = requester;
