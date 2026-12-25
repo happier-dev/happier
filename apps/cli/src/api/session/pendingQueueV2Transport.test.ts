@@ -190,7 +190,7 @@ describe('pendingQueueV2Transport', () => {
         const content = mode === 'encrypted' ? { t: 'encrypted' as const, c: 'sealed-input' }
             : { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'prepared work' } } };
         const body = { localId: 'input', requestedAction, messageRole: 'user', targetMachineId: 'machine',
-            ...(content.t === 'encrypted' ? { ciphertext: content.c } : { content }) };
+            ...(content.t === 'encrypted' ? { ciphertext: content.c } : { content }), automatedInput: true };
         const authorize = vi.fn(() => ({ 'x-execution-proof': 'signed-enqueue' }));
         const controller = new AbortController();
         mockPost.mockResolvedValueOnce({ data: { ok: true, didWrite: true } });
@@ -262,7 +262,11 @@ describe('pendingQueueV2Transport', () => {
         })).rejects.toMatchObject({ code, status, retryable });
     });
 
-    it('uses the caller-bound authorization for the exact pending enqueue request without a bearer fallback', async () => {
+    it.each([
+        { sender: 'a person', executionAuthority: 'present_user', mark: {} },
+        { sender: 'an Agent', executionAuthority: 'account_automation', mark: { automatedInput: true } },
+        { sender: 'an unnamed sender', executionAuthority: undefined, mark: { automatedInput: true } },
+    ] as const)('signs the exact pending enqueue request for $sender, automated unless a person sent it, without a bearer fallback', async ({ executionAuthority, mark }) => {
         const body = {
             localId: 'input-1',
             content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'hello' } } },
@@ -275,14 +279,16 @@ describe('pendingQueueV2Transport', () => {
             token: 'daemon-token-must-not-cross',
             sessionId: 'session/with spaces',
             body,
+            ...(executionAuthority ? { executionAuthority } : {}),
             resolveAuthorizationHeaders,
         })).resolves.toMatchObject({ didWrite: true });
 
         expect(resolveAuthorizationHeaders).toHaveBeenCalledWith({
             method: 'POST',
             path: '/v2/sessions/session%2Fwith%20spaces/pending',
-            body,
+            body: { ...body, ...mark },
         });
+        expect(mockPost.mock.calls[0]?.[1]).toEqual({ ...body, ...mark });
         const requestConfig = mockPost.mock.calls[0]?.[2] as { headers?: Record<string, string> } | undefined;
         expect(requestConfig?.headers).toMatchObject({ 'x-execution-proof': 'signed' });
         expect(requestConfig?.headers).not.toHaveProperty('Authorization');
