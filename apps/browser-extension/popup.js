@@ -295,6 +295,7 @@ async function initPopup() {
   const pickElementBtn = document.getElementById('pickElementBtn');
   const captureConsoleBtn = document.getElementById('captureConsoleBtn');
   const consoleErrorBadge = document.getElementById('consoleErrorBadge');
+  const groupLogsNote = document.getElementById('groupLogsNote');
   const feedbackText = document.getElementById('feedbackText');
   const privacyFooterText = document.getElementById('privacyFooterText');
 
@@ -382,6 +383,7 @@ async function initPopup() {
     detachAllBtn.hidden = !vm.canDetachAll;
     disconnectBtn.hidden = !vm.connected;
     agentPointerBtn.hidden = !vm.supportsCdpAutomation;
+    groupLogsNote.hidden = !vm.supportsCdpAutomation;
     agentPointerBtn.setAttribute('aria-checked', String(vm.agentPointerVisible));
     refreshStatusBtn.textContent = vm.connected ? 'Refresh status' : 'Reconnect';
 
