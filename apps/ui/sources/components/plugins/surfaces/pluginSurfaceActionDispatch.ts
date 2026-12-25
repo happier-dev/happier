@@ -1954,8 +1954,7 @@ async function executeClientContributedAction(
     try {
         const needsAutomationAdmission = !preparedInput.isReadOnly && !input.readObservation && !automationInvocation;
         const mountScope = initial.registration.accountLifetime?.scope;
-        if ((activeOwnMountedUi || asksPersonOnly) && mountScope && (projectedAction.personOnly === true
-            || (needsAutomationAdmission && !automationContext.actionAutomationPort))) {
+        if ((activeOwnMountedUi || asksPersonOnly) && mountScope && (projectedAction.personOnly === true || needsAutomationAdmission)) {
             const mounted = await captureOwnMountedDeclarationAuthority(authority.serverId, mountScope, input.signal);
             automationAccount = mounted.account;
             declarationAuthority = mounted.authority;

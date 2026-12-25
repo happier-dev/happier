@@ -15667,7 +15667,7 @@ async function physicalHostApiCarrier(transport: 'hosted-web' | 'react-native',
 }
 
 describe('mounted Design hosted-web confirmation', () => {
-    it.each(['person', 'agent', 'mcp', 'cli', 'automation', 'cross-plugin', 'inactive', 'destructive', 'explicit Ask', 'previous Account'] as const)(
+    it.each(['person', 'person on a Board card', 'agent', 'mcp', 'cli', 'automation', 'cross-plugin', 'inactive', 'inactive Board card', 'destructive', 'explicit Ask', 'previous Account'] as const)(
         'applies the Design write policy for %s', async mode => {
             const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
             const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');
@@ -15702,7 +15702,10 @@ describe('mounted Design hosted-web confirmation', () => {
             nestedActionConfirmation.onShow = prompts;
             const authority = mode === 'automation' || mode === 'agent' || mode === 'mcp' || mode === 'cli'
                 ? 'account_automation' as const : 'present_user' as const;
-            const hostAction = { execute: vi.fn(), context: { serverId: lifetime.scope.serverId, authority } };
+            // A Board card's host already carries the owner of the person's automations.
+            const { createUiActionAutomationPortV1 } = await import('@/sync/ops/actions/actionAutomations');
+            const hostAction = { execute: vi.fn(), context: { serverId: lifetime.scope.serverId, authority,
+                ...(mode.endsWith('Board card') ? { actionAutomationPort: createUiActionAutomationPortV1(account) } : {}) } };
             const target = { pluginId, localId };
             const input = { title: 'New design' };
             const resolveContributedAction = resolveExactClientAction(activation.action);
@@ -15720,7 +15723,7 @@ describe('mounted Design hosted-web confirmation', () => {
                             occurrenceId: activation.action.occurrenceId, pluginVersion: '1.2.3' },
                         callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
                     });
-                    const carrier = await physicalHostApiCarrier('hosted-web', host, () => true, 'plain', requestSurface, mode !== 'inactive');
+                    const carrier = await physicalHostApiCarrier('hosted-web', host, () => true, 'plain', requestSurface, !mode.startsWith('inactive'));
                     try {
                         if (mode === 'previous Account') {
                             await expect(carrier.api.executeAction(target, input)).rejects.toMatchObject({
@@ -15736,7 +15739,7 @@ describe('mounted Design hosted-web confirmation', () => {
                 }
                 expect(effects).toHaveBeenCalledOnce();
                 // The declaration takes the person's press, whichever plugin's page they pressed it in.
-                expect(prompts).toHaveBeenCalledTimes(mode === 'person' || mode === 'cross-plugin' ? 0 : 1);
+                expect(prompts).toHaveBeenCalledTimes(mode.startsWith('person') || mode === 'cross-plugin' ? 0 : 1);
             } finally {
                 nestedActionConfirmation.onShow = null;
                 getStorage().setState(previous);
