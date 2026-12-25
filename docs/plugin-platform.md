@@ -8236,6 +8236,11 @@ Collection watch feed. A mounted Resource that declares `storage.account`
 can capture the same Account Storage handle in `createProducer`. It uses
 the admitted requester's retained custody and retires with the producer.
 
+Account-scoped plugin Settings follow the same requester (`settingsHost.ts`): work that another
+person asked for reads their own Settings with their own custody. Without that custody, or without the
+key to their encrypted Account, a read returns `requester_account_material_unavailable`. It never
+returns the installed Account's Settings or the declared defaults in their place.
+
 Editors may change content while retaining existing relations. Changing a
 Collection or host relation field is owner-only; grantee attempts return
 `collection_relation_unavailable` for both existing and missing targets, without

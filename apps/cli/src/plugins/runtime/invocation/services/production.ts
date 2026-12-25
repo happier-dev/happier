@@ -399,6 +399,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
     const storagePaths = params?.storagePaths;
     const createSettingsHost = createProductionPluginSettingsHostFactory({
         accountScoped: !!accountCredentialAuthority,
+        ...(params?.installedHostEventAccount ? { installedAccountId: params.installedHostEventAccount.accountId } : {}),
         ...(params?.accountSettingsRecordAdapter ? { accountSettingsRecordAdapter: params.accountSettingsRecordAdapter } : {}),
         ...(storagePaths ? { storagePaths } : {}),
         ...(params?.onPluginSettingsUnavailable ? { onPluginSettingsUnavailable: params.onPluginSettingsUnavailable } : {}),

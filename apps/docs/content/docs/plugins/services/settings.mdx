@@ -43,6 +43,10 @@ const watcher = accountSettings.watch((change) => {
 
 Use `{ kind: 'daemon' }` only for fields declared with daemon scope.
 
+On a computer shared with somebody else, Account settings belong to the person who asks for the
+work. If that computer can't read their settings, the operation fails with
+`requester_account_material_unavailable`; your code never gets the computer owner's values instead.
+
 A non-secret field id must be unique within its scope, so the same id may name
 one Account field and one daemon field. Secret ids share one plugin-wide
 namespace: a secret field or a top-level `secrets` entry cannot reuse any other

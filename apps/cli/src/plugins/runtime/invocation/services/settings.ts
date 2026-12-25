@@ -1163,6 +1163,8 @@ export function createStablePluginSettingsHost(params: Readonly<{
     }>[];
     recordStore: StablePluginSettingsRecordStore;
     broker: StablePluginEventsBroker;
+    /** Whose Account Settings an invocation uses when it isn't the executing Account's work. */
+    resolveRequesterOwner?(seed: PluginInvocationServicesSeed): Parameters<typeof createStablePluginSettingsOwner>[0] | null;
     /**
      * Reports each excluded group with its attributed admission error. Healthy
      * sibling groups retain the plugin's scoped Settings service.
@@ -1201,9 +1203,9 @@ export function createStablePluginSettingsHost(params: Readonly<{
                     const model = models.get(scope);
                     // Declarations remain describable before storage is ready.
                     // Each read/write/watch checks current persistence support.
-                    return model
-                        ? owner.bind({ model, seed })
-                        : unavailableScopedSettingsService(scope);
+                    if (!model) return unavailableScopedSettingsService(scope);
+                    const requester = scope === 'account' ? params.resolveRequesterOwner?.(seed) : null;
+                    return (requester ? createStablePluginSettingsOwner(requester) : owner).bind({ model, seed });
                 },
             });
         },

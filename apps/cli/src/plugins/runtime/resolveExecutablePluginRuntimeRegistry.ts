@@ -59,7 +59,6 @@ import { readPluginInvocationRequester, readRequesterAccountActionContext, readR
 import { createPluginTokenSessionReadPorts } from '@/session/services/pluginTokenSessionReads';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { createRequesterPluginSettingsSource, openRequesterAccountSettings } from '@/daemon/sessionEncryption/requesterPluginSettings';
 import {
     createPluginRuntimeOccurrenceId,
     type PluginRuntimeOccurrenceId,
@@ -8062,23 +8061,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         manifest: target.manifest, pluginId: reference.pluginId, contribution: seed.contribution,
                     });
                     if (!hostAccessRequests) throw new Error('Secret source HostAccess is unavailable');
-                    const runtimeServices = invocationServiceOwners.createOperationServices(seed, {
+                    const services = invocationServiceOwners.createOperationServices(seed, {
                         filesystemRoots: { pluginData: join(pluginStorePaths.storageDir, reference.pluginId, 'fs'), projects: new Map() },
                         executionKind: 'machine_native', hostAccessRequests, environment: {},
                     });
-                    // Secrets follow the requester through the seed; the Settings record needs the requester's own reader.
-                    const services: typeof runtimeServices = requester ? { ...runtimeServices,
-                        settings: { forScope(scope) {
-                            if (scope.kind !== 'account') return runtimeServices.settings.forScope(scope);
-                            return openRequesterAccountSettings({
-                                registry: resolvedRuntimeRegistryOwner, pluginId: reference.pluginId, signal: lifetime.signal,
-                                source: createRequesterPluginSettingsSource({
-                                    bootstrap: { credentials: requester.credentials, serverHttpBaseUrl: requester.serverHttpBaseUrl,
-                                        savedSecretOperationContext: requester },
-                                    isCurrent: () => requester.isCurrent(lifetime.signal), signal: lifetime.signal,
-                                }),
-                            });
-                        } } } : runtimeServices;
                     return { context: { plugin: seed.plugin, contribution: seed.contribution, surface: seed.surface,
                         invokedAtMs: lifetime.invokedAtMs, signal: lifetime.signal, services }, complete: lifetime.complete };
                 } catch (error) { lifetime.complete(); throw error; }

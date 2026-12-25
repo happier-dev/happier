@@ -99,6 +99,9 @@ describe('executeContributedAction requester Secret custody', () => {
         home.get('/v1/account/saved-secrets/resources/materials', async request =>
             accountByAuthorization.get(request.headers.authorization!) === custodianAccountId ? installedSecret.materials
                 : options.requesterHasSecret ? requesterSecret.materials : { resources: [] });
+        home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+        home.get('/v1/account/plugin-settings/:pluginId', async request => ({ status: 'present', revision: 1, content: { t: 'plain',
+            v: { v: 1, values: { region: accountByAuthorization.get(request.headers.authorization!) } } } }));
         const serverHttpBaseUrl = await home.listen({ host: '127.0.0.1', port: 0 });
         onTestFinished(() => home.close());
         vi.stubEnv('HAPPIER_SERVER_URL', serverHttpBaseUrl);
@@ -125,7 +128,11 @@ describe('executeContributedAction requester Secret custody', () => {
         const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
             manifest: createPluginManifestV2Fixture({ id: pluginId,
                 secrets: [{ id: secretId, custody: 'account' }],
-                contributes: { actions: [
+                contributes: { settings: [{ id: 'preferences', version: 1, title: 'Preferences', scope: 'account', target: { kind: 'plugin' },
+                    fields: [{ id: 'region', title: 'Region', schema: { type: 'string' } }] }], actions: [
+                    { id: 'region', title: 'Read region', scopes: ['global'], surfaces: ['cli', 'ui'],
+                        placementBindings: ['composer.primary'],
+                        dangerLevel: 'safe', execution: { target: 'daemon' } },
                     { id: 'read', title: 'Read token', scopes: ['global'], surfaces: ['cli', 'ui'],
                         placementBindings: ['composer.primary'],
                         dangerLevel: 'safe', execution: { target: 'daemon' } },
@@ -150,6 +157,8 @@ describe('executeContributedAction requester Secret custody', () => {
                     const owners = { '${installedSecretValue}': 'installed', '${requesterSecretValue}': 'requester' };
                     return { read: owners[await context.services.secrets.get('${secretId}')] ?? 'other' };
                 });
+                api.actions.register('region', async (_input, context) =>
+                    ({ region: await context.services.settings.forScope({ kind: 'account' }).get('region') }));
                 api.actions.register('ping', async () => ({ pong: true }));
                 api.actions.register('notify', async (input, context) => ({ deliveries: (await context.services.notifications.send({
                     clientRequestId: input.clientRequestId, categoryId: 'notices', title: 'Notice',
@@ -230,8 +239,8 @@ describe('executeContributedAction requester Secret custody', () => {
                 RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, pressRequest(localId, input), actorAccountId,
                 { v: 1, machineId, invocationKind: 'hostPresentedComposer', sessionIds: [] }, role),
             /** A Workflow step enters here with the bootstrap its Run retained for the requester. */
-            invokeWorkflowStep: (requesterSessionBootstrap: AdmittedRequesterSessionBootstrap) => rpc.invokeLocal(
-                RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, pressRequest('read'), { rpcContext: {
+            invokeWorkflowStep: (requesterSessionBootstrap: AdmittedRequesterSessionBootstrap, localId = 'read') => rpc.invokeLocal(
+                RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, pressRequest(localId), { rpcContext: {
                     requesterSessionBootstrap, callerAuthority: 'account_automation', verifyMachineAdmissionCurrent: async () => true,
                     machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId, machineId, installationId,
                         role: 'manage', encryptionMode: 'plain' } } }),
@@ -263,6 +272,23 @@ describe('executeContributedAction requester Secret custody', () => {
             snapshot: null, settingsWithheld: true, serverHttpBaseUrl: session.admitted.serverHttpBaseUrl, isCurrent: async () => true });
         expect(await ingress.invokeWorkflowStep({ ...session.admitted, settingsWithheld: true, savedSecretOperationContext: withheld }))
             .toMatchObject({ ok: false, code: 'requester_account_material_unavailable' });
+    });
+
+    it('reads the plugin Settings of the person who asks, never the installed Account\'s in their place', async () => {
+        const { runtime, session, signedRoot, invoke } = await createRequesterFixture();
+        const ingress = createMachineIngress(runtime);
+        expect(await ingress.press('region', custodianAccountId)).toEqual({ ok: true, result: { region: custodianAccountId } });
+        expect(await ingress.invokeWorkflowStep(session.admitted, 'region')).toEqual({ ok: true, result: { region: requesterAccountId } });
+        // Without their sign-in, or without the key to their encrypted Account, this computer can't know their choice.
+        const refused = { ok: false, code: 'requester_account_material_unavailable' };
+        expect(await ingress.press('region', requesterAccountId)).toMatchObject(refused);
+        const withheld = createInvocationSavedSecretOperationContextV1({ credentials: session.admitted.credentials,
+            snapshot: null, settingsWithheld: true, serverHttpBaseUrl: session.admitted.serverHttpBaseUrl, isCurrent: async () => true });
+        expect(await ingress.invokeWorkflowStep({ ...session.admitted, settingsWithheld: true, savedSecretOperationContext: withheld }, 'region'))
+            .toMatchObject(refused);
+        const carrier = await session.admitted.projectExternalActionAuthorization(signedRoot(true), serverIdentityId);
+        if (!carrier) throw new Error('The requester projection refused the signed root');
+        expect(await invoke(carrier, 'region')).toMatchObject({ matched: true, result: { ok: false, errorCode: refused.code } });
     });
 
     it('applies the same Secret custody to a Machine RPC action.invoke', async () => {
