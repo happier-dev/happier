@@ -78,6 +78,8 @@ import { readOwnSessionMachineWorkspace } from '@/session/machineControlLocality
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { cmdSessionReviewStart } from '@/cli/commands/session/review/start';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { execFileSync } from 'node:child_process';
@@ -1017,8 +1019,8 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   await writeFile(join(home.baseDir, 'changed.txt'), 'two\n');
   await device.saveActions({});
   const engineId = 'agent:happier.agent.claude/claude';
-  const act = async (actionId: 'review.start' | 'review.new_round', input: object) => await runWithServerHttpBaseUrl(home.baseUrl, () =>
-    createCliActionExecutorFromCredentials({ credentials: device.credentials, externalActionClient: true, serverId, serverApiUrl: home.baseUrl,
+  const act = async (actionId: 'review.start' | 'review.new_round', input: object, named: { machineId?: string } = {}) => await runWithServerHttpBaseUrl(home.baseUrl, () =>
+    createCliActionExecutorFromCredentials({ ...named, credentials: device.credentials, externalActionClient: true, serverId, serverApiUrl: home.baseUrl,
       serverIdentityId: home.serverId, readCredentials: async () => device.credentials, resolveServerFeaturesSnapshot: () => features })
       .execute(actionId, { sessionId, ...input }, { surface: 'cli', authority: 'present_user', actionRequestId: randomUUID() }));
   const review = await act('review.start', { instructions: 'Check it', permissionMode: 'read_only', reviewers: [{ kind: 'engine', engineId }],
@@ -1045,6 +1047,19 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   expect(next, JSON.stringify({ next, started })).toMatchObject({ ok: true, result: { runId: 'review-run-2' } });
   expect(started[1]).toMatchObject({ runId: 'review-run-1', actionId: 'review.new_round', asks: guest.accountId, key: { discussionId: record.id } });
 
+  // The same when they name that computer, and with the command of its own: the engines are still the ones of that computer.
+  fixture.signatures.length = 0;
+  const named = await act('review.start', { instructions: 'Check it', permissionMode: 'read_only', reviewers: [{ kind: 'engine', engineId }],
+    source: { kind: 'workingTree' } }, { machineId: home.machineId });
+  expect(named, JSON.stringify(named)).toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId: 'review-run-3' } }] } });
+  expect(fixture.signatures.map(path => path.split('/').at(-2))).toEqual(['review.engines.list', 'execution.run.start']);
+  const output = captureStdoutJsonOutput<{ ok: boolean }>();
+  await runWithServerHttpBaseUrl(home.baseUrl, () => cmdSessionReviewStart(['review', 'start', sessionId, '--engines', engineId, '--instructions', 'Check it',
+    '--permission-mode', 'read_only', '--json'], { readCredentialsFn: async () => device.credentials })).finally(() => output.restore());
+  expect(output.json(), JSON.stringify(output.json())).toMatchObject({ ok: true });
+  expect(started).toHaveLength(4);
+  expect(fixture.signatures.map(path => path.split('/').at(-2))).toEqual(['review.engines.list', 'execution.run.start', 'review.engines.list', 'execution.run.start']);
+
   // The Session has stopped: both say what the person can do, and start nothing.
   await endOwnProcess();
   const again = await act('review.new_round', { runId: 'review-run-1', continuedReviewId: record.id });
@@ -1054,7 +1069,7 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
     failureCause: { phase: 'execution_authorization', nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } };
   expect(again, JSON.stringify(again)).toMatchObject({ ok: false, ...stopped });
   expect(another, JSON.stringify(another)).toMatchObject({ result: { results: [{ ok: false, ...stopped }] } });
-  expect(started).toHaveLength(2);
+  expect(started).toHaveLength(4);
 }, 180_000);
 
 it("runs no command for an encrypted guest who can only use the computer", async () => {

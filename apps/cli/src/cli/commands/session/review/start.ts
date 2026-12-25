@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import chalk from 'chalk';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { reviewReviewersForEngineIdsV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
@@ -70,7 +72,7 @@ export async function cmdSessionReviewStart(
     process.exit(1);
   }
 
-  const executor = createCliActionExecutorFromCredentials({ credentials });
+  const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true });
   const sessionTarget = await executor.resolveSessionTarget(idOrPrefix);
   if (!sessionTarget.ok) {
     if (json) {
@@ -90,6 +92,8 @@ export async function cmdSessionReviewStart(
   // The request itself names the Session: an Agent's shell sends only the input. A `target` already names its own place.
   const input: ReviewStartInput = reviewed.target ? reviewed : { ...reviewed, sessionId };
   const started = await executor.execute('review.start', input, {
+    surface: 'cli',
+    actionRequestId: randomUUID(),
     defaultSessionId: sessionId,
   });
   const receipt = readReviewStartActionResultV1(started, input);

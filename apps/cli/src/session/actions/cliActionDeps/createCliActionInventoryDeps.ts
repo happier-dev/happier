@@ -333,6 +333,8 @@ async function probeActionConfigOptionsBestEffort(params: Readonly<{
 export function createCliActionInventoryDeps(params: Readonly<{
   machineRecipesRead?: ActionExecutorDeps['machineRecipesRead'];
   localMachineId?: string;
+  /** Only the computer's own daemon has it; a person's device that names a computer doesn't become it. */
+  machineActionDirectTargetTransport?: import('./types').CliActionDepsParams['machineActionDirectTargetTransport'];
   projectModelsForAccount?: import('./types').CliActionDepsParams['projectModelsForAccount'];
   readHomeDomainAction?: () => ActionExecutorDeps['homeDomainAction'];
   /** Lazy because the Machine inventory owner is composed after the Account catalog owner. */
@@ -661,7 +663,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       // A person's own device asks the computer that runs the Session: only that one knows its engines.
       const sessionMachineId = sessionId && !context.externalActionExecutionAuthorization
         ? normalizeStringValue((await readSessionMetadataForId(sessionId, context.signal))?.machineId) : '';
-      if (sessionMachineId && sessionMachineId !== params.localMachineId) {
+      if (sessionMachineId && sessionMachineId !== params.machineActionDirectTargetTransport?.machineId) {
         const answer = await params.dispatchOriginalAccountMachineAction?.({ actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1,
           machineId: sessionMachineId, context: { ...context, actionRequestId: randomUUID() },
           input: { ...query, sessionId: null, machineId: sessionMachineId },

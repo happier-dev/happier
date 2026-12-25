@@ -68,7 +68,7 @@ describe('happier session review start command', () => {
       expect(execute).toHaveBeenCalledWith(
         'review.start',
         expect.objectContaining({ reviewers: [{ kind: 'engine', engineId: 'engine-1' }], instructions: 'Review.', changeType: 'uncommitted', base: { kind: 'none' } }),
-        { defaultSessionId: 'sess-review-1' },
+        expect.objectContaining({ surface: 'cli', defaultSessionId: 'sess-review-1' }),
       );
       expect(output.json()).toMatchObject({ ok: true, kind: 'session_review_start', data: { results, reviewRound } });
     } finally {
@@ -103,7 +103,7 @@ describe('happier session review start command', () => {
       expect(output.json()).toEqual(expect.objectContaining({ ok: true, kind: 'session_review_start' }));
       expect(execute).toHaveBeenCalledWith('review.start', expect.objectContaining({
         reviewers, sourceSession, outputs: ['walkthrough'], scope: 'changes',
-      }), { defaultSessionId: 'sess-review-1' });
+      }), expect.objectContaining({ surface: 'cli', defaultSessionId: 'sess-review-1' }));
     } finally {
       output.restore();
     }
