@@ -97,6 +97,7 @@ await ensureWorkspacePackagesBuiltForComponent(process.argv[1], { env: process.e
     timeoutMs: null,
     // The log file stays on the computer that ran the test; say here why a build failed.
     echoStderrLine: () => true,
+    echoStdoutLine: (line) => /\berror TS\d+/.test(line),
   });
 }
 

@@ -139,6 +139,8 @@ type RunLoggedCommandParams = {
   // Lines the caller's console should see as they arrive (for example the
   // launcher's admission progress); every line still goes to stderrPath.
   echoStderrLine?: (line: string) => boolean;
+  // The same for stdout, where the TypeScript compiler writes its errors.
+  echoStdoutLine?: (line: string) => boolean;
 };
 
 function echoSelectedLines(source: NodeJS.ReadableStream, select: (line: string) => boolean): void {
@@ -182,6 +184,7 @@ export async function runLoggedCommandWithOutcome(
   child.stdin?.on('error', () => {});
   child.stdin?.end(params.stdin);
   if (params.echoStderrLine && child.stderr) echoSelectedLines(child.stderr, params.echoStderrLine);
+  if (params.echoStdoutLine && child.stdout) echoSelectedLines(child.stdout, params.echoStdoutLine);
 
   const timeoutMs = params.timeoutMs === null ? null : params.timeoutMs ?? 120_000;
   const streamDrainTimeoutMs = Math.max(10_000, Math.min(timeoutMs ?? 120_000, 120_000));
