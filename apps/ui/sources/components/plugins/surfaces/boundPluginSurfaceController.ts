@@ -1271,7 +1271,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     const isMachineUseCall = (method: PluginUiHostMethodV1, payload: unknown): boolean => {
         if (method !== 'executeAction') return false;
         const parsed = PluginUiExecuteActionRequestV1Schema.safeParse(payload);
-        if (!parsed.success) return false;
+        // An Action of the App itself carries no such declaration.
+        if (!parsed.success || PluginInvocableActionIdSchema.safeParse(parsed.data.action).success) return false;
         const action = typeof parsed.data.action === 'string'
             ? { pluginId: input.facts.pluginId, localId: parsed.data.action } : parsed.data.action;
         return readContributedActionMachineAdmissionV1(action) === 'use'
@@ -1938,7 +1939,11 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             if (request.method === 'executeAction' && notice?.addMachine && error.remediation === undefined) {
                 return { ...error, message: error.message ?? notice.sentence, remediation: { kind: 'openSettings', path: MACHINES_ADD_ROUTE } };
             }
-            return error.message || !sentence ? undefined : { ...error, message: sentence };
+            // The Machine answers; the person's role on it is what refused the call.
+            const reason = sentence ?? (request.method === 'executeAction' && !canManageActions()
+                && error.diagnostics.includes('host_api_method_unavailable:executeAction')
+                ? t('toolView.actionOutcome.cause.machineManageRequired') : undefined);
+            return error.message || !reason ? undefined : { ...error, message: reason };
         },
         isConnectionPending: (error, request, options) => isConnectionPending(error.diagnostics, request, options),
         isMachineAvailable: () => readActionInputFacts().daemonReachable !== false,

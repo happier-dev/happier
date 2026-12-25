@@ -210,6 +210,26 @@ it.each(['own', 'parent'] as const)('keeps a Can-use plugin view readable while 
     expect(controller.actionsReadOnly).toBe(false);
 });
 
+it('says in words that an Action needs Manage on another person\'s Machine', async () => {
+    const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+        access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+    storage.setState({ machineListByServerId: { [FACTS.serverId]: [shared] }, machineListStatusByServerId: { [FACTS.serverId]: 'idle' } });
+    const onMachineUnavailable = vi.fn();
+    const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, onMachineUnavailable } });
+    onTestFinished(() => controller.dispose());
+    const refused = await controller.hostApi.handleRequest(request('executeAction', {
+        action: { pluginId: 'happier.design', localId: 'work/list-repo' }, input: {} }));
+    expect(refused).toMatchObject({ code: 'unavailable', diagnostics: ['host_api_method_unavailable:executeAction'],
+        message: t('toolView.actionOutcome.cause.machineManageRequired') });
+    // The App's own Actions have another kind of name; they are refused the same way.
+    expect(await controller.hostApi.handleRequest(request('executeAction', { action: 'projects.compute.exec', input: {} }))).toEqual(refused);
+    // The Machine itself answers, so nothing is said about reaching it.
+    expect(onMachineUnavailable).not.toHaveBeenCalled();
+    const { code, message } = refused as { code: string; message: string };
+    await expect(controller.hostApi.handleRequest(request('presentActionFailure', { ok: false, errorCode: code, message })))
+        .resolves.toMatchObject({ reason: t('toolView.actionOutcome.cause.machineManageRequired') });
+});
+
 it('admits Can-use executeAction for an Environment database target and for the reads Home opens to Machine Use', async () => {
     // P3 M7: Home carries an Environment database Action with Machine Use; the mount consumes the same
     // projector decision instead of withdrawing every Action for a chosen editor.
