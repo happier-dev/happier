@@ -4,7 +4,8 @@ import * as React from 'react';
 import { describe, expect, it, vi, afterAll, afterEach, beforeEach } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { resetDynamicModelProbeCacheForTests } from '@/sync/domains/models/dynamicModelProbeCache';
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { NEW_SESSION_MODEL_PROBE_TIMEOUT_MS } from '@/components/sessions/new/modules/newSessionCapabilityProbeTimeoutMs';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -20,6 +21,8 @@ const preflight = await installNewSessionPreflightHarness((...args) => capabilit
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { useNewSessionPreflightModelsState } = await import('./useNewSessionPreflightModelsState');
 const probeCache = await import('@/sync/domains/models/dynamicModelProbeCache');
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { t } = await import('@/text');
 beforeEach(async () => {
     await preflight.reset();
     probeCache.resetDynamicModelProbeCacheForTests();
@@ -123,6 +126,65 @@ describe('useNewSessionPreflightModelsState', () => {
         cwd: '/repo',
         profileId: 'profile-a',
       }),
+    });
+  });
+
+  describe('with an account of the person picked on somebody else\'s computer', () => {
+    beforeEach(() => { capabilityRpc.mockReset(); capabilityRpc.mockResolvedValue({ ok: true, result: { availableModels: [{ id: 'model-a', name: 'Model A' }], supportsFreeform: false } }); });
+    const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
+      access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready' } });
+    const own = createMachineFixture({ id: 'own-machine', activeAt: Date.now() });
+    const picked = { source: 'connected', selection: 'profile', profileId: 'journey' } as const;
+    const listModels = async (machines: (typeof own)[], binding: typeof picked | Readonly<{ source: 'native' }> = picked) => {
+      act(() => {
+        storage.setState({ machines: {}, profileScope: { serverId: preflight.serverId, accountId: 'preflight-account' } });
+        storage.getState().applyMachines(machines, true);
+      });
+      const probeContext = { cacheKeySuffixParts: [binding.source], capabilityParams: {
+        connectedServices: { v: 2 as const, bindingsByServiceId: { 'happier.agent.droid/factory-cloud': binding } } } };
+      return await renderHook(() => useNewSessionPreflightModelsState({
+        backendTarget: { kind: 'backend', backendId: 'droid' },
+        selectedMachineId: shared.id,
+        capabilityServerId: preflight.serverId,
+        cwd: '/home/owner/repo',
+        includeConfiguredDefaultModel: true,
+        probeContext,
+      }));
+    };
+
+    it('asks the person\'s own computer, without the other computer\'s folder', async () => {
+      const hook = await listModels([shared, own]);
+      await waitForHomeGovernance(() => expect(hook.getCurrent().preflightModels?.availableModels).toHaveLength(1));
+      expect(capabilityRpc.mock.calls.map(([machineId]) => machineId)).toEqual([own.id]);
+      expect(capabilityRpc.mock.calls[0]?.[1].params).toMatchObject({ connectedServices: { bindingsByServiceId: { 'happier.agent.droid/factory-cloud': picked } } });
+      expect(capabilityRpc.mock.calls[0]?.[1].params).not.toHaveProperty('cwd');
+      expect(capabilityRpc.mock.calls[0]?.[1].params).not.toHaveProperty('includeConfiguredDefaultModel');
+      await hook.unmount();
+    });
+
+    it('says that a computer of their own is needed when none is online', async () => {
+      capabilityRpc.mockResolvedValue({ ok: false, error: { code: 'connected-service-preflight-failed' } } as never);
+      const hook = await listModels([shared, createMachineFixture({ id: 'own-stopped', active: false, activeAt: 1 })]);
+      await waitForHomeGovernance(() => expect(hook.getCurrent().probe.failed).toBe(true));
+      expect(hook.getCurrent().probe.refreshErrorMessage).toBe(t('settingsProviders.errors.ownComputerNeededDescription'));
+      await hook.unmount();
+    });
+
+    it('names the own computer that lacks the Agent', async () => {
+      capabilityRpc.mockResolvedValue({ ok: true, result: { source: 'unavailable', availableModels: [], supportsFreeform: true,
+        failureCause: { phase: 'client_start', failureReason: 'unknown', code: 'agent_cli_missing' } } } as never);
+      const hook = await listModels([shared, { ...own, metadata: { ...own.metadata!, displayName: 'Desk' } }]);
+      await waitForHomeGovernance(() => expect(hook.getCurrent().probe.refreshErrorMessage)
+        .toBe(t('settingsAgents.detailPage.notInstalledOnMachine', { machine: 'Desk' })));
+      await hook.unmount();
+    });
+
+    it('leaves the other computer\'s own sign-in to that computer', async () => {
+      const hook = await listModels([shared, own], { source: 'native' });
+      await waitForHomeGovernance(() => expect(capabilityRpc).toHaveBeenCalled());
+      expect(capabilityRpc.mock.calls[0]?.[0]).toBe(shared.id);
+      expect(capabilityRpc.mock.calls[0]?.[1].params).toMatchObject({ cwd: '/home/owner/repo' });
+      await hook.unmount();
     });
   });
 

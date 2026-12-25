@@ -36,6 +36,10 @@ import type { ProbedResourceFailure } from '@/sync/runtime/probedResources/creat
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { presentCapabilityInvokeFailure } from '@/components/capabilities/status/presentCapabilityInvokeFailure';
 import { readSessionAgentAvailabilityFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { resolvePickedAccountModelsMachineId } from '@/providers/actions/pickedAccountModelsMachine';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storageStore';
+import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { t } from '@/text';
 
 /** With no Machine nobody can list the vendor's models, so the answer is an unpublished catalog: its default or a typed ID. */
@@ -362,7 +366,15 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         const availability = hasCurrentIdentity
             ? readSessionAgentAvailabilityFailure(failure.errorCode ?? failure.failureCause?.code)
             : null;
-        const refreshErrorMessage = availability === 'notInstalled' && agentType
+        // With a picked account another computer than the chosen one may have answered.
+        const listed = hasCurrentIdentity && connectedAccountSelected && params.selectedMachineId && (failure.errorCode || availability)
+            ? resolvePickedAccountModelsMachineId(params.capabilityServerId, params.selectedMachineId) : params.selectedMachineId;
+        const listedOn = listed ? resolveServerScopedMachine(storage.getState(), params.capabilityServerId, listed) : null;
+        const refreshErrorMessage = availability === 'notInstalled' && listedOn && listed !== params.selectedMachineId
+            ? t('settingsAgents.detailPage.notInstalledOnMachine', { machine: getMachineDisplayName(listedOn) ?? listedOn.id })
+            : connectedAccountSelected && listedOn?.isShared && hasCurrentIdentity && failure.errorCode
+            ? t('settingsProviders.errors.ownComputerNeededDescription')
+            : availability === 'notInstalled' && agentType
             ? t('settingsAgents.detailPage.installTitle', { agent: resolveAgentCatalogTitle(agentType) })
             : hasCurrentIdentity && failure.errorCode
                 ? presentCapabilityInvokeFailure({ errorCode: failure.errorCode, retryable: failure.retryable })
@@ -378,7 +390,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
             ...(dynamicProbeEnabled && preflightModelsKey && enabled && !hostedCatalogUnlisted ? { onRefresh } : {}),
         };
-    }, [agentType, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, teamCatalogSelected]);
+    }, [agentType, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, teamCatalogSelected, connectedAccountSelected, params.capabilityServerId, params.selectedMachineId]);
     const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed
         && configuredModel?.key === preflightModelsKey && configuredModel.observedAt === refreshedAt ? configuredModel.model : null;
     return { usesNativeCatalog: !teamCatalogSelected && !usesHostedCatalog, connectedAccountSelected, preflightModels: currentModels,
