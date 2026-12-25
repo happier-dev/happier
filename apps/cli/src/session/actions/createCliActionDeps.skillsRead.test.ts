@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliActionDeps } from './createCliActionDeps';
 import { readReadOnlySkillContentV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -38,7 +39,12 @@ const boundary = await vi.hoisted(async () => {
   vi.stubEnv('HAPPIER_HOME_DIR', taskHome);
   return { taskHome, get: vi.fn(), post: vi.fn() };
 });
-vi.mock('axios', () => ({ default: { defaults: {}, get: boundary.get, post: boundary.post } }));
+// Only the two sending methods are replaced; the Home request client reads the rest of Axios.
+vi.mock('axios', async importOriginal => {
+  const original = await importOriginal<typeof import('axios')>();
+  Object.assign(original.default, { get: boundary.get, post: boundary.post });
+  return original;
+});
 
 describe('CLI skills.read real dependencies', () => {
   it('reads the listed qualified native identity through the advertised input contract', async () => {
@@ -79,12 +85,17 @@ describe('CLI skills.read real dependencies', () => {
     const target = { kind: 'session' as const, sessionId };
     const request = { sessionId, name: 'review' };
     const envelope = { v: 1 as const, requestId: 'remote-skill-read', target, input: request };
-    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-skill-proof', binding: {
+    // The Home answers for the person who asked. The computer's own Account is another one.
+    boundary.get.mockResolvedValue({ status: 200, data: createAccountEncryptionCurrentnessFixture() });
+    const authorization = await projectRequesterAccountActionAuthorization({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-skill-proof', binding: {
       accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
       serverIdentityId: 'home', machineId: 'reader-machine', installationId: 'installation',
       actionId, requestId: envelope.requestId, target, accountEncryptionMode: 'plain',
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-    } });
+    } }), serverIdentityId: 'home', bootstrap: { credentials: { token: 'requester-bearer', encryption: null },
+      attribution: { accountId: 'requester', serverId: 'home', machineId: 'reader-machine', installationId: 'installation' },
+      serverHttpBaseUrl: 'https://home.example.test', isCurrent: async () => true } });
+    if (!authorization) throw new Error('The requester was not admitted');
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
     const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
       externalActionTarget: target, externalActionExecutionAuthorization: authorization,
@@ -107,7 +118,7 @@ describe('CLI skills.read real dependencies', () => {
       }) } };
       throw new Error(`Unexpected signed skill read: ${path}`);
     });
-    const deps = createCliActionDeps({ token: 'requester-bearer', credentials: { token: 'requester-bearer', encryption: null },
+    const deps = createCliActionDeps({ token: 'installed-bearer', credentials: { token: 'installed-bearer', encryption: null },
       sessionId: sourceSessionId, mode: 'plain', ctx: null, serverId: 'home', serverIdentityId: 'home',
       serverHttpBaseUrl: 'https://home.example.test', externalActionMachineRequestPrivateKey: keys.secretKey,
       externalActionMachineInstallationId: 'installation', sessionActionRpcTransport: async invocation => {
