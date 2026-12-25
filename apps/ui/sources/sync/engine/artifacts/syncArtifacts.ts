@@ -19,7 +19,8 @@ import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type Appr
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerAccountScopesEqual, createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { digest } from '@/platform/digest';
 import { fetchChanges, fetchCurrentChangesCursor } from '@/sync/api/session/apiChanges';
@@ -355,13 +356,14 @@ function readArtifactSealActor(params: Readonly<{ credentials: AuthCredentials; 
 export type ReadArtifactShareAdmissions = Parameters<typeof admitArtifactRecipientsV1>[1]['readRecorded'];
 
 /** The person's own record of the Artifacts they shared, read once for a whole pass and only when somebody waits for a key. */
-function readRecordedArtifactShares(params: Readonly<{ serverId?: string; signal?: AbortSignal }>): ReadArtifactShareAdmissions {
+function readRecordedArtifactShares(params: Readonly<{ credentials: AuthCredentials; serverId?: string; signal?: AbortSignal }>): ReadArtifactShareAdmissions {
     let recorded: ReturnType<ReadArtifactShareAdmissions> | undefined;
     return () => recorded ??= (async () => {
-        const lifetime = readCurrentServerCredentialAccountScopeLifetime(params.serverId ?? getActiveServerSnapshot().serverId);
-        // The record's transport captures the same Account context that this module opens content for.
+        // The Account whose content this is, whether or not a screen has read its sign-in yet.
+        const scope = createServerAccountScope(
+            resolveServerProfileScopeIdForIdentifier(params.serverId ?? getActiveServerSnapshot().serverId), readTokenAccountId(params.credentials));
         const { readItemShareAdmissions } = await import('@/sync/ops/teams/shareRecordTransport');
-        const admissions = lifetime ? await readItemShareAdmissions(lifetime.scope, 'artifact', params.signal) : null;
+        const admissions = scope ? await readItemShareAdmissions(scope, 'artifact', params.signal) : null;
         return census => admissions?.(census.artifactId) ?? (() => false);
     })();
 }

@@ -6,6 +6,9 @@ import { executeDeploymentAction } from '@happier-dev/protocol/actions/executor/
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { DeploymentActionInputSchemasV1, DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { WorkflowTriggerAddRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -27,6 +30,7 @@ import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymen
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { registerPluginAvailabilityRoutes } from '@/app/plugins/availability/routes';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { readAutomationEventStoredDefinitionsV1 } from '@/app/automations/automationEventStoredDefinitionService';
@@ -106,7 +110,13 @@ async ({ mode, checkSessionIsolation }) => {
         const machineId = author.controller.id;
         const installationId = author.controller.installationId;
         if (!installationId) throw new Error('Expected installed watcher');
+        const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
         await db.machine.update({ where: { id: machineId }, data: { installationPublicKey: installation.publicKey,
+            // The author's own daemon confirms its key with the Account's current root.
+            ...(authorAccount ? { installationXWingPublicKey: new Uint8Array(installationXWingPublicKey),
+                installationKeySelfBindingV1: new Uint8Array(Buffer.from(sealMachineInstallationKeySelfBindingV1({
+                    contentRoot: authorAccount.rotatedRoot, randomBytes: nacl.randomBytes, target: { homeId: serverId, accountId: author.owner.id,
+                        machineId, installationId, installationPublicKey: installation.publicKey, installationXWingPublicKey } }), 'base64')) } : {}),
             active: true, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
         registerAccountEncryptionRoutes(app);
@@ -117,6 +127,7 @@ async ({ mode, checkSessionIsolation }) => {
         artifactsRoutes(app);
         machinesRoutes(app);
         featuresRoutes(app);
+        kvRoutes(app);
         registerPluginAvailabilityRoutes(app);
         const readerSession = checkSessionIsolation ? await db.session.create({ data: {
             accountId: reader.owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
@@ -295,6 +306,10 @@ async ({ mode, checkSessionIsolation }) => {
         let authorTriggerId = authorSave.triggers[0]!.triggerId;
         if (encrypted) {
             const authorLifetime = await restoreAccount(author.owner.id, authorToken, authorMaterial);
+            // The fixture shares the Project with the Team at the Home; on an encrypted Account the author's own record says so too.
+            const { recordItemShare } = await import('../../../../ui/sources/sync/ops/teams/shareRecordTransport');
+            await recordItemShare(authorLifetime.scope, 'artifact', { id: projectSourceShareIdV1(author.reference.projectSourceId),
+                audience: { accountIds: [], teamIds: [team.id], groupIds: [] } });
             const receipt = await addWorkflowTrigger(WorkflowTriggerAddRequestV1Schema.parse({ trigger: authorSave.triggers[0]!.trigger, name: authorSave.name,
                 observationOnly: { kind: 'observationOnly', deploymentEnvironment: author.reference } }), { accountLifetime: authorLifetime });
             if (!receipt.triggerId) throw new Error('Expected the saved encrypted trigger receipt');
