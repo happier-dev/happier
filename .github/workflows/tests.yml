@@ -2534,6 +2534,15 @@ jobs:
       - name: Generate the App files the tests import
         run: node apps/ui/scripts/prepareUiBrowserBundles.mjs
 
+      - name: Build the packages and plugin pages a few tests load
+        # If this fails, only the tests that load built files turn red; all others run from source.
+        continue-on-error: true
+        run: |
+          failed=0
+          pnpm run build:packages --for-component=apps/cli || failed=1
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e "const { prepareSourceCliPluginUiArtifacts } = await import(process.cwd() + '/apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs'); await prepareSourceCliPluginUiArtifacts({ repoRoot: process.cwd(), workspaceNames: ['plugins-inspector'] }); process.exit(0)" || failed=1
+          exit $failed
+
       - name: Build the native programs the unit tests start
         run: >-
           node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module
