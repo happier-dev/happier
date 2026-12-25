@@ -12,8 +12,12 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { openPluginAccountStoragePrivatePayloadV1, PluginAccountStorageMutationRequestV1Schema, sealPluginAccountStoragePrivatePayloadV1,
     type PluginAccountStorageEntryV1 } from '@happier-dev/protocol/plugins/data/accountKvV1';
-import { changeRequestPluginKvV1, readRequestPluginChangesV1, readRequestPluginKvV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { changeRequestPluginKvV1, changeRequestPluginRowV1, readRequestPluginChangesV1, readRequestPluginKvV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { normalizePluginAccountCollectionContractV1, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PluginCollectionMutationRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-telemetry/manifest';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -90,7 +94,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
             const requestBinding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
             expect(openExternalActionRequestV2({ envelope, binding: requestBinding, material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).not.toBeNull();
             const sent = context?.invocation?.requesterPolicy?.pluginData ?? [];
-            const execution = onComputer(sent.find(data => data.pluginId === PLUGIN_MANIFEST.id));
+            const execution = onComputer(sent[0]);
             return { body: prepareExternalActionResponseV2({ request: envelope, binding: requestBinding, executedMachineId: machineId, material,
                 randomBytes: getRandomBytes, execution, pluginChanges: readRequestPluginChangesV1(sent) }).response };
         } });
@@ -102,9 +106,9 @@ describe("an encrypted person's saved Capture choice on another person's compute
     const binding = (requestId: string): ExternalActionEncryptionBindingV2 => ({ serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 0 },
         actionId: ACTION_INVOKE_ACTION_ID_V1, requestId, target: { kind: 'machine', machineId } });
     let requests = 0;
-    const invoke = (qualifiedId: string, input: unknown, custodian = 'custodian') => executeOriginalAccountActionTransport({ account, accountMode: 'e2ee',
-        binding: binding(`press-${requests += 1}`), input: { action: parseQualifiedPluginActionId(qualifiedId), input }, authority: 'present_user',
-        invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+    const invoke = (qualifiedId: string, input: unknown, custodian = 'custodian', invocation: Parameters<typeof executeOriginalAccountActionTransport>[0]['invocation'] = {
+        surface: 'ui', authority: 'present_user', caller: { kind: 'host' } }) => executeOriginalAccountActionTransport({ account, accountMode: 'e2ee',
+        binding: binding(`press-${requests += 1}`), input: { action: parseQualifiedPluginActionId(qualifiedId), input }, authority: invocation?.authority, invocation,
         machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian: { accountId: custodian } } });
     /** What telemetry's configureCapturePreference does with the row there. */
     const turnOn = (sent: RequestPluginDataV1 | undefined): ActionExecuteResult => {
@@ -179,6 +183,167 @@ describe("an encrypted person's saved Capture choice on another person's compute
         await invoke(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true });
         expect(seen).toEqual([undefined]);
         expect(homes.requestsFor(storagePath)).toHaveLength(0);
+    });
+
+    describe('saved rows and logins', () => {
+        type Task = { id: string; title: string };
+        const task = (id: string, title: string): Task => ({ id, title });
+        const text = { type: 'string' } as const;
+        const object = (properties: object, required: string[] = []) => ({ type: 'object' as const, properties, required, additionalProperties: false });
+        const there = { surfaces: ['ui'], scopes: ['global'], dangerLevel: 'safe', execution: { target: 'daemon' }, run: async () => null } as const;
+        const names = vi.fn((_input: object): object => ({}));
+        const tasks = definePlugin({ id: 'acme.tasks', version: '1.0.0', displayName: 'Tasks',
+            hostAccess: { required: [{ id: 'account-storage', capability: 'storage.account', reason: 'Keep tasks.', scope: { enabled: true } }], optional: [] },
+            accountCollections: { tasks: { id: 'tasks', schemaVersion: 1, schema: object({ id: { ...text, maxLength: 64 }, title: { ...text, maxLength: 64 } }, ['id', 'title']), rowIdField: 'id',
+                serverReadable: ['id'], identityFields: [], indexes: [] } },
+            actions: {
+                run: { ...there, title: 'Run' },
+                list: { ...there, surfaces: ['ui', 'agent'], title: 'List', resultSchema: object({ titles: { type: 'array', items: text } }, ['titles']) },
+                'own-login': { ...there, title: 'Read the own login', personOnly: true, surfaces: ['ui', 'cli', 'plugin'] },
+                'request-data': { title: 'Name what a request needs', surfaces: ['plugin'], scopes: ['global'], dangerLevel: 'safe', readOnly: true,
+                    execution: { target: 'account', account: { artifactId: 'tasks-account-runtime', exportName: 'activate' }, invokingUi: true,
+                        requestDataFor: { actions: ['run', 'list', 'own-login'] } },
+                    run: async (input: { actionId: string }) => names(input) },
+            },
+        } as unknown as Parameters<typeof definePlugin>[0]);
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId: 'acme.tasks',
+            contribution: tasks.manifest.contributes.accountCollections![0] as Parameters<typeof normalizePluginAccountCollectionContractV1>[0]['contribution'] });
+        let rows: Map<string, { revision: number; value: Task }>;
+
+        beforeEach(async () => {
+            await installed.dispose();
+            installed = await installPortableAccountPluginReleaseForTest({ manifest: tasks.manifest, activate: tasks.activateAccount,
+                accountLifetime: account.accountOnlyLifetime, publishProjection: true });
+            rows = new Map([['kept', { revision: 3, value: task('kept', 'Saved') }], ['other', { revision: 1, value: task('other', 'Stays at home') }]]);
+            const { pluginId, collectionId, schemaVersion, contractDigest } = contract;
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1}`, { body: { access: 'writable', contract } });
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_GET_HTTP_PATH_V1}`, { select: body => {
+                const { rowId } = body as { rowId: string };
+                const row = rows.get(rowId);
+                if (!row) return { body: { row: null, absenceEpoch: 0 } };
+                const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (value): value is Task => value !== null, value: row.value, encryptionMode: 'e2ee', ...sealing });
+                if (encoded.status === 'failed') throw new Error(encoded.reason);
+                return { body: { row: { rowId, revision: row.revision, content: encoded.content, projection: encoded.projection }, absenceEpoch: 0 } };
+            } });
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1}`, { select: body => {
+                const operation = PluginCollectionMutationRequestV1Schema.parse(body).operations[0]!;
+                if (operation.kind === 'assert') throw new Error('Unexpected assertion');
+                const revision = rows.get(operation.rowId)?.revision;
+                if ((revision ?? 'absent') !== operation.expectedRevision) {
+                    return { body: { status: 'conflict', conflicts: [{ rowId: operation.rowId, revision: revision ?? null, deleted: false }] } };
+                }
+                const next = (revision ?? 0) + 1;
+                if (operation.kind === 'delete') rows.delete(operation.rowId);
+                else {
+                    const opened = decodePluginCollectionLogicalRowV1<Task>({ contract, parseStoredLogicalValue: value => value as Task, encryptionMode: 'e2ee', material: sealing.material,
+                        row: { rowId: operation.rowId, revision: next, content: operation.content, projection: operation.projection } });
+                    if (opened.status === 'failed') throw new Error(opened.reason);
+                    rows.set(operation.rowId, { revision: next, value: opened.value });
+                }
+                return { body: { status: 'updated', changeCursor: 2, results: [{ rowId: operation.rowId, revision: next, deleted: operation.kind === 'delete' }] } };
+            } });
+            expect({ pluginId, collectionId, schemaVersion, contractDigest }).toMatchObject({ pluginId: 'acme.tasks', collectionId: 'tasks' });
+        });
+        const run = () => invoke('acme.tasks/actions/run', null);
+
+        it('brings the named rows along and saves what that computer changed, added and removed', async () => {
+            const [kept, added] = [{ collectionId: 'tasks', rowId: 'kept' }, { collectionId: 'tasks', rowId: 'added' }];
+            names.mockReturnValue({ rows: [kept, added] });
+            onComputer = sent => {
+                expect(sent).toEqual({ pluginId: 'acme.tasks', kv: [], rows: [{ ...kept, entry: { revision: 3, value: task('kept', 'Saved') } }, { ...added, entry: null }] });
+                changeRequestPluginRowV1(sent!, kept, { revision: 4, value: task('kept', 'Changed there') });
+                changeRequestPluginRowV1(sent!, added, { revision: 1, value: task('added', 'Added there') });
+                return { ok: true, result: null };
+            };
+            expect(await run()).toMatchObject({ ok: true });
+            expect(rows).toEqual(new Map([['kept', { revision: 4, value: task('kept', 'Changed there') }],
+                ['other', { revision: 1, value: task('other', 'Stays at home') }], ['added', { revision: 1, value: task('added', 'Added there') }]]));
+
+            onComputer = sent => { changeRequestPluginRowV1(sent!, kept, null); return { ok: true, result: null }; };
+            expect(await run()).toMatchObject({ ok: true });
+            expect([...rows.keys()]).toEqual(['other', 'added']);
+        });
+
+        it('keeps a row they changed meanwhile, and refuses a value that belongs to another row', async () => {
+            const kept = { collectionId: 'tasks', rowId: 'kept' };
+            names.mockReturnValue({ rows: [kept] });
+            onComputer = sent => {
+                rows.set('kept', { revision: 4, value: task('kept', 'Changed at home') });
+                changeRequestPluginRowV1(sent!, kept, { revision: 4, value: task('kept', 'Changed there') });
+                return { ok: true, result: null };
+            };
+            expect(await run()).toMatchObject({ ok: false, errorCode: 'plugin_collection_conflict', effectAttempted: true });
+            expect(rows.get('kept')?.value.title).toBe('Changed at home');
+
+            onComputer = sent => { changeRequestPluginRowV1(sent!, kept, { revision: 5, value: task('other', 'Overwritten') }); return { ok: true, result: null }; };
+            expect(await run()).toMatchObject({ ok: false, effectAttempted: true });
+            expect(rows.get('other')?.value.title).toBe('Stays at home');
+        });
+
+        it('sends the value of a named login of their own, and only the refusal for one that somebody shared with them', async () => {
+            const resource = (id: string, relationship: 'owner' | 'recipient') => ({ resourceId: id, encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: id, kind: 'token', value: `${id}-value` } },
+                entry: { ref: `happier:shared-secret:v1:${id}`, source: 'shared_resource', relationship, name: id, kind: 'token', encryptionMode: 'plain', revision: 1,
+                    materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } });
+            for (const row of [resource('own', 'owner'), resource('shared', 'recipient')]) {
+                homes.answer(serverId, `/v1/account/saved-secrets/resources/materials?resourceId=${row.resourceId}`, { body: { resources: [row] } });
+            }
+            const [own, shared] = ['happier:shared-secret:v1:own', 'happier:shared-secret:v1:shared'];
+            names.mockReturnValue({ secrets: [own, shared] });
+            const seen: unknown[] = [];
+            onComputer = sent => { seen.push(sent); return { ok: true, result: null }; };
+            expect(await run()).toMatchObject({ ok: true });
+            expect(seen).toEqual([{ pluginId: 'acme.tasks', kv: [], secrets: [{ ref: own, value: 'own-value' }, { ref: shared, refused: 'belongs_to_somebody_else' }] }]);
+        });
+
+        it('takes a finished result only in the shape the Action promises, and asks that computer nothing', async () => {
+            onComputer = () => { throw new Error('Nothing is asked of that computer'); };
+            names.mockReturnValue({ result: { titles: ['Saved'] } });
+            expect(await invoke('acme.tasks/actions/list', null)).toEqual({ ok: true, result: { titles: ['Saved'] } });
+            names.mockReturnValue({ result: { titles: 'Saved' } });
+            expect(await invoke('acme.tasks/actions/list', null)).toMatchObject({ ok: false, errorCode: 'plugin_action_result_schema_invalid' });
+        });
+
+        it.each([
+            { choice: 'Off', saved: { disabledSurfaces: ['agent'] }, expected: { ok: false, errorCode: 'action_disabled' }, asked: 0 },
+            { choice: 'Ask', saved: { approvalRequiredSurfaces: ['agent'] }, expected: { ok: true, result: 'asks the person' }, asked: 1 },
+        ])('leaves an Agent to $choice before the App reads or answers anything', async ({ saved: row, expected, asked }) => {
+            homes.answer(serverId, '/v2/account/settings', { body: { version: 8, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'account_settings', ...sealing, payload: { actionsSettingsV1: { v: 1, actions: { 'acme.tasks/actions/list': row } } } }) } } });
+            names.mockClear();
+            names.mockReturnValue({ result: { titles: ['Saved'] } });
+            const seen: unknown[] = [];
+            onComputer = sent => { seen.push(sent); return { ok: true, result: 'asks the person' }; };
+            // As the App sends what an Agent invokes through the open page (`machineContributionRegistryProjection`).
+            expect(await invoke('acme.tasks/actions/list', null, undefined, { surface: 'agent', authority: 'present_user',
+                caller: { kind: 'host' } })).toMatchObject(expected);
+            expect(names).not.toHaveBeenCalled();
+            expect(seen).toEqual(Array(asked).fill(undefined));
+            // The person's own press is not the Agent's.
+            expect(await invoke('acme.tasks/actions/list', null)).toEqual({ ok: true, result: { titles: ['Saved'] } });
+        });
+
+        it.each([
+            { caller: 'an Agent', surface: 'agent', authority: 'present_user' },
+            { caller: 'a page that nobody pressed', surface: 'ui', authority: 'account_automation' },
+        ] as const)('leaves an Action that only the person may run to that computer for $caller', async ({ surface, authority }) => {
+            names.mockClear();
+            names.mockReturnValue({ result: null });
+            const seen: unknown[] = [];
+            onComputer = sent => { seen.push(sent); return { ok: false, errorCode: 'refused_there', error: 'refused_there' }; };
+            expect(await invoke('acme.tasks/actions/own-login', null, undefined, { surface, authority, caller: { kind: 'host' } })).toMatchObject({ ok: false, errorCode: 'refused_there' });
+            expect(names).not.toHaveBeenCalled();
+            expect(seen).toEqual([undefined]);
+            expect(await invoke('acme.tasks/actions/own-login', null)).toEqual({ ok: true, result: null });
+        });
+
+        it.each([{ surface: 'agent', agentCaller: true }, { surface: 'ui', agentCaller: false }] as const)(
+            'tells the naming Action which computer is asked and who asks from $surface', async ({ surface, agentCaller }) => {
+                names.mockClear();
+                names.mockReturnValue({ result: { titles: [] } });
+                expect(await invoke('acme.tasks/actions/list', null, undefined, { surface, authority: 'present_user', caller: { kind: 'host' } })).toMatchObject({ ok: true });
+                expect(names.mock.calls).toEqual([[{ actionId: 'list', input: null, computer: { machineId, installationId }, agentCaller, authority: 'present_user' }]]);
+            });
     });
 
     it('reads nothing for an Action that names no saved data', async () => {

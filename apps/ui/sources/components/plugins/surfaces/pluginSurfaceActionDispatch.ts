@@ -1865,6 +1865,46 @@ async function prepareContributedActionInvocation(
     return result.automationNotices ? { ...outcome, automationNotices: result.automationNotices } : outcome;
 }
 
+/** Which Environment's saved answers count for an Action that follows them. */
+async function admitActionEnvironment(
+    identity: PluginContributionIdentityV1,
+    action: Pick<PluginUiActionProjection, 'approvalScope'>,
+    value: unknown,
+    context: ActionExecutorContext | undefined,
+    signal: AbortSignal | undefined,
+): Promise<ActionEnvironmentApprovalScopeAdmissionV1 | PluginSurfaceActionDispatchFailure | undefined> {
+    if (action.approvalScope !== 'environment') return undefined;
+    if (!isPluginActionInputRecord(value) || typeof value.serverId !== 'string') return clientActionFailure('invalid_parameters');
+    try {
+        const account = await captureLazyActionAccountContext(value.serverId, signal);
+        try {
+            const admitted = await createUiDeploymentActionDeps(account).resolveEnvironmentApprovalScope!({
+                actionId: formatQualifiedPluginActionId(identity), input: value,
+                context: { ...context, serverId: account.serverId, signal },
+                phase: 'prepare',
+            });
+            return 'errorCode' in admitted ? clientActionFailure(admitted.errorCode) : admitted;
+        } finally { account.dispose(); }
+    } catch (error) {
+        return clientActionPreparationFailure(error);
+    }
+}
+
+/** The person's Off or Ask for an Action that somebody else (an Agent, Voice, a token) asks for through this App. */
+export async function readPersonsChoiceForCaller(
+    identity: PluginContributionIdentityV1,
+    action: Pick<PluginUiActionProjection, 'dangerLevel' | 'confirmation' | 'confirmationWhen' | 'approvalScope'>,
+    value: unknown,
+    context: ActionExecutorContext & Readonly<{ surface: PluginSurfaceActionInvocationSurface }>,
+): Promise<'off' | 'ask' | 'allowed'> {
+    if (!isContributedActionEnabled(identity, context.surface, context)) return 'off';
+    const environment = await admitActionEnvironment(identity, action, value, context, context.signal);
+    // An Environment that can't be read answers nothing, so the question stays.
+    return environment && 'ok' in environment
+        || requiresContributedActionCurrentIntent(identity, context.surface, action, value, context.authority, context, environment)
+        ? 'ask' : 'allowed';
+}
+
 type PreparedClientContributedAction = Extract<Awaited<ReturnType<typeof prepareClientContributedAction>>, { kind: 'prepared' }>;
 
 async function executeClientContributedAction(
@@ -1874,26 +1914,9 @@ async function executeClientContributedAction(
     preparation: PreparedClientContributedAction,
 ): Promise<PluginSurfaceActionDispatchOutcome> {
     const { initial, authority, invocationAuthority, invocation, preparedInput, sharedScopeIdentity } = preparation;
-    let environmentAdmission: ActionEnvironmentApprovalScopeAdmissionV1 | undefined;
-    if (projectedAction.approvalScope === 'environment') {
-        if (!isPluginActionInputRecord(preparedInput.input) || typeof preparedInput.input.serverId !== 'string') {
-            return clientActionFailure('invalid_parameters');
-        }
-        try {
-            const account = await captureLazyActionAccountContext(preparedInput.input.serverId, input.signal);
-            try {
-                const admitted = await createUiDeploymentActionDeps(account).resolveEnvironmentApprovalScope!({
-                    actionId: formatQualifiedPluginActionId(identity), input: preparedInput.input,
-                    context: { ...input.hostAction?.context, serverId: account.serverId, signal: input.signal },
-                    phase: 'prepare',
-                });
-                if ('errorCode' in admitted) return clientActionFailure(admitted.errorCode);
-                environmentAdmission = admitted;
-            } finally { account.dispose(); }
-        } catch (error) {
-            return clientActionPreparationFailure(error);
-        }
-    }
+    const environment = await admitActionEnvironment(identity, projectedAction, preparedInput.input, input.hostAction?.context, input.signal);
+    if (environment && 'ok' in environment) return environment;
+    const environmentAdmission = environment;
     // Browser Account Actions prefer an own Machine through the incumbent relay;
     // otherwise execution stays local, including native HTTP hosts.
     const hostContext = input.hostAction?.context;

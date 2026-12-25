@@ -102,7 +102,7 @@ import { readRequesterAccountActionTransportContext, readRequestPluginData } fro
 import { readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { changeRequestPluginKvV1, readRequestPluginKvV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { changeRequestPluginKvV1, changeRequestPluginRowV1, readRequestPluginKvV1, readRequestPluginRowV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { PluginAccountStorageRequester, StablePluginAccountStorageHost } from './storage';
 import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import {
@@ -410,17 +410,13 @@ function accountKvOutcomeUnknown(message: string): PluginError {
 
 function createUnavailableAccountCollection<
     TDefinition extends PluginAccountCollectionDefinition,
->(code: string): PluginAccountCollectionForDefinition<TDefinition> {
-    const unavailable = (): never => {
-        throw new PluginError({
-            code,
-            message: 'Account plugin collection is not declared for this Account Data binding',
-        });
-    };
-    const unavailableAsync = <T>(): Promise<T> => Promise.reject(new PluginError({
-        code,
+>(refusal: string | (() => PluginError)): PluginAccountCollectionForDefinition<TDefinition> {
+    const refuse = typeof refusal === 'string' ? () => new PluginError({
+        code: refusal,
         message: 'Account plugin collection is not declared for this Account Data binding',
-    }));
+    }) : refusal;
+    const unavailable = (): never => { throw refuse(); };
+    const unavailableAsync = <T>(): Promise<T> => Promise.reject(refuse());
     return Object.freeze({
         sharing: Object.freeze({ setGrant: unavailableAsync, listGrants: unavailableAsync, revokeGrant: unavailableAsync,
             sharedWithMe: unavailableAsync, get: unavailableAsync, put: unavailableAsync }),
@@ -536,6 +532,56 @@ function asJsonObject(value: JsonValue): Readonly<Record<string, JsonValue>> | n
 
 const accountKeyElsewhere = () => dataError(REQUESTER_ACCOUNT_MATERIAL_UNAVAILABLE_CODE,
     "This is saved encrypted in your Account, and your encryption key isn't on this computer.");
+
+/** On a computer without the person's key: the rows their own App sent along, and nothing else. The App saves what changed. */
+function createSentAccountCollection<TDefinition extends PluginAccountCollectionDefinition>(
+    collection: BoundCollection, sent: RequestPluginDataV1, lifecycle: BoundAccountDataLifecycle, randomBytes: (length: number) => Uint8Array,
+): PluginAccountCollectionForDefinition<TDefinition> {
+    type Value = PluginAccountCollectionValue<TDefinition>;
+    const { collectionId } = collection.contract;
+    const readRow = async (rowId: string, signal?: AbortSignal, ownerAccountId?: string) => {
+        await assertBoundCurrent(lifecycle, signal);
+        const row = readRequestPluginRowV1(sent, { collectionId, rowId, ...(ownerAccountId ? { ownerAccountId } : {}) });
+        if (row === undefined) throw accountKeyElsewhere();
+        if (row === null) return null;
+        const value = parseStoredCollectionValue<Value>(collection, structuredClone(row.value));
+        if (!value) throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection value does not satisfy its admitted schema');
+        return Object.freeze({ rowId, revision: row.revision, value, access: row.access });
+    };
+    const readForChange = async (rowId: string, expectedRevision: number | 'absent', signal?: AbortSignal) => {
+        const revision = (await readRow(rowId, signal))?.revision;
+        if ((revision ?? 'absent') !== expectedRevision) {
+            throw dataError(COLLECTION_CONFLICT_CODE, 'Collection mutation conflicted with a newer row revision');
+        }
+        return (revision ?? 0) + 1;
+    };
+    const closed = createUnavailableAccountCollection<TDefinition>(accountKeyElsewhere);
+    const sentRows: Partial<PluginAccountCollectionForDefinition<PluginAccountCollectionDefinition>> = {
+        async get(rowId, options) {
+            const row = await readRow(rowId, options?.signal);
+            return row && Object.freeze({ rowId, revision: row.revision, value: row.value });
+        },
+        async put(value, options) {
+            const { rowId } = splitLogicalPut({ collection, value, encryptionMode: 'plain', material: null, writePolicy: null, randomBytes });
+            const revision = await readForChange(rowId, options.expectedRevision, options.signal);
+            changeRequestPluginRowV1(sent, { collectionId, rowId }, { revision, value: structuredClone(value) });
+            return Object.freeze({ rowId, revision, value: structuredClone(value) });
+        },
+        async delete(rowId, options) {
+            const revision = await readForChange(rowId, options.expectedRevision, options.signal);
+            changeRequestPluginRowV1(sent, { collectionId, rowId }, null);
+            return Object.freeze({ rowId, revision, deleted: true as const });
+        },
+        // What came along stays as it was sent.
+        watch: () => Object.freeze({ dispose() {} }),
+        sharing: Object.freeze({ ...closed.sharing, async get({ ownerAccountId, rowId }, options) {
+            const row = await readRow(rowId, options?.signal, ownerAccountId);
+            if (!row?.access) throw accountKeyElsewhere();
+            return Object.freeze({ rowId, revision: row.revision, value: row.value, ownerAccountId, access: row.access });
+        } }),
+    };
+    return Object.freeze({ ...closed, ...sentRows }) as PluginAccountCollectionForDefinition<TDefinition>;
+}
 
 /**
  * Account KV logical-key semantics live in the Protocol owner so the daemon and
@@ -2771,6 +2817,12 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     }
                 } catch {
                     return createUnavailableAccountCollection<TDefinition>(COLLECTION_UNDECLARED_CODE);
+                }
+
+                if (sent) {
+                    const sentCollection = createSentAccountCollection<TDefinition>(collection, sent, lifecycle, randomBytes);
+                    boundCollections.set(definition, sentCollection);
+                    return sentCollection;
                 }
 
                 const readWireRow = async (rowId: string, credentials: StoredCredentials, operationSignal?: AbortSignal) => {

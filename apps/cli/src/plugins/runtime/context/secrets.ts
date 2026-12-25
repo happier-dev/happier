@@ -7,6 +7,7 @@ import { decryptSecretValueV1, encryptSecretStringV1 } from '@happier-dev/protoc
 import { SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
 import { PluginDirectSecretDeclarationV1Schema } from '@happier-dev/protocol/plugins/contributions/settings';
 import { readManagedServiceEndpointUrl } from '@happier-dev/protocol/plugins/managedServiceEndpointUrl';
+import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { PluginSettingManagedServiceOriginV1, SecretStringV1 } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -630,6 +631,8 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
     readDataRole?: NonNullable<SecretsService['readDataRole']>;
     sharedSaveAdmission?: PluginSharedSaveAdmission;
     requesterAccount?: SavedSecretOperationContextV1;
+    /** The Saved Secrets that the person's own App sent along with this request. */
+    sentSavedSecrets?: RequestPluginDataV1['secrets'];
     /** Another person's request without their own custody never reads the installed Account's Secrets. */
     requesterSavedSecretCustodyWithheld?: true;
 }>): SecretsService {
@@ -748,6 +751,14 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             : {}),
         async readSavedSecret(ref: string, options?: { resourceRevision?: number; signal?: AbortSignal }) {
             assertCurrent(options?.signal);
+            const sent = params.sentSavedSecrets?.find(secret => secret.ref === ref);
+            if (sent && 'refused' in sent) throw sent.refused === 'belongs_to_somebody_else'
+                ? stableSecretError('saved_secret_forbidden', "This Saved Secret belongs to somebody else and isn't sent to another person's computer. Use one of your own.")
+                : stableSecretError('saved_secret_unavailable', 'This Saved Secret could not be read in your Account.');
+            if (sent) {
+                params.registerRawForRedaction(sent.value);
+                return sent.value;
+            }
             const custody = await readAccountCustody(options?.signal);
             if (!custody?.readSavedSecret) {
                 throw stableSecretError('plugin_secret_custody_unavailable', 'Account Saved Secret custody is unavailable');
@@ -859,6 +870,7 @@ export type StableDeclaredPluginSecretsHost = Readonly<{
         readDataRole?: NonNullable<SecretsService['readDataRole']>;
         sharedSaveAdmission?: PluginSharedSaveAdmission;
         requesterAccount?: SavedSecretOperationContextV1;
+        sentSavedSecrets?: RequestPluginDataV1['secrets'];
         requesterSavedSecretCustodyWithheld?: true;
     }>): SecretsService | null;
     /**
@@ -911,6 +923,7 @@ export function createStableDeclaredPluginSecretsHost(params: Readonly<{
         readDataRole?: NonNullable<SecretsService['readDataRole']>;
         sharedSaveAdmission?: PluginSharedSaveAdmission;
         requesterAccount?: SavedSecretOperationContextV1;
+        sentSavedSecrets?: RequestPluginDataV1['secrets'];
         requesterSavedSecretCustodyWithheld?: true;
     }>): SecretsService => {
         return createDeclaredPluginSecretsService({
@@ -923,6 +936,7 @@ export function createStableDeclaredPluginSecretsHost(params: Readonly<{
             ...(input.readDataRole ? { readDataRole: input.readDataRole } : {}),
             ...(input.sharedSaveAdmission ? { sharedSaveAdmission: input.sharedSaveAdmission } : {}),
             ...(input.requesterAccount ? { requesterAccount: input.requesterAccount } : {}),
+            ...(input.sentSavedSecrets ? { sentSavedSecrets: input.sentSavedSecrets } : {}),
             ...(input.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
         });
     };

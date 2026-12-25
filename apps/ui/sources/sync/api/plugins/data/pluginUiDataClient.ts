@@ -319,6 +319,64 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
         return resolvedClient(outcome);
     };
 
+    const rowWrites = <TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(requested: PluginCollectionContractRefV1) => ({
+        async put(value: TValue, options: Readonly<{ expectedRevision: number | 'absent'; signal?: AbortSignal }>) {
+            const active = await resolve<TValue>(requested, options.signal);
+            const outcome = await active.client.mutate([{
+                kind: 'put',
+                value,
+                expectedRevision: options.expectedRevision,
+            }], options);
+            if (outcome.status === 'conflict') {
+                throw dataError(COLLECTION_CONFLICT_CODE, 'Collection mutation conflicted with a newer row revision');
+            }
+            if (outcome.status === 'rejected') {
+                throw rejectedError(outcome);
+            }
+            if (outcome.status === 'unavailable') throw unavailableError(outcome.reason);
+            const entry = outcome.results[0];
+            const expectedRowId = resolvePutRowId(value, active.contract.rowIdField);
+            if (!entry || entry.deleted || !expectedRowId || entry.rowId !== expectedRowId) {
+                throw dataError(
+                    COLLECTION_PROTOCOL_INVALID_CODE,
+                    'Collection mutation response omitted its expected updated row',
+                );
+            }
+            return Object.freeze({
+                rowId: entry.rowId,
+                revision: entry.revision,
+                value,
+            });
+        },
+        async delete(rowId: string, options: Readonly<{ expectedRevision: number; signal?: AbortSignal }>) {
+            const active = await resolve<TValue>(requested, options.signal);
+            const outcome = await active.client.mutate([{
+                kind: 'delete',
+                rowId,
+                expectedRevision: options.expectedRevision,
+            }], options);
+            if (outcome.status === 'conflict') {
+                throw dataError(COLLECTION_CONFLICT_CODE, 'Collection mutation conflicted with a newer row revision');
+            }
+            if (outcome.status === 'rejected') {
+                throw rejectedError(outcome);
+            }
+            if (outcome.status === 'unavailable') throw unavailableError(outcome.reason);
+            const entry = outcome.results[0];
+            if (!entry || !entry.deleted || entry.rowId !== rowId) {
+                throw dataError(
+                    COLLECTION_PROTOCOL_INVALID_CODE,
+                    'Collection mutation response omitted its expected deleted row',
+                );
+            }
+            return Object.freeze({
+                rowId: entry.rowId,
+                revision: entry.revision,
+                deleted: true as const,
+            });
+        },
+    });
+
     const collection = <TDefinition extends PluginAccountCollectionDefinition>(
         definition: TDefinition,
     ): PluginAccountCollectionForDefinition<TDefinition> => {
@@ -475,61 +533,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 }
                 throw unavailableError(outcome.reason);
             },
-            async put(value, options) {
-                const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options.signal);
-                const outcome = await active.client.mutate([{
-                    kind: 'put',
-                    value,
-                    expectedRevision: options.expectedRevision,
-                }], options);
-                if (outcome.status === 'conflict') {
-                    throw dataError(COLLECTION_CONFLICT_CODE, 'Collection mutation conflicted with a newer row revision');
-                }
-                if (outcome.status === 'rejected') {
-                    throw rejectedError(outcome);
-                }
-                if (outcome.status === 'unavailable') throw unavailableError(outcome.reason);
-                const entry = outcome.results[0];
-                const expectedRowId = resolvePutRowId(value, active.contract.rowIdField);
-                if (!entry || entry.deleted || !expectedRowId || entry.rowId !== expectedRowId) {
-                    throw dataError(
-                        COLLECTION_PROTOCOL_INVALID_CODE,
-                        'Collection mutation response omitted its expected updated row',
-                    );
-                }
-                return Object.freeze({
-                    rowId: entry.rowId,
-                    revision: entry.revision,
-                    value,
-                });
-            },
-            async delete(rowId, options) {
-                const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options.signal);
-                const outcome = await active.client.mutate([{
-                    kind: 'delete',
-                    rowId,
-                    expectedRevision: options.expectedRevision,
-                }], options);
-                if (outcome.status === 'conflict') {
-                    throw dataError(COLLECTION_CONFLICT_CODE, 'Collection mutation conflicted with a newer row revision');
-                }
-                if (outcome.status === 'rejected') {
-                    throw rejectedError(outcome);
-                }
-                if (outcome.status === 'unavailable') throw unavailableError(outcome.reason);
-                const entry = outcome.results[0];
-                if (!entry || !entry.deleted || entry.rowId !== rowId) {
-                    throw dataError(
-                        COLLECTION_PROTOCOL_INVALID_CODE,
-                        'Collection mutation response omitted its expected deleted row',
-                    );
-                }
-                return Object.freeze({
-                    rowId: entry.rowId,
-                    revision: entry.revision,
-                    deleted: true as const,
-                });
-            },
+            ...rowWrites<PluginAccountCollectionValue<TDefinition>>(requested),
             async forget(rowId, options) {
                 const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options.signal);
                 const outcome = await active.client.forget(rowId, options.expectedRevision, options);
@@ -605,18 +609,43 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
         });
     };
 
-    const openCollectionQuery = async (
-        query: PluginUiCollectionQueryInput,
-    ): Promise<PluginUiCollectionQueryPager> => {
-        await ensureCollectionAdmitted({ collectionId: query.collectionId }, query.signal);
-        const admission = input.readAvailability().readCurrentCollectionContract({
-            pluginId: input.pluginId,
-            collectionId: query.collectionId,
-        });
+    const readCurrentCollectionRef = async (collectionId: string, signal?: AbortSignal) => {
+        await ensureCollectionAdmitted({ collectionId }, signal);
+        const admission = input.readAvailability().readCurrentCollectionContract({ pluginId: input.pluginId, collectionId });
         if (admission.kind !== 'available') {
             throw dataError(COLLECTION_UNDECLARED_CODE, 'The requested Account Collection is not admitted by the current release');
         }
-        const active = await resolve<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(admission.ref, query.signal, false);
+        return admission.ref;
+    };
+
+    /** One row of a Collection of this plugin by its id, for the host itself; plugin code brings its own definition. */
+    const collectionRows = async (collectionId: string, signal?: AbortSignal) => {
+        type Value = PluginAccountCollectionValue<PluginAccountCollectionDefinition>;
+        const ref = await readCurrentCollectionRef(collectionId, signal);
+        const active = await resolve<Value>(ref, signal);
+        const writes = rowWrites<Value>(ref);
+        return {
+            async get(rowId: string, ownerAccountId?: string) {
+                const options = signal ? { signal } : undefined;
+                if (ownerAccountId) return await active.client.sharing.get({ ownerAccountId, rowId }, options);
+                const outcome = await active.client.get(rowId, options, true);
+                if (outcome.status === 'ready') return outcome.row;
+                if (outcome.status === 'rejected') throw rejectedError(outcome);
+                throw unavailableError(outcome.reason);
+            },
+            async put(rowId: string, value: Value, options: Parameters<typeof writes.put>[1]) {
+                if (resolvePutRowId(value, active.contract.rowIdField) !== rowId) throw dataError(COLLECTION_INVALID_VALUE_CODE, 'The value belongs to another row');
+                return await writes.put(value, options);
+            },
+            delete: writes.delete,
+        };
+    };
+
+    const openCollectionQuery = async (
+        query: PluginUiCollectionQueryInput,
+    ): Promise<PluginUiCollectionQueryPager> => {
+        const active = await resolve<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(
+            await readCurrentCollectionRef(query.collectionId, query.signal), query.signal, false);
         const descriptors = active.contract.uiQueries.filter((candidate) => candidate.id === query.uiQueryId);
         if (descriptors.length !== 1) {
             throw dataError(
@@ -648,6 +677,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
 
     return Object.freeze({
         collection,
+        collectionRows,
         openCollectionQuery,
         async watchAccountData(selection: Parameters<PluginUiDataClient['watchAccountData']>[0], listener: Parameters<PluginUiDataClient['watchAccountData']>[1], options?: Readonly<{ signal?: AbortSignal }>) {
             assertBindingCurrent(options?.signal);
@@ -678,4 +708,10 @@ export function createPluginUiDataClient(input: PluginUiDataBindingInput): Plugi
 export function createPluginUiAccountStorageScope(input: PluginUiDataBindingInput): PluginAccountStorageScope {
     const bindings = createPluginUiDataBindings(input);
     return Object.freeze({ kv: bindings.accountKv, collection: bindings.collection });
+}
+
+/** What the host reads and saves of a plugin's data for a computer that can't open the person's Account. */
+export function createPluginUiRequestDataClient(input: PluginUiDataBindingInput) {
+    const { accountKv, collectionRows } = createPluginUiDataBindings(input);
+    return { kv: accountKv, rows: collectionRows };
 }

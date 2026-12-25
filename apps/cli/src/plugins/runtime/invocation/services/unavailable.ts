@@ -53,6 +53,7 @@ import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 import type { ExecSystemToolServiceV1 } from '@/plugins/runtime/exec/privateContract';
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
+import { readPluginInvocationRequester, readRequestPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { bindGrowthPlacement } from './growthPlacement';
 import { bindHomeMedia } from './homeMedia';
 import {
@@ -420,12 +421,15 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
         createUnavailable: PLUGIN_SERVICE_DEFAULTS.secrets,
         createAvailable({ seed, params }): SecretsService | null {
             if (!params.secrets || !params.secretRedactor) return null;
+            const sentSavedSecrets = readRequestPluginData(readPluginInvocationRequester(seed.approvalContext).authorization)
+                .find(data => data.pluginId === seed.plugin.id)?.secrets;
             return params.secrets.bind({
                 pluginId: seed.plugin.id,
                 signal: seed.signal,
                 isOccurrenceCurrent: seed.isOccurrenceCurrent,
                 ...(seed.readDataRole ? { readDataRole: seed.readDataRole } : {}),
                 ...(seed.requesterAccount ? { requesterAccount: seed.requesterAccount } : {}),
+                ...(sentSavedSecrets ? { sentSavedSecrets } : {}),
                 ...(seed.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
                 ...(seed.sharedSaveAdmission ? { sharedSaveAdmission: seed.sharedSaveAdmission } : {}),
                 registerRawForRedaction: (value) => params.secretRedactor!.registerRaw({

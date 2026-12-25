@@ -1,6 +1,9 @@
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
+import { PluginActionSurfaceV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
-import { RequestPluginDataNamesV1Schema, type RequestPluginChangesV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { RequestPluginDataNamesV1Schema, type RequestPluginDataNamesV1, type RequestPluginChangesV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import type { RequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import type { ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -13,8 +16,9 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 
 /** What one request sent, and what that computer changed of it. */
 export type RequestPluginDataExchange = { sent: readonly RequestPluginDataV1[]; changes: readonly RequestPluginChangesV1[] };
-type NamingAction = Readonly<{ action: PluginContributionIdentityV1; input: JsonValue }>;
+type NamingAction = Readonly<{ action: PluginContributionIdentityV1; input: Readonly<Record<string, JsonValue>> }>;
 type Person = Readonly<{ accountLifetime: ServerAccountScopeLifetime }>;
+type Names = Exclude<RequestPluginDataNamesV1, { result: unknown }>;
 
 /** The plugins' own App-side Actions that name what this work reads in the person's Account (`requestDataFor`). */
 function listNamingActions(scope: ServerAccountScope, work: RequestPluginWorkV1, rows?: ProjectRequestRowsV1, machineId?: string): NamingAction[] {
@@ -41,35 +45,92 @@ export function readsRequestPluginData(scope: ServerAccountScope, work: RequestP
     return work !== null && listNamingActions(scope, work).length > 0;
 }
 
-async function openAccountKv({ accountLifetime }: Person, pluginId: string, signal?: AbortSignal) {
-    const { createPluginUiAccountStorageScope } = await import('./pluginUiDataClient');
-    return createPluginUiAccountStorageScope({ pluginId, accountLifetime,
-        readAvailability: () => readPluginAccountAvailability(accountLifetime.scope), ...(signal ? { signal } : {}) }).kv;
+async function openAccountData({ accountLifetime }: Person, pluginId: string, signal?: AbortSignal) {
+    const { createPluginUiRequestDataClient } = await import('./pluginUiDataClient');
+    return createPluginUiRequestDataClient({ pluginId, accountLifetime,
+        readAvailability: () => readPluginAccountAvailability(accountLifetime.scope), ...(signal ? { signal } : {}) });
+}
+
+async function readAskedAction({ accountLifetime: { scope } }: Person, work: RequestPluginWorkV1) {
+    if (work.kind !== 'actions') return undefined;
+    const plugin = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(work.contribution.pluginId);
+    return plugin.kind === 'available' ? plugin.manifest.contributes.actions.find(({ id }) => id === work.contribution.localId) : undefined;
+}
+
+/** What the App reads or answers for this caller follows the Action's own rules and the person's Off and Ask, as on the computer. */
+async function readChoiceForCaller(person: Person, work: RequestPluginWorkV1, caller: ActionExecutorContext) {
+    if (work.kind !== 'actions') return 'allowed';
+    const { contribution, input } = work;
+    const surface = PluginActionSurfaceV2Schema.safeParse(caller.surface);
+    const action = await readAskedAction(person, work);
+    if (!action || !surface.success) return 'ask';
+    const { readPluginActionCallerRefusal } = await import('@happier-dev/protocol/plugins/actions/invocation');
+    // That computer refuses this caller in its own words.
+    if (readPluginActionCallerRefusal(action, { surface: surface.data, invocationAuthority: caller.authority })) return 'ask';
+    // The person's own press, or their answer to the question for exactly this request.
+    if (surface.data === 'ui' || caller.presentUserConfirmation) return 'allowed';
+    const { readPersonsChoiceForCaller } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+    return await readPersonsChoiceForCaller(contribution, action, input, { ...caller, surface: surface.data });
+}
+
+/** The App's part answered for the computer: the person gets it only if it is what that Action promises. */
+async function finishHere(person: Person, work: RequestPluginWorkV1, result: JsonValue): Promise<ActionExecuteResult> {
+    const { createPluginActionInvocation } = await import('@happier-dev/protocol/plugins/actions/invocation');
+    const declaration = await readAskedAction(person, work);
+    const checked = declaration && work.kind === 'actions' ? createPluginActionInvocation({ ...work.contribution, declaration, resultSchema: declaration.resultSchema,
+        occurrenceSignal: new AbortController().signal, isCurrent: () => true }).projectResult(result) : null;
+    if (checked?.status === 'executed') return { ok: true, result: checked.value };
+    const errorCode = checked?.code ?? 'plugin_action_result_schema_invalid';
+    return { ok: false, errorCode, error: checked?.message ?? errorCode };
 }
 
 /** For a computer without the person's encryption key: what its plugin work needs of their saved data, for this one request. */
 export async function readRequestPluginData(person: Person, work: RequestPluginWorkV1 | null,
-    request: Readonly<{ machineId: string; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal }>): Promise<RequestPluginDataV1[] | ActionExecuteFailure> {
-    const naming = work ? listNamingActions(person.accountLifetime.scope, work, request.projectRows, request.machineId) : [];
-    if (!naming.length) return [];
+    request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string }>; caller: ActionExecutorContext; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
+        /** `sendable`: `maySendSavedSecretToComputerV1`. */
+        readSavedSecrets(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>;
+    }>): Promise<RequestPluginDataV1[] | ActionExecuteResult> {
+    const naming = work ? listNamingActions(person.accountLifetime.scope, work, request.projectRows, request.computer.machineId) : [];
+    if (!work || !naming.length) return [];
+    const choice = await readChoiceForCaller(person, work, request.caller);
+    if (choice === 'off') return { ok: false, errorCode: 'action_disabled', error: 'action_disabled', effectAttempted: false };
+    // That computer asks or refuses, without their data.
+    if (choice === 'ask') return [];
     const [{ executeCapturedScopeContributedAction }, { createDefaultActionExecutor }] = await Promise.all([
         import('@/components/appShell/currentUiContext/contributedActionInvocation'), import('@/sync/ops/actions/defaultActionExecutor')]);
     const context = { surface: 'plugin' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
         serverId: person.accountLifetime.scope.serverId, runtimeAccountId: person.accountLifetime.scope.accountId };
     const host = createDefaultActionExecutor();
-    const keysByPlugin = new Map<string, Set<string>>();
+    // The naming Action itself always runs for the App, so it is told who asked.
+    const asked = { computer: request.computer, agentCaller: isAgentCaller(request.caller), ...(request.caller.authority ? { authority: request.caller.authority } : {}) };
+    const namesByPlugin = new Map<string, Names[]>();
     for (const { action, input } of naming) {
-        const named = await executeCapturedScopeContributedAction({ action, input, context, ...(request.signal ? { signal: request.signal } : {}) },
+        const named = await executeCapturedScopeContributedAction({ action, input: { ...input, ...asked }, context, ...(request.signal ? { signal: request.signal } : {}) },
             { execute: Object.assign(host.execute, { prepare: host.prepare }), context }, person.accountLifetime);
         if (!named.ok) return named;
-        const keys = keysByPlugin.get(action.pluginId) ?? new Set();
-        for (const key of RequestPluginDataNamesV1Schema.parse(named.result).kv) keys.add(key);
-        keysByPlugin.set(action.pluginId, keys);
+        const names = RequestPluginDataNamesV1Schema.parse(named.result);
+        if ('result' in names) return await finishHere(person, work, names.result);
+        namesByPlugin.set(action.pluginId, [...namesByPlugin.get(action.pluginId) ?? [], names]);
     }
     try {
-        return await Promise.all([...keysByPlugin].map(async ([pluginId, keys]) => {
-            const kv = await openAccountKv(person, pluginId, request.signal);
-            return { pluginId, kv: await Promise.all([...keys].map(async key => ({ key, entry: await kv.get(key) }))) };
+        return await Promise.all([...namesByPlugin].map(async ([pluginId, names]) => {
+            const { kv, rows } = await openAccountData(person, pluginId, request.signal);
+            const keys = new Set(names.flatMap(named => named.kv ?? []));
+            const addresses = new Map(names.flatMap(named => named.rows ?? [])
+                .map(address => [JSON.stringify([address.collectionId, address.rowId, address.ownerAccountId]), address]));
+            const refs = [...new Set(names.flatMap(named => named.secrets ?? []))];
+            const [entries, sentRows, secrets] = await Promise.all([
+                Promise.all([...keys].map(async key => ({ key, entry: await kv.get(key) }))),
+                Promise.all([...addresses.values()].map(async address => {
+                    const row = await (await rows(address.collectionId, request.signal)).get(address.rowId, address.ownerAccountId);
+                    return { ...address, entry: row && { revision: row.revision, value: row.value, ...('access' in row ? { access: row.access } : {}) } };
+                })),
+                refs.length ? request.readSavedSecrets(refs) : null,
+            ]);
+            return { pluginId, kv: entries, ...(sentRows.length ? { rows: sentRows } : {}), ...(secrets ? { secrets: refs.map(ref => {
+                const secret = secrets.get(ref);
+                return secret?.sendable ? { ref, value: secret.value } : { ref, refused: secret ? 'belongs_to_somebody_else' as const : 'unavailable' as const };
+            }) } : {}) };
         }));
     } catch (error) {
         if (request.signal?.aborted || !person.accountLifetime.isCurrent()) throw error;
@@ -78,24 +139,35 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
     }
 }
 
+const changedMeanwhile = () => Object.assign(new Error('Changed meanwhile'), { code: 'plugin_account_kv_conflict' });
 const NOT_SAVED = 'This is done on that computer, but the change could not be saved to your Account.';
 
 /** Saves what the plugin changed there of the data it was sent, unless the person changed it meanwhile. */
 export async function saveRequestPluginChanges(person: Person, { sent, changes }: RequestPluginDataExchange, result: ActionExecuteResult): Promise<ActionExecuteResult> {
     try {
-        for (const { pluginId, kv: changed } of changes) {
+        for (const { pluginId, kv: changed, rows: changedRows = [] } of changes) {
             const asked = sent.find(data => data.pluginId === pluginId);
             // That computer can change only what this request carried.
             const own = changed.flatMap(change => {
                 const before = asked?.kv.find(({ key }) => key === change.key);
                 return before ? [{ ...change, version: before.entry?.version ?? null }] : [];
             });
-            if (!own.length) continue;
+            const ownRows = changedRows.flatMap(change => {
+                const before = asked?.rows?.find(row => row.ownerAccountId === undefined && row.collectionId === change.collectionId && row.rowId === change.rowId);
+                return before ? [{ ...change, revision: before.entry?.revision ?? null }] : [];
+            });
             // A started save finishes even when the screen stops waiting: the work on that computer is done.
-            await (await openAccountKv(person, pluginId)).transaction(async tx => {
+            const { kv, rows } = await openAccountData(person, pluginId);
+            for (const { collectionId, rowId, value, revision, sentRevision } of ownRows) {
+                if (sentRevision !== revision) throw changedMeanwhile();
+                const collection = await rows(collectionId);
+                if (value) await collection.put(rowId, value, { expectedRevision: revision ?? 'absent' });
+                else if (revision !== null) await collection.delete(rowId, { expectedRevision: revision });
+            }
+            if (own.length) await kv.transaction(async tx => {
                 for (const { key, entry, version, sentVersion } of own) {
                     // A repeated request was sealed before this read: what the person saved since then stays.
-                    if (sentVersion !== version) throw Object.assign(new Error('Changed meanwhile'), { code: 'plugin_account_kv_conflict' });
+                    if (sentVersion !== version) throw changedMeanwhile();
                     if (!('deleted' in entry)) await tx.set(key, entry.value, { expectedVersion: version ?? 'absent' });
                     else if (version !== null) await tx.delete(key, { expectedVersion: version });
                 }
@@ -106,7 +178,7 @@ export async function saveRequestPluginChanges(person: Person, { sent, changes }
         // The work's own failure says more than a save that failed after it.
         if (!result.ok) return result;
         const errorCode = readActionErrorCodeV1(error) ?? 'plugin_account_storage_unavailable';
-        return { ok: false, errorCode, effectAttempted: true, error: errorCode === 'plugin_account_kv_conflict'
-            ? 'This is done on that computer, but your saved choice was changed meanwhile and stays as it is.' : NOT_SAVED };
+        return { ok: false, errorCode, effectAttempted: true, error: errorCode === 'plugin_account_kv_conflict' || errorCode === 'plugin_collection_conflict'
+            ? 'This is done on that computer, but what you had saved was changed meanwhile and stays as it is.' : NOT_SAVED };
     }
 }

@@ -646,23 +646,24 @@ export function pluginActionRequiresSessionContext(scopes: readonly string[]): b
   return scopes.includes('session') && !scopes.includes('global');
 }
 
+/** Why this caller can't run the Action at all, before anybody is asked. */
+export function readPluginActionCallerRefusal(
+  policy: Pick<PluginActionPresentUserGatePolicy, 'personOnly' | 'surfaces'>,
+  caller: Readonly<{ surface: string; invocationAuthority?: ActionRequiredAuthority }>,
+): 'present_user_required' | 'plugin_action_surface_unavailable' | null {
+  // The host ingress already admitted this authority. Never reconstruct person
+  // presence from the replay's transport surface or partial caller context.
+  if (policy.personOnly && caller.invocationAuthority !== 'present_user') return 'present_user_required';
+  return policy.surfaces.includes(caller.surface) ? null : 'plugin_action_surface_unavailable';
+}
+
 function evaluatePresentUserPolicy(
   policy: PluginActionPresentUserGatePolicy,
   args: Readonly<{ surface: string; invocationSurface: string; invocationAuthority?: ActionRequiredAuthority; sessionId?: string; input?: unknown }>,
 ): Readonly<{ outcome: 'visible' | 'disabled' | 'denied' | 'unavailable'; code: string; requiresCurrentIntent: boolean }> {
   const requiresCurrentIntent = pluginActionRequiresPresentUserIntent(policy, args.invocationSurface, args.input, args.invocationAuthority);
-  // The host ingress already admitted this authority. Never reconstruct person
-  // presence from the replay's transport surface or partial caller context.
-  if (policy.personOnly && args.invocationAuthority !== 'present_user') {
-    return Object.freeze({ outcome: 'denied', code: 'present_user_required', requiresCurrentIntent });
-  }
-  if (!policy.surfaces.includes(args.surface)) {
-    return Object.freeze({
-      outcome: 'unavailable',
-      code: 'plugin_action_surface_unavailable',
-      requiresCurrentIntent,
-    });
-  }
+  const refusal = readPluginActionCallerRefusal(policy, args);
+  if (refusal) return Object.freeze({ outcome: refusal === 'present_user_required' ? 'denied' : 'unavailable', code: refusal, requiresCurrentIntent });
   if (pluginActionRequiresSessionContext(policy.scopes) && !args.sessionId) {
     return Object.freeze({
       outcome: 'unavailable',

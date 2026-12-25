@@ -3174,9 +3174,20 @@ An Account Action with `invokingUi: true` can also declare
 Account, so the App runs this Action itself before it sends one of the listed
 `actions`, `resources` or `serviceLaunchEnvironments` there. Its input is
 `{ actionId | resourceId, input }`, or `{ serviceLaunchEnvironmentId, input: {
-projects } }`; its result is `{ kv }`, the Account KV keys that work needs.
-On that computer `services.storage.account.kv` then reads and writes just those keys;
-the App saves the changes afterwards. Nobody else can run the Action, it asks
+projects } }`, always with the asked `computer` (`{ machineId, installationId }`) and,
+from the caller that the App admitted, `agentCaller` and `authority`, because the
+naming Action's own caller is always the App. Its result is `{ kv, rows, secrets }`, each optional: the Account KV
+keys, the Collection rows (`{ collectionId, rowId, ownerAccountId? }`) and the Saved
+Secret references that work needs. On that computer `services.storage.account` then
+reads and writes just those keys and rows (`get`, `put`, `delete`, `sharing.get`),
+and `services.secrets.readSavedSecret` answers just those references. Queries, batches,
+sharing and rows that weren't named are refused there. The App saves the changes
+afterwards. When an Action needs nothing of that computer, the result can be
+`{ result }` instead: the finished answer, checked against that Action's own result
+schema, and nothing is sent. The App runs the naming Action only when the listed
+Action's `personOnly`, `surfaces` and the person's Off and Ask settings allow this
+caller. Off ends the request. In the other cases that computer asks or refuses as
+usual, without the data. Nobody else can run the naming Action, it asks
 nothing, and its typed failure ends the request before anything is sent. Plain
 Accounts and the person's own Full computers never run it.
 

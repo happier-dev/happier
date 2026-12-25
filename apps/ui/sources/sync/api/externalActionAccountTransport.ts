@@ -1129,7 +1129,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         });
     }
     // Captures this person's own Action settings for the receiving Machine to decide by.
-    const attachRequesterPolicy = async (settingsWithheld = recipientTransport !== undefined): Promise<ActionExecuteFailure | null> => {
+    const attachRequesterPolicy = async (settingsWithheld = recipientTransport !== undefined): Promise<ActionExecuteResult | null> => {
         if (!('authentication' in binding) || params.invocation?.requesterPolicy) return null;
         try {
             // The receiver takes this decision as sent, so read the Settings from the Home:
@@ -1141,6 +1141,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const snapshot = snapshotOutcome.value;
             requesterSettings = settingsParse(snapshot.raw);
             const settings = resolveExecutorActionsSettingsV1(requesterSettings);
+            const context: ActionExecutorContext = params.requesterContext ?? {
+                actionCaller: params.invocation?.caller ?? { kind: 'host' },
+                surface: params.invocation?.surface ?? 'ui',
+                authority: params.invocation?.authority ?? params.authority ?? 'present_user',
+            };
             const runs = params.approvedAction ?? { actionId: binding.actionId, input };
             const projectRows = recipientTransport && foreignGuest && binding.target.kind === 'machine'
                 && readsProjectRequestRowsV1(runs.actionId, runs.input)
@@ -1148,20 +1153,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     agreedWorkflowFiles: params.agreedWorkflowFiles }, params.signal) : undefined;
             const pluginWork = pluginData && recipientTransport && foreignGuest && binding.target.kind === 'machine'
                 ? readRequestPluginWorkV1({ actionId: binding.actionId, input, resource: params.resourceContinuation?.params.resource }) : null;
-            if (pluginData && pluginWork && binding.target.kind === 'machine') {
+            if (pluginData && pluginWork && custody && binding.target.kind === 'machine') {
                 const { readRequestPluginData } = await import('@/sync/api/plugins/data/requestPluginData');
                 const data = await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime }, pluginWork,
-                    { machineId: binding.target.machineId, projectRows, signal: params.signal });
+                    { computer: { machineId: binding.target.machineId, installationId: custody.installationId }, projectRows, signal: params.signal,
+                        caller: { ...context, actionsSettings: settings, signal: params.signal,
+                            presentUserConfirmation: context.presentUserConfirmation ?? params.invocation?.presentUserConfirmation },
+                        readSavedSecrets: refs => readSavedSecretValuesInContext(
+                        account, refs, createSavedSecretComputerInContext(account, custody.custodian.accountId, params.signal), params.signal) });
                 if ('ok' in data) return data;
                 pluginData.sent = data;
             }
             account.assertCurrent();
             const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId, account, target: binding.target,
-                authentication: binding.authentication, context: params.requesterContext ?? {
-                    actionCaller: params.invocation?.caller ?? { kind: 'host' },
-                    surface: params.invocation?.surface ?? 'ui',
-                    authority: params.invocation?.authority ?? params.authority ?? 'present_user',
-                },
+                authentication: binding.authentication, context,
                 requesterPolicy: { requestId: binding.requestId, input, settings, settingsVersion: snapshot.version,
                     settingsWithheld,
                     ...(projectRows ? { projectRows } : {}), ...(pluginData?.sent.length ? { pluginData: pluginData.sent } : {}),
@@ -1180,8 +1185,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // Choices that can't be read don't stop the start.
     const startBringsChoices = encryptedRestrictedSpawn && foreignGuest;
     if (recipientTransport || selectedProviderConnection || encryptedForeignReview || startBringsChoices) {
-        const refused = await attachRequesterPolicy(recipientTransport !== undefined || startBringsChoices);
-        if (refused && (!startBringsChoices || refused.errorCode !== 'requester_account_material_unavailable')) return refused;
+        // Also what this device could answer without that computer.
+        const settled = await attachRequesterPolicy(recipientTransport !== undefined || startBringsChoices);
+        if (settled && (settled.ok || !startBringsChoices || settled.errorCode !== 'requester_account_material_unavailable')) return settled;
     }
 
     if (selectedProviderConnection) {

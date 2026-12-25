@@ -2,23 +2,49 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 import { PluginIdSchema } from '../pluginId.js';
+import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
+import { ResourceCallerAccessV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { PluginAccountStorageEntryV1Schema, type PluginAccountStorageEntryV1 } from './accountKvV1.js';
+import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { PluginAccountStorageLogicalKeyV1Schema } from './accountKvValueV1.js';
+import { PluginCollectionPrivatePayloadV1Schema, PluginCollectionRevisionV1Schema } from './collectionRowV1.js';
+import { PluginCollectionRowIdV1Schema } from './collectionUiQueryWireV1.js';
+
+const ownRow = () => ({ collectionId: asProtocolZod(PluginContributionLocalIdSchema), rowId: PluginCollectionRowIdV1Schema });
+const secretRef = z.string().check(z.minLength(1));
+/** With `ownerAccountId`: a row that somebody shared with the person. */
+const readableRow = () => ({ ...ownRow(), ownerAccountId: z.optional(z.string().check(z.minLength(1))) });
 
 /**
  * What a plugin saved in the Account of the person who asks, for a computer that doesn't hold their encryption key.
- * Their own App opens it and sends it inside the sealed request. `null`: they saved nothing under that key.
+ * Their own App opens it and sends it inside the sealed request. `null`: they saved nothing there.
  */
 export const RequestPluginDataV1Schema = lazyZodSchema(() => z.strictObject({
   pluginId: asProtocolZod(PluginIdSchema),
   kv: z.array(z.strictObject({ key: PluginAccountStorageLogicalKeyV1Schema, entry: z.nullable(PluginAccountStorageEntryV1Schema) })),
+  rows: z.optional(z.array(z.strictObject({ ...readableRow(), entry: z.nullable(z.strictObject({
+    revision: PluginCollectionRevisionV1Schema, value: PluginCollectionPrivatePayloadV1Schema,
+    /** What the owner lets the person do with a shared row. */
+    access: z.optional(ResourceCallerAccessV1Schema),
+  })) }))),
+  /** Saved Secrets this request uses, by reference. `refused`: the App did not send this one, and why. */
+  secrets: z.optional(z.array(z.union([z.strictObject({ ref: secretRef, value: z.string() }),
+    z.strictObject({ ref: secretRef, refused: z.enum(['belongs_to_somebody_else', 'unavailable']) })]))),
 }));
 export type RequestPluginDataV1 = z.infer<typeof RequestPluginDataV1Schema>;
 
-/** What a plugin's App-side Action names for one request (`execution.requestDataFor`). The App reads exactly this. */
-export const RequestPluginDataNamesV1Schema = lazyZodSchema(() => z.strictObject({
-  kv: z.array(PluginAccountStorageLogicalKeyV1Schema),
-}));
+/**
+ * What a plugin's App-side Action answers for one request (`execution.requestDataFor`): the names of what the App
+ * reads and sends, or the finished `result`, when the work needs nothing of that computer.
+ */
+export const RequestPluginDataNamesV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    kv: z.optional(z.array(PluginAccountStorageLogicalKeyV1Schema)),
+    rows: z.optional(z.array(z.strictObject(readableRow()))),
+    secrets: z.optional(z.array(secretRef)),
+  }),
+  z.strictObject({ result: StrictJsonValueSchema }),
+]));
 export type RequestPluginDataNamesV1 = z.infer<typeof RequestPluginDataNamesV1Schema>;
 
 /** What the plugin changed of it there. The App saves it, unless `sentVersion` is no longer the one the person has. */
@@ -26,30 +52,58 @@ export const RequestPluginChangesV1Schema = lazyZodSchema(() => z.strictObject({
   pluginId: asProtocolZod(PluginIdSchema),
   kv: z.array(z.strictObject({ key: PluginAccountStorageLogicalKeyV1Schema,
     sentVersion: z.nullable(z.number().check(z.int(), z.nonnegative())), entry: PluginAccountStorageEntryV1Schema })),
+  /** Only the person's own rows. `value: null` removes one. */
+  rows: z.optional(z.array(z.strictObject({ ...ownRow(), sentRevision: z.nullable(PluginCollectionRevisionV1Schema),
+    value: z.nullable(PluginCollectionPrivatePayloadV1Schema) }))),
 }));
 export type RequestPluginChangesV1 = z.infer<typeof RequestPluginChangesV1Schema>;
 
-const changedEntries = new WeakMap<RequestPluginDataV1, Map<string, PluginAccountStorageEntryV1>>();
+type SentRow = NonNullable<RequestPluginDataV1['rows']>[number];
+type RowAddress = Pick<SentRow, 'collectionId' | 'rowId' | 'ownerAccountId'>;
+const isRow = (address: RowAddress) => (row: SentRow) => row.collectionId === address.collectionId && row.rowId === address.rowId
+  && row.ownerAccountId === address.ownerAccountId;
+
+type Changed = Readonly<{ kv: Map<string, PluginAccountStorageEntryV1>; rows: Map<SentRow, SentRow['entry']> }>;
+const changedEntries = new WeakMap<RequestPluginDataV1, Changed>();
+function changesOf(sent: RequestPluginDataV1): Changed {
+  let changed = changedEntries.get(sent);
+  if (!changed) changedEntries.set(sent, changed = { kv: new Map(), rows: new Map() });
+  return changed;
+}
 
 /** The keys that came along, with what this request already changed. */
 export function readRequestPluginKvV1(sent: RequestPluginDataV1): ReadonlyMap<string, PluginAccountStorageEntryV1 | null> {
   const changed = changedEntries.get(sent);
-  return new Map(sent.kv.map(({ key, entry }) => [key, changed?.get(key) ?? entry]));
+  return new Map(sent.kv.map(({ key, entry }) => [key, changed?.kv.get(key) ?? entry]));
 }
 
 export function changeRequestPluginKvV1(sent: RequestPluginDataV1, key: string, entry: PluginAccountStorageEntryV1): void {
-  let changed = changedEntries.get(sent);
-  if (!changed) changedEntries.set(sent, changed = new Map());
-  changed.set(key, entry);
+  changesOf(sent).kv.set(key, entry);
+}
+
+/** The row as this request left it. `null`: there is none; `undefined`: it did not come along. */
+export function readRequestPluginRowV1(sent: RequestPluginDataV1, address: RowAddress): SentRow['entry'] | undefined {
+  const row = sent.rows?.find(isRow(address));
+  if (!row) return undefined;
+  const changed = changedEntries.get(sent)?.rows;
+  return changed?.has(row) ? changed.get(row) : row.entry;
+}
+
+export function changeRequestPluginRowV1(sent: RequestPluginDataV1, address: Omit<RowAddress, 'ownerAccountId'>, entry: SentRow['entry']): void {
+  const row = sent.rows?.find(isRow(address));
+  if (row) changesOf(sent).rows.set(row, entry);
 }
 
 /** For the sealed answer; also when the Action failed after a change. */
 export function readRequestPluginChangesV1(sent: readonly RequestPluginDataV1[]): RequestPluginChangesV1[] {
   return sent.flatMap(data => {
     const changed = changedEntries.get(data);
-    return changed ? [{ pluginId: data.pluginId, kv: data.kv.flatMap(({ key, entry }) => {
-      const next = changed.get(key);
+    if (!changed) return [];
+    const rows = [...changed.rows].map(([{ collectionId, rowId, entry }, next]) => (
+      { collectionId, rowId, sentRevision: entry?.revision ?? null, value: next?.value ?? null }));
+    return [{ pluginId: data.pluginId, kv: data.kv.flatMap(({ key, entry }) => {
+      const next = changed.kv.get(key);
       return next ? [{ key, sentVersion: entry?.version ?? null, entry: next }] : [];
-    }) }] : [];
+    }), ...(rows.length ? { rows } : {}) }];
   });
 }

@@ -481,9 +481,14 @@ that another person shared, for someone whose Account is encrypted. That compute
 the Account. Declare one Account Action with `surfaces: ['plugin']`, `execution.invokingUi: true`
 and `execution.requestDataFor`, which lists your `actions`, `resources` and
 `serviceLaunchEnvironments` that need saved data. The person's App runs it before each of them and
-expects `{ kv: [...] }`, the Account KV keys to send along. Changes your work makes to
-those keys come back and are saved by the App. If the person changed the same key
-meanwhile, theirs stays and they are told.
+expects `{ kv, rows, secrets }`, each optional: the Account KV keys, the Collection rows
+(`{ collectionId, rowId }`) and the Saved Secret references to send along. There, your work can
+read them, and change the keys and rows one at a time; queries, batches and sharing aren't
+available. The App saves the changes afterwards. If the person changed the same key or row
+meanwhile, theirs stays and they are told. If an Action needs nothing of that computer, answer
+`{ result }` instead: the finished result of that Action, and nothing is sent. The naming Action
+also gets the asked `computer`, and `agentCaller` and `authority` of whoever asked for the work, so
+you can decide differently for an Agent. It doesn't run when the person's settings say Off or Ask.
 
 ## Approval for a direct UI write (development)
 

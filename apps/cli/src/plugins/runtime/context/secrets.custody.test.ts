@@ -65,6 +65,19 @@ describe('declared plugin secret custody', () => {
         expect(registerRawForRedaction).toHaveBeenCalledWith('managed-read-only-password');
     });
 
+    it('hands out only the Saved Secrets that came along with another person\'s request, and keeps them out of the logs', async () => {
+        const registerRawForRedaction = vi.fn();
+        const service = createStableDeclaredPluginSecretsHost({ declarations: [], resolveCustody: () => null }).bind({
+            pluginId: 'acme.data', signal: new AbortController().signal, isOccurrenceCurrent: () => true, registerRawForRedaction,
+            requesterSavedSecretCustodyWithheld: true, sentSavedSecrets: [{ ref: 'login', value: 'their-database-login' }, { ref: 'colleague', refused: 'belongs_to_somebody_else' }],
+        })!;
+        await expect(service.readSavedSecret('login')).resolves.toBe('their-database-login');
+        expect(registerRawForRedaction).toHaveBeenCalledWith('their-database-login');
+        await expect(service.readSavedSecret('colleague')).rejects.toMatchObject({ code: 'saved_secret_forbidden' });
+        await expect(service.readSavedSecret('another')).rejects.toMatchObject({ errorCode: 'requester_account_material_unavailable' });
+        expect(registerRawForRedaction).toHaveBeenCalledOnce();
+    });
+
     it('fails closed instead of creating the retired local plugin secret key', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-secret-custody-'));
         const paths = resolvePluginStorePaths({ happyHomeDir });

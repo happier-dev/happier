@@ -3090,6 +3090,53 @@ describe('Account plugin Data storage host', () => {
         } finally { lifetime.abort(); }
     });
 
+    it('reads, changes and removes only the rows that came along to a computer without the person\'s key', async () => {
+        const accountId = 'encrypted-guest';
+        const lifetime = new AbortController();
+        const post = vi.fn(async (): Promise<never> => { throw new Error('Nothing is asked of the Home'); });
+        const host = createAccountPluginDataStorageHost({
+            contracts: [admitted], readCredentials: async () => encryptedCredentials,
+            isCurrentAccount: () => true, resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
+            resolveBaseUrl: () => 'https://installed.example.test',
+            http: { get: async () => ({ status: 200, data: currentnessFor(encryptedCredentials) }), post },
+        });
+        const task = (id: string, privateNote: string) => ({ id, status: 'open' as const, privateNote });
+        const shared = { collectionId: COLLECTION_ID, rowId: 'task-1', ownerAccountId: 'colleague' };
+        const sent = { pluginId: PLUGIN_ID, kv: [], rows: [
+            { collectionId: COLLECTION_ID, rowId: 'task-1', entry: { revision: 4, value: task('task-1', 'mine') } },
+            { collectionId: COLLECTION_ID, rowId: 'task-2', entry: null },
+            { ...shared, entry: { revision: 9, value: task('task-1', 'theirs'), access: 'view' as const } }] };
+        const authorization = { binding: { accountId, custodianAccountId: 'installed' }, requesterAccountProjection: {
+            [requesterActionContext]: { savedSecretOperationContext: {}, credentials: plainCredentials, serverHttpBaseUrl: 'https://data.example.test',
+                resolveEncryption: async () => currentnessFor(encryptedCredentials), invocation: { requesterPolicy: { pluginData: [sent] } } } } };
+        const collection = host.bind({ pluginId: PLUGIN_ID, occurrenceId: '1', signal: lifetime.signal, isOccurrenceCurrent: () => true,
+            requester: { accountId, approvalContext: { externalActionExecutionAuthorization: authorization } as never } })!.collection(collectionDefinition);
+        try {
+            expect(await collection.get('task-1')).toEqual({ rowId: 'task-1', revision: 4, value: task('task-1', 'mine') });
+            expect(await collection.get('task-2')).toBeNull();
+            expect(await collection.sharing.get({ ownerAccountId: 'colleague', rowId: 'task-1' }))
+                .toEqual({ rowId: 'task-1', revision: 9, value: task('task-1', 'theirs'), ownerAccountId: 'colleague', access: 'view' });
+            expect(await collection.put(task('task-2', 'new'), { expectedRevision: 'absent' })).toMatchObject({ rowId: 'task-2', value: task('task-2', 'new') });
+            await expect(collection.put(task('task-1', 'late'), { expectedRevision: 3 })).rejects.toMatchObject({ code: 'plugin_collection_conflict' });
+            await expect(collection.put({ ...task('task-1', 'x'), status: 'unknown' as 'open' }, { expectedRevision: 4 }))
+                .rejects.toMatchObject({ code: 'plugin_collection_invalid_value' });
+            expect(await collection.delete('task-1', { expectedRevision: 4 })).toMatchObject({ rowId: 'task-1', deleted: true });
+            expect(await collection.get('task-1')).toBeNull();
+            expect(readRequestPluginChangesV1([sent])).toEqual([{ pluginId: PLUGIN_ID, kv: [], rows: [
+                { collectionId: COLLECTION_ID, rowId: 'task-2', sentRevision: null, value: task('task-2', 'new') },
+                { collectionId: COLLECTION_ID, rowId: 'task-1', sentRevision: 4, value: null }] }]);
+            for (const use of [
+                () => collection.get('not-sent'),
+                () => collection.put(task('not-sent', 'x'), { expectedRevision: 'absent' }),
+                () => collection.delete('not-sent', { expectedRevision: 1 }),
+                () => collection.query({ index: 'by-status', prefix: ['open'], order: 'asc' }),
+                () => collection.sharing.get({ ownerAccountId: 'colleague', rowId: 'task-2' }),
+                () => collection.sharing.listGrants('task-1'),
+            ]) await expect(use()).rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+            expect(post).not.toHaveBeenCalled();
+        } finally { lifetime.abort(); }
+    });
+
     it('delivers row IDs for exact Collection changes and a reset when coalescing loses earlier IDs', async () => {
         retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
         const account = bindHost({ post: async () => { throw new Error('Unexpected mutation'); } });
