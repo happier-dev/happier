@@ -710,6 +710,41 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(bootstrap.openManagedCreationActionCodecV1({ ...open, authorization: { ...authorization, binding: { ...authorization.binding,
       managedContinuation: { ...authorization.binding.managedContinuation, expectedIntentRevision: 4 } } } })).toBeNull();
   });
+  it.each(['home', 'computer'] as const)('opens a start on a new computer only for who manages it (%s)', managedBy => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const caller = { machineId: 'caller', installationId: 'caller-installation' };
+    const actionId = 'session.spawn_new';
+    const selection = { kind: 'preset', homeId: 'srv_home', id: 'preset', revision: 1 };
+    const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root-home-proof', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'srv_home', ...caller, accountEncryptionMode: 'plain', actionId, requestId: 'create',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: caller.machineId },
+      sessionPresetAcquisition: { selection, ...(managedBy === 'home' ? { madeBy: 'home' } : { controller: caller }),
+        admission: { preset: { id: 'preset', homeId: 'srv_home', revision: 1, owner: { kind: 'account', accountId: 'owner' },
+          ...(managedBy === 'home' ? {} : { controller: caller }), contentEncryptionMode: 'plain' },
+        presetContent: { content: { t: 'plain', v: {} }, recipients: [] }, delegated: false } },
+    } });
+    const recipient = { machineId: 'guest', installationId: 'guest-installation',
+      installationPublicKey: encodeBase64(installation.publicKey, 'base64url') };
+    const continuation = { managedId: 'managed', creationRequestId: 'create', expectedIntentRevision: 0 };
+    const target = { kind: 'machine' as const, machineId: recipient.machineId };
+    const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user',
+      creationKey: SessionCreationKeyV1Schema.parse('agent-start') });
+    const envelope = bootstrap.sealManagedCreationActionCodecV1({ authorization: parent, actionId, continuation, recipient, sessionCreationTag,
+      envelope: ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'create', target, input: {} }), randomBytes: tweetnacl.randomBytes });
+    // The Home's own row says who manages the computer: nobody, or the computer that signed the creation.
+    const open = (controller: typeof caller | undefined) => bootstrap.openManagedCreationActionCodecV1({ envelope,
+      machineId: recipient.machineId, installationId: recipient.installationId, serverIdentityId: 'srv_home',
+      installationPrivateKey: installation.secretKey, includeInvocation: true, authorization: { v: 1, token: 'guest-home-proof', binding: {
+        accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId: 'owner', accountEncryptionMode: 'plain',
+        serverIdentityId: 'srv_home', machineId: recipient.machineId, installationId: recipient.installationId, actionId, requestId: 'create', target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        managedContinuation: { ...continuation, ...(controller ? { controller } : {}), acquireRequestEnvelopeDigest: parent.binding.requestEnvelopeDigest },
+      } } });
+    expect(open(managedBy === 'home' ? undefined : caller)).toEqual({ material: null, sessionCreationTag });
+    expect(open(managedBy === 'home' ? caller : undefined)).toBeNull();
+    expect(open({ machineId: 'other', installationId: 'other-installation' })).toBeNull();
+  });
   it.each((['plain', 'e2ee'] as const).flatMap(mode =>
     (['machines.managed.acquire', 'machines.managed.bootstrap.retry', 'machines.managed.inspect'] as const)
       .map(actionId => ({ mode, actionId }))))('retains signed source custody for an own-Account $mode guest during $actionId', ({ mode, actionId }) => {

@@ -44,6 +44,7 @@ import { SessionOwnerMetadataEnvelopeV1Schema } from '../metadata/sessionMetadat
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 import { ExternalActionPrivateRequesterCallerV1Schema, ExternalActionRequesterInvocationBaseV1Schema } from './externalActionRequesterInvocationBaseV1.js';
 import { PrivateMountedSelectedActionInputV1Schema } from '../../plugins/ui/selectedActionInput.js';
+import { isSessionPresetMadeByHomeV1 } from '../../auth/apiTokenGrantSchemaV1.js';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { SelectedProviderConnectionV1Schema } from '../../providers/connections/selectedConnectionV1.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
@@ -732,6 +733,21 @@ type SealManagedCreationActionCodecInput = Readonly<{
   randomBytes(length: number): Uint8Array;
 }>;
 
+/** Who manages the new computer: the one that signed its creation, or nobody when the Home makes a preset's computer itself. */
+export function readManagedCreationControllerV1(root: ExternalActionExecutionAuthorizationV1['binding']) {
+  return isSessionPresetMadeByHomeV1(root.sessionPresetAcquisition) ? undefined
+    : { machineId: root.machineId, installationId: root.installationId };
+}
+
+/** One value for the sender, the Home and the new computer. */
+export function projectManagedCreationContinuationV1(root: ExternalActionExecutionAuthorizationV1['binding'],
+  continuation: SealManagedCreationActionCodecInput['continuation']): z.infer<typeof ExternalActionManagedContinuationV1Schema> {
+  const controller = readManagedCreationControllerV1(root);
+  return { managedId: continuation.managedId, creationRequestId: continuation.creationRequestId,
+    expectedIntentRevision: continuation.expectedIntentRevision, ...(controller ? { controller } : {}),
+    acquireRequestEnvelopeDigest: root.requestEnvelopeDigest };
+}
+
 /** The existing source signature, not recipient encryption, authenticates this continuation. */
 export function sealManagedCreationActionCodecV1(input: SealManagedCreationActionCodecInput & Readonly<{ envelope: ExternalActionRequestEnvelopeV2 }>): ExternalActionRequestEnvelopeV2;
 export function sealManagedCreationActionCodecV1(input: SealManagedCreationActionCodecInput): ExternalActionRequestEnvelope;
@@ -756,8 +772,7 @@ export function sealManagedCreationActionCodecV1(input: SealManagedCreationActio
     ...(input.reviewedParent ? { reviewedParent: input.reviewedParent } : {}),
     ...(input.sessionCreationTag ? { sessionCreationTag: input.sessionCreationTag } : {}),
     purpose: { kind: 'managed_creation_codec', actionId: input.actionId,
-      continuation: { ...input.continuation, controller: { machineId: root.machineId, installationId: root.installationId },
-        acquireRequestEnvelopeDigest: root.requestEnvelopeDigest },
+      continuation: projectManagedCreationContinuationV1(root, input.continuation),
       recipient: { machineId: recipient.machineId, installationId: recipient.installationId },
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
     ...(needsCodecMaterial ? { codec: { machineKey: encodeBase64(input.material!.machineKey) } } : {}) });
@@ -808,9 +823,8 @@ export function openManagedCreationActionCodecV1(input: OpenManagedCreationActio
       || createCanonicalJsonSigningInput(parent.authentication) !== createCanonicalJsonSigningInput(root.authentication)
       || parent.requestId !== root.requestId || plaintext.purpose.actionId !== root.actionId
       || plaintext.purpose.recipient.machineId !== input.machineId || plaintext.purpose.recipient.installationId !== input.installationId
-      || plaintext.purpose.continuation.controller?.machineId !== parent.machineId
-      || plaintext.purpose.continuation.controller?.installationId !== parent.installationId
-      || plaintext.purpose.continuation.acquireRequestEnvelopeDigest !== parent.requestEnvelopeDigest
+      || createCanonicalJsonSigningInput(plaintext.purpose.continuation)
+        !== createCanonicalJsonSigningInput(projectManagedCreationContinuationV1(parent, root.managedContinuation))
       || createCanonicalJsonSigningInput(plaintext.purpose.continuation) !== createCanonicalJsonSigningInput(root.managedContinuation)
       || plaintext.reviewedParent && plaintext.reviewedParent.actionId !== parent.actionId
       || continuesSession !== (plaintext.sessionCreationTag !== undefined)

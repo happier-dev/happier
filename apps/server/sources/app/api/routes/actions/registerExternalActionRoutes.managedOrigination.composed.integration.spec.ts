@@ -41,7 +41,7 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionE
     computeActionInputApprovalDigestV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
-import { openManagedControllerActionCodecV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openManagedControllerActionCodecV1, openManagedCreationActionCodecV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -1896,8 +1896,15 @@ describe('composed CLI managed Action origination', () => {
             const session = await signed(bindExternalActionExecutionAuthorizationHttpPathV1(start.actionId),
                 { v: 1, machineId: guest.controller.machineId, envelope: guestEnvelope, managedContinuation: continuation }, start.actionId);
             expect(session.statusCode, session.body).toBe(200);
-            expect(ExternalActionExecutionAuthorizationV1Schema.parse(session.json()).binding).toMatchObject({ accountId: owner.account.id,
+            const guestRoot = ExternalActionExecutionAuthorizationV1Schema.parse(session.json());
+            expect(guestRoot.binding).toMatchObject({ accountId: owner.account.id,
                 machineId: guest.controller.machineId, managedContinuation: { ...continuation, acquireRequestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } });
+            // The new computer opens exactly what the Home signed; no other computer does.
+            const open = (computer: typeof guest) => openManagedCreationActionCodecV1({ authorization: guestRoot, envelope: guestEnvelope,
+                ...computer.controller, serverIdentityId: homeId, installationPrivateKey: computer.keys.secretKey, includeInvocation: true });
+            expect(open(guest)).toMatchObject({ material: null, sessionCreationTag: expect.any(String) });
+            expect(open(owner)).toBeNull();
+            expect(open(coworker)).toBeNull();
         } finally { await instance.close(); }
     });
 

@@ -269,7 +269,8 @@ async function runMemberAcquire(acquire: AcquireCase) {
         // The process boundary reports a native birth. Publish its real owner
         // metadata through Home so the client can authenticate the created row.
         const id = 'guest-preset-child';
-        const metadata = buildCommittedLaunchMetadata({ options: request, directory: request.directory });
+        const metadata = { ...buildCommittedLaunchMetadata({ options: request, directory: request.directory }),
+          ...(request.sessionCreationCorrespondence ? { sessionCreationCorrespondenceV1: request.sessionCreationCorrespondence } : {}) };
         const fields = buildSessionMetadataEnvelopeCreateFields({
           credentials, metadata, agentState: null, accountEncryptionMode: 'plain', storedContentMode: 'plain',
           writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
@@ -391,6 +392,10 @@ async function runMemberAcquire(acquire: AcquireCase) {
     launch: { provider: { pluginId: 'acme.project-launch', localId: delegatedComputePlugin().provisionerId },
       schemaVersion: 1, name: 'guest', choices: {} } } });
   const homeMadeContent = { content: delegatedPresetContent.content, recipients: [] };
+  const homeMadeProvider = { pluginId: 'acme.project-launch', localId: delegatedComputePlugin().provisionerId };
+  const boundHomeMadeContent = { recipients: [], content: { t: 'plain' as const, v: { v: 1,
+    name: 'Guest', launch: { provider: homeMadeProvider, schemaVersion: 1, name: 'guest', choices: {} },
+    nativeResult: { kind: 'bound', resource: { contributionRef: homeMadeProvider, schemaVersion: 1, value: { id: 'vm-1' }, origin: 'created' } } } } };
   const homeMade = { id: 'team-preset', homeId, revision: 1, owner: { kind: 'account' as const, accountId: 'requester' },
     contentEncryptionMode: 'plain' as const, retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false, ...homeMadeContent };
   let managed: ReturnType<typeof ManagedMachineV1Schema.parse> | undefined;
@@ -419,7 +424,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     const account = readRequestAccount(args[1]);
     paths.push(`GET ${path}`);
     homeRequests.push(`${account} GET ${path}`);
-    if (acquire.startPreset && path === '/v2/sessions/guest-preset-child') {
+    if ((acquire.startPreset || acquire.homeMadePreset) && path === '/v2/sessions/guest-preset-child') {
       return account === 'requester' && committedChild
         ? { status: 200, data: { session: committedChild } }
         : { status: 404, data: { error: 'not_found' } };
@@ -549,16 +554,40 @@ async function runMemberAcquire(acquire: AcquireCase) {
       if (path === '/v1/machines/presets/get') return { status: 200, data: { kind: 'found', preset: homeMade } };
       if (path === '/v1/machines/managed/controller/admit') return { status: 200, data: { machine: row(false), presetContent: homeMadeContent, replayed: false } };
       if (path === managedMachineActionEndpointPathV1('machines.managed.get')) return { status: 200, data: ManagedGetOutputV1Schema.parse({ machine: row(true),
-        presetContent: projectManagedMachinePresetForRecipientV1({ ...homeMadeContent, recipientAccountId: 'requester' }) }) };
+        presetContent: projectManagedMachinePresetForRecipientV1({ ...boundHomeMadeContent, recipientAccountId: 'requester' }) }) };
       if (path === '/v1/machines/managed/controller/context') {
         enrollmentReads.push(args[1]);
         return { status: 200, data: { machine: row(true), requestId: mints.at(-1)?.envelope.requestId, presetContent: homeMadeContent,
-          enrollmentInstallation: { machineId: 'guest', installationId: 'guest-installation', installationPublicKey: h.f.installation.publicKey.replace(/=+$/u, '') } } };
+          enrollmentInstallation: { machineId: 'guest', installationId: controller.installationId, installationPublicKey: h.f.installation.publicKey.replace(/=+$/u, '') } } };
       }
       if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
       if (path === '/v1/actions/session.spawn_new') {
         guestStarts.push(args[1]);
-        return { status: 503, data: { error: 'fixture_guest_unavailable' } };
+        const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(args[1])));
+        const root = mints.at(-1);
+        if (!receiverManager || !root) return { status: 503, data: { error: 'unavailable' } };
+        const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
+        // Home signs the new computer's start from its own row, which names no managing computer.
+        const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(JSON.parse(JSON.stringify({
+          actionId, envelope: body.envelope, placement: { machineId: 'guest', target: body.envelope.target },
+          principal: { accountId: 'requester', authority: 'account_automation', authentication, sessionActionOrigin: root.sessionActionOrigin },
+          executionAuthorization: { v: 1, token: 'guest-start-root', binding: {
+            accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: homeId, authentication, accountEncryptionMode: 'plain',
+            machineId: 'guest', installationId: controller.installationId, admittedMachineRole: 'manage', actionId,
+            requestId: body.envelope.requestId, target: body.envelope.target,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
+            sessionActionOrigin: root.sessionActionOrigin, sessionActionSource: root.sessionActionSource,
+            managedContinuation: { ...body.managedContinuation,
+              acquireRequestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(root.envelope) } } } })));
+        const result = await receiverManager.handleRequest({ method: `guest:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+          params: dispatch, authorization: ACTION_API_SERVER_ORIGIN, callerAuthority: 'account_automation',
+          ...(root.sessionActionOrigin ? { sessionActionOrigin: root.sessionActionOrigin } : {}),
+          machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'guest',
+            installationId: controller.installationId, role: 'manage', encryptionMode: 'plain' } }, undefined, 'authenticated_home_socket');
+        homeRelayResults.push(result);
+        const parsed = parseExternalActionDaemonDispatchResult(result);
+        return parsed?.kind === 'response' ? { status: 200, data: JSON.parse(parsed.prepared.body) }
+          : { status: 503, data: { error: 'unavailable' } };
       }
     }
     // The Team preset names its controller Machine.
@@ -773,6 +802,13 @@ async function runMemberAcquire(acquire: AcquireCase) {
       return result;
     };
   }
+  // The computer the Home makes runs its own daemon with its person's sign-in.
+  if (acquire.homeMadePreset) receiverManager = (await createReceivingControllerDaemon({ machineId: 'guest', custodianAccountId: 'requester',
+    credentials, serverId: controllerServerId, serverBaseUrl: 'https://session-home.test', homeServerIdentityId: homeId,
+    installationId: controller.installationId, happyHomeDir: h.f.directory, pluginRuntimeController: h.plugin.controller,
+    resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
+    resolveSessionSpawnDirectTargetTransport: () => ({ ...spawnTransport, machineId: 'guest',
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }) }) })).manager;
   // The daemon listens for Account changes while the computer is being made.
   if (acquire.homeMadePreset) boundary.relay = async () => { throw new Error('No Machine is called over the relay'); };
   const outcome = await h.dispatch({
@@ -1449,7 +1485,7 @@ it("a Use guest's Session on another person's Machine acquires an owner's delega
     accountId: 'requester', custodianAccountId: 'owner', machineId: OWNER_MACHINE_ID, managedAcquireDelegation: true })]);
 }, 180_000);
 
-it("a Session agent starts a Session with a cloud preset no computer manages: the Home makes the computer and the agent's own computer starts the Session on it", async () => {
+it("a Session agent starts a Session with a cloud preset no computer manages: the Home makes the computer, the Session starts on it, and the agent reads its answer", async () => {
   const run = await runMemberAcquire({ controller: 'member machine', namesController: false, memberPolicy: 'allow', homeMadePreset: true });
   const seen = JSON.stringify({ outcome: run.outcome, requests: run.homeRequests.slice(-25) });
   // The Home signs the preset with the start; the same request makes the computer and names it afterwards.
@@ -1461,8 +1497,11 @@ it("a Session agent starts a Session with a cloud preset no computer manages: th
   expect(run.guestStarts, seen).toEqual([expect.objectContaining({ envelope: expect.objectContaining({
     target: { kind: 'machine', machineId: 'guest' }, input: expect.objectContaining({ creationKey: 'agent-home-made-start' }) }),
     managedContinuation: expect.objectContaining({ managedId: 'home-made' }) })]);
-  // Nothing starts on the agent's own computer.
-  expect(run.spawned).toEqual([]);
+  // The new computer opens the start and runs it once, as its person's; nothing starts on the agent's own computer.
+  expect(run.spawned, JSON.stringify({ outcome: run.outcome, guest: run.homeRelayResults, requests: run.homeRequests.slice(-25) }))
+    .toEqual([expect.objectContaining({ accountId: 'requester' })]);
+  expect(run.outcome, JSON.stringify({ outcome: run.outcome, requests: run.homeRequests.slice(-14) })).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { type: 'success', sessionId: 'guest-preset-child',
+    executionTarget: { machineId: 'guest' } } } } });
 }, 180_000);
 
 const TEAM_PRESET_START = { controller: 'owner machine', namesController: false, delegated: true, teamPresetStart: true } as const;

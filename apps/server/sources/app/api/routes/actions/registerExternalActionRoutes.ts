@@ -92,7 +92,7 @@ import { isHomeClearInputActionSpecV1 } from '@happier-dev/protocol/actions/home
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectManagedCreationContinuationV1, SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessionScopedBinding';
 import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
@@ -807,14 +807,16 @@ async function readManagedGuestContinuation(
         const retained = await readManagedMachineInTx(tx, { homeId: root.serverIdentityId,
             managedId: continuation.managedId });
         const controller = readManagedController(retained);
+        // The sealed request already names who manages the computer; the row below must agree.
+        const managedContinuation = body.envelope.managedCreationCodec ? projectManagedCreationContinuationV1(root, continuation)
+            : { ...continuation, ...(controller ? { controller } : {}), acquireRequestEnvelopeDigest: root.requestEnvelopeDigest };
         const scope = { accountId: root.accountId, custodianAccountId: root.accountId, machineId: body.machineId,
             serverIdentityId: root.serverIdentityId, actionId, target: body.envelope.target!,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
-            managedContinuation: { ...continuation, ...(controller ? { controller } : {}),
-                acquireRequestEnvelopeDigest: root.requestEnvelopeDigest } };
+            managedContinuation };
         const admitted = await readAdmittedManagedCreationChildInTx(tx, scope);
         return admitted && requireManagedCreationChild(admitted.row, actionId, body, root, admitted.enrollmentPolicy)
-            ? { controller, scope, machineAdmission: admitted.machineAdmission } : null;
+            ? { scope, machineAdmission: admitted.machineAdmission } : null;
     });
     if (!retainedParent) return null;
     // The shared projector retains the accepted root grant and can only lower
@@ -825,9 +827,7 @@ async function readManagedGuestContinuation(
         admission: { scope: retainedParent.scope, principal: continuationPrincipal, machineAdmission: retainedParent.machineAdmission,
             ...(root.sessionActionSource ? { sessionActionSource: root.sessionActionSource } : {}) },
         ...(root.sessionActionOrigin ? { sessionActionSource: root.sessionActionSource } : {}),
-        managedContinuation: { ...body.managedContinuation,
-            ...(retainedParent.controller ? { controller: retainedParent.controller } : {}),
-            acquireRequestEnvelopeDigest: root.requestEnvelopeDigest } };
+        managedContinuation: retainedParent.scope.managedContinuation };
 }
 
 /**
