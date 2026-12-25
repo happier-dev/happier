@@ -373,6 +373,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                         testID="board-settings.download-pdf"
                         title={t('boards.digest.downloadPdf')}
                         subtitle={pdfWaits ? t('boards.digest.pdfWaiting', { widgets: props.pdfWaitingFor!.join(', ') }) : props.pdfNote}
+                        subtitleLines={0}
                         showChevron={false}
                         loading={makingPdf}
                         disabled={makingPdf && !pdfWaits}
