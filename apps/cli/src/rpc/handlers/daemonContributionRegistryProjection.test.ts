@@ -1450,6 +1450,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             query: 'é',
             trigger: '$',
             signal,
+            approvalContext: expect.objectContaining({ authority: 'account_automation' }),
         });
 
         await expect(handler?.({
@@ -1463,6 +1464,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             query: 'issue',
             trigger: '@',
             signal,
+            approvalContext: expect.objectContaining({ authority: 'account_automation' }),
         });
         expect(search).toHaveBeenCalledTimes(2);
 
@@ -3001,7 +3003,7 @@ describe('daemon contribution registry projection rpc handler', () => {
         expect(executePluginActionIfAvailableMock).toHaveBeenCalledWith(expect.objectContaining({
             context: expect.objectContaining({ selectedActionInputCarrier }),
         }));
-        expect(outerHandler).toHaveBeenCalledWith({ kind: 'create' }, expect.anything());
+        expect(outerHandler).toHaveBeenCalledWith({ kind: 'create' }, expect.anything(), expect.objectContaining({ surface: 'rpc' }));
 
         outerHandler.mockClear();
         callerCurrent = false;
