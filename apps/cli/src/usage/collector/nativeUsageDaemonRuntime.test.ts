@@ -447,6 +447,7 @@ describe('native usage daemon lifetime', () => {
         });
         let adopted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
         let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        let clock: { mockRestore(): void } | undefined;
         try {
             const native = join(directory, 'sessions');
             await mkdir(native);
@@ -470,6 +471,9 @@ describe('native usage daemon lifetime', () => {
             const service = runtime.owner.service;
             sourceId = (await service.discover()).find(row => row.agent.pluginId === 'happier.agent.codex')?.sourceId;
             if (!sourceId) throw new Error('Codex source must be discoverable');
+            // How far it read is saved every ten minutes, so every look at this clock is ten minutes later.
+            let looks = 0;
+            clock = vi.spyOn(performance, 'now').mockImplementation(() => 600_000 * ++looks);
             await service.setConsent(sourceId, true);
             await vi.waitFor(async () => {
                 expect(published).toHaveLength(expected.length);
@@ -481,6 +485,7 @@ describe('native usage daemon lifetime', () => {
             expect(pages.at(-1)?.reading).toBe(false);
             expect(published).toEqual(expected);
         } finally {
+            clock?.mockRestore();
             await runtime?.dispose(); await observation.dispose(); await adopted?.dispose();
             profile.mockRestore(); features.mockRestore(); post.mockRestore(); vi.unstubAllEnvs();
             await rm(directory, { recursive: true, force: true });

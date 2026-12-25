@@ -72,9 +72,14 @@ export type NativeUsagePendingObservation = z.infer<typeof NativeUsagePendingObs
 export type NativeUsageCaptureSource = Omit<LegacyNativeUsageCaptureSource, 'pending' | 'threadLinks'> & { pendingCount: number };
 export type NativeUsageCaptureState = Omit<LegacyNativeUsageCaptureState, 'sources'> & { sources: NativeUsageCaptureSource[] };
 export type NativeUsageThreadLink = z.infer<typeof NativeUsageThreadLinkSchema>;
+type CaptureSourceMetadata = z.infer<typeof CaptureSourceMetadataSchema>;
 type CaptureSnapshot = Readonly<{
     position: number;
-    record: z.infer<typeof CaptureSourceMetadataSchema>;
+    record: CaptureSourceMetadata;
+    /** When this source was last written, by `performance.now()`. */
+    writtenAt: number;
+    /** The record says more than the file does. */
+    waits: boolean;
 }>;
 export type NativeUsagePendingEntry = Readonly<{
     ordinal: number;
@@ -92,6 +97,8 @@ type PendingChanges = Readonly<{
 export type NativeUsageCaptureStore = Readonly<{
     load(): Promise<NativeUsageCaptureState>;
     save(state: NativeUsageCaptureState, changes?: PendingChanges): Promise<void>;
+    /** Write how far each source was read where that is due, or all of it at once. */
+    saveReadPositions(atOnce: boolean): Promise<void>;
     readPendingPage(sourceId: string, after?: number): Promise<NativeUsagePendingEntry[]>;
     findPending(sourceId: string, externalKeys: ReadonlySet<string>): Promise<ReadonlyMap<string, NativeUsagePendingEntry>>;
     hasLinks(sourceId: string): Promise<boolean>;
@@ -150,6 +157,19 @@ function* captureImportPages<T>(items: readonly T[], envelope: unknown): Generat
         }
         yield page;
     }
+}
+
+/** Every save writes the whole position, over 100 MB for 50,000 logs, and each new reply moves it: once a minute would still
+ * be 9 GB an hour. Only a crash loses the wait, and then the last ten minutes are read again. A source that goes quiet saves
+ * it when anything wakes its collector after that; if nothing does, it stays unsaved until the daemon ends. */
+const READ_POSITION_SAVE_INTERVAL_MS = 10 * 60_000;
+
+/** The source only read on. A daemon that ends before this is saved reads the same records again, and the Home knows them.
+ * Waiting rows are always saved, and so are the end of a longer read and everything a person decides. */
+function onlyReadOn({ record: previous }: CaptureSnapshot, record: CaptureSourceMetadata): boolean {
+    const withoutReading = ({ cursor: _cursor, asOf: _asOf, coverage: _coverage, coverageSequence: _sequence, error: _error, ...rest }: CaptureSourceMetadata) => rest;
+    return record.consented && !(previous.coverage?.reason === 'reading' && record.coverage?.reason !== 'reading')
+        && isDeepStrictEqual(withoutReading(previous), withoutReading(record));
 }
 
 export function createNativeUsageCaptureStore(input: Readonly<{
@@ -328,8 +348,8 @@ export function createNativeUsageCaptureStore(input: Readonly<{
         if (changes.links?.size) writeLinks(db, sourceKey, changes.links);
     }
 
-    function writeMetadata(db: SqliteDatabaseSync, sources: readonly NativeUsageCaptureSource[],
-        prior: ReadonlyMap<string, CaptureSnapshot>): ReadonlyMap<string, CaptureSnapshot> {
+    function writeMetadata(db: SqliteDatabaseSync, sources: readonly (CaptureSourceMetadata & { pendingCount?: number })[],
+        prior: ReadonlyMap<string, CaptureSnapshot>, mayWait = true): ReadonlyMap<string, CaptureSnapshot> {
         const writeSource = db.prepare(`INSERT INTO capture_sources (sourceKey, position, ciphertext) VALUES (?, ?, ?)
             ON CONFLICT(sourceKey) DO UPDATE SET position = excluded.position, ciphertext = excluded.ciphertext`);
         const removeSource = db.prepare('DELETE FROM capture_sources WHERE sourceKey = ?');
@@ -339,10 +359,15 @@ export function createNativeUsageCaptureStore(input: Readonly<{
             const sourceKey = keyOf(record.sourceId);
             if (next.has(sourceKey)) throw new Error('Duplicate native accounting source');
             const previous = prior.get(sourceKey);
-            if (previous?.position !== position || !isDeepStrictEqual(previous.record, record)) {
-                writeSource.run(sourceKey, position, seal(record));
+            if (previous && !previous.waits && previous.position === position && isDeepStrictEqual(previous.record, record)) {
+                next.set(sourceKey, previous);
+                continue;
             }
-            next.set(sourceKey, { position, record });
+            const now = performance.now();
+            const waits = mayWait && previous?.position === position && now - previous.writtenAt < READ_POSITION_SAVE_INTERVAL_MS
+                && onlyReadOn(previous, record);
+            if (!waits) writeSource.run(sourceKey, position, seal(record));
+            next.set(sourceKey, { position, record, writtenAt: waits ? previous.writtenAt : now, waits });
         }
         for (const sourceKey of prior.keys()) if (!next.has(sourceKey)) removeSource.run(sourceKey);
         return next;
@@ -358,7 +383,7 @@ export function createNativeUsageCaptureStore(input: Readonly<{
             const record = CaptureSourceMetadataSchema.parse(open(ciphertext));
             if (sourceKey !== keyOf(record.sourceId)) throw new Error('Native accounting custody source mismatch');
             const { pendingCount } = z.object({ pendingCount: z.int() }).parse(count.get(sourceKey));
-            read.set(sourceKey, { position, record });
+            read.set(sourceKey, { position, record, writtenAt: Number.NEGATIVE_INFINITY, waits: false });
             sources.push({ ...record, pendingCount });
         }
         return { state: { v: 1, authority: input.authority, sources } satisfies NativeUsageCaptureState, read };
@@ -454,6 +479,14 @@ export function createNativeUsageCaptureStore(input: Readonly<{
                     }
                     return writeMetadata(db, state.sources, before);
                 });
+            });
+        },
+        saveReadPositions(atOnce) {
+            return lock.inLock(async () => {
+                const before = snapshots;
+                const isDue = ({ waits, writtenAt }: CaptureSnapshot) => waits && (atOnce || performance.now() - writtenAt >= READ_POSITION_SAVE_INTERVAL_MS);
+                if (!before || ![...before.values()].some(isDue)) return;
+                snapshots = await withDatabase(false, db => writeMetadata(db, [...before.values()].map(({ record }) => record), before, !atOnce));
             });
         },
         readPendingPage(sourceId, after = 0) {

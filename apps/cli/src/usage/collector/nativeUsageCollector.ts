@@ -192,6 +192,11 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         // Retirement may need a task that is itself waiting for this lock.
         if (retirements) await Promise.all(retirements);
     }
+    async function saveReadPositions(atOnce: boolean) {
+        await input.store.saveReadPositions(atOnce).catch(() => {
+            logger.warn('[USAGE] How far the Agent logs were read could not be saved. After a restart their last records are read again');
+        });
+    }
     async function error(life: Lifetime, code: string, detail?: string) {
         if (!isActive(life)) return;
         await commit(next => {
@@ -780,6 +785,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             }
             await settleImport(life);
             if (isActive(life) && !life.publish) await publishCoverage(life);
+            await saveReadPositions(false);
         }).catch(async cause => {
             // Retry durable work on the next real wake. An unsaved checkpoint
             // already carries its own failure and must not trigger another write.
@@ -1083,6 +1089,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             for (const life of active.values()) life.controller.abort();
             await initialization?.catch(() => {});
             await Promise.all([...active.keys()].map(retire));
+            await saveReadPositions(true);
             identityCache.clear();
         },
     };

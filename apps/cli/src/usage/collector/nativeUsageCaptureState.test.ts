@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
@@ -447,6 +447,115 @@ describe('native accounting capture custody', () => {
                 expect((await fresh.store.read()).sources[0]!.pending).toHaveLength(0);
             } finally { await fresh.collector.dispose(); }
         } finally { await rm(directory, { recursive: true, force: true }); }
+    });
+
+    it('saves new rows at once, but how far a running source was read only every ten minutes and when it stops', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-codex-read-position-'));
+        const clock = vi.spyOn(performance, 'now');
+        try {
+            const sessions = join(directory, 'sessions');
+            const log = join(sessions, 'rollout.jsonl');
+            await mkdir(sessions);
+            let replies = 0;
+            const reply = () => appendFile(log, JSON.stringify({ type: 'token_usage_record', timestamp: '2026-10-31T00:00:00.000Z',
+                payload: { thread_id: 'native-codex', response_id: `reply-${++replies}`, model: 'gpt-5',
+                    usage: { input_tokens: 10, output_tokens: 5, cached_input_tokens: 3, reasoning_output_tokens: 2, cache_write_input_tokens: 0 } } }) + '\n');
+            const source = { kind: 'codexHome', home: 'user', homePath: directory } as const;
+            const request = { source, exec: createUnavailablePluginServices().exec,
+                managedEndpointRead: async () => { throw new Error('File-backed fixture'); },
+                ripgrep: { run: async () => { throw new Error('File-backed accounting has no content search'); } },
+            };
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+            const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+            const path = join(directory, 'capture.sealed');
+            const accepted: string[] = [];
+            let reachable = true;
+            const start = async () => {
+                let onChange = () => {};
+                const collector = createNativeUsageCollector({ authority, storage, store: createNativeUsageCaptureStore({ path, authority, storage }),
+                    budgetRegistry: new ExecutionBudgetRegistry(),
+                    discoverSources: async () => [{ agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, source, sourceKey: 'native-root', root: sessions, supported: true }],
+                    resolveRoot: async () => { throw new Error('No root edit requested'); },
+                    readAccounting: (captured, signal) => readCodexNativeAccounting({ ...request, cursor: captured.cursor, signal }, source, { CODEX_HOME: directory }),
+                    // Only the OS watcher, the clock and the HTTP boundary are substituted.
+                    subscribeSource: async (_source, changed) => { onChange = changed; return { dispose() {} }; },
+                    publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'synthetic-token', apiServerUrl: 'https://capture.test',
+                        postJson: async ({ body }) => {
+                            if (!reachable) throw Object.assign(new Error('Unavailable'), { response: { status: 503 } });
+                            const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+                            accepted.push(...events.map(event => event.externalKey!));
+                            return { ok: true, data: { acknowledgedCount: events.length } };
+                        },
+                    }).publishNativeBatch,
+                    deleteHistory: async () => { throw new Error('No deletion requested'); },
+                });
+                await collector.initialize();
+                await collector.flushPending();
+                return { ...collector, async writeReply() { await reply(); onChange(); await collector.flushPending(); } };
+            };
+            /** What a daemon would find that starts now. */
+            const saved = async () => {
+                const { cursor, pendingCount, consented } = (await createNativeUsageCaptureStore({ path, authority, storage }).load()).sources[0]!;
+                return { cursor, pendingCount, consented };
+            };
+
+            await reply();
+            const crashed = await start();
+            const [{ sourceId }] = await crashed.discover();
+            await crashed.setConsent(sourceId, true);
+            await crashed.flushPending();
+            const imported = await saved();
+            expect(imported).toEqual({ cursor: expect.any(String), pendingCount: 0, consented: true });
+
+            await crashed.writeReply();
+            expect(await saved()).toEqual(imported);
+            reachable = false;
+            await crashed.writeReply();
+            expect(await saved()).toEqual({ ...imported, pendingCount: 1 });
+            expect(new Set(accepted).size).toBe(2);
+
+            // This daemon is gone without a word. The next one sends the waiting row and then reads both again.
+            reachable = true;
+            const next = await start();
+            expect((await next.get(sourceId))[0]).toMatchObject({ pendingCount: 0, status: 'ready' });
+            expect(accepted).toHaveLength(5);
+            expect(new Set(accepted).size).toBe(3);
+
+            let now = performance.now() + 600_000;
+            clock.mockImplementation(() => now);
+            await next.writeReply();
+            const tenMinutesLater = await saved();
+            expect(tenMinutesLater.cursor).not.toBe(imported.cursor);
+
+            await next.writeReply();
+            expect(await saved()).toEqual(tenMinutesLater);
+            now += 600_001;
+            // The Agent is quiet. A reconnect to the Home is enough to save it.
+            await next.retryPendingPublication();
+            const quiet = await saved();
+            expect(quiet.cursor).not.toBe(tenMinutesLater.cursor);
+
+            await next.writeReply();
+            expect(await saved()).toEqual(quiet);
+            await next.dispose();
+            const ended = await saved();
+            expect(ended.cursor).not.toBe(quiet.cursor);
+
+            const last = await start();
+            await last.writeReply();
+            await last.writeReply();
+            const running = await saved();
+            await last.stop(sourceId);
+            const stopped = await saved();
+            expect(stopped).toEqual({ cursor: expect.any(String), pendingCount: 0, consented: false });
+            expect(stopped.cursor).not.toBe(running.cursor);
+            expect(accepted).toHaveLength(replies + 2);
+            await last.dispose();
+            await crashed.dispose();
+        } finally {
+            clock.mockRestore();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it('retains normalized pending and its cursor across restart using device-only custody', async () => {

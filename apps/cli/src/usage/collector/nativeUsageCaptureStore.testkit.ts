@@ -12,7 +12,9 @@ export function createNativeUsageCaptureStoreFixture(input: Parameters<typeof cr
                 input.storage.sealJson({ purpose: 'usage_accounting_capture', value: state }));
             await store.load();
         },
+        /** What this store's daemon would leave behind if it ended now. */
         async read(): Promise<LegacyNativeUsageCaptureState> {
+            await store.saveReadPositions(true);
             const state = await store.load();
             const sources: LegacyNativeUsageCaptureState['sources'] = [];
             const identity = createNativeUsageAccountingIdentityCache(input);
