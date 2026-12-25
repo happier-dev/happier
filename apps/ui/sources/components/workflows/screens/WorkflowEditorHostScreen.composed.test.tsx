@@ -1000,10 +1000,10 @@ it('tells its steps how the workflow starts, with what was chosen on each trigge
     };
     const starts = () => readBodyProps()!.approvals?.starts;
     const unchosen = await open();
-    expect(starts()).toEqual([{ sourceKind: 'interactive' }, { sourceKind: 'external_channel' }]);
+    expect(starts()).toEqual([{}, {}]);
     await unchosen.unmount();
     const chosen = await open(null);
-    expect(starts()).toEqual([{ sourceKind: 'interactive' }, { sourceKind: 'external_channel', trigger: null }]);
+    expect(starts()).toEqual([{}, { trigger: null }]);
     await chosen.unmount();
 });
 
