@@ -54,6 +54,7 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
 ## 5. Look at it
 
 The development Stack `main-live` shows open edits. Try your change there like a person would.
+Reload the page before you judge: a tab that was open can stop taking changes, and says so only in the browser's console.
 Its Home gathers everybody's edits for up to two minutes before it restarts. If you are waiting for yours: `touch ~/.happier/stacks/main-live/reload-now`.
 
 ## Which tests
