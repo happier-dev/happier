@@ -14686,6 +14686,7 @@ const nativePasswordTranslations = { 'zh-Hant': {
         passwordMismatch: '兩次輸入的密碼不一致。',
         currentPasswordRequired: '請輸入目前的密碼。',
         currentPassword: '目前的密碼',
+        currentPasswordForEncryptionChange: '請輸入此密碼，以便在此變更後繼續用它登入。',
         newPassword: '新密碼',
         confirmPassword: '確認密碼',
         signInFailed: '此電子郵件與密碼的組合無法登入。',

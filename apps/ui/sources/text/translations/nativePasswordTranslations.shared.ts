@@ -17,6 +17,7 @@ export const nativePasswordTranslationsEnglish = { en: {
         passwordMismatch: 'These passwords do not match.',
         currentPasswordRequired: 'Enter your current password.',
         currentPassword: 'Current password',
+        currentPasswordForEncryptionChange: 'Enter it so you can keep signing in with it after this change.',
         newPassword: 'New password',
         confirmPassword: 'Confirm password',
         signInFailed: 'That email and password combination did not work.',

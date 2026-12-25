@@ -14779,6 +14779,7 @@ const nativePasswordTranslations = { it: {
         passwordMismatch: 'Le password non coincidono.',
         currentPasswordRequired: 'Inserisci la password attuale.',
         currentPassword: 'Password attuale',
+        currentPasswordForEncryptionChange: 'Inseriscila per continuare ad accedere con questa password dopo la modifica.',
         newPassword: 'Nuova password',
         confirmPassword: 'Conferma password',
         signInFailed: 'Questa combinazione di email e password non ha funzionato.',

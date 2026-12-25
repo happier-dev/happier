@@ -14726,6 +14726,7 @@ const nativePasswordTranslations = { ja: {
         passwordMismatch: 'パスワードが一致しません。',
         currentPasswordRequired: '現在のパスワードを入力してください。',
         currentPassword: '現在のパスワード',
+        currentPasswordForEncryptionChange: 'この変更後も同じパスワードでサインインできるように、入力してください。',
         newPassword: '新しいパスワード',
         confirmPassword: 'パスワードの確認',
         signInFailed: 'このメールアドレスとパスワードの組み合わせでは認証できませんでした。',

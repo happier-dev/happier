@@ -14666,6 +14666,7 @@ const nativePasswordTranslations = { 'zh-Hans': {
         passwordMismatch: '两次输入的密码不一致。',
         currentPasswordRequired: '请输入当前密码。',
         currentPassword: '当前密码',
+        currentPasswordForEncryptionChange: '请输入该密码，以便在此更改后继续用它登录。',
         newPassword: '新密码',
         confirmPassword: '确认密码',
         signInFailed: '该邮箱与密码的组合无法登录。',

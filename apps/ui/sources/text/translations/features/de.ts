@@ -14780,6 +14780,7 @@ const nativePasswordTranslations = { de: {
         passwordMismatch: 'Diese Passwörter stimmen nicht überein.',
         currentPasswordRequired: 'Gib dein aktuelles Passwort ein.',
         currentPassword: 'Aktuelles Passwort',
+        currentPasswordForEncryptionChange: 'Gib es ein, damit du dich nach dieser Änderung weiter damit anmelden kannst.',
         newPassword: 'Neues Passwort',
         confirmPassword: 'Passwort bestätigen',
         signInFailed: 'Diese Kombination aus E-Mail und Passwort hat nicht funktioniert.',

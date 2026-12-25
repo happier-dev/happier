@@ -269,8 +269,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         requireCurrentScope();
         const transitionPassword = accountSecurity.password.status === 'enrolled'
             ? await Modal.prompt(
-                t('settingsAccount.nativePassword.password'),
-                t('settingsAccount.nativePassword.passwordRequirements'),
+                t('settingsAccount.nativePassword.currentPassword'),
+                t('settingsAccount.nativePassword.currentPasswordForEncryptionChange'),
                 { inputType: 'secure-text' },
             )
             : null;

@@ -14814,6 +14814,7 @@ const nativePasswordTranslations = { ru: {
         passwordMismatch: 'Пароли не совпадают.',
         currentPasswordRequired: 'Введите текущий пароль.',
         currentPassword: 'Текущий пароль',
+        currentPasswordForEncryptionChange: 'Введите его, чтобы и после этого изменения входить с ним.',
         newPassword: 'Новый пароль',
         confirmPassword: 'Подтвердите пароль',
         signInFailed: 'Эта пара «почта — пароль» не подошла.',

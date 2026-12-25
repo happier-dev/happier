@@ -14771,6 +14771,7 @@ const nativePasswordTranslations = { ca: {
         passwordMismatch: 'Les contrasenyes no coincideixen.',
         currentPasswordRequired: 'Introdueix la contrasenya actual.',
         currentPassword: 'Contrasenya actual',
+        currentPasswordForEncryptionChange: 'Introdueix-la perquè puguis continuar iniciant sessió amb ella després d’aquest canvi.',
         newPassword: 'Contrasenya nova',
         confirmPassword: 'Confirma la contrasenya',
         signInFailed: 'Aquesta combinació de correu i contrasenya no ha funcionat.',

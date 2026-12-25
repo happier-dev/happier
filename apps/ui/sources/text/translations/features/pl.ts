@@ -14806,6 +14806,7 @@ const nativePasswordTranslations = { pl: {
         passwordMismatch: 'Hasła nie są takie same.',
         currentPasswordRequired: 'Wpisz swoje obecne hasło.',
         currentPassword: 'Obecne hasło',
+        currentPasswordForEncryptionChange: 'Wpisz je, aby po tej zmianie nadal się nim logować.',
         newPassword: 'Nowe hasło',
         confirmPassword: 'Potwierdź hasło',
         signInFailed: 'Ta kombinacja e-maila i hasła nie zadziałała.',
