@@ -118,7 +118,7 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
   it('offers the Antigravity installer\'s agy its own updater against the latest GitHub release', async () => {
     const agent = normalizePluginManifestV2(ANTIGRAVITY_PLUGIN_MANIFEST).contributes.agents?.[0];
     if (!agent?.cli) throw new Error('Expected the Antigravity CLI declaration');
-    const runtimeSpec = projectNativeAgentCliRuntimeDescriptor({ agentId: 'antigravity', title: agent.title, cli: agent.cli });
+    const runtimeSpec = projectNativeAgentCliRuntimeDescriptor({ agentId: 'antigravity', pluginId: 'happier.agent.antigravity', title: agent.title, cli: agent.cli });
     // Google's install.sh places the binary at ~/.local/bin/agy.
     const agy = join(home, '.local', 'bin', 'agy');
     writeFileSync(agy, '#!/bin/sh\n', { mode: 0o755 });

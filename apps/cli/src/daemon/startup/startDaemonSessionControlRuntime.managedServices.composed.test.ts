@@ -233,7 +233,7 @@ it.each([
   const cli = OPENCODE_MANIFEST.contributes.agents[0]!.cli!;
   phase = 'cli_fixture';
   const executable = resolveAgentCliManagedCommandPathForRuntime(projectNativeAgentCliRuntimeDescriptor({
-    agentId: retainedAgent.agentId, title: 'Managed Agent', cli,
+    agentId: retainedAgent.agentId, pluginId: retainedAgent.pluginId, title: 'Managed Agent', cli,
   }), { processEnv: { HAPPIER_HOME_DIR: h.f.directory } });
   await mkdir(dirname(executable), { recursive: true });
   await writeFile(executable, '');

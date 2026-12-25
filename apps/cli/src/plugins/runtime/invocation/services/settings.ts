@@ -30,6 +30,7 @@ import type {
 } from '@happier-dev/plugin-sdk/settings';
 
 import { assertMayUseAccount } from './accountUse';
+import { PLUGIN_SETTINGS_STORAGE_KEY } from '@happier-dev/cli-common/agents/runtimeResolution';
 import type { StablePluginEventsBroker } from './events';
 import { clonePluginPlainData } from '../../plainData';
 import type { PluginInvocationServicesSeed } from './types';
@@ -40,7 +41,6 @@ import {
 } from '@/plugins/settings/localSettingsContributions';
 import { compilePluginSettingFieldSchema } from '@/plugins/settings/fieldSchemaValidation';
 import {
-    PLUGIN_HOST_STORAGE_KEY_PREFIX,
     updatePluginStorageScopeValueAtomically,
     type PluginStorageOwnerScope,
 } from '../../context/storage';
@@ -52,7 +52,7 @@ export type {
     StablePluginSettingsScope,
 } from '@happier-dev/protocol/plugins/contributions/ui/settingsDescriptors';
 
-export const PLUGIN_SETTINGS_STORAGE_KEY = `${PLUGIN_HOST_STORAGE_KEY_PREFIX}settings/v1`;
+export { PLUGIN_SETTINGS_STORAGE_KEY };
 const SETTINGS_RECORD_TYPE = 'happier_plugin_settings_record_v1';
 const CanonicalPluginSettingsRecordSchema = z.strictObject({
     t: z.literal(SETTINGS_RECORD_TYPE), revision: z.number().check(z.int(), z.nonnegative()),

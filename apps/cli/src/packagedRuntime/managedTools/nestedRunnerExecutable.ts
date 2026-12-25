@@ -12,6 +12,7 @@ import { buildScopedProcessEnv, mergeProcessEnv } from '@/utils/processEnv/build
 
 import { resolveAgentCliLaunchSpecForRuntime } from './agentCliLaunchSpec';
 import { AGENT_CLI_MISSING_PREVIEW } from './agentCliNotFoundError';
+import { readMissingChosenAgentProgramMessage } from './requireAgentCliCommand';
 
 function unavailable(message: string, reason?: string): never {
     const code = SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
@@ -40,7 +41,8 @@ export async function resolveNestedRunnerExecutable(params: Readonly<{
         })
         : resolveAgentCliLaunchSpecForRuntime(runtimeSpec, { processEnv: params.hostEnvironment, cwd: params.cwd });
     if (!launch || !isAbsolute(launch.command)) {
-        return unavailable(AGENT_CLI_MISSING_PREVIEW);
+        return unavailable((params.member ? null : readMissingChosenAgentProgramMessage(runtimeSpec, params.hostEnvironment))
+            ?? AGENT_CLI_MISSING_PREVIEW);
     }
     if (launch.args.length !== 0) {
         return unavailable('The selected Agent CLI requires launch arguments that this native reviewer cannot pass.',

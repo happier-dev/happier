@@ -699,3 +699,47 @@ describe('resolveAgentCliCommand managed_only source policy', () => {
     }
   });
 });
+
+describe('Agent program chosen in the Agent settings', () => {
+  const runtime = { id: 'cursor', title: 'Cursor', binaryName: 'cursor-agent', sourcePreferenceDefault: 'system-first',
+    managedInstall: null, manualInstallKind: 'none', manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
+    programPathSetting: { pluginId: 'happier.agent.cursor', settingId: 'cursorBinaryPath' } } satisfies AgentCliRuntimeDescriptor;
+
+  function fixture(chosen: (home: string) => string) {
+    const home = mkdtempSync(join(tmpdir(), 'happier-chosen-agent-program-'));
+    const program = (name: string) => {
+      const path = join(home, name, process.platform === 'win32' ? 'cursor-agent.cmd' : 'cursor-agent');
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, process.platform === 'win32' ? '@exit /b 99' : '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+      return path;
+    };
+    const installed = program('bin');
+    const processEnv = { HOME: home, USERPROFILE: home, HAPPIER_HOME_DIR: join(home, 'happier'), PATH: dirname(installed),
+      PATHEXT: process.env.PATHEXT, HAPPIER_CURSOR_PATH: program('variable') };
+    const record = join(home, 'happier', 'plugins', 'plugins', 'storage', 'happier.agent.cursor', 'daemon.v1.json');
+    mkdirSync(dirname(record), { recursive: true });
+    writeFileSync(record, JSON.stringify({ t: 'happier_plugin_storage_scope_v1', values: { '@happier/settings/v1': {
+      t: 'happier_plugin_settings_record_v1', revision: 1, values: { cursorBinaryPath: chosen(home) } } } }));
+    return { home, installed, processEnv, program };
+  }
+
+  it('wins over the installed program and the environment variable', () => {
+    const f = fixture((home) => join(home, 'chosen', process.platform === 'win32' ? 'cursor-agent.cmd' : 'cursor-agent'));
+    try {
+      expect(resolveAgentCliCommandForRuntime(runtime, { processEnv: f.processEnv }))
+        .toBeNull();
+      const chosen = f.program('chosen');
+      expect(resolveAgentCliCommandForRuntime(runtime, { processEnv: f.processEnv })).toEqual({ source: 'override', command: chosen });
+      // A separated member of this computer keeps their own installation.
+      expect(resolveAgentCliCommandForRuntime(runtime, { processEnv: f.processEnv, sourcePolicy: 'member' })?.command).not.toBe(chosen);
+    } finally { rmSync(f.home, { recursive: true, force: true }); }
+  });
+
+  it('changes nothing while the setting is empty', () => {
+    const f = fixture(() => ' ');
+    try {
+      expect(resolveAgentCliCommandForRuntime(runtime, { processEnv: { ...f.processEnv, HAPPIER_CURSOR_PATH: '' } }))
+        .toEqual({ source: 'system', command: f.installed });
+    } finally { rmSync(f.home, { recursive: true, force: true }); }
+  });
+});

@@ -97,8 +97,7 @@ describe('openCursorConversation', () => {
       definition: expect.objectContaining({ auth: { methodId: 'cursor_login' } }),
       transport: {
         kind: 'stdio',
-        executable: { kind: 'systemTool', id: 'cursor-agent-no-fallback' },
-        preferredPath: '/opt/cursor-agent',
+        executable: { kind: 'systemTool', id: 'cursor-agent' },
         args: ['-e', 'https://cursor.example.test', '--force', 'acp'],
       },
     }));

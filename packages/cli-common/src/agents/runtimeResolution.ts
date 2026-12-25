@@ -18,6 +18,9 @@ import { resolveExecutableCommand } from '../process/resolveExecutableCommand.js
 import { resolveWindowsCommandPath } from '../../windowsCommandInvocation.mjs';
 import { resolveAgentCliManagedInstallRootForRuntime } from './managedToolsRoot.js';
 import { resolveManagedPackageBin } from './managedPackageBin.js';
+import { readChosenAgentProgram, type AgentProgramPathSetting } from './chosenAgentProgram.js';
+
+export * from './chosenAgentProgram.js';
 
 export type AgentCliResolutionSource = 'override' | 'system' | 'managed';
 
@@ -50,6 +53,7 @@ export type AgentCliRuntimeDescriptor = Readonly<
     id: string;
     /** The vendor can invoke GitHub CLI by name for native authentication. */
     usesGithubCliFallback?: true;
+    programPathSetting?: AgentProgramPathSetting;
   }
 >;
 
@@ -141,10 +145,13 @@ export function resolveAgentCliOverrideEnvKey(agentId: string): string {
   return `HAPPIER_${normalized || agentId.toUpperCase()}_PATH`;
 }
 
+/** The one program choice that replaces the search: the Agent's own setting, then its environment variable. */
 export function readAgentCliOverrideForRuntime(
   runtimeSpec: AgentCliRuntimeDescriptor,
   processEnv: NodeJS.ProcessEnv = process.env,
 ): string | null {
+  const chosen = readChosenAgentProgram(runtimeSpec.programPathSetting, processEnv);
+  if (chosen) return chosen;
   const envKey = resolveAgentCliOverrideEnvKey(runtimeSpec.id);
   const override = expandHomeDirPath(
     typeof processEnv[envKey] === 'string' ? String(processEnv[envKey]).trim() : '',

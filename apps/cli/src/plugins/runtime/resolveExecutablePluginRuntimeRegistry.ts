@@ -8966,7 +8966,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 localAgentId: binding.localAgentId,
                 binding: declaredAgent.catalog?.agentCliSystemTool,
                 ...(declaredAgent.cli ? { runtimeSpec: projectNativeAgentCliRuntimeDescriptor({
-                    agentId: binding.agentId, title: declaredAgent.title, cli: declaredAgent.cli,
+                    agentId: binding.agentId, pluginId: binding.pluginId, title: declaredAgent.title, cli: declaredAgent.cli,
                 }) } : {}),
                 agentCliLaunch: agentParams.agentCliLaunch,
                 definitions: systemToolDefinitions,

@@ -211,7 +211,7 @@ async function preparePublicNativeExecutable(h: NativeFixture, agentId: 'claude'
   }
   const cli = OPENCODE_MANIFEST.contributes.agents[0]!.cli!;
   const executable = resolveAgentCliManagedCommandPathForRuntime(projectNativeAgentCliRuntimeDescriptor({
-    agentId: h.retainedAgent.agentId, title: 'Managed Agent fixture', cli,
+    agentId: h.retainedAgent.agentId, pluginId: h.retainedAgent.pluginId, title: 'Managed Agent fixture', cli,
   }), { processEnv: { HAPPIER_HOME_DIR: h.f.directory } });
   const started = join(h.f.directory, 'managed-agent-started');
   await mkdir(dirname(executable), { recursive: true });

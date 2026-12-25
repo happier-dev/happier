@@ -36,6 +36,11 @@ export function resolveCursorRuntimeSettingsFromValues(values: Readonly<Record<s
   });
 }
 
+/** The host starts the program the person chose; the fallback only matters when it has to search for one. */
+export function selectCursorCliToolId(settings: CursorRuntimeSettings): 'cursor-agent' | 'cursor-agent-no-fallback' {
+  return settings.binaryPath || settings.agentFallbackEnabled ? 'cursor-agent' : 'cursor-agent-no-fallback';
+}
+
 export async function readCursorRuntimeSettings(
   settings: SettingsService,
 ): Promise<CursorRuntimeSettings> {

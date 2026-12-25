@@ -6,19 +6,22 @@ import { CURSOR_CLOUD_SESSION_PURPOSE } from '../cloudIdentity.js';
 import { selectCursorAcpAuthentication } from '../connectedAccount.js';
 import { createCursorCloudHttp } from '../runtime/cloudHttp.js';
 import { readCursorCloudModels } from '../runtime/cloudModels.js';
-import { resolveCursorRuntimeSettingsFromValues } from '../settings.js';
+import { resolveCursorRuntimeSettingsFromValues, selectCursorCliToolId } from '../settings.js';
 
 const selectedTools = Object.freeze({
   commandToolIds: Object.freeze(['cursor-agent', 'cursor-agent-no-fallback']),
   resolveCommandToolId: ({ pluginSettings }: Pick<AgentPreflightSessionControlsProbeInputV1, 'pluginSettings'>) =>
-    resolveCursorRuntimeSettingsFromValues(pluginSettings?.daemon).agentFallbackEnabled ? 'cursor-agent' : 'cursor-agent-no-fallback',
+    selectCursorCliToolId(resolveCursorRuntimeSettingsFromValues(pluginSettings?.daemon)),
 });
 const prepareCatalogs: NonNullable<AgentPreflightSessionControlsCommandV1['prepareCommand']> = ({ pluginSettings }) => {
-  const settings = resolveCursorRuntimeSettingsFromValues(pluginSettings?.daemon);
-  return { args: buildCursorAcpArgs(null, settings.apiEndpoint), ...(settings.binaryPath ? { preferredPath: settings.binaryPath } : {}) };
+  return { args: buildCursorAcpArgs(null, resolveCursorRuntimeSettingsFromValues(pluginSettings?.daemon).apiEndpoint) };
 };
 export const CURSOR_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
-  resolveProbeVariant: selectedTools.resolveCommandToolId,
+  // Another program can offer other models, so its answers are kept apart.
+  resolveProbeVariant: ({ pluginSettings }) => {
+    const settings = resolveCursorRuntimeSettingsFromValues(pluginSettings?.daemon);
+    return settings.binaryPath || selectCursorCliToolId(settings);
+  },
   cloudModels: Object.freeze({
     purpose: CURSOR_CLOUD_SESSION_PURPOSE,
     async read({ http, signal }: Parameters<Extract<AgentPreflightSessionControlsContributionV1['cloudModels'], { purpose: unknown }>['read']>[0]) {

@@ -11,6 +11,12 @@ called `cursor-agent`.
 - Cursor Agent CLI installed locally
 - `cursor-agent` available on `PATH`, or `HAPPIER_CURSOR_PATH` set to its absolute path
 
+To use a specific program in Happier 0.3 development builds, enter its absolute
+path as **Cursor binary path** in the plugin settings under **Settings → Agents →
+Cursor**. Happier then uses it for Sessions, Runs, model lists, sign-in checks and
+the terminal on that computer, before `HAPPIER_CURSOR_PATH` and `PATH`. If the
+program is missing, Cursor doesn't start and the message names the path.
+
 ## Install Cursor Agent
 
 In Happier 0.3 development builds, use **Settings → Agents → Cursor** to

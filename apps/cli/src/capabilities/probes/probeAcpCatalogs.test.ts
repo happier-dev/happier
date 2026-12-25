@@ -7,6 +7,9 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { createPluginStorageOwner } from '@/plugins/runtime/context/storage';
+import { PLUGIN_SETTINGS_STORAGE_KEY } from '@/plugins/runtime/invocation/services/settings';
+import { projectNativeAgentCliRuntimeDescriptor } from '@/plugins/projection/registry/agentCliRuntimeDescriptor';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { join } from 'node:path';
 
@@ -344,19 +347,24 @@ describe('Cursor daemon-selected preflight ACP launch', () => {
             ? `@echo off\r\n"${process.execPath}" "${fixture.script}" %*\r\n`
             : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture.script)} "$@"\n`,
         });
+        const contribution = PluginManifestV2Schema.parse(CURSOR_PLUGIN.manifest).contributes.agents[0]!;
+        const daemonSettings = { cursorBinaryPath: executable, cursorAgentFallbackEnabled: false, cursorApiEndpoint: 'https://cursor.fixture.invalid' };
+        const env = { ...process.env, HAPPIER_HOME_DIR: dir };
+        await createPluginStorageOwner({ pluginId: CURSOR_PLUGIN.manifest.id, paths: resolvePluginStorePaths({ happyHomeDir: dir }) }).daemon
+          .set(PLUGIN_SETTINGS_STORAGE_KEY, { t: 'happier_plugin_settings_record_v1', revision: 1, values: daemonSettings });
         const projected = projectAgentPreflightSessionControlsCatalogEntry({
+          runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'cursor', pluginId: CURSOR_PLUGIN.manifest.id, title: contribution.title, cli: contribution.cli! }),
+          agentCliSystemTool: { toolId: 'cursor-agent' },
           agentId: 'cursor', preflightSessionControls: preflight!,
           systemTools: ['cursor-agent', 'cursor-agent-no-fallback'].map((id) => ({ id, title: id, executableNames: ['missing-cursor-fixture'] })),
-          resolvePluginSettings: async () => ({ daemon: {
-            cursorBinaryPath: executable, cursorAgentFallbackEnabled: false, cursorApiEndpoint: 'https://cursor.fixture.invalid',
-          }, account: { cursorBinaryPath: '/wrong-account-path' } }),
+          resolvePluginSettings: async () => ({ daemon: daemonSettings, account: { cursorBinaryPath: '/wrong-account-path' } }),
           retirementSignal: new AbortController().signal, isCurrent: () => true,
         });
         const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
         expect(adapter?.probeCatalogsRaw).toBeTypeOf('function');
-        await expect(adapter?.probeCatalogsRaw?.({ cwd: dir, timeoutMs: 10_000 })).resolves.toEqual({ commands, skills: null });
+        await expect(adapter?.probeCatalogsRaw?.({ cwd: dir, env, timeoutMs: 10_000 })).resolves.toEqual({ commands, skills: null });
         expect(readFileSync(fixture.evidencePath, 'utf8')).toContain('"method":"authenticate","params":{"methodId":"cursor_login"}');
-        await expect(adapter?.probeModelsRaw?.({ cwd: dir, timeoutMs: 10_000, pluginSettings: await projected.resolveProbePluginSettings?.() ?? undefined })).resolves.toContainEqual(
+        await expect(adapter?.probeModelsRaw?.({ cwd: dir, env, timeoutMs: 10_000, pluginSettings: await projected.resolveProbePluginSettings?.() ?? undefined })).resolves.toContainEqual(
           expect.objectContaining({ id: 'fixture-cursor-model', name: 'Selected Endpoint Model' }),
         );
       });

@@ -17,6 +17,7 @@ import {
 } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
+import { readMissingChosenAgentProgramMessage } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
 
 import type { PluginExecSystemToolDefinition } from './definitions';
 import { createSystemToolDiagnostic } from './diagnostics';
@@ -114,6 +115,7 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
     definition: PluginExecSystemToolDefinition;
     usesGithubCliFallback?: true;
     resolveLaunch(request: SystemToolResolveRequestV1): AgentCliLaunchSpec | null | Promise<AgentCliLaunchSpec | null>;
+    describeMissing?(): string | null;
     delegate: ExecSystemToolServiceV1;
 }>): ExecSystemToolServiceV1 {
     if (params.binding.toolId !== params.definition.toolId) {
@@ -132,7 +134,7 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
             if (!launch) {
                 throw new PluginError({
                     code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
-                    message: AGENT_CLI_MISSING_PREVIEW,
+                    message: params.describeMissing?.() ?? AGENT_CLI_MISSING_PREVIEW,
                     retryable: false,
                 });
             }
@@ -190,6 +192,8 @@ export function createAgentCliSystemToolService(params: Readonly<{
                 [resolveAgentCliOverrideEnvKey(params.runtimeSpec.id)]: request.preferredPath,
             } : params.processEnv },
         ),
+        // A separated member of this computer never uses the program its owner chose.
+        describeMissing: () => params.memberLaunch ? null : readMissingChosenAgentProgramMessage(params.runtimeSpec, params.processEnv),
         delegate: params.delegate,
     });
 }

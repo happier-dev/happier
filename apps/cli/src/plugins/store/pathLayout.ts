@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { resolvePluginStorageDir } from '@happier-dev/cli-common/agents/runtimeResolution';
 import { resolveManagedToolsRoot } from '@happier-dev/cli-common/agents/managedToolsRoot';
 import { isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePathComparisonIdentity, resolveHomeDirFromEnvironment } from '@happier-dev/cli-common/path';
 import type { PluginStorePaths } from './paths';
@@ -56,7 +57,7 @@ export function resolvePluginStorePathLayout(happyHomeDir: string, env: NodeJS.P
     cacheDir: join(rootDir, 'cache'),
     logsDir: join(rootDir, 'logs'),
     locksDir: join(rootDir, 'locks'),
-    storageDir: join(rootDir, 'storage'),
+    storageDir: resolvePluginStorageDir(happyHomeDir),
     secretsDir: join(rootDir, 'secrets'),
     settingsDir: join(rootDir, 'settings'),
   });

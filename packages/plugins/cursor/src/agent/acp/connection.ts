@@ -13,7 +13,7 @@ import { CURSOR_API_KEY_ENV } from '../auth/status.js';
 import { openCursorCloudSession } from '../runtime/cloud.js';
 import { projectCursorAccountOutputFailure, projectCursorUsageLimitNotice, selectCursorAcpAuthentication } from '../connectedAccount.js';
 import { prepareOpenedCursorTranscriptSource } from '../externalSessions/source.js';
-import { buildCursorEndpointArgs, readCursorRuntimeSettings } from '../settings.js';
+import { buildCursorEndpointArgs, readCursorRuntimeSettings, selectCursorCliToolId } from '../settings.js';
 import { createCursorAcpRuntimeExtensions } from './extensions/index.js';
 import { resolveCursorGeneratedMediaRoot } from './mediaRoot.js';
 import { resolveCursorAcpToolName, sanitizeCursorDiffContent } from './transport.js';
@@ -90,11 +90,8 @@ async function resolveCursorAcpOptions(
       kind: 'stdio',
       executable: Object.freeze({
         kind: 'systemTool',
-        id: settings.agentFallbackEnabled
-          ? 'cursor-agent'
-          : 'cursor-agent-no-fallback',
+        id: selectCursorCliToolId(settings),
       }),
-      ...(settings.binaryPath ? { preferredPath: settings.binaryPath } : {}),
       args: buildCursorAcpArgs(request.configuration?.permissionIntent.value ?? null, settings.apiEndpoint, request.skills,
         request.configuration?.nativeSandbox),
     }),

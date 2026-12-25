@@ -23,7 +23,7 @@ export function projectManifestAgentFields(params: Readonly<{
         source: params.source,
         definition: Object.freeze({ kindVersion: 1, id: agentId, ownedBackendIds: Object.freeze([]), ...(params.definition.providerRequirements ? { providerRequirements: params.definition.providerRequirements } : {}) }),
         richDefinition: Object.freeze({ provenance: params.provenance, definition: params.definition }),
-        runtimeSpec: cliMetadata ? projectNativeAgentCliRuntimeDescriptor({ agentId, title: params.definition.title, cli: cliMetadata }) : null,
+        runtimeSpec: cliMetadata ? projectNativeAgentCliRuntimeDescriptor({ agentId, pluginId: params.pluginId, title: params.definition.title, cli: cliMetadata }) : null,
         cliMetadata,
         pluginId: params.pluginId,
     });

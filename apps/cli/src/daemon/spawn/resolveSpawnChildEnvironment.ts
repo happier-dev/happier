@@ -51,7 +51,7 @@ import {
 import {
   type AgentSpawnQualifiedPurposeBindingSnapshot,
 } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
-import { buildMissingAgentCliCommandErrorMessage } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
+import { buildMissingAgentCliCommandErrorMessage, readMissingChosenAgentProgramMessage } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
 import { readHeldNativeAgentCliAuthStatus } from '@/capabilities/cliAuth/heldNativeAgentCliAuthStatus';
 import {
   resolveAgentCliLaunchSpecForSession,
@@ -192,6 +192,13 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
     return { ok: true };
   }
   try {
+    // Installing the Agent can't repair a program the person chose, so this is not a missing Agent.
+    const chosen = input.memberAgentCliLaunch ? null : readMissingChosenAgentProgramMessage(
+      resolveAgentCliRuntimeSpecForLookupId(input.agentId, resolutionOptions), resolutionOptions.processEnv);
+    if (chosen) {
+      const { errorCode, errorMessage, errorDetail } = projectSpawnValidationFailure('agent_program_unavailable', chosen);
+      return { ok: false, errorCode, errorMessage, errorDetail };
+    }
     return { ok: false, errorMessage: buildMissingAgentCliCommandErrorMessage(input.agentId, resolutionOptions) };
   } catch {
     return { ok: false, errorMessage: `Agent '${input.agentId}' has no CLI runtime metadata in the current Agent catalog.` };

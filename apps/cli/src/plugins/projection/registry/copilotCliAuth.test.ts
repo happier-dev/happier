@@ -77,7 +77,7 @@ describe('Copilot native Agent CLI authentication', () => {
             writeFileSync(join(bin, 'copilot'), '#!/bin/sh\ngh auth token --hostname github.com\n', { mode: 0o755 });
             writeFileSync(managed, '#!/bin/sh\nprintf "fixture-token\\n"\n', { mode: 0o755 });
             const systemTools = createAgentCliSystemToolService({
-                agentId: 'copilot', runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'copilot', title: 'Copilot', cli }),
+                agentId: 'copilot', runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'copilot', pluginId: 'happier.agent.copilot', title: 'Copilot', cli }),
                 binding: { toolId: 'copilot-cli' },
                 definition: { toolId: 'copilot-cli', displayName: 'Copilot CLI', lookupNames: ['copilot'] },
                 processEnv: env, delegate: { async resolve() { throw new Error('Expected the Agent CLI tool'); } },

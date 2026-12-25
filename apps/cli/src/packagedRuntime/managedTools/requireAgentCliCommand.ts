@@ -4,11 +4,12 @@ import {
 } from '@happier-dev/agents/compat/customAcp';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { isBundledAgentId } from '@happier-dev/agents/agent-ids';
-import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { resolveAgentCliOverrideEnvKey, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents/resolution';
+import { readChosenAgentProgram } from '@happier-dev/cli-common/agents/runtimeResolution';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 import { AgentCliNotFoundError } from './agentCliNotFoundError';
-import { describeMissingAgentCli } from './describeMissingAgentCli';
+import { describeMissingAgentCli, describeMissingChosenAgentProgram } from './describeMissingAgentCli';
 import { readAgentCliOverrideForRuntime, resolveAgentCliCommandForRuntime } from './agentCliResolution';
 
 export type AgentCliResolutionOptions = Readonly<{
@@ -37,13 +38,21 @@ export function resolveAgentCliRuntimeSpecForLookupId(lookupId: string, opts: Ag
   throw new Error(`Missing agent CLI runtime metadata for '${lookupId}'`);
 }
 
+/** Why an Agent whose program a person chose can't start; null when nobody chose one. */
+export function readMissingChosenAgentProgramMessage(
+  runtimeSpec: AgentCliRuntimeDescriptor, processEnv: NodeJS.ProcessEnv,
+): string | null {
+  const chosen = readChosenAgentProgram(runtimeSpec.programPathSetting, processEnv);
+  return chosen ? describeMissingChosenAgentProgram(runtimeSpec.id, chosen) : null;
+}
+
 export function buildMissingAgentCliCommandErrorMessage(
   agentId: string,
   opts: AgentCliResolutionOptions = {},
 ): string {
   const processEnv = opts.processEnv ?? sessionProcessEnvironment();
   const runtimeSpec = resolveAgentCliRuntimeSpecForLookupId(agentId, opts);
-  return describeMissingAgentCli({ agentId, overrideEnvKey: resolveAgentCliOverrideEnvKey(runtimeSpec.id),
+  return readMissingChosenAgentProgramMessage(runtimeSpec, processEnv) ?? describeMissingAgentCli({ agentId, overrideEnvKey: resolveAgentCliOverrideEnvKey(runtimeSpec.id),
     overrideSet: Boolean(readAgentCliOverrideForRuntime(runtimeSpec, processEnv)) });
 }
 

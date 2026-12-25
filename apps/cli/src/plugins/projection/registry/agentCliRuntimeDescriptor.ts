@@ -2,7 +2,7 @@ import type { PluginAgentCliMetadata } from '@happier-dev/protocol';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { readAgentCommandTitle } from './agentCommandTitle';
 
-export function projectNativeAgentCliRuntimeDescriptor(params: Readonly<{ agentId: string; title: unknown; cli: PluginAgentCliMetadata }>): AgentCliRuntimeDescriptor {
+export function projectNativeAgentCliRuntimeDescriptor(params: Readonly<{ agentId: string; pluginId: string; title: unknown; cli: PluginAgentCliMetadata }>): AgentCliRuntimeDescriptor {
     const { executable, install } = params.cli;
     const manualInstallRecipes = install.manual.kind === 'none' ? null : (install.manual.recipes ?? null);
     const nativeUpdate = install.nativeUpdate;
@@ -16,6 +16,7 @@ export function projectNativeAgentCliRuntimeDescriptor(params: Readonly<{ agentI
         ...(executable.knownUserBinDirSuffixes === null ? { knownUserBinDirSuffixes: null } : executable.knownUserBinDirSuffixes ? { knownUserBinDirSuffixes: Object.freeze([...executable.knownUserBinDirSuffixes]) } : {}),
         ...(executable.knownEnvironmentBinDirs ? { knownEnvironmentBinDirs: Object.freeze(executable.knownEnvironmentBinDirs.map((directory) => Object.freeze({ ...directory }))) } : {}),
         ...(executable.systemCommandResolutionStrategy ? { systemCommandResolutionStrategy: executable.systemCommandResolutionStrategy } : {}),
+        ...(executable.programPathSetting ? { programPathSetting: Object.freeze({ pluginId: params.pluginId, settingId: executable.programPathSetting }) } : {}),
         sourcePreferenceDefault: executable.sourcePreference,
         managedInstall: install.managed ?? null,
         manualInstallKind: install.manual.kind,

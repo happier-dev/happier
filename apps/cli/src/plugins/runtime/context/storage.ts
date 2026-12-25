@@ -17,6 +17,7 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { PluginExternalActionContext } from '../invocation/services/types';
 
+import { PLUGIN_HOST_STORAGE_KEY_PREFIX, resolvePluginDaemonStorageFilePath } from '@happier-dev/cli-common/agents/runtimeResolution';
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
@@ -145,7 +146,7 @@ type StorageListCursorV1 = Readonly<{
     after: string;
 }>;
 
-export const PLUGIN_HOST_STORAGE_KEY_PREFIX = '@happier/';
+export { PLUGIN_HOST_STORAGE_KEY_PREFIX };
 export const PLUGIN_ACCOUNT_STORAGE_UNAVAILABLE_CODE = 'plugin_account_storage_unavailable';
 
 function createStorageFile(values: JsonObject = {}): StorageFileV1 {
@@ -518,15 +519,13 @@ export async function preparePluginStorageDataRemoval(
         hadDaemonData: daemon.existed,
         removeDaemon: async () => {
             await daemon.remove();
-            const namespace = normalizePluginStorageNamespace(params.pluginId);
-            daemonStorageSnapshots.get(params.paths)?.delete(join(params.paths.storageDir, namespace, 'daemon.v1.json'));
+            daemonStorageSnapshots.get(params.paths)?.delete(resolvePluginDaemonStorageFilePath(params.paths.storageDir, params.pluginId));
         },
     });
 }
 
 export function createPluginStorageOwner(params: CreatePluginStorageOwnerParams): PluginStorageOwner {
     const pluginNamespace = normalizePluginStorageNamespace(params.pluginId);
-    const pluginStorageDir = join(params.paths.storageDir, pluginNamespace);
     let snapshots = daemonStorageSnapshots.get(params.paths);
     if (!snapshots) {
         snapshots = new Map();
@@ -540,7 +539,7 @@ export function createPluginStorageOwner(params: CreatePluginStorageOwnerParams)
             pluginNamespace,
             sessionId: params.sessionId,
         }),
-        daemon: createFileScope(join(pluginStorageDir, 'daemon.v1.json'), snapshots),
+        daemon: createFileScope(resolvePluginDaemonStorageFilePath(params.paths.storageDir, params.pluginId), snapshots),
     });
 }
 

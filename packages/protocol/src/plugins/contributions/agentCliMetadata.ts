@@ -18,6 +18,8 @@ export const PluginAgentCliExecutableMetadataSchema = lazyZodSchema(() => z.stri
   })).check(z.minLength(1))),
   sourcePreference: PluginAgentCliSourcePreferenceSchema,
   acceptsJavaScriptFileOverride: z.optional(z.boolean()),
+  /** This plugin's computer-scoped setting in which a person names the program. The host then uses that one everywhere. */
+  programPathSetting: z.optional(NonEmptyStringSchema),
   systemCommandResolutionStrategy: z.optional(z.enum(['path-first', 'known-user-first-runnable'])),
 }).check(z.superRefine((value, ctx) => {
   if (value.alternativeBinaryNames?.includes(value.binaryName)) {

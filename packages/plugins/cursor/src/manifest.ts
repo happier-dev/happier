@@ -8,7 +8,7 @@ import { CURSOR_CLOUD_MODES } from './agent/cloudSessionOptions.js';
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { cursorCloudEnvironmentActions, cursorCloudEnvironmentInputTypes, cursorCloudEnvironmentResources } from './agent/runtime/cloudEnvironments.js';
 import { createCursorAgentRuntime } from './agent/runtime/engine.js';
-import { CURSOR_AGENT_SETTINGS_CONTRIBUTION } from './agent/settings.js';
+import { CURSOR_AGENT_SETTINGS_CONTRIBUTION, CURSOR_BINARY_PATH_SETTING_ID } from './agent/settings.js';
 import { CURSOR_CLI_NATIVE_IMPORT_EXCLUSION } from './agent/externalSessions/cliStore.js';
 import { cursorExternalSessionObservation, cursorExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { CURSOR_ACCOUNT_DASHBOARD_URL, CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
@@ -141,6 +141,7 @@ export const CURSOR_PLUGIN = definePlugin({
             knownUserBinDirSuffixes: ['.local/bin'],
             knownEnvironmentBinDirs: [{ envVar: 'LOCALAPPDATA', relativeDir: 'cursor-agent' }],
             sourcePreference: 'system-first',
+            programPathSetting: CURSOR_BINARY_PATH_SETTING_ID,
           },
           install: {
             managed: null,

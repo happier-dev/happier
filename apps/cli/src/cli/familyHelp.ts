@@ -34,14 +34,15 @@ async function prepareBundledAgentHelp(
   if (!row?.runtimeSpec) return null;
   const launch = await resolveAgentCliLaunchSpecForRuntimeAsync(row.runtimeSpec, { processEnv: process.env, cwd: process.cwd() });
   if (!launch) {
-    const [{ renderRootHelpText }, { renderProviderSessionHelpText }, { describeMissingAgentCli }] = await Promise.all([
+    const [{ renderRootHelpText }, { renderProviderSessionHelpText }, { describeMissingAgentCli }, { readMissingChosenAgentProgramMessage }] = await Promise.all([
       import('./rootHelpText'),
       import('./providerSessionHelpText'),
       import('@/packagedRuntime/managedTools/describeMissingAgentCli'),
+      import('@/packagedRuntime/managedTools/requireAgentCliCommand'),
     ]);
     const agentId = row.id;
     const envKey = `HAPPIER_${row.runtimeSpec.id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_PATH`;
-    const missingMessage = describeMissingAgentCli({ agentId, overrideEnvKey: envKey, overrideSet: Boolean((process.env[envKey] ?? '').trim()) });
+    const missingMessage = readMissingChosenAgentProgramMessage(row.runtimeSpec, process.env) ?? describeMissingAgentCli({ agentId, overrideEnvKey: envKey, overrideSet: Boolean((process.env[envKey] ?? '').trim()) });
     return () => {
       console.log(renderProviderSessionHelpText(renderRootHelpText(declarations.entries), agentId));
       console.error(`Error: ${missingMessage}`);
