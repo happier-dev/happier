@@ -37,7 +37,8 @@ export async function resolveReviewComparisonSourceV1(input: Pick<ReviewStartInp
     if (!base.ref) throw new RpcError('Select a base for the committed Review; the repository has no upstream or default branch.', 'invalid_parameters');
     return { kind: 'branch', head: input.headRef ?? 'HEAD', base: base.ref };
   }
-  return { kind: 'workingTree', area: input.changeType === 'all' ? 'both' : 'pending' };
+  // Everything not committed yet, staged or not: the tools that read the checkout can't leave staged changes out.
+  return { kind: 'workingTree', area: 'both' };
 }
 
 function readReviewedHead(comparison: ScmComparison | undefined): string | undefined {

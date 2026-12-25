@@ -16,13 +16,12 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 const CHANGES = {
   committed: { files: 3, added: 41, removed: 6 },
-  uncommitted: { files: 9, added: 118, removed: 21 },
-  all: { files: 12, added: 159, removed: 27 },
+  uncommitted: { files: 12, added: 159, removed: 27 },
 } as const;
 
 function Harness(): React.ReactElement {
   const [value, setValue] = React.useState<ReviewStartSubjectValue>('uncommitted');
-  return <ReviewStartSubject options={['committed', 'uncommitted', 'all']} branch={{ head: null }} value={value}
+  return <ReviewStartSubject options={['committed', 'uncommitted']} branch={{ head: null }} value={value}
     changes={CHANGES} onChange={setValue} />;
 }
 
@@ -36,10 +35,10 @@ it.each([390, 1440])('at %s px one field says what is reviewed and how much, and
   const screen = await renderScreen(<Harness />);
   try {
     // At rest only the chosen area stands on the sheet, with its size; no other area takes room.
-    expect(['committed', 'uncommitted', 'all', 'branch']
+    expect(['committed', 'uncommitted', 'branch']
       .filter(id => screen.findByTestId(`review-start-subject:${id}`) !== null)).toEqual([]);
     expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.subjectPending'));
-    expect(screen.getTextContent()).toContain('+118 \u221221');
+    expect(screen.getTextContent()).toContain('+159 \u221227');
     expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.start.subjectStaged'));
     // Its press opens the areas, each with its own size, the chosen one checked.
     await screen.pressByTestIdAsync('review-start-subject-field.trigger');
@@ -47,15 +46,15 @@ it.each([390, 1440])('at %s px one field says what is reviewed and how much, and
     await vi.waitFor(() => expect(subjectMenu(screen).props.open).toBe(true));
     const menu = subjectMenu(screen);
     const items = menu.props.items as ReadonlyArray<{ id: string; checked?: boolean; rightElement?: React.ReactElement<{ children: string }> }>;
-    expect(items.map(item => item.id)).toEqual(['committed', 'uncommitted', 'all', 'branch']);
+    expect(items.map(item => item.id)).toEqual(['committed', 'uncommitted', 'branch']);
     expect(items.filter(item => item.checked).map(item => item.id)).toEqual(['uncommitted']);
     expect(items.map(item => item.rightElement?.props.children ?? null)).toEqual([
-      expect.stringContaining('+41 \u22126'), expect.stringContaining('+118 \u221221'), expect.stringContaining('+159 \u221227'), null]);
+      expect.stringContaining('+41 \u22126'), expect.stringContaining('+159 \u221227'), null]);
     // A choice closes the areas, and the field says the new one and its size.
-    await act(async () => menu.props.onSelect('all'));
+    await act(async () => menu.props.onSelect('committed'));
     expect(subjectMenu(screen).props.open).toBe(false);
-    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.subjectAll'));
-    expect(screen.getTextContent()).toContain('+159 \u221227');
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.subjectStaged'));
+    expect(screen.getTextContent()).toContain('+41 \u22126');
   } finally {
     await screen.unmount();
   }

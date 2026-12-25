@@ -16171,8 +16171,6 @@ const zhHans: ReviewWalkthroughTranslations = {
         subjectPendingLine: '尚未提交',
         subjectStaged: '已暂存的更改',
         subjectStagedLine: '将包含在下一次提交中',
-        subjectAll: '全部更改',
-        subjectAllLine: '已暂存和待处理',
         subjectBranch: '一个分支',
         subjectBranchLine: '它的提交，与另一个分支比较',
         subjectBaseCommit: '与某个提交比较',

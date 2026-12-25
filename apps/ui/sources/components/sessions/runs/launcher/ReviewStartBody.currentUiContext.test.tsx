@@ -82,7 +82,7 @@ it('edits the mounted Review controls through semantic commands and the existing
                     { id: codexKey, label: 'Codex', onSelect: () => {} },
                 ] },
             }] }} choices={choices} costConsents={readReviewLauncherCostConsents(draft.actionInput, choices)}
-            subject={{ options: ['all', 'uncommitted'], branch: { head: 'feature', defaultBase: 'main',
+            subject={{ options: ['committed', 'uncommitted'], branch: { head: 'feature', defaultBase: 'main',
                 renderBase: (value, onChange) => <ReviewStartBranchBase head="feature" value={value}
                     onChange={onChange} sessionId={null} serverId={server.id} workspace={{ machineId: 'machine-a', cwd: '/repo' }}
                     disabled={disabled} /> } }}

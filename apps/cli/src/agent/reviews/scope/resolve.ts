@@ -110,19 +110,6 @@ function toReviewScopePath(input: Readonly<{
   };
 }
 
-function selectPathsForChangeType(input: Readonly<{
-  explicitPaths: readonly string[];
-  changeType: ReviewChangeType;
-  uncommittedPaths: readonly ReviewScmScopePathV1[];
-  changedPaths: readonly ReviewScmScopePathV1[];
-}>): readonly string[] {
-  if (input.explicitPaths.length > 0) return input.explicitPaths;
-  if (input.changeType === 'all') {
-    return input.changedPaths.map((entry) => entry.path);
-  }
-  return input.uncommittedPaths.map((entry) => entry.path);
-}
-
 async function resolveReviewCheckout(
   scope: ReviewScmScopeV1,
   context: Readonly<{ cwd: string; registry?: ScmBackendRegistry; snapshot?: ScmWorkingSnapshot }>,
@@ -256,12 +243,8 @@ export async function resolveReviewScmScope(input: ResolveReviewScmScopeInput): 
     const committedPaths = changedPaths.filter((entry) => entry.hasCommittedDelta);
     const uncommittedPaths = changedPaths.filter((entry) => entry.hasUncommittedDelta);
     const explicitPaths = requestedPaths;
-    const selectedPaths = scope === 'repository' ? [] : uniqueSafePaths(selectPathsForChangeType({
-      explicitPaths,
-      changeType: reviewInput.changeType,
-      uncommittedPaths,
-      changedPaths,
-    }));
+    const selectedPaths = scope === 'repository' ? [] : uniqueSafePaths(
+      explicitPaths.length > 0 ? explicitPaths : changedPaths.map((entry) => entry.path));
 
     return ReviewScmScopeV1Schema.parse({
       kind: 'review_scm_scope.v1',

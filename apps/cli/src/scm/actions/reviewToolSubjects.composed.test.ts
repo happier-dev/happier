@@ -146,6 +146,8 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
       const failure = terminal?.kind === 'run-failed' && terminal.diagnostic
         ? projectExecutionRunError(createExecutionRunDiagnosticError(terminal.diagnostic, 1, tool)).message : undefined;
       return { root, terminal, failure, deepsecFiles, deepsecGuidance, commands,
+        // What an ordinary Agent is asked to review for the same start.
+        prompt: ReviewProfile.buildPrompt({ instructions: request.instructions ?? '', intentInput: prepared?.intentInput }),
         reviewed: commands.find(args => args[0] === 'review' || args[0] === 'process') };
     } finally {
       await activation.dispose();
@@ -193,14 +195,23 @@ describe('review tools with the start sheet\'s subjects', () => {
 
     const deepsec = await startReview('deepsec', subject, editCheckout);
     expect(deepsec.terminal).toMatchObject({ kind: 'run-complete' });
-    // It reads files, so a deleted one has nothing to read; pending changes leave the staged file out.
-    expect(deepsec.deepsecFiles).toEqual(expect.arrayContaining(['new.ts']));
+    // Every reviewer gets the same files, staged or not. DeepSec reads files, so a deleted one has nothing to read.
+    expect(deepsec.deepsecFiles).toEqual(expect.arrayContaining(['new.ts', 'staged.ts']));
     expect(deepsec.deepsecFiles).not.toContain('removed.ts');
-    expect(deepsec.deepsecFiles?.includes('staged.ts')).toBe(subject === ALL);
+    for (const path of ['staged.ts', 'new.ts', 'removed.ts']) expect(deepsec.prompt).toContain(path);
 
     const roborev = await startReview('roborev', subject, editCheckout);
     expect(roborev.terminal).toMatchObject({ kind: 'run-complete' });
     expect(roborev.reviewed?.slice(0, 2)).toEqual(['review', '--dirty']);
+  }, 60_000);
+
+  it.each(['coderabbit', 'deepsec', 'roborev'] as const)('reviews pending changes with %s when all of them are staged', async tool => {
+    const staged = await startReview(tool, PENDING, async ({ tracked, git, write }) => {
+      await write(tracked, 'staged\n');
+      git('add', '--', tracked);
+    });
+    expect(staged.failure).toBeUndefined();
+    expect(staged.terminal).toMatchObject({ kind: 'run-complete' });
   }, 60_000);
 
   it.each(['coderabbit', 'deepsec', 'roborev'] as const)('reviews staged changes with %s only when nothing else is pending', async tool => {
@@ -210,7 +221,7 @@ describe('review tools with the start sheet\'s subjects', () => {
     });
     expect(alone.terminal).toMatchObject({ kind: 'run-complete' });
     const mixed = await startReview(tool, STAGED, editCheckout);
-    expect(mixed.failure).toMatch(/All changes/);
+    expect(mixed.failure).toMatch(/Choose Pending changes/);
     expect(mixed.reviewed).toBeUndefined();
   }, 60_000);
 

@@ -16278,8 +16278,6 @@ const ca: ReviewWalkthroughTranslations = {
         subjectPendingLine: 'Encara sense confirmar',
         subjectStaged: 'Canvis preparats',
         subjectStagedLine: 'Inclosos al proper commit',
-        subjectAll: 'Tots els canvis',
-        subjectAllLine: 'Preparats i pendents',
         subjectBranch: 'Una branca',
         subjectBranchLine: 'Els seus commits, comparats amb una altra branca',
         subjectBaseCommit: 'Comparar amb un commit',

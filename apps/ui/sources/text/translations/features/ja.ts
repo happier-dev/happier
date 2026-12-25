@@ -16231,8 +16231,6 @@ const ja: ReviewWalkthroughTranslations = {
         subjectPendingLine: 'まだコミットされていません',
         subjectStaged: 'ステージ済みの変更',
         subjectStagedLine: '次のコミットに含まれます',
-        subjectAll: 'すべての変更',
-        subjectAllLine: 'ステージ済みと保留中',
         subjectBranch: 'ブランチ',
         subjectBranchLine: '別のブランチと比較したコミット',
         subjectBaseCommit: 'コミットと比較',

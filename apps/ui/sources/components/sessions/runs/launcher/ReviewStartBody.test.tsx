@@ -368,7 +368,7 @@ it('shows the walkthrough decision supplied by the comparison owner', async () =
     await screen.unmount();
 });
 /** What to review is one field: its press opens the areas, and a choice closes them. */
-async function chooseSubject(screen: Awaited<ReturnType<typeof renderScreen>>, area: 'committed' | 'uncommitted' | 'all' | 'branch') {
+async function chooseSubject(screen: Awaited<ReturnType<typeof renderScreen>>, area: 'committed' | 'uncommitted' | 'branch') {
     await screen.pressByTestIdAsync('review-start-subject-field.trigger');
     const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-subject-field.menu')!;
     await vi.waitFor(() => expect(menu().props.open).toBe(true));
@@ -381,27 +381,27 @@ it('asks what to review first and records the chosen change area in the draft', 
     };
     const screen = await renderScreen(<ReviewStartBody input={input}
         onChange={onChange} source={{ enabled: true, sections: [], selectedIds: new Set(), where: null }}
-        subject={{ options: ['committed', 'uncommitted', 'all'] }}
+        subject={{ options: ['committed', 'uncommitted'] }}
         choices={[]} transcriptAvailable={false} walkthrough={false} disabled={false} />);
     const order = screen.root.findAll(node => typeof node.props.testID === 'string'
         && ['review-start-subject', 'review-start-steps'].includes(node.props.testID) && typeof node.type === 'string')
         .map(node => node.props.testID);
     expect(order[0]).toBe('review-start-subject');
-    await chooseSubject(screen, 'all');
-    expect(input.changeType).toBe('all');
+    await chooseSubject(screen, 'committed');
+    expect(input.source).toEqual({ kind: 'workingTree', area: 'included' });
     await screen.unmount();
 });
-it('reviews the staged index when selected, then replaces its source when the person chooses pending, all or a branch', async () => {
+it('reviews the staged index when selected, then replaces its source when the person chooses pending or a branch', async () => {
     let input: Record<string, unknown> = { changeType: 'uncommitted', instructions: 'Review the staged QA fixture',
         sessionId: 'qa-p03-session', reviewers: [{ kind: 'engine', engineId: 'claude' }] };
     const props = () => ({ input,
         onChange: ((update) => { input = typeof update === 'function' ? update(input) : update; }) satisfies React.Dispatch<React.SetStateAction<Record<string, unknown>>>,
         source: { enabled: true, sections: [], selectedIds: new Set<string>(), where: null },
-        subject: { options: ['committed', 'uncommitted', 'all'] as const,
+        subject: { options: ['committed', 'uncommitted'] as const,
             branch: { head: 'main', defaultBase: 'origin/main', renderBase: () => null } },
         choices: [], transcriptAvailable: false, walkthrough: false, disabled: false });
     const screen = await renderScreen(<ReviewStartBody {...props()} />);
-    for (const next of ['uncommitted', 'all', 'branch'] as const) {
+    for (const next of ['uncommitted', 'branch'] as const) {
         await chooseSubject(screen, 'committed');
         const admitted = ReviewStartInputSchema.parse(input);
         expect(ScmComparisonSourceSchema.parse(admitted.source)).toEqual({ kind: 'workingTree', area: 'included' });
@@ -423,7 +423,7 @@ it('reviews a branch against the base chosen beside it, and a change area drops 
     };
     let chooseBase: ((branch: string) => void) | null = null;
     const props = () => ({ input, onChange, source: { enabled: true, sections: [], selectedIds: new Set<string>(), where: null },
-        subject: { options: ['committed', 'uncommitted', 'all'] as const, branch: { head: 'fix/reconnect-backoff', defaultBase: 'main',
+        subject: { options: ['committed', 'uncommitted'] as const, branch: { head: 'fix/reconnect-backoff', defaultBase: 'main',
             renderBase: (base: string | null, change: (branch: string) => void) => { chooseBase = change; return null; } } },
         choices: [], transcriptAvailable: false, walkthrough: false, disabled: false });
     const screen = await renderScreen(<ReviewStartBody {...props()} />);

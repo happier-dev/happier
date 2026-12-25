@@ -16311,8 +16311,6 @@ const pl: ReviewWalkthroughTranslations = {
         subjectPendingLine: 'Jeszcze niezatwierdzone',
         subjectStaged: 'Zmiany w poczekalni',
         subjectStagedLine: 'Wejdą do następnego commita',
-        subjectAll: 'Wszystkie zmiany',
-        subjectAllLine: 'W poczekalni i oczekujące',
         subjectBranch: 'Gałąź',
         subjectBranchLine: 'Jej commity w porównaniu z inną gałęzią',
         subjectBaseCommit: 'Porównaj z commitem',

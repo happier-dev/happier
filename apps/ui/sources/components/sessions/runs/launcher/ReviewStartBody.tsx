@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { ReviewStartSteps, type ReviewStartStepsProps } from '@/components/reviews/start/ReviewStartSteps';
 import { ReviewStartOptions, type ReviewStartOptionsProps } from '@/components/reviews/start/ReviewStartOptions';
-import { ReviewStartSubject, type ReviewStartSubjectChanges } from '@/components/reviews/start/ReviewStartSubject';
+import { ReviewStartSubject, type ReviewStartChangeArea, type ReviewStartSubjectChanges } from '@/components/reviews/start/ReviewStartSubject';
 import { ReviewStartAudienceRow } from '@/components/reviews/start/ReviewStartAudienceRow';
 import { useReviewCreationAudience, type ReviewStartProjectSubject } from '@/components/reviews/start/useReviewCreationAudience';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
@@ -10,7 +10,7 @@ import { ContextualStartComposerBody, useContextualStartComposer, useContextualS
 import { useExecutableParticipantDiscovery, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
 import type { AuthoredAgentParticipantSelectionV1, AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { participantStartAsKey, useParticipantStartAsSources, type ParticipantStartAsSources } from '@/components/sessions/authoring/useParticipantStartAs';
-import { ReviewChangeTypeSchema, reviewReviewerIdForSelectionV1, type ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewChangeTypeSchema, reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ScmComparisonSourceSchema } from '@happier-dev/protocol/scm/comparison';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -68,7 +68,7 @@ type Props = Readonly<{
      * What to review, first in the sheet: the change areas the action offers and what each holds, and a branch
      * when the checkout is on one (its commits, compared with the base chosen beside it).
      */
-    subject?: Readonly<{ options: readonly ReviewChangeType[]; changes?: Partial<Record<ReviewChangeType, ReviewStartSubjectChanges>> | null;
+    subject?: Readonly<{ options: readonly ReviewStartChangeArea[]; changes?: Partial<Record<ReviewStartChangeArea, ReviewStartSubjectChanges>> | null;
         branch?: ReviewStartBranchSubject | null;
         /** Comparing with a commit the person names: its input, drawn under the field when chosen. */
         commit?: Readonly<{ renderBase: () => React.ReactNode }> | null;
@@ -215,7 +215,7 @@ export function ReviewStartBody(props: Props) {
     const captured = props.subject?.capturedComparison ?? null;
     const subjectValue = captured ? 'captured' as const : staged ? 'committed' as const : branch && baseBranch !== null ? 'branch' as const
         : commit && baseCommit !== null ? 'commit' as const
-        : changeType.success ? changeType.data : props.subject?.options[0];
+        : changeType.success ? (changeType.data === 'all' ? 'uncommitted' as const : changeType.data) : props.subject?.options[0];
     return <View>
         {accountLifetime ? <ReviewParticipantDiscovery accountLifetime={accountLifetime}
             enabled={props.source.enabled && whoDemanded} onChange={setParticipantSnapshot} /> : null}

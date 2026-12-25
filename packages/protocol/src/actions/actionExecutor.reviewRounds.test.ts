@@ -454,7 +454,7 @@ describe('Review round preparation', () => {
   it('captures the selected Session host repository root when no directory was supplied', async () => {
     const records = createInMemoryReviewRecordPortV1();
     const starts = vi.spyOn(records, 'start');
-    const captured = { id: 'd'.repeat(64), source: { kind: 'workingTree' as const, area: 'pending' as const },
+    const captured = { id: 'd'.repeat(64), source: { kind: 'workingTree' as const, area: 'both' as const },
       repository: { rootPath: '/host/repository' }, endpoints: {}, inventory: { state: 'complete' as const, files: [], reasons: [] } };
     const executor = createActionExecutor({ reviewRecords: () => records,
       sessionStatusGet: async () => ({ session: { id: 'selected-session', createdAt: 1, updatedAt: 1,
@@ -523,8 +523,8 @@ describe('Review round preparation', () => {
   ] as const)('retains captured pending evidence for an ordinary initial $mode round (current Session: $sameSession)', async ({ mode, sameSession }) => {
     const records = createInMemoryReviewRecordPortV1();
     const starts = vi.spyOn(records, 'start');
-    const captured = { id: 'c'.repeat(64), source: { kind: 'workingTree' as const, area: 'pending' as const },
-      repository: { rootPath: '/original/worktree' }, endpoints: { before: 'index', after: 'worktree' },
+    const captured = { id: 'c'.repeat(64), source: { kind: 'workingTree' as const, area: 'both' as const },
+      repository: { rootPath: '/original/worktree' }, endpoints: { before: 'HEAD', after: 'worktree' },
       inventory: { state: 'complete' as const, files: [], reasons: [] } };
     const executor = createActionExecutor({ reviewRecords: () => records,
       resolveApiTokenGrantSessionMachineId: async () => 'capture-machine',
@@ -564,7 +564,7 @@ describe('Review round preparation', () => {
     } });
   });
   it.each([
-    ['uncommitted', { kind: 'workingTree', area: 'pending' }],
+    ['uncommitted', { kind: 'workingTree', area: 'both' }],
     ['committed', { kind: 'branch', base: 'review-base', head: 'review-head' }],
     ['all', { kind: 'workingTree', area: 'both' }],
   ] as const)('captures the original %s scope for an ordinary change review on the next round', async (changeType, source) => {

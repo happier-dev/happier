@@ -108,8 +108,6 @@ export type ReviewWalkthroughTranslations = {
         subjectPendingLine: string;
         subjectStaged: string;
         subjectStagedLine: string;
-        subjectAll: string;
-        subjectAllLine: string;
         subjectBranch: string;
         subjectBranchLine: string;
         subjectBaseCommit: string;
@@ -471,8 +469,6 @@ export const en: ReviewWalkthroughTranslations = {
         subjectPendingLine: 'Not committed yet',
         subjectStaged: 'Staged changes',
         subjectStagedLine: 'Included in the next commit',
-        subjectAll: 'All changes',
-        subjectAllLine: 'Staged and pending',
         subjectBranch: 'A branch',
         subjectBranchLine: 'Its commits, compared with another branch',
         subjectBaseCommit: 'Compare with a commit',

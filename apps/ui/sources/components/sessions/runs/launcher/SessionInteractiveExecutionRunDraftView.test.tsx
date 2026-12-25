@@ -1755,7 +1755,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(menu().props.open).toBe(true));
         const items = menu().props.items as ReadonlyArray<{ id: string; checked?: boolean }>;
         expect(items.filter(item => item.checked).map(item => item.id)).toEqual(['uncommitted']);
-        expect(items.map(item => item.id)).toEqual(expect.arrayContaining(['uncommitted', 'all', 'branch']));
+        expect(items.map(item => item.id)).toEqual(expect.arrayContaining(['uncommitted', 'branch']));
     });
 
     it('compares a Session pane Review with a commit the person names, through the shared field (plan 04 \u00A7D)', async () => {
@@ -1979,9 +1979,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             ...(source === 'workspace' ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
         const field = 'review-start-subject-field';
         const size = (files: number, lines: string) => `${t('files.sourceControlStatus.changedFilesLabel', { count: files })} · ${lines}`;
-        const pending = size(3, '+27 \u22125');
+        const pending = size(4, '+40 \u22127');
         const included = size(2, '+13 \u22122');
-        const both = size(4, '+40 \u22127');
         expect(screen.findHostByTestId(`${field}.trigger`)).not.toBeNull();
         expect(screen.getTextContent()).not.toContain(size(9, '+83 \u221217'));
 
@@ -2012,10 +2011,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await openAreas();
         const items = menu().props.items as ReadonlyArray<{ id: string; rightElement?: React.ReactElement<{ children: string }> }>;
         expect(Object.fromEntries(items.map(item => [item.id, item.rightElement?.props.children ?? null])))
-            .toEqual({ committed: included, uncommitted: pending, all: both, branch: null, commit: null });
-        await act(async () => menu().props.onSelect('all'));
-        expect(screen.getTextContent()).toContain(both);
-        await openAreas();
+            .toEqual({ committed: included, uncommitted: pending, branch: null, commit: null });
         await act(async () => menu().props.onSelect('committed'));
         expect(screen.getTextContent()).toContain(included);
         expect(captureRequests()).toHaveLength(requestsBeforeSummary);

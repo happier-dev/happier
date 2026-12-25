@@ -86,9 +86,9 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
           const dirtyCheckout = comparison?.source.kind === 'workingTree' && scope?.checkout?.status === 'working_tree';
           if (!dirtyCheckout && (comparison?.source.kind === 'workingTree' || comparison?.source.kind === 'session')) return { status: 'failed', diagnostic: {
             code: 'roborev_scope_unsupported', severity: 'error', message: comparison.source.kind === 'session'
-              ? 'RoboRev cannot review a Session\'s changes. Choose All changes, or another reviewer.'
+              ? 'RoboRev cannot review a Session\'s changes. Choose Pending changes, or another reviewer.'
               : comparison.source.area === 'included'
-                ? 'RoboRev reviews staged and unstaged changes together. Choose All changes, or another reviewer.'
+                ? 'RoboRev reviews staged and unstaged changes together. Choose Pending changes, or another reviewer.'
                 : 'These files changed after the comparison was captured. Start the review again.',
           } };
           let scopeArgs: string[];

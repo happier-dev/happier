@@ -50,8 +50,7 @@ type Fixture = Readonly<{
 /** What each change area holds in the lab (r16 `review-subj`). */
 const SPECIMEN_SUBJECT_CHANGES = {
   committed: { files: 3, added: 41, removed: 6 },
-  uncommitted: { files: 9, added: 118, removed: 21 },
-  all: { files: 12, added: 159, removed: 27 },
+  uncommitted: { files: 12, added: 159, removed: 27 },
 } as const;
 
 const SPECIMEN_NARRATORS = [
@@ -342,7 +341,7 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
 
   return (
       <View testID="review-start-specimen-body" style={[styles.body, { paddingHorizontal: gutterPx }]}>
-        <ReviewStartSubject options={['uncommitted', 'committed', 'all']} value={subject} onChange={setSubject}
+        <ReviewStartSubject options={['uncommitted', 'committed']} value={subject} onChange={setSubject}
           changes={SPECIMEN_SUBJECT_CHANGES} />
         <ReviewStartSteps
           steps={steps}

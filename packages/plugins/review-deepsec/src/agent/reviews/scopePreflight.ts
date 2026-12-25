@@ -35,7 +35,7 @@ export function preflightDeepSecReviewScope(params: Readonly<{
     throw scopeFailure(source?.kind !== 'workingTree'
       ? 'DeepSec reviews the code that is checked out. Check out the commit you want reviewed, or choose another reviewer.'
       : source.area === 'included'
-        ? 'DeepSec reads the files as they are now, including changes that are not staged. Choose All changes, or another reviewer.'
+        ? 'DeepSec reads the files as they are now, including changes that are not staged. Choose Pending changes, or another reviewer.'
         : 'These files changed after the comparison was captured. Start the review again.');
   }
   if (scope.checkout.status === 'committed' && scope.checkout.hasTrackedChanges) {

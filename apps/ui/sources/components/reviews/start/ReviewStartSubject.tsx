@@ -12,6 +12,12 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
+/**
+ * The change areas a start offers. The action's `all` reviews the same changes as `uncommitted`, so it is not a
+ * choice of its own.
+ */
+export type ReviewStartChangeArea = Exclude<ReviewChangeType, 'all'>;
+
 /** Each change area `review.start` can review, in the words of the Review start (lab `start-sheet`, "What to review"). */
 const SUBJECT_COPY = {
   uncommitted: {
@@ -24,13 +30,8 @@ const SUBJECT_COPY = {
     title: 'reviewWalkthrough.start.subjectStaged',
     line: 'reviewWalkthrough.start.subjectStagedLine',
   },
-  all: {
-    icon: 'files',
-    title: 'reviewWalkthrough.start.subjectAll',
-    line: 'reviewWalkthrough.start.subjectAllLine',
-  },
 } as const satisfies Record<
-  ReviewChangeType,
+  ReviewStartChangeArea,
   Readonly<{ icon: string; title: string; line: string }>
 >;
 
@@ -38,7 +39,7 @@ const SUBJECT_COPY = {
  * A change area, a branch's own commits (lab `start-branch`), the changes since a commit the person names, or the
  * comparison already captured in Changes.
  */
-export type ReviewStartSubjectValue = ReviewChangeType | 'branch' | 'commit' | 'captured';
+export type ReviewStartSubjectValue = ReviewStartChangeArea | 'branch' | 'commit' | 'captured';
 type SubjectItem = DropdownMenuItem & Readonly<{ id: ReviewStartSubjectValue }>;
 
 /** What one change area holds now: its changed files and lines. */
@@ -46,7 +47,7 @@ export type ReviewStartSubjectChanges = Readonly<{ files: number; added: number;
 
 export type ReviewStartSubjectProps = Readonly<{
   /** The change areas the start offers, in the order its action spec lists them. */
-  options: readonly ReviewChangeType[];
+  options: readonly ReviewStartChangeArea[];
   /** A branch review, when the start has a checkout: offered after the change areas, its head named once known. */
   branch?: Readonly<{ head: string | null }> | null;
   /** The changes compared with a commit the person names (plan 04 §D), offered after the branch. */
@@ -59,7 +60,7 @@ export type ReviewStartSubjectProps = Readonly<{
   value: ReviewStartSubjectValue;
   onChange: (value: ReviewStartSubjectValue) => void;
   /** What each change area holds, once the checkout's changes are read: said beside its name ("9 files · +118 −21"). */
-  changes?: Partial<Record<ReviewChangeType, ReviewStartSubjectChanges>> | null;
+  changes?: Partial<Record<ReviewStartChangeArea, ReviewStartSubjectChanges>> | null;
   /** The base the chosen area is compared with, when the action asks for one. */
   children?: React.ReactNode;
   disabled?: boolean;

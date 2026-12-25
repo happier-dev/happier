@@ -21,7 +21,7 @@ function resolveCodeRabbitBaseRef(params: Readonly<{
 function describeCodeRabbitCheckoutMismatch(scope: ReviewScmScopeV1): string {
   const source = scope.comparison?.source;
   if (source?.kind === 'workingTree') return source.area === 'included'
-    ? 'CodeRabbit reviews staged and unstaged changes together. Choose All changes, or another reviewer.'
+    ? 'CodeRabbit reviews staged and unstaged changes together. Choose Pending changes, or another reviewer.'
     : 'These files changed after the comparison was captured. Start the review again.';
   return 'CodeRabbit reviews the code that is checked out. Check out the commit you want reviewed, or choose another reviewer.';
 }

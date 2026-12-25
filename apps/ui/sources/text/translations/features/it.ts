@@ -16286,8 +16286,6 @@ const it: ReviewWalkthroughTranslations = {
         subjectPendingLine: 'Non ancora confermate',
         subjectStaged: 'Modifiche in stage',
         subjectStagedLine: 'Incluse nel prossimo commit',
-        subjectAll: 'Tutte le modifiche',
-        subjectAllLine: 'In stage e in sospeso',
         subjectBranch: 'Un branch',
         subjectBranchLine: 'I suoi commit, confrontati con un altro branch',
         subjectBaseCommit: 'Confronta con un commit',

@@ -113,7 +113,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
-import { ReviewChangeTypeSchema, type ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewChangeTypeSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { useDiscussionWorkflowProject } from '@/components/discussions/useDiscussionWorkflowProject';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -1423,12 +1423,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         if (!reviewScopeField) return null;
         const subjects = (reviewScopeField.options ?? []).flatMap(option => {
             const parsed = ReviewChangeTypeSchema.safeParse(option.value);
-            return parsed.success ? [parsed.data] : [];
+            // `all` reviews the same changes as `uncommitted`, so the start offers them once.
+            return parsed.success && parsed.data !== 'all' ? [parsed.data] : [];
         });
         // Comparing with a commit asks the action's own base-commit field, the one input that names it (plan 04 §D).
         // The field shows only once a commit is the base, so it can't decide whether to offer that choice.
         const commit = { renderBase: () => renderOptions(['fields'], path => path === 'base.baseCommit') };
-        return { options: subjects as readonly ReviewChangeType[], changes: branchFacts.changes, commit,
+        return { options: subjects, changes: branchFacts.changes, commit,
             branch: props.sessionId !== null || workspace ? { head: branchFacts.head, defaultBase: branchFacts.defaultBase, renderBase: renderBranchBase } : null };
     }, [branchFacts.changes, branchFacts.defaultBase, branchFacts.head, capturedScopeLabel, capturedScopeDetail,
         intent, props.sessionId, renderBranchBase, renderOptions, reviewScopeField, workspace]);

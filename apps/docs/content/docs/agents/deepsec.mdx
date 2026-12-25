@@ -129,9 +129,10 @@ In unreleased 0.3 development source, DeepSec reads the changed files as they
 are in the checkout now. Happier passes it exactly the files of the change you
 chose; deleted files are left out because there is nothing to read.
 
-- **Pending changes** and **All changes** run as they are.
+- **Pending changes** covers everything not committed yet, including new files
+  and files you already staged.
 - **Staged changes** run when nothing else is pending. Otherwise choose
-  **All changes**.
+  **Pending changes**.
 - A branch, commit or pull request must be checked out, and the files it changes
   must have no uncommitted changes. Changes to other files do not matter.
 

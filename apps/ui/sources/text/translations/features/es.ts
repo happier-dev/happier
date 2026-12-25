@@ -16177,8 +16177,6 @@ const es: ReviewWalkthroughTranslations = {
         subjectPendingLine: 'Aún sin confirmar',
         subjectStaged: 'Cambios preparados',
         subjectStagedLine: 'Incluidos en el próximo commit',
-        subjectAll: 'Todos los cambios',
-        subjectAllLine: 'Preparados y pendientes',
         subjectBranch: 'Una rama',
         subjectBranchLine: 'Sus commits, comparados con otra rama',
         subjectBaseCommit: 'Comparar con un commit',

@@ -211,9 +211,9 @@ describe('Review roster leaves', () => {
         captures.push(ScmComparisonCaptureInputSchema.parse(input));
         events.push('capture');
         return ScmComparisonCaptureOutputSchema.parse({ success: true,
-          comparison: { id: comparisonId, source: { kind: 'workingTree', area: 'pending' }, repository: { rootPath: '/repo' },
+          comparison: { id: comparisonId, source: { kind: 'workingTree', area: 'both' }, repository: { rootPath: '/repo' },
             endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
-          metadata: { sourceKey: comparisonId, source: { kind: 'workingTree', area: 'pending' } },
+          metadata: { sourceKey: comparisonId, source: { kind: 'workingTree', area: 'both' } },
         });
       },
       executionRunStart: async (_sessionId, request) => {
@@ -230,7 +230,7 @@ describe('Review roster leaves', () => {
         } } }], instructions: 'Review uncommitted changes.',
     }, { surface: 'ui', defaultSessionId: 'source-session', defaultSessionMachineId: 'source-machine' })).toMatchObject({ ok: true });
     expect(captures).toHaveLength(1);
-    expect(captures[0]).toMatchObject({ cwd: '/repo', source: { kind: 'workingTree', area: 'pending' } });
+    expect(captures[0]).toMatchObject({ cwd: '/repo', source: { kind: 'workingTree', area: 'both' } });
     expect(events).toEqual(['capture', 'record', 'run']);
     expect(requests[0]).toMatchObject({
       runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },

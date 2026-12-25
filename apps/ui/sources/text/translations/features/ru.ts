@@ -16321,8 +16321,6 @@ const ru: ReviewWalkthroughTranslations = {
         subjectPendingLine: 'Ещё не закоммичены',
         subjectStaged: 'Подготовленные изменения',
         subjectStagedLine: 'Войдут в следующий коммит',
-        subjectAll: 'Все изменения',
-        subjectAllLine: 'Подготовленные и незафиксированные',
         subjectBranch: 'Ветка',
         subjectBranchLine: 'Её коммиты в сравнении с другой веткой',
         subjectBaseCommit: 'Сравнить с коммитом',

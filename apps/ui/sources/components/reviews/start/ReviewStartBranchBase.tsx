@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import type { ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ScmBranchListEntry } from '@happier-dev/protocol/scm/branches';
 
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -17,7 +16,7 @@ import {
 } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
-import type { ReviewStartSubjectChanges } from './ReviewStartSubject';
+import type { ReviewStartChangeArea, ReviewStartSubjectChanges } from './ReviewStartSubject';
 
 /** Where the reviewed changes live: a Session's checkout, or the Machine folder a global start chose. */
 export type ReviewStartBranchSource = Readonly<{
@@ -34,7 +33,7 @@ export function useReviewStartBranchFacts(
 ): Readonly<{
   head: string | null;
   defaultBase: string | null;
-  changes: Readonly<Record<ReviewChangeType, ReviewStartSubjectChanges>> | null;
+  changes: Readonly<Record<ReviewStartChangeArea, ReviewStartSubjectChanges>> | null;
 }> {
   const sessionSnapshot = useSessionProjectScmSummarySnapshot(
     source.sessionId,
@@ -57,8 +56,7 @@ export function useReviewStartBranchFacts(
     const { summary, totals } = snapshot;
     return {
       committed: { files: totals.includedFiles, added: summary.includedAdded, removed: summary.includedRemoved },
-      uncommitted: { files: totals.pendingFiles, added: summary.pendingAdded, removed: summary.pendingRemoved },
-      all: { files: summary.changedFiles, added: summary.includedAdded + summary.pendingAdded,
+      uncommitted: { files: summary.changedFiles, added: summary.includedAdded + summary.pendingAdded,
         removed: summary.includedRemoved + summary.pendingRemoved },
     };
   }, [snapshot]);
