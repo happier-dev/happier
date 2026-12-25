@@ -2523,12 +2523,7 @@ export class SessionDraftRepository {
         const key = this.replicaListenerKey(params.scope, params.address);
         const existing = this.flushInFlight.get(key);
         if (existing) { this.flushRequestedDuringFlight.add(key); return existing; }
-        const promise = this.flushLoop(params).then(async (result) => {
-            await this.awaitDraftRemovalCleanup(params.scope, params.address);
-            if (this.storage.flush) await (result.status === 'local-only'
-                ? this.flushStorage(params.scope, params.address) : this.flushStorageForHomeSave(params.scope, params.address));
-            return result;
-        }).finally(() => { this.flushInFlight.delete(key); this.flushRequestedDuringFlight.delete(key); });
+        const promise = this.flushUntilRequestsSaved(params);
         this.flushInFlight.set(key, promise);
         return promise;
     }
@@ -2574,13 +2569,27 @@ export class SessionDraftRepository {
         const key = this.replicaListenerKey(params.scope, params.address);
         const existing = this.flushInFlight.get(key);
         if (existing) { this.flushRequestedDuringFlight.add(key); return existing; }
-        const promise = this.flushLoop(params, { runtime: params.runtime, isCurrent: params.isCurrent, onTransportError: params.onTransportError }).then(async (result) => {
-            await this.awaitDraftRemovalCleanup(params.scope, params.address);
-            if (this.storage.flush) await this.flushStorageForHomeSave(params.scope, params.address);
-            return result;
-        }).finally(() => { this.flushInFlight.delete(key); this.flushRequestedDuringFlight.delete(key); });
+        const promise = this.flushUntilRequestsSaved(params, { runtime: params.runtime, isCurrent: params.isCurrent, onTransportError: params.onTransportError });
         this.flushInFlight.set(key, promise);
         return promise;
+    }
+
+    /** One flush in flight. A flush asked for after its last save, while it stored locally, saves again. */
+    private async flushUntilRequestsSaved(...args: Parameters<SessionDraftRepository['flushLoop']>): Promise<SessionDraftFlushResult> {
+        const [{ scope, address }, scoped] = args;
+        const key = this.replicaListenerKey(scope, address);
+        try {
+            for (;;) {
+                const result = await this.flushLoop(...args);
+                await this.awaitDraftRemovalCleanup(scope, address);
+                if (this.storage.flush) await (result.status === 'local-only' && !scoped
+                    ? this.flushStorage(scope, address) : this.flushStorageForHomeSave(scope, address));
+                if (!this.flushRequestedDuringFlight.delete(key) || this.readReplica(scope, address)?.status !== 'pending') return result;
+            }
+        } finally {
+            this.flushInFlight.delete(key);
+            this.flushRequestedDuringFlight.delete(key);
+        }
     }
 
     private async flushLoop(

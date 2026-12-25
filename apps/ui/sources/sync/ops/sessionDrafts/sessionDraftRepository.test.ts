@@ -2712,6 +2712,27 @@ describe('sessionDraftRepository', () => {
         expect(remote.readCurrent()?.content).toMatchObject({ t: 'plain', v: { document: { composer: { text: { value: 'cleared on send' } } } } });
     });
 
+    it('still saves an edit whose writer asked for a flush while an earlier flush was storing locally', async () => {
+        const remote = createRemote();
+        const storing = createDeferred<void>();
+        const stored = createDeferred<void>();
+        let hold = false;
+        const repository = createSessionDraftRepository({ scope, syncEnabled: true, cipher: plainCipher(), transport: remote.transport,
+            storage: { ...createMemoryStorage(), flush: async () => { if (hold) { hold = false; storing.resolve(); await stored.promise; } } } });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { text: 'sent message' }, materializationIntent: 'userEdit' });
+        await repository.flushSessionDraft({ scope, address: sessionAddress });
+
+        hold = true;
+        const idle = repository.flushSessionDraft({ scope, address: sessionAddress });
+        await storing.promise;
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { text: 'cleared on send' }, materializationIntent: 'userEdit' });
+        const asked = repository.flushSessionDraft({ scope, address: sessionAddress });
+        stored.resolve();
+        await expect(Promise.all([idle, asked])).resolves.toEqual([{ status: 'clean' }, { status: 'clean' }]);
+
+        expect(remote.readCurrent()?.content).toMatchObject({ t: 'plain', v: { document: { composer: { text: { value: 'cleared on send' } } } } });
+    });
+
     it('recovers later pending drafts even when the first draft keeps failing', async () => {
         const remote = createRemote();
         const firstAddress = { kind: 'newSession', draftId: uuid(880) } as const;
