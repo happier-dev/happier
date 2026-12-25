@@ -34,5 +34,5 @@ export const OPEN_A_PULL_REQUEST_WORKFLOW_V1: WorkflowDefinitionV1 = {
       },
     },
   ],
-  finalOutput: result('open-pr'),
+  finalOutput: result('open-pr', ['pullRequest', 'url']),
 };

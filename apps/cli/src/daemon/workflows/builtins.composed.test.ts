@@ -2448,10 +2448,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(await h.run(builtin('open-a-pull-request'), { base: 'main', title: 'PR' }, false)).toMatchObject({ state: 'waiting_for_review' });
     expect(h.events).toEqual(['second-opinion']);
   });
-  it('opens a PR on agreement with the exact bound workspace and returns the native SCM output', async () => {
+  it('opens a PR on agreement with the exact bound workspace and answers with its link', async () => {
     const h = harness({ opinion: 'agree', actionsSettings: allowedPrAction });
     expect(await h.run(builtin('open-a-pull-request'), { base: 'main', title: 'PR', body: 'Details' }, false))
-      .toMatchObject({ state: 'succeeded', finalOutput: { success: true, pullRequest: { url: 'https://example.test/pr/1' } } });
+      .toMatchObject({ state: 'succeeded', finalOutput: 'https://example.test/pr/1' });
     expect(h.scmRequests).toEqual([expect.objectContaining({ cwd: '/repo', base: 'main', title: 'PR', body: 'Details' })]);
   });
   it('repairs through Builder session turns and preserves the final check behind the Wait', async () => {
