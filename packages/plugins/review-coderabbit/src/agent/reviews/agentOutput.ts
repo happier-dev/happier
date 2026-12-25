@@ -196,7 +196,8 @@ export function createCodeRabbitAgentOutput() {
         invalidOutput ? 'CodeRabbit did not provide valid terminal review evidence.' : undefined,
         !completed && errors.length === 0 && !invalidOutput ? `CodeRabbit exited with code ${exitCode ?? 'unavailable'}.` : undefined,
       ].filter(Boolean).join('\n\n');
-      return { hasReviewResult: !invalidOutput && errors.length === 0 && terminal !== null, code, message: details,
+      // Findings reported before the CLI stopped are a partial review; what stopped it stays in the document.
+      return { hasReviewResult: findings.length > 0 || (!invalidOutput && errors.length === 0 && terminal !== null), code, message: details,
         diagnostic: failureDiagnostic(code, details, invalidOutput ? undefined : errors[0]),
         output: JSON.stringify({ reviewOutcome, summary, overviewMarkdown: details, findings, questions: [], assumptions: [],
           ...(reviewOutcome === 'failed' ? { error: { code: processFailure?.code ?? code } } : {}),

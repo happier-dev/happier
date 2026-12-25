@@ -284,8 +284,19 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
   });
 
   it.each([
-    ['missing completion', [finding], undefined],
-    ['malformed completion', [finding], `${JSON.stringify(finding)}\n{"type":"complete"`],
+    ['the CLI was killed', { records: [finding], processFailure: hostProcessDiagnostic }, 'did not provide valid terminal review evidence'],
+    ['its last line was cut off', { records: [], raw: `${JSON.stringify(finding)}\n{"type":"complete"` }, 'did not provide valid terminal review evidence'],
+    ['the review limit was reached', { records: [finding, { type: 'error', errorType: 'rate_limit', metadata: { waitTime: '4 minutes' } }], exitCode: 1 }, 'The limit resets in about 4 minutes'],
+    ['the connection was lost', { records: [finding, { type: 'error', errorType: 'connection', retryable: true }], exitCode: 1 }, 'temporary'],
+  ] satisfies [string, Parameters<typeof runFixture>[0], string][])('keeps the findings reported before %s, as a partial review', async (_name, fixture, cause) => {
+    const result = await runFixture(fixture);
+    expect(result.events.at(-1)?.kind).toBe('run-complete');
+    expect(result.output).toMatchObject({ reviewOutcome: 'partial', findings: [{ title: 'Validate redirect' }] });
+    expect(result.output.overviewMarkdown).toContain(cause);
+  });
+
+  it.each([
+    ['missing completion', [], undefined],
     ['contradictory finding count', [{ ...complete, findings: 1 }], undefined],
   ])('never reports clean success for %s', async (_name, records, raw) => {
     const result = await runFixture({ records, raw });

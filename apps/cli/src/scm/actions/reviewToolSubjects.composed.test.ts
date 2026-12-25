@@ -51,7 +51,7 @@ type Checkout = Readonly<{ root: string; tracked: string; base: string;
  */
 async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>>, arrange: (checkout: Checkout) => Promise<void>,
   readPullRequestComparisonPage?: ReadPullRequestComparisonPage,
-  vendor: Readonly<{ stderr?: (args: readonly string[]) => string | undefined; signedInAgents?: readonly string[]; options?: Readonly<Record<string, unknown>> }> = {}) {
+  vendor: Readonly<{ codeRabbitEvents?: readonly Readonly<Record<string, unknown>>[]; stderr?: (args: readonly string[]) => string | undefined; signedInAgents?: readonly string[]; options?: Readonly<Record<string, unknown>> }> = {}) {
   return runWithScmAccountScope(`review-tool-${tool}`, () => runWithRealGitScmRuntime(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: `review-tool-${tool}-` });
     const root = fixture.rootPath;
@@ -111,7 +111,8 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
       const spawn = (async ({ args = [] }: { args?: readonly string[] }) => {
         commands.push([...args]);
         let listener: ((chunk: PluginProcessOutput) => void) | undefined;
-        const completion = `${JSON.stringify({ type: 'complete', status: 'review_completed', outcome: 'completed', findings: 0 })}\n`;
+        const completion = (vendor.codeRabbitEvents ?? [{ type: 'complete', status: 'review_completed', outcome: 'completed', findings: 0 }])
+          .map(event => `${JSON.stringify(event)}\n`).join('');
         return { dispose: async () => {},
           onOutput(callback: typeof listener) { listener = callback; return { dispose() {} }; },
           async wait() {
@@ -145,7 +146,13 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
       // What the person reads on the failed Run and its Review round.
       const failure = terminal?.kind === 'run-failed' && terminal.diagnostic
         ? projectExecutionRunError(createExecutionRunDiagnosticError(terminal.diagnostic, 1, tool)).message : undefined;
-      return { root, terminal, failure, deepsecFiles, deepsecGuidance, commands,
+      // The Run's own reading of the document, as the host does it once the reviewer completed.
+      const document = events.flatMap(event => event.kind === 'output-delta' && event.channel === 'assistant' ? [event.text] : []).join('');
+      const completion = terminal?.kind === 'run-complete' ? ReviewProfile.onBoundedComplete({ rawText: document, finishedAtMs: 2,
+        start: { runId: 'review-run', callId: 'call', sidechainId: 'sidechain', intent: 'review', backendId: tool,
+          backendTarget: { kind: 'agent', identity: { pluginId: id, localId: tool } }, startedAtMs: 1,
+          intentInput: prepared?.intentInput } } as Parameters<typeof ReviewProfile.onBoundedComplete>[0]) : undefined;
+      return { root, terminal, failure, completion, deepsecFiles, deepsecGuidance, commands,
         // What an ordinary Agent is asked to review for the same start.
         prompt: ReviewProfile.buildPrompt({ instructions: request.instructions ?? '', intentInput: prepared?.intentInput }),
         reviewed: commands.find(args => args[0] === 'review' || args[0] === 'process') };
@@ -272,6 +279,15 @@ describe('review tools with the start sheet\'s subjects', () => {
     ['deepsec', PENDING, { options: {} }, /charges/],
   ] satisfies [Tool, Record<string, unknown>, NonNullable<Parameters<typeof startReview>[4]>, RegExp][])('says why %s could not run (%#)', async (tool, subject, vendor, reason) => {
     expect((await startReview(tool, subject, editCheckout, undefined, vendor)).failure).toMatch(reason);
+  }, 60_000);
+
+  it('keeps what CodeRabbit found before it was interrupted, as a partial review', async () => {
+    const interrupted = await startReview('coderabbit', PENDING, editCheckout, undefined, { codeRabbitEvents: [{ type: 'finding', severity: 'major',
+      fileName: 'new.ts', startLine: 1, title: 'Validate redirect', comment: 'The redirect is not checked.' }] });
+    expect(interrupted.completion).toMatchObject({ status: 'succeeded', structuredMeta: { kind: 'review_findings.v2', payload: {
+      reviewOutcome: 'partial', findings: [{ title: 'Validate redirect', filePath: 'new.ts', startLine: 1 }] } } });
+    const nothingFound = await startReview('coderabbit', PENDING, editCheckout, undefined, { codeRabbitEvents: [] });
+    expect(nothingFound.terminal).toMatchObject({ kind: 'run-failed' });
   }, 60_000);
 
   it('hands DeepSec the instructions of the review', async () => {
