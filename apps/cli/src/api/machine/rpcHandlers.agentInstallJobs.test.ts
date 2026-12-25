@@ -188,7 +188,7 @@ it.each(['ends', 'is cancelled by the person', 'ends with the computer stopping'
     if (ending === 'ends with the computer stopping') drain.beginShutdown();
     else finishRead();
     expect(await settled).toMatchObject({ value: ending === 'ends' ? { ok: true }
-      : { ok: false, errorCode: 'install_unavailable' } });
+      : { ok: false, errorCode: 'install_unavailable', reason: 'daemon_stopping' } });
     finishRead();
     await probe;
   } finally { finishRead(); activity.dispose(); await owner.shutdown(); }

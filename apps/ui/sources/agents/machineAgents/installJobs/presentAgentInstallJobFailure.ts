@@ -27,8 +27,18 @@ export function presentAgentInstallJobRpcFailure(error: unknown): Readonly<{ cod
     if (code === 'definition_version_changed') {
         return { code, title: t('agentInstallJob.jobUnavailable'), body: t('agentInstallJob.definitionChangedBody') };
     }
+    const reason = error instanceof AgentInstallJobRpcError ? error.reason : undefined;
+    if (reason === 'daemon_stopping') {
+        return { code, title: t('agentInstallJob.jobUnavailable'), body: t('agentInstallJob.daemonStoppingBody') };
+    }
+    if (reason === 'account_unconfirmed') {
+        return { code, title: t('agentInstallJob.jobUnavailable'), body: t('agentInstallJob.accountUnconfirmedBody') };
+    }
+    if (reason === 'previous_install_unfinished') {
+        return { code, title: t('agentInstallJob.jobUnavailable'), body: t('agentInstallJob.previousUnfinishedBody') };
+    }
     const body = t('agentInstallJob.jobMissingBody');
-    return { code, title: t('agentInstallJob.jobUnavailable'), body: error instanceof AgentInstallJobRpcError ? `${body} (${code})` : body };
+    return { code, title: t('agentInstallJob.jobUnavailable'), body: error instanceof AgentInstallJobRpcError ? `${body} (${reason ?? code})` : body };
 }
 
 /** Display uncertainty is not a daemon installer outcome. */

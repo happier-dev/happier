@@ -5,6 +5,7 @@ import type { SessionAgentUpdateNoticeV1 } from '@happier-dev/protocol/sessions/
 import { DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadResponseSchema, type AgentInstallJobConsent } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
+import { logger } from '@/ui/logger';
 import { REQUESTER_DEFINITION_CATALOG_WITHHELD_REASON } from '@/session/actions/cliActionDeps/machineInventory';
 
 type SpawnArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
@@ -23,10 +24,10 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
   invoke: SpawnArgs['invokeAgentReadinessAction'];
   signal?: AbortSignal;
 }>): Promise<Readonly<{ result: ReadinessResult }> | Readonly<{ agentUpdate: SessionAgentUpdateNoticeV1 }> | null> {
-  const refusal = (errorCode?: string): Readonly<{ result: ReadinessResult }> => ({ result: { type: 'error',
+  const refusal = (errorCode?: string, reason?: string): Readonly<{ result: ReadinessResult }> => ({ result: { type: 'error',
     code: 'agent_cli_not_ready', agentId: input.agentId, retryable: false,
     ...(errorCode ? { failureCause: readActionFailureCauseV1({ phase: 'session.creation.agent_readiness',
-      errorClass: 'Error', errorCode, httpStatus: null }) } : {}),
+      errorClass: 'Error', errorCode, ...(reason ? { nativeErrorReason: reason } : {}), httpStatus: null }) } : {}),
   } });
   const cancelled = (): Readonly<{ result: ReadinessResult }> => ({ result: { type: 'error', code: 'cancelled', retryable: true } });
   if (input.signal?.aborted) return cancelled();
@@ -85,7 +86,12 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
   if (deferred.success) return { result: deferred.data };
   const started = DaemonAgentInstallStartResponseSchema.safeParse(acquired.result);
   if (!started.success) return refusal();
-  if (!started.data.ok) return refusal(started.data.errorCode);
+  if (!started.data.ok) {
+    const { errorCode, reason } = started.data;
+    logger.warn('[SESSION START] The computer started no install of the missing Agent',
+      { machineId: input.machineId, agentId: input.agentId, errorCode, reason });
+    return refusal(errorCode, reason);
+  }
   const observed = await invoke(children.status.action, {
     machineId: input.machineId, jobId: started.data.jobId, waitForTerminal: true,
   });

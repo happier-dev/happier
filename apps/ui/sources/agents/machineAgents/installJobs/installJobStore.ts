@@ -237,7 +237,7 @@ async function observe(state: MachineJobs, record: JobRecord): Promise<void> {
                 if (!state.records.has(targetKey)) publish(target, null);
                 return;
             }
-            throw new AgentInstallJobRpcError(response.errorCode, response.error);
+            throw new AgentInstallJobRpcError(response.errorCode, response.error, response.reason);
         }
         applyUpdate(response, response.outcome);
         completedFiniteRead = !observation.follow && !response.done;
@@ -265,7 +265,7 @@ export function ensureMachineAgentInstallJobs(target: MachineAgentInstallJobTarg
             const response = await listAgentInstallJobsRpc({ ...target, signal: controller.signal });
             if (controller.signal.aborted) throw new AgentInstallJobRpcError('request_cancelled');
             requireCurrent(state);
-            if (!response.ok) throw new AgentInstallJobRpcError(response.errorCode, response.error);
+            if (!response.ok) throw new AgentInstallJobRpcError(response.errorCode, response.error, response.reason);
             const latest = new Map<string, AgentInstallJob>();
             for (const wire of response.jobs) {
                 const targetKey = buildMachineAgentInventoryKey(wire);
@@ -343,7 +343,7 @@ export function startAgentInstallJob(target: AgentInstallJobTarget, intent: Agen
         const response = await startAgentInstallJobRpc({ ...target, signal: state.controller.signal }, { agentId: target.agentId,
             ...(target.definitionId === undefined ? {} : { definitionId: target.definitionId }), intent, ...options });
         requireCurrent(state);
-        if (!response.ok) throw new AgentInstallJobRpcError(response.errorCode, response.error);
+        if (!response.ok) throw new AgentInstallJobRpcError(response.errorCode, response.error, response.reason);
         if (state.records.get(targetKey)?.job.jobId !== response.jobId) {
             const previous = state.records.get(targetKey);
             if (previous) stopObserving(previous);
@@ -378,7 +378,7 @@ export async function cancelAgentInstallJob(target: AgentInstallJobTarget): Prom
     }
     if (record.job.outcome) return;
     const response = await cancelMachineAgentInstallJob(target, record.job.jobId);
-    if (!response.ok) throw new AgentInstallJobRpcError(response.errorCode, response.error);
+    if (!response.ok) throw new AgentInstallJobRpcError(response.errorCode, response.error, response.reason);
 }
 
 /** Action cancellation addresses the exact admitted job, including one discovered after remount. */

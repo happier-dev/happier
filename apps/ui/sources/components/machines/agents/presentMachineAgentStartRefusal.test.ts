@@ -36,6 +36,15 @@ describe('presentMachineAgentStartRefusal', () => {
             .toBe(t('machineAgents.spawnCliNotReady', { agent: 'Claude', machine: 'Guest' }));
     });
 
+    it('says why the computer started no install', () => {
+        const refusal = { code: 'agent_cli_not_ready', ...names } as const;
+        const line = describeInlineMachineAgentStartRefusal({ ...refusal, installFailureCode: 'daemon_stopping' });
+        expect(line).toContain(t('agentInstallJob.daemonStoppingBody'));
+        expect(line).not.toContain('daemon_stopping');
+        expect(describeInlineMachineAgentStartRefusal({ ...refusal, installFailureCode: 'member_install_unavailable' }))
+            .toContain(t('errors.agentIsolationMemberSetupAskManager'));
+    });
+
     it("opens the Machine's Agents, where the Agent can sign in", () => {
         const openSetup = vi.fn();
         presentMachineAgentStartRefusal({ code: 'agent_signed_out', ...names, setupTarget: { machineId: 'guest-1', serverId: 'home-1' }, openSetup });

@@ -108,6 +108,16 @@ describe('Session sandbox creation progress', () => {
       cause: describeInlineMachineAgentStartRefusal({ code, agentTitle: 'Claude', machineName: 'Devbox' }) });
   });
 
+  it('says why the new computer started no install of its missing Agent', () => {
+    const code = 'agent_cli_not_ready' as const;
+    const run = presentManagedCreationRun('Devbox', { kind: 'failed', code, operation: { ...operation,
+      actionId: 'machines.managed.acquire', state: 'failed', error: { errorCode: code, error: 'Agent is not ready',
+        details: { kind: 'managedAgentStart', machineId: 'guest', agentId: 'claude', failure: { type: 'error', code, agentId: 'claude',
+          retryable: false, failureCause: { phase: 'session.creation.agent_readiness', errorClass: 'Error',
+            errorCode: 'install_unavailable', nativeErrorReason: 'daemon_stopping', httpStatus: null } } } } } });
+    expect(run?.failure?.cause).toContain(t('agentInstallJob.daemonStoppingBody'));
+  });
+
   it('names a controller refusal carried inside an Action failure', () => {
     expect(describeManagedCreationProgress('Guest', { kind: 'failed', code: 'action_failed',
       failureCause: { phase: 'machines.managed.acquire', errorClass: 'ManagedMachineControllerError',

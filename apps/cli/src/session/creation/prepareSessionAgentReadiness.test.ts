@@ -20,7 +20,7 @@ it.each([true, false])('requires the contributed Agent executable before Session
   const result = await prepareSessionAgentReadiness({ machineId: 'plugin-machine', serverId: 'home', agentId,
     invoke: async action => {
       if (!installed && action === SESSION_AGENT_READINESS_CHILDREN_V1.acquire.action) {
-        return { ok: true, result: { ok: false, errorCode: 'install_unavailable', error: 'No installer is available' } };
+        return { ok: true, result: { ok: false, errorCode: 'install_unavailable', reason: 'daemon_stopping', error: 'The daemon is draining.' } };
       }
       if (action !== SESSION_AGENT_READINESS_CHILDREN_V1.inventory.action) throw new Error('Unexpected acquisition');
       return { ok: true, result: { items: [{ agentId, title: 'Native media', installed, version: null, latestVersion: null,
@@ -32,7 +32,7 @@ it.each([true, false])('requires the contributed Agent executable before Session
   });
   if (installed) expect(result).toBeNull();
   else expect(result).toMatchObject({ result: { type: 'error', code: 'agent_cli_not_ready', agentId, retryable: false,
-    failureCause: { errorCode: 'install_unavailable' } } });
+    failureCause: { errorCode: 'install_unavailable', nativeErrorReason: 'daemon_stopping' } } });
 });
 
 it.each(['inventory', 'acquire', 'status'] as const)(

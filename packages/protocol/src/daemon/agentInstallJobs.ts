@@ -68,10 +68,16 @@ export const AgentInstallJobSchema = lazyZodSchema(() => z.strictObject({
   done: z.boolean(),
   outcome: z.nullable(AgentInstallJobOutcomeSchema),
 }));
+/** Why this computer started no install, in a word the App can explain. */
+export const AgentInstallUnavailableReasonSchema = lazyZodSchema(() => z.enum(['daemon_stopping', 'account_unconfirmed',
+  'agent_list_unavailable', 'agent_not_registered', 'definition_unavailable', 'previous_install_unfinished']));
+export type AgentInstallUnavailableReason = z.infer<typeof AgentInstallUnavailableReasonSchema>;
 export const DaemonAgentInstallErrorSchema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false),
   errorCode: z.enum(['invalid_request', 'job_not_found', 'install_unavailable', 'member_install_unavailable', 'not_managed', 'in_use', 'definition_version_changed']),
   error: z.string().check(z.minLength(1)),
+  /** Only with `install_unavailable`. */
+  reason: z.optional(AgentInstallUnavailableReasonSchema),
 }));
 export const DaemonAgentInstallStartRequestSchema = lazyZodSchema(() => z.strictObject({
   agentId: z.string().check(z.minLength(1)),

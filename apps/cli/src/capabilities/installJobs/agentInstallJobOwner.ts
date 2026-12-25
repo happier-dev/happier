@@ -238,10 +238,10 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
         && (parsed.data.definitionId === undefined || parsed.data.intent === 'uninstall')) {
         return { ok: false, errorCode: 'invalid_request', error: 'Invalid install request.' };
       }
-      if (shuttingDown) return { ok: false, errorCode: 'install_unavailable', error: 'The daemon is shutting down.' };
+      if (shuttingDown) return { ok: false, errorCode: 'install_unavailable', reason: 'daemon_stopping', error: 'The daemon is shutting down.' };
       let registry: AgentInstallJobRegistry;
       try { registry = readRegistry(); } catch {
-        return { ok: false, errorCode: 'install_unavailable', error: 'The agent registry is unavailable.' };
+        return { ok: false, errorCode: 'install_unavailable', reason: 'agent_list_unavailable', error: 'The agent registry is unavailable.' };
       }
       const currentAgentIds = new Set(registry.agents.flatMap(agent => [agent.id,
         ...(agent.identity ? [buildQualifiedPluginContributionKey(agent.identity)] : [])]));
@@ -258,7 +258,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
       const agent = registry.agents.find(candidate => candidate.id === requestedId)
         ?? (canonicalId ? registry.agents.find(candidate => candidate.id === canonicalId) : undefined);
       if (!agent || input.definitionId !== undefined && !isCustomAcpAgentContributionIdentityV1(agent.identity)
-        || input.definitionId === undefined && !agent.runtimeSpec) return { ok: false, errorCode: 'install_unavailable', error: 'The agent has no registered CLI runtime.' };
+        || input.definitionId === undefined && !agent.runtimeSpec) return { ok: false, errorCode: 'install_unavailable', reason: 'agent_not_registered', error: 'The agent has no registered CLI runtime.' };
       const selection = input.definitionId === undefined ? undefined : buildConfiguredAcpAgentSelectionV1(input.definitionId);
       const request = { ...parsed.data, agentId: selection?.agentId ?? agent.id };
       const requestedAccountId = account?.accountId ?? accountId;
@@ -267,13 +267,13 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
         return { ok: false, errorCode: 'in_use', error: 'Stop the sessions using this Agent before changing its managed installation. Session use must be known.' };
       }
       let definition: AcpBackendDefinitionV1 | undefined;
-      if (request.definitionId !== undefined && !requestedAccountId) return { ok: false, errorCode: 'install_unavailable', error: 'The configured Agent Account is unavailable.' };
+      if (request.definitionId !== undefined && !requestedAccountId) return { ok: false, errorCode: 'install_unavailable', reason: 'account_unconfirmed', error: 'The configured Agent Account is unavailable.' };
       if (request.definitionId !== undefined && request.intent !== 'uninstall') {
         const catalog = account?.catalog ?? readAcpCatalog();
-        if (catalog?.status !== 'ready') return { ok: false, errorCode: 'install_unavailable', error: 'The configured Agent catalog is unavailable.' };
+        if (catalog?.status !== 'ready') return { ok: false, errorCode: 'install_unavailable', reason: 'definition_unavailable', error: 'The configured Agent catalog is unavailable.' };
         const captured = catalog.record.definitions.find(entry => entry.id === request.definitionId);
         definition = captured && structuredClone(captured);
-        if (!definition) return { ok: false, errorCode: 'install_unavailable', error: 'The configured Agent definition is unavailable.' };
+        if (!definition) return { ok: false, errorCode: 'install_unavailable', reason: 'definition_unavailable', error: 'The configured Agent definition is unavailable.' };
         if (request.expectedDefinitionVersion !== undefined
           && (definition.launch.kind === 'command' || definition.launch.version !== request.expectedDefinitionVersion)) {
           return { ok: false, errorCode: 'definition_version_changed', error: 'The configured Agent version changed after review.' };
@@ -284,9 +284,9 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
         definition?.launch.kind !== 'command' ? definition?.launch.version ?? null : null]);
       const canonicalActive = activeByAgent.get(activeKey) ?? [...activeByAgent.values()].find(active =>
         active.recentKey === recentKey && (request.intent === 'uninstall' || active.snapshot.intent === 'uninstall'));
-      if (canonicalActive?.cleanupError) return { ok: false, errorCode: 'install_unavailable', error: 'The previous install process cleanup could not be verified.' };
+      if (canonicalActive?.cleanupError) return { ok: false, errorCode: 'install_unavailable', reason: 'previous_install_unfinished', error: 'The previous install process cleanup could not be verified.' };
       if (canonicalActive) return { ok: true, jobId: canonicalActive.snapshot.jobId, executionScope: canonicalActive.snapshot.executionScope };
-      if (admissionDrain?.isQuiescing()) return { ok: false, errorCode: 'install_unavailable',
+      if (admissionDrain?.isQuiescing()) return { ok: false, errorCode: 'install_unavailable', reason: 'daemon_stopping',
         error: admissionDrain.isFinalShutdown() ? 'The daemon is shutting down.' : 'The daemon is draining.' };
       const job: JobRecord = {
         accountId: requestedAccountId, activeKey, recentKey,
@@ -352,7 +352,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
       if (!job || job.accountId !== requestedAccountId) return { ok: false, errorCode: 'job_not_found', error: 'Install job not found.' };
       if (!job.snapshot.done) job.controller.abort();
       await job.completion;
-      if (job.cleanupError) return { ok: false, errorCode: 'install_unavailable', error: job.cleanupError.message };
+      if (job.cleanupError) return { ok: false, errorCode: 'install_unavailable', reason: 'previous_install_unfinished', error: job.cleanupError.message };
       return { ok: true };
     },
     list(requestedAccountId = accountId): DaemonAgentInstallListResponse { return { ok: true, jobs: [...jobs.values()]

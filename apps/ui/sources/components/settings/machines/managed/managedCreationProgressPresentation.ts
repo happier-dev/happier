@@ -4,7 +4,7 @@ import {
   resolveActionOperationStatus,
 } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
-import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
+import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode, readMachineAgentInstallFailureCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { describeManagedLifecycleState } from '@/components/settings/machines/managed/managedLifecyclePresentation';
 import { describeManagedCreationFailureCode, describeManagedInstallationFailure } from './managedCreationPresentation';
 import { describeManagedActionFailureDiagnostic } from './managedNativeFailurePresentation';
@@ -41,6 +41,7 @@ function describeCreationOperationFailure(machineName: string, operation: Action
   return error && isMachineAgentStartRefusalCode(error.errorCode)
     && details && 'kind' in details && details.kind === 'managedAgentStart'
     ? describeInlineMachineAgentStartRefusal({ code: error.errorCode, machineName,
+      installFailureCode: readMachineAgentInstallFailureCode(details.failure),
       agentTitle: resolveAgentCatalogProjection(details.agentId, { enabledAgentIds: [] }).title })
     : describeManagedInstallationFailure(error, operation.progress);
 }

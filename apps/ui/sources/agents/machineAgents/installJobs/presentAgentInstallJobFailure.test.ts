@@ -45,6 +45,18 @@ describe('agent install failure presentation', () => {
         }
     });
 
+    it('says why the computer started no install', () => {
+        for (const [reason, body] of [
+            ['daemon_stopping', 'agentInstallJob.daemonStoppingBody'],
+            ['account_unconfirmed', 'agentInstallJob.accountUnconfirmedBody'],
+            ['previous_install_unfinished', 'agentInstallJob.previousUnfinishedBody'],
+            ['agent_not_registered', 'agentInstallJob.jobMissingBody (agent_not_registered)'],
+        ] as const) {
+            expect(presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError('install_unavailable', 'install_unavailable', reason)))
+                .toMatchObject({ code: 'install_unavailable', body });
+        }
+    });
+
     it('explains an extraction size refusal without exposing raw paths', () => {
         expect(presentAgentInstallJobFailure({ kind: 'failed', code: 'archive_expanded_byte_limit', stepId: 'cli', message: 'Extraction failed in C:\\private\\install.log.' })).toMatchObject({
             body: 'agentInstallJob.archiveExpandedByteLimitBody machineAgents.failedKept',

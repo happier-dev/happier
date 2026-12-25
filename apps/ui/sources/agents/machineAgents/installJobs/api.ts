@@ -4,7 +4,7 @@ import {
     DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema,
     DaemonAgentInstallListRequestSchema, DaemonAgentInstallListResponseSchema,
     type DaemonAgentInstallStartRequest, type DaemonAgentInstallReadRequest,
-    type DaemonAgentInstallCancelRequest, type AgentInstallJobUpdate,
+    type DaemonAgentInstallCancelRequest, type AgentInstallJobUpdate, type AgentInstallUnavailableReason,
 } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError, isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
@@ -24,7 +24,7 @@ export type AgentInstallJobRpcTarget = Readonly<{
 }>;
 
 export class AgentInstallJobRpcError extends RpcError {
-    constructor(public readonly code: string, message = code) {
+    constructor(public readonly code: string, message = code, public readonly reason?: AgentInstallUnavailableReason) {
         // Preserve the RPC owner's typed refusal through the shared Action executor.
         super(message, code);
         this.name = 'AgentInstallJobRpcError';

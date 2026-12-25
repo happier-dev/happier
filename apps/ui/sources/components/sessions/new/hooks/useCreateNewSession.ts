@@ -17,7 +17,7 @@ import { createPluginActionCallerContext } from '@/components/plugins/surfaces/p
 import { getMachineSentenceName, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
-import { isMachineAgentStartRefusalCode, presentMachineAgentStartRefusal, presentMachineAgentUpdateNotice, type MachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
+import { isMachineAgentStartRefusalCode, presentMachineAgentStartRefusal, presentMachineAgentUpdateNotice, readMachineAgentInstallFailureCode, type MachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { confirmAgentInstallChange } from '@/components/settings/agents/install/agentInstallChangeConfirm';
 import { readMachineAgentsForScope, type MachineAgentsSnapshot } from '@/agents/machineAgents/useMachineAgents';
@@ -1327,6 +1327,7 @@ export function useCreateNewSession(params: Readonly<{
                         const machine = resolveServerScopedMachine(storage.getState(), scope.serverId, machineId);
                         presentMachineAgentStartRefusal({
                             code: result.code,
+                            installFailureCode: readMachineAgentInstallFailureCode(result.agentStartFailure.failure),
                             agentTitle: resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title,
                             machineName: machine ? getMachineSentenceName(machine) : readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine'),
                             setupOwnerName: !machine ? null
@@ -2964,7 +2965,7 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     const refusedAgentId = 'agentId' in spawnFailure ? spawnFailure.agentId : null;
                     const agentFailureCause = 'launchError' in spawnFailure ? spawnFailure.launchError?.failureCause : undefined;
-                    const installFailureCode = 'failureCause' in spawnFailure ? spawnFailure.failureCause?.errorCode ?? undefined : undefined;
+                    const installFailureCode = readMachineAgentInstallFailureCode(spawnFailure);
                     if (embeddedHost?.kind === 'sideChat' && refusedAgentId && selectedMachineId
                         && isMachineAgentStartRefusalCode(spawnFailure.code)) {
                         const scopeKey = buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'agent');

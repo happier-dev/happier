@@ -10,7 +10,7 @@ export function registerMachineAgentInstallJobRpcHandlers(params: { rpcHandlerMa
   deps?: MemberAgentInstallExecutionDeps }): void {
   const owner = params.owner ?? getDaemonAgentInstallJobOwner();
   const invalid = { ok: false as const, errorCode: 'invalid_request' as const, error: 'Invalid agent install job request' };
-  const unavailable = { ok: false as const, errorCode: 'install_unavailable' as const,
+  const unavailable = { ok: false as const, errorCode: 'install_unavailable' as const, reason: 'account_unconfirmed' as const,
     error: 'Agent jobs require current Account admission.' };
   const memberUnavailable = { ok: false as const, errorCode: 'member_install_unavailable' as const,
     error: 'Agent installation requires available isolated member execution on Linux.' };

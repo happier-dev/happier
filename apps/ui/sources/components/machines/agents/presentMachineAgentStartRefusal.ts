@@ -1,10 +1,11 @@
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
-import type { SessionAgentUpdateNoticeV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import type { SessionAgentUpdateNoticeV1, SessionSpawnNewActionResultV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { AgentInstallJobFailureCodeSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import { AgentInstallJobFailureCodeSchema, AgentInstallUnavailableReasonSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 
-import { presentAgentInstallJobFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
+import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
+import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { formatRequesterMachineName, type RequesterDisclosureModel } from '@/components/machines/managed/requesterDisclosureNotice';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -44,10 +45,22 @@ function machineAgentCredentialRecovery(
     : null;
 }
 
-/** The start installs a missing Agent; when that failed, the installer's own reason. */
+/** What the computer's installer said, from the refused start: its reason when it began no install, its failure code otherwise. */
+export function readMachineAgentInstallFailureCode(refusal: SessionSpawnNewResultV1 | SessionSpawnNewActionResultV1 | undefined): string | undefined {
+  const cause = refusal && 'failureCause' in refusal ? refusal.failureCause : undefined;
+  return (cause?.errorCode === 'install_unavailable' ? cause.nativeErrorReason : undefined) ?? cause?.errorCode ?? undefined;
+}
+
+/** The start installs a missing Agent; when that failed or never began, the installer's own reason. */
 function machineAgentInstallFailure(errorCode: string | undefined): string | null {
   const code = AgentInstallJobFailureCodeSchema.safeParse(errorCode);
-  if (!code.success) return null;
+  if (!code.success) {
+    const reason = AgentInstallUnavailableReasonSchema.safeParse(errorCode).data;
+    if (!reason && errorCode !== 'member_install_unavailable') return null;
+    const refused = presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError(
+      errorCode === 'member_install_unavailable' ? errorCode : 'install_unavailable', undefined, reason));
+    return `${refused.title}. ${refused.body}`;
+  }
   const { title, body } = presentAgentInstallJobFailure({ kind: 'failed', code: code.data, stepId: '', message: '' });
   return `${title}. ${body}`;
 }
