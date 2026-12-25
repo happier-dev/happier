@@ -170,7 +170,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
                 expect(reads.slice(1).every(query => /"id"\s*>\s*\$\d+/i.test(query)), 'later reads must use the last candidate key').toBe(true);
                 expect(usageQueries.indexOf(deletes[0]!)).toBeLessThan(usageQueries.indexOf(reads[1]!));
                 expect(Math.max(...deletes.map(query => query.match(/\$\d+/g)?.length ?? 0))).toBeLessThanOrEqual(deletePageSize + 1);
-                await expect(db.usageAccountingProjection.findUnique({ where: { recordKey: coverageKey } })).resolves.toBeNull();
+                // Rows outside the range stay, so the source's fact stays too and only loses its completeness.
+                await expect(db.usageAccountingProjection.findUnique({ where: { recordKey: coverageKey } }))
+                    .resolves.toMatchObject({ payload: 'invalidated' });
                 const replay = await app.inject(request);
                 expect(replay.statusCode).toBe(200);
                 expect(replay.json()).toEqual({ success: true, deletedEventCount: 0 });

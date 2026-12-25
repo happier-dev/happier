@@ -47,6 +47,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('s
             await db.sessionMessage.createMany({ data: sessions.map(session => ({ sessionId: session.id,
                 seq: 1, messageRole: 'user', content: { t: 'encrypted', c: ciphertext('message') } })) });
             const requested = sessions;
+            const requestedIds = new Set(requested.map(session => session.id));
+            // A read names its Sessions in a model filter or in the parameters of one raw statement.
+            const readRequestedIds = (value: unknown): string[] => typeof value === 'string'
+                ? (requestedIds.has(value) ? [value] : value.match(/[0-9a-f]{8}-[0-9a-f-]{27}/gu)?.filter(id => requestedIds.has(id)) ?? [])
+                : Array.isArray(value) ? value.flatMap(readRequestedIds)
+                : value && typeof value === 'object' ? Object.values(value).flatMap(readRequestedIds) : [];
             let recordReads = 0;
             let pageBodyReads = 0;
             let turnReads = 0;
@@ -58,16 +64,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('s
                 if (request.transactionId && !transactionTimes.has(request.transactionId)) transactionTimes.set(request.transactionId,
                     { start: performance.now(), end: performance.now() });
                 if (request.model === 'SessionSystemRecord' && request.action.startsWith('find')) recordReads++;
-                if (request.model === 'SessionMessage' && request.action === 'findMany') pageBodyReads++;
+                if (request.model === 'SessionMessage' && request.action === 'findMany'
+                    || request.rawSql?.includes('FROM "SessionMessage"')) pageBodyReads++;
                 if (request.model === 'SessionTurn' && request.action === 'findMany') turnReads++;
-                if (request.model === 'Session' && request.action === 'findMany') {
-                    // Prisma is the observed IO boundary, using its public query shape.
-                    const args = request.args as Prisma.SessionFindManyArgs;
-                    const ids = typeof args.where?.id === 'object' ? args.where.id.in : undefined;
-                    if (Array.isArray(ids) && failSession && ids.includes(failSession)) throw readFailure;
-                    if (Array.isArray(ids) && request.transactionId) transactionSubjects.set(request.transactionId,
-                        new Set([...(transactionSubjects.get(request.transactionId) ?? []), ...ids]));
-                }
+                const ids = readRequestedIds(request.args);
+                if (failSession && ids.includes(failSession)) throw readFailure;
+                if (ids.length > 0 && request.transactionId) transactionSubjects.set(request.transactionId,
+                    new Set([...(transactionSubjects.get(request.transactionId) ?? []), ...ids]));
             }, after(request) {
                 const timing = request.transactionId && transactionTimes.get(request.transactionId);
                 if (timing) timing.end = performance.now();

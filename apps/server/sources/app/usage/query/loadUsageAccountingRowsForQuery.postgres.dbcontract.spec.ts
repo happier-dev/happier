@@ -233,6 +233,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
             ]);
             expect(readUsageOldestAccountingObservation(result.value)).toEqual({ source: 'preferred', asOfMs: 155 });
         } finally {
+            await db.session.deleteMany({ where: { accountId: account.id } });
             await db.account.delete({ where: { id: account.id } });
         }
     });

@@ -362,7 +362,8 @@ export function registerNativeUsageSumTests(): void {
 
         it('settles two batches for the same quarter at once', async () => {
             const events = codexHistory(owner.machineId);
-            await Promise.all([send(owner.accountId, events), send(owner.accountId, events.slice(0, 40)), send(owner.accountId, events.slice(3))]);
+            // Each reads its source from the start: a running total that comes after a later one says nothing new and isn't counted.
+            await Promise.all([send(owner.accountId, events), send(owner.accountId, events.slice(0, 40)), send(owner.accountId, events.slice(0, -3))]);
             await expectSamePages(owner, events);
         });
 
