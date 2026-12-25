@@ -22,6 +22,7 @@ import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
 import { listValueRefSecretIdsV1, resolveValueRefPlaintextV1 } from '../../valueRefs/valueRefV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import type { SessionTeamCredentialBindingIntentListV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
@@ -194,6 +195,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     environmentVariables?: Readonly<Record<string, string>> | undefined;
     modelSelection?: SessionModelSelection | undefined;
     connectedServices?: ConnectedServiceBindingsV2 | null | undefined;
+    teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1 | undefined;
     capabilitySelection?: SessionCapabilitySelectionV1 | null | undefined;
     directory?: SessionDirectoryIntentV1 | undefined;
     promptStack?: readonly PromptStackEntryV1[] | undefined;
