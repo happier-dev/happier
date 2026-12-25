@@ -66,6 +66,10 @@ export function buildServerFeaturesResponse(overrides: FixtureOverrides = {}): F
         features: {
             usage: createRootLayoutFeaturesResponse().features.usage,
             artifacts: FeatureGatesSchema.shape.artifacts.parse(undefined),
+            communityIndex: FeatureGatesSchema.shape.communityIndex.parse(undefined),
+            plans: FeatureGatesSchema.shape.plans.parse(undefined),
+            supporter: FeatureGatesSchema.shape.supporter.parse(undefined),
+            happierCloud: FeatureGatesSchema.shape.happierCloud.parse(undefined),
             account: FeatureGatesSchema.shape.account.parse(undefined),
             deployments: FeatureGatesSchema.shape.deployments.parse(undefined),
             bots: FeatureGatesSchema.shape.bots.parse(undefined),
@@ -142,6 +146,7 @@ export function buildServerFeaturesResponse(overrides: FixtureOverrides = {}): F
                 actions: { enabled: false, terminate: { enabled: false } },
                 preview: { enabled: false },
                 publicPreview: { enabled: false },
+                temporaryPreview: { enabled: false, quickTunnel: { enabled: false } },
             },
             browser: {
                 enabled: false,
@@ -156,6 +161,7 @@ export function buildServerFeaturesResponse(overrides: FixtureOverrides = {}): F
             plugins: {
                 enabled: false,
                 webhooks: { enabled: false },
+                githubChannelsApp: { enabled: false },
                 ui: {
                     enabled: false,
                     hostedWeb: { enabled: false },

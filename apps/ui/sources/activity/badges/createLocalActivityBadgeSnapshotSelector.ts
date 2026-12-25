@@ -1,10 +1,8 @@
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 
-import { createActivityOverviewSummaryProjector } from '@/activity/source/activityOverviewSummaryProjector';
-import type { ActivityOverviewSummary } from '@/activity/source/buildActivityOverviewFromSource';
+import { createActivityOverviewSummaryProjector, type ActivityOverviewSummaryProjector } from '@/activity/source/activityOverviewSummaryProjector';
 import { createActivityAttentionStoreSourceSelector } from '@/activity/source/createActivityAttentionStoreSourceSelector';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
-import type { ActivitySourceProjector } from '@/activity/source/sharedActivitySourceProjection';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import { localSettingsParse } from '@/sync/domains/settings/localSettings';
 import type { ActivityAttentionDeliveryEventKind } from '@/activity/delivery/activityAttentionDeliveryPlanTypes';
@@ -291,7 +289,7 @@ export function createLocalActivityBadgeSnapshotSelector(
     // The canonical per-address summary: a publication re-classifies the Sessions the store names.
     // It is rebuilt for a new per-Home policy and at every time boundary, so time-sensitive facts
     // are classified again at the new instant.
-    let summaryProjector: ActivitySourceProjector<ActivityOverviewSummary> | null = null;
+    let summaryProjector: ActivityOverviewSummaryProjector | null = null;
     let summaryPolicy: string | null = null;
 
     return (state) => {

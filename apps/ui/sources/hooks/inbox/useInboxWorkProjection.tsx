@@ -181,7 +181,7 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
             }));
             const candidateSessionIds = new Set<string>();
             for (const candidate of overview.candidates) candidateSessionIds.add(candidate.sessionId);
-            const indexed = new Map<string, NonNullable<(typeof source.sessionListIndexByServerId)[string]>[number]>();
+            const indexed = new Map<string, Extract<NonNullable<(typeof source.sessionListIndexByServerId)[string]>[number], { type: 'session' }>>();
             for (const serverId in source.sessionListIndexByServerId) {
                 if (!Object.prototype.hasOwnProperty.call(source.sessionListIndexByServerId, serverId)) continue;
                 const items = source.sessionListIndexByServerId[serverId];

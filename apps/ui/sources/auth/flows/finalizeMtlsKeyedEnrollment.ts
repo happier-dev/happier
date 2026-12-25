@@ -55,7 +55,7 @@ type EnrollmentEndpoint = Omit<AuthGetTokenAtEndpointParams, 'secret' | 'require
 export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
     claim: Readonly<{ code: string; proof: string; admissionReference?: string }>;
     home: Readonly<{ canonicalServerUrl: string; audience: Required<KeyChallengeV2Audience> }>;
-    target: Parameters<typeof guardAccountEncryptionFirstKeyCredentialMutation>[0];
+    target: NonNullable<Parameters<typeof guardAccountEncryptionFirstKeyCredentialMutation>[0]>;
     /** Where this Home's ordinary sign-in is asked, over the same connection as `post`. */
     endpoint: EnrollmentEndpoint;
     current: () => boolean | Promise<boolean>;

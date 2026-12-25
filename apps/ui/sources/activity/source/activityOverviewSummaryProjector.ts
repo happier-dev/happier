@@ -9,7 +9,8 @@ import {
     type ActivityOverviewSummary,
     type ActivitySummaryFacts,
 } from './buildActivityOverviewFromSource';
-import type { ActivitySourceProjector } from './sharedActivitySourceProjection';
+import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
+import type { ActivitySourceProjectionInput } from './sharedActivitySourceProjection';
 
 export type ActivityOverviewSummaryProjectorOptions = Readonly<{
     /** Exact-Home policy; a Home answering `null` contributes nothing (the badge's per-Home channel). */
@@ -18,13 +19,19 @@ export type ActivityOverviewSummaryProjectorOptions = Readonly<{
     includeHydratedMessages?: boolean;
 }>;
 
+/** Counts read no audience scopes, so a reader outside React (the badge) may leave them out. */
+export type ActivityOverviewSummaryProjector = Readonly<{
+    project: (input: Omit<ActivitySourceProjectionInput, 'source'> & Readonly<{ source: ActivityAttentionSource }>) => ActivityOverviewSummary;
+    observeUnchangedSource?: (state: ActivitySourceProjectionInput['state']) => void;
+}>;
+
 /**
  * The summary's per-address table: a Session row write re-classifies that address and moves the
  * totals by its difference, so the work follows the changed rows rather than the corpus.
  */
 export function createActivityOverviewSummaryProjector(
     options: ActivityOverviewSummaryProjectorOptions = {},
-): ActivitySourceProjector<ActivityOverviewSummary> {
+): ActivityOverviewSummaryProjector {
     let totalAttentionCount = 0;
     let inboxContentCount = 0;
     let inboxNeedsYouCount = 0;

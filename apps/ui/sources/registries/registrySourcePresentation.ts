@@ -69,6 +69,10 @@ export function registryFormatLabel(format: RegistryFormatV1): string {
       return 'Open VSX';
     case 'design-md':
       return 'DESIGN.md';
+    case 'codex-pets':
+      return 'Codex Pets';
+    case 'petdex':
+      return 'Petdex';
   }
 }
 

@@ -38,7 +38,7 @@ import { admitInternalRouteHref, tryAdmitInternalRouteHref } from '@/utils/path/
 type CertificateProblem =
     | { kind: 'certificate-transport'; code: HomeClientCertificateFailureCode }
     | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
-    | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'http_unavailable'; serverId?: string }
+    | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'client_certificate' | 'http_unavailable'; serverId?: string }
     | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed'; serverId?: string }
     | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'link-spent' | 'failed' };
 

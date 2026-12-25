@@ -86,7 +86,7 @@ export function Home() {
     const interactive = React.useRef(!isAuthenticated && !keepBootstrapShell);
     const applying = React.useRef(false);
     // Onboarding and an assistant's consent stand where Home would: either is the launch's first destination.
-    useMarkLaunchDestinationBodyMounted(focused && (firstRun || showMcpConsent));
+    useMarkLaunchDestinationBodyMounted(focused && (Boolean(firstRun) || showMcpConsent));
 
     // Only the focused root completes inline auth. A separate auth route owns its
     // explicit continuation and arrives here already authenticated if it chose Home.

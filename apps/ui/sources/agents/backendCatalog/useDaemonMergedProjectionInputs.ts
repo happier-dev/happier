@@ -186,7 +186,6 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         if (cached.kind === 'ready') {
             return { phase: 'ready', inputs: cached.inputs };
         }
-        if (cached.kind === 'error') return presentProjectionFailure(cached);
         return { phase: cached.kind, inputs: null };
     });
     const replaceState = React.useCallback((update: React.SetStateAction<DaemonMergedProjectionInputsState>) => {

@@ -10,7 +10,7 @@ export type ProviderDeclarationDetail = Readonly<{
     auth?: Readonly<Pick<NonNullable<ProviderContributionV1['credential']>, 'kind' | 'required' | 'keyUrl' | 'authorityDescription'> & {
         additionalCredentials?: ReturnType<typeof readProviderAdditionalCredentialSlotsV1>;
     }>;
-    connectedAccounts?: NonNullable<ProviderContributionV1['managedRuntime']>['connectedAccounts'];
+    connectedAccounts?: AccountProviderDeclarationV1['definition']['connectedAccounts'];
     /** Positive fits only. An omitted Agent can be unknown until a model is listed, not necessarily incompatible. */
     worksWith: readonly Readonly<{
         agentTargetKey: string;

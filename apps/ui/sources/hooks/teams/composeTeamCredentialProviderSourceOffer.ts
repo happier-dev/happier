@@ -28,7 +28,7 @@ const accountProviderPurposes = readAccountProviderDeclarations({ kind: 'account
         .map(family => ({
             serviceKey: buildQualifiedPluginContributionKey(family.service),
             purpose: { consumer: provider.identity, purpose: family.purpose },
-            label: family.title?.fallback ?? declaration.definition.name,
+            label: (typeof family.title === 'string' ? family.title : family.title?.fallback) ?? declaration.definition.name,
         }));
 });
 

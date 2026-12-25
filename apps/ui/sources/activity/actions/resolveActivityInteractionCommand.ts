@@ -65,7 +65,7 @@ export type ActivityInteractionCommand =
         sessionId: string;
         serverId: string | null;
         serverUrl: string | null;
-        route: ReturnType<typeof createActivitySurfaceSessionRoute>;
+        route: string;
         identity: ActivityInteractionIdentity | null;
         fallbackReason?: 'direct_actions_disabled' | 'privacy_restricted' | 'unsafe_target';
     }>

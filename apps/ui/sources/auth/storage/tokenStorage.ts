@@ -3352,7 +3352,8 @@ async function writeHomeCredentialsForServerScope(
     if (!admittedCredentials) return { stored: false, serverId: identity.serverId, rollback: null };
     // A new sign-in brings active keys only while the Account is encrypted, so an earlier statement that encryption was
     // turned off can't be meant for it. No save lowers the time: a credential held in memory can predate the saved one.
-    const encryptionOffAtMs = Math.max(admittedCredentials.encryptionOffAtMs ?? 0, currentCredentials?.encryptionOffAtMs ?? 0,
+    const readOffAtMs = (held: AuthCredentials | null) => held && holdsAccountE2eeMaterial(held) ? held.encryptionOffAtMs ?? 0 : 0;
+    const encryptionOffAtMs = Math.max(readOffAtMs(admittedCredentials), readOffAtMs(currentCredentials),
         isNewSignIn && readAccountE2eeCustody(credentials) === 'active' ? Date.now() : 0);
     const effectiveCredentials = encryptionOffAtMs > 0 && holdsAccountE2eeMaterial(admittedCredentials)
         ? { ...admittedCredentials, encryptionOffAtMs } : admittedCredentials;

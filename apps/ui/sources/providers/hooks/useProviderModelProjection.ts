@@ -28,7 +28,7 @@ import {
 type ProjectionError = Extract<DaemonProviderModelProjectionResponseV1, { status: 'error' }>['error'];
 type ProjectionSuccess = Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
 
-const EMPTY_REFRESH_FAILURES: NonNullable<ProjectionSuccess['refreshFailures']> = Object.freeze([]);
+const EMPTY_REFRESH_FAILURES: Readonly<NonNullable<ProjectionSuccess['refreshFailures']>> = Object.freeze([]);
 const selectCatalogContent = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
 
 function projectionCarriesSelectionRecovery(data: ProjectionSuccess): boolean {

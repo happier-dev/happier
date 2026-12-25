@@ -25,6 +25,12 @@ describe('registry outage words', () => {
     ).toBe('Acme · Token rejected. Replace the token.');
   });
 
+  it('says that an address without a registry is not a valid source', () => {
+    expect(describeRegistrySourceFailure({ state: 'not_found' }, 'Acme')).toBe(
+      describeRegistrySourceFailure({ state: 'invalid_source' }, 'Acme'),
+    );
+  });
+
   it('offers the requester’s GitHub sign-in when a shared Machine cannot use its native sign-in', () => {
     const status = readRegistryFailureStatus({ registryStatus: { state: 'github_account_required' } });
     expect(registrySourceFailureLine({ status }, 'Acme').message).toContain('Connect your GitHub account');

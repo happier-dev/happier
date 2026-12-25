@@ -31,7 +31,7 @@ import { useDesktopAppWindowRecord } from './AppWindowRecordContext';
 import { DesktopWindowBotRail, openSessionInHappier } from './DesktopWindowBotRail';
 
 /** The destination uses the ordinary retained body, with only its own window chrome. */
-export function DesktopDestinationWindow(props: Readonly<{ full?: boolean; children?: React.ReactNode }> = {}) {
+export function DesktopDestinationWindow(props: Readonly<{ full?: boolean; children?: React.ReactNode }>) {
     if (isDesktopHost()) return <NativeAppWindowLifecycle {...props} />;
     return <DestinationWindowChrome><DestinationWindowBody detached /></DestinationWindowChrome>;
 }

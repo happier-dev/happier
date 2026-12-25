@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import type { DaemonProviderConnectionsDescribeResponseV1 } from '@happier-dev/protocol/rpc';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { describeAccountProviderConnectionsV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -118,10 +119,10 @@ export function useProviderConnections(input: Readonly<{
     const scopeEnabled = input.enabled;
     const accountMatchesScope = state.accountScopeKey === accountScopeKey && state.accountLifetime === accountLifetime;
     const answeredCatalog = accountMatchesScope && catalogAdmission?.data
-        && state.catalog?.cryptoAdmission?.contentPublicKeyFingerprint === catalogAdmission.cryptoAdmission?.contentPublicKeyFingerprint
+        && sameStrictJsonValue(state.catalog?.cryptoAdmission ?? null, catalogAdmission.cryptoAdmission)
         ? state.catalog?.data ?? null : null;
     const accountTombstones = catalogAdmission?.data?.connectionTombstones;
-    const deletedConnectionIds = React.useMemo(() => new Set(accountTombstones?.map(entry => entry.id)), [accountTombstones]);
+    const deletedConnectionIds = React.useMemo(() => new Set<string>(accountTombstones?.map(entry => entry.id)), [accountTombstones]);
     // Remote refreshes leave an editor's draft basis alone until its connection is deleted.
     // A local write's ACK revision advances every reader immediately, without a describe.
     const catalog = !catalogAdmission?.data ? null : input.connectionId && answeredCatalog

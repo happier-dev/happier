@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type ColorValue } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
@@ -12,7 +12,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 export type HeaderTitleWithActionProps = {
     title: string;
     subtitle?: string;
-    tintColor?: string;
+    tintColor?: ColorValue;
     actionLabel: string;
     actionIconName: IconName;
     actionColor?: string;
@@ -25,7 +25,7 @@ export const HeaderTitleWithAction = React.memo((props: HeaderTitleWithActionPro
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const resolvedTintColor = props.tintColor ?? theme.colors.text.primary;
-    const resolvedActionColor = props.actionColor ?? resolvedTintColor;
+    const resolvedActionColor = props.actionColor ?? (typeof resolvedTintColor === 'string' ? resolvedTintColor : theme.colors.text.primary);
 
     return (
         <View style={styles.container}>

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ColorValue } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButton';
@@ -23,7 +24,7 @@ export function useMachinePickerRouteOptions(params: Readonly<{
     ), [cancelTestID, onBack]);
     const foreground = theme.colors.chrome.header.foreground;
     const secondary = theme.colors.text.secondary;
-    const headerTitle = React.useCallback(({ tintColor }: { children: string; tintColor?: string }) => (
+    const headerTitle = React.useCallback(({ tintColor }: { children: string; tintColor?: ColorValue }) => (
         <HeaderTitleWithAction
             title={title}
             tintColor={tintColor ?? foreground}

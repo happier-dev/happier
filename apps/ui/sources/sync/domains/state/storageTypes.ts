@@ -15,6 +15,7 @@ import type {
     SessionRuntimeIssueV1} from "@happier-dev/protocol/sessions/control/runtimeIssueV1";
 import type {
     ScmBackendId} from "@happier-dev/protocol/scm";
+import type { ScmWorktreeMergeStatus } from '@happier-dev/protocol/scm/worktrees';
 import type { ScmRepositoryIdentificationFailureV1 } from '@happier-dev/protocol/scm/workingSnapshot';
 import type {
     ScmHostingProviderRef,
@@ -537,6 +538,8 @@ export interface ScmWorkingSnapshot {
             isPrunable?: boolean;
             changeCount?: number;
             lastActivityAt?: number;
+            mergedByPatchId?: boolean;
+            mergeStatus?: ScmWorktreeMergeStatus;
         }>;
         remotes?: ScmRemoteInfo[];
     };

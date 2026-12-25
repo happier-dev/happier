@@ -640,7 +640,7 @@ export function useTeamCredentialUsage(params: Readonly<{
         const observationKey = observationKeyOf(filter, query);
         const lifetime = readServerAccountScopeOwnerLifetime(currentBinding);
         const current = stateRef.current;
-        const continuing = mode === 'more' && current.key === key && current.lifetime?.isCurrent();
+        const continuing = mode === 'more' && current.key === key && current.lifetime?.isCurrent() === true;
         const cursor = continuing ? current.nextCursor : null;
         if (mode === 'more' && (cursor === null || current.loadingMore)) return { ok: true, result: current.result };
         const showSelection = () => {
