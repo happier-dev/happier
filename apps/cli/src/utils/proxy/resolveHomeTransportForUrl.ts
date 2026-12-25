@@ -390,7 +390,9 @@ export function resolveHomeTransportForUrl(params: Readonly<{
         try {
           const undici = await loadUndici();
           // Node 22 and 24 bring an older undici, whose Fetch takes the package's dispatcher only through this wrapper.
-          if (!targetTls && direct) return await fetch(input, { ...init, dispatcher: new undici.Dispatcher1Wrapper(dispatcher) } as RequestInit);
+          if (!targetTls && direct) {
+            return await fetch(input, { ...init, dispatcher: new undici.Dispatcher1Wrapper(dispatcher) } as unknown as RequestInit);
+          }
           return await undici.fetch(
             input as Parameters<typeof undici.fetch>[0],
             { ...init, redirect, dispatcher } as Parameters<typeof undici.fetch>[1],

@@ -13,6 +13,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { settingsParse } from '@/sync/domains/settings/settings';
 
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -61,7 +62,7 @@ function installActionSetting(enabled: boolean) {
         v: 1, actions: { [actionId]: { enabled } },
     } });
     homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
-    storage.setState({ settings });
+    storage.setState({ settings: settingsParse(settings) });
 }
 
 function mount(refreshNow = vi.fn(async () => onlineStatus)) {

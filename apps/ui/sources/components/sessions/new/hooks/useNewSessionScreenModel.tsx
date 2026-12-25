@@ -1606,7 +1606,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const leadSetup = previewCrew?.lead?.setup;
     const rowPresetId = leadSetup?.kind === 'preset' ? leadSetup.presetId : null;
     const rowPreset = rowPresetId ? readBuiltInSessionPreset(rowPresetId) ?? launchProfiles.find(row => row.id === rowPresetId) : undefined;
-    const crewLeadSetup = leadSetup?.kind === 'custom' ? leadSetup.setup : rowPreset && isCrewRowPresetEligibleV1(rowPreset, previewCrew?.lead?.roleId) ? rowPreset : undefined;
+    const eligibleRowPreset = rowPreset && isCrewRowPresetEligibleV1(rowPreset, previewCrew?.lead?.roleId) ? rowPreset : undefined;
+    const crewLeadSetup = leadSetup?.kind === 'custom' ? leadSetup.setup : eligibleRowPreset;
     const startRoleId = selectedRoleId ?? previewCrew?.lead?.roleId ?? (presetStartsAs?.kind === 'role' ? presetStartsAs.roleId : null);
     const startRole = useRoleCatalogEntryValue(startRoleId, targetServerId, startRoleId !== null)?.role;
     const toStartRouting = React.useCallback((backendTarget: PersistedBackendTargetRefV2): SessionStartRoutingV1 | undefined => {
@@ -2282,7 +2283,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // A continued or resumed conversation keeps its folder, and a new computer or a cloud brings its own.
         savedChoices: checkoutUnread || launchDirectoryKind === 'managed' || cloudSelected || managedMachineSelection || managedPlacementPreset || managedWake
             || !selectedMachineId || !rememberedPath || resumeSessionId.trim() || sourceContextState.sourceContext ? null
-            : { preset: preset && 'checkout' in preset ? preset.checkout : undefined, row: crewLeadSetup && 'checkout' in crewLeadSetup ? crewLeadSetup.checkout : undefined,
+            : { preset: preset && 'checkout' in preset ? preset.checkout : undefined, row: eligibleRowPreset?.checkout,
                 project: projectCheckout, account: accountCheckout },
         setCheckoutPickerOpen,
         autoOpenWorktreePickerKey: effectiveWorktreeRouteMode === 'new'

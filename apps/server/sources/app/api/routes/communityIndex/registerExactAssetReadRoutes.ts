@@ -70,7 +70,7 @@ export function registerExactAssetReadRoutes(
                 if (artifactAddress && purpose === 'message') {
                     const auth = await verifyRequestPrincipal({ authorizationHeader: request.headers.authorization,
                         allowLegacyHomeToken: true, readEnv: () => readRequestHomeLoginEligibilityEnv(request) });
-                    const pack = auth.status === 'verified' && !isRestrictedAuthTokenDeniedForRoute({ authTokenKind: auth.principal.kind })
+                    const pack = auth.status === 'verified' && auth.principal.authority !== 'session_runtime' && !isRestrictedAuthTokenDeniedForRoute({ authTokenKind: auth.principal.kind })
                         ? await readPlainArtifactPack(auth.principal.accountId, readSessionAccessAuthenticationFromRequest({
                             authAuthority: auth.principal.authority, authTokenAuthenticationEvidence: auth.principal.authenticationEvidence }), packId, version)
                         : null;
