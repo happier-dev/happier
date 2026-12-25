@@ -2,6 +2,7 @@ import type { ExternalActionExecutionAuthorizationV1, ExternalActionMachineRpcEx
 import { verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendingExecutionRunEnqueueByMachineRequestV2Schema } from '../../sessions/messages/sessionPendingExecutionRunMachineAdmissionV2.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import type { ActionExecutorContext } from './types.js';
 
 const rootActionIds = ['scm.diffSummary.refine', 'scm.diffSummary.addOutputs', 'scm.diffSummary.discuss'] as const;
@@ -15,6 +16,14 @@ function savedSessionSigningInput(authorization: ExternalActionExecutionAuthoriz
   return { actionId, authorization, target: { kind: 'session' as const, sessionId },
     input: { purpose: 'scm.refine.saved-session.v1', machineId: authorization.binding.machineId,
       requestId: authorization.binding.requestId, requestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } };
+}
+
+/** The one signature that names the saved result's Session instead of the target its request was admitted for. */
+export function isScmRefineSavedSessionScopeV1(authorization: ExternalActionExecutionAuthorizationV1,
+  signing: Readonly<{ actionId: string; target: ExternalActionExecutionAuthorizationV1['binding']['target']; input: unknown }>): boolean {
+  const actionId = readScmRefineRootActionIdV1(authorization.binding.actionId);
+  if (!actionId || actionId !== signing.actionId || signing.target.kind !== 'session') return false;
+  return sameStrictJsonValue(signing.input, savedSessionSigningInput(authorization, signing.target.sessionId, actionId).input);
 }
 
 /** Called only after the SCM host has admitted the saved result's protected scope. */

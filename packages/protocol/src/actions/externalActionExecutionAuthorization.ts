@@ -3,7 +3,7 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1 } from
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 export { bindScmRefineSavedSessionV1, verifyScmRefineSavedSessionV1, isScmRefineInputPurposeV1,
-  isScmRefineInputRpcPurposeV1 } from './executor/scmRefineInputPurpose.js';
+  isScmRefineSavedSessionScopeV1, isScmRefineInputRpcPurposeV1 } from './executor/scmRefineInputPurpose.js';
 import { computeCanonicalDomainSeparatedDigest, encodeCanonicalLengthDelimited } from '../crypto/canonicalDigest.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { ActionResolvedSessionTargetsV1Schema, type ActionResolvedSessionTargetsV1 } from './sessionTargetV1.js';

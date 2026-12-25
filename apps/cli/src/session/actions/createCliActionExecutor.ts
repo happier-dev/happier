@@ -44,7 +44,7 @@ import type { ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isFilesystemActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isScmRefineSavedSessionScopeV1, readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -838,7 +838,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ?? ((ordinaryAccountHostBinding || managedControllerUiBinding || canSignOriginalSessionApproval || canSignWorkflowApproval || admittedReceiver && runtimeAccountId === sessionBinding?.accountId)
         && approvalAuthorization && privateKey ? ({ actionId, input, target, authorization: suppliedAuthorization, requesterConfirmation, sessionTargetsV1 }) => {
         if (suppliedAuthorization.token !== approvalAuthorization.token
-          || !sameStrictJsonValue(target, approvalAuthorization.binding.target)) throw new Error('approval_origin_unavailable');
+          || !sameStrictJsonValue(target, approvalAuthorization.binding.target)
+            && !isScmRefineSavedSessionScopeV1(approvalAuthorization, { actionId, target, input })) throw new Error('approval_origin_unavailable');
         return signExternalActionApprovalInputV1({ authorizationToken: approvalAuthorization.token,
           actionId, input, target, privateKey, ...(requesterConfirmation ? { requesterConfirmation } : {}),
           ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) });
