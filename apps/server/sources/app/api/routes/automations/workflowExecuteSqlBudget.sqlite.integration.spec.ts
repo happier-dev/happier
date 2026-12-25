@@ -180,6 +180,7 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                     machineId,
                     accountCurrentness: witness,
                     acceptedEnvelope,
+                    hasCleanup: false,
                 });
 
                 const claimRes = await postSigned("claim", "/v3/automations/runs/claim", {
@@ -190,7 +191,7 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                     [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: "1",
                 });
                 expect(claimRes.body.run?.id).toBe(runId);
-                expect(claimRes.body.workflowSnapshot?.run?.id).toBe(runId);
+                expect(claimRes.body.workflowSnapshot?.run).toMatchObject({ id: runId, hasCleanup: false });
                 const attempt = claimRes.body.run.attempt as number;
                 let rev = claimRes.body.run.revision as number;
 

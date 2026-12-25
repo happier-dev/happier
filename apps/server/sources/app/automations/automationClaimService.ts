@@ -489,6 +489,7 @@ const automationClaimCandidateSelect = {
     automationScopeSessionId: true,
     originDeliveryAckRevision: true,
     attentionSeenFailureAt: true,
+    workflowHasCleanup: true,
     workflowCheckpointEnvelope: true,
     workflowCheckpointEnvelopeBytes: true,
     automation: {
