@@ -485,7 +485,7 @@ function AccountTriggerPopover(props: Readonly<{
             initialEventEditSeed={props.initialEventEditSeed}
             initialActionTargets={actionTargets}
             manual={triggerId === null}
-            submitNotice={set.legacy ? [t('workflows.triggers.legacy.editNotice'),
+            submitNotice={set.legacy ? [t(needsReview ? 'workflows.triggers.legacy.reviewReason' : 'workflows.triggers.legacy.editNotice'),
                 ...(props.refusal !== undefined ? [] : [t(needsReview ? 'workflows.triggers.legacy.reviewConversionNotice' : 'workflows.triggers.legacy.conversionBoundary')])].join('\n') : undefined}
             submitLabel={needsReview ? t('common.save') : undefined}
             workflowOptions={props.workflowOptions}

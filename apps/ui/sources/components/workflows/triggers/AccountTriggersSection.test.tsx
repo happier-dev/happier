@@ -2725,6 +2725,9 @@ describe('Account Workflow Library and settings', () => {
         expect(home.requestsFor('/v2/sessions/session-old?accessProjectionVersion=1')).toHaveLength(0);
         await screen.pressByTestIdAsync('workflows-column:trigger:digest');
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-popover-prompt')).not.toBeNull());
+        // It has stopped, so the panel doesn't say that it keeps running.
+        expect(screen.getTextContent()).toContain('workflows.triggers.legacy.reviewConversionNotice');
+        expect(screen.getTextContent()).not.toContain('workflows.triggers.legacy.editNotice');
         expect(home.requestsFor('/v2/sessions/session-old?accessProjectionVersion=1')).toHaveLength(1);
         expect(writes()).toHaveLength(0);
         expect(storage.getState().workflowTriggerSetsById['digest']).toMatchObject({
