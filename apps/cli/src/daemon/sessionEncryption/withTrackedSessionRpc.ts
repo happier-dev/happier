@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isRpcMethodNotAvailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
@@ -48,9 +49,10 @@ type TrackedSessionRpcInput = Readonly<{
  * RPC encryption context the daemon already opened for a tracked runner. It holds no Session
  * record (record facts are always read fresh), lives exactly as long as the tracked object and its
  * credential/Home identity. A failure from a reachable handler can invalidate the context.
+ * The entry is the read itself, so callers that arrive while it runs wait for it instead of reading too.
  */
 const retainedRpcEncryption = new WeakMap<TrackedSession, Readonly<{
-  sessionId: string; token: string; serverHttpBaseUrl: string; encryption: SessionRpcEncryption;
+  sessionId: string; token: string; serverHttpBaseUrl: string; encryption: Promise<SessionRpcEncryption | null>;
 }>>();
 
 /** A new tracked runner already has exact RPC material from its admitted create reply. */
@@ -64,7 +66,8 @@ export function retainCommittedTrackedSessionRpcContext(
     ctx: { encryptionKey: decodeBase64(attach.encryptionKeyBase64), encryptionVariant: attach.encryptionVariant },
   };
   retainedRpcEncryption.set(tracked, {
-    sessionId: owner.session.id, token: owner.token, serverHttpBaseUrl: owner.serverHttpBaseUrl, encryption,
+    sessionId: owner.session.id, token: owner.token, serverHttpBaseUrl: owner.serverHttpBaseUrl,
+    encryption: Promise.resolve(encryption),
   });
 }
 
@@ -180,18 +183,25 @@ export async function withTrackedSessionRpcContext<T>(input: TrackedSessionRpcIn
     let encryption = held && held.sessionId === admitted.sessionId && held.token === admitted.credentials.token
       && held.serverHttpBaseUrl === admitted.serverHttpBaseUrl ? held.encryption : null;
     if (!encryption) {
-      const transport = await resolveTrackedSessionTransport(input, admitted);
-      if (!transport) return null;
-      encryption = transport.mode === 'plain' ? { mode: 'plain' } : { mode: 'e2ee', ctx: transport.ctx };
+      // Shared with whoever asks meanwhile, so one caller leaving does not end it.
+      encryption = resolveSessionTransportContext({ reason: 'session-control', credentials: admitted.credentials,
+        idOrPrefix: admitted.sessionId, exact: true, ...(input.usage ? { usage: input.usage } : {}) })
+        .then(transport => !transport.ok || transport.sessionId !== admitted.sessionId ? null
+          : transport.mode === 'plain' ? { mode: 'plain' } : { mode: 'e2ee', ctx: transport.ctx });
       retainedRpcEncryption.set(input.tracked, { sessionId: admitted.sessionId, token: admitted.credentials.token,
         serverHttpBaseUrl: admitted.serverHttpBaseUrl, encryption });
     }
-    const opened = encryption;
+    const entry = encryption;
+    const drop = () => { if (retainedRpcEncryption.get(input.tracked)?.encryption === entry) retainedRpcEncryption.delete(input.tracked); };
+    void entry.then(value => { if (!value) drop(); }, drop);
+    const opened = await raceWithAbort(entry, input.signal);
+    if (!opened || !await admitted.isCurrent()) return null;
     return await operation(createTrackedSessionRpcCall(input, admitted, opened, error => {
-      // Home can refuse the call before the new runner is connected, or before it registers its handler. Neither
-      // used the held key, so the key is not in question.
-      if (readRpcErrorCode(error) === 'target_unavailable' || isRpcMethodNotAvailableError(error)) return;
-      if (retainedRpcEncryption.get(input.tracked)?.encryption === opened) retainedRpcEncryption.delete(input.tracked);
+      // The key is in question only when the runner could have used it. It could not when the caller left, when
+      // the local connection failed, or when the runner isn't connected or hasn't registered its handler yet.
+      if (input.signal?.aborted || (error as NodeJS.ErrnoException | null)?.syscall === 'connect'
+        || readRpcErrorCode(error) === 'target_unavailable' || isRpcMethodNotAvailableError(error)) return;
+      drop();
     }));
   });
 }

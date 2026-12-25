@@ -325,9 +325,14 @@ describe('tracked Session Guard notice acknowledgement lifetime', () => {
 // the fresh witness.
 describe('tracked Session read operations', () => {
   it.each([
-    ['before its socket is known', 'target_unavailable'],
-    ['before its handler is registered', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE],
-  ])('uses the committed launch context when the first observation arrives %s', async (_moment, code) => {
+    ['arrives before its socket is known', () => new RpcError('Runner not ready', 'target_unavailable')],
+    ['arrives before its handler is registered', () => new RpcError('Runner not ready', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE)],
+    ['finds the Session host too busy to connect', () => Object.assign(new Error('connect EAGAIN'), { code: 'EAGAIN', syscall: 'connect' })],
+    ['is ended by its caller', (caller: AbortController) => {
+      caller.abort();
+      return new RpcError('Socket RPC was aborted by the caller', 'SOCKET_RPC_ABORTED');
+    }],
+  ])('keeps the committed launch context when the first observation %s', async (_moment, fail) => {
     const token = 'launch-token';
     const serverHttpBaseUrl = 'http://127.0.0.1:3210';
     const tracked: TrackedSession = {
@@ -337,17 +342,53 @@ describe('tracked Session read operations', () => {
       token, serverHttpBaseUrl, session: { id: sessionId, share: null, metadataLayoutVersion: 1 },
     }, { v: 2, encryptionMode: 'plain' });
     const home = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home read'));
+    const caller = new AbortController();
     const callRpc = vi.fn()
-      .mockRejectedValueOnce(new RpcError('Runner not ready', code))
+      .mockImplementationOnce(async () => { throw fail(caller); })
       .mockResolvedValueOnce({ session: 'idle', input: 'idle' });
-    const observe = () => withTrackedSessionRpcContext({
+    const observe = (signal?: AbortSignal) => withTrackedSessionRpcContext({
       tracked, credentials: { token, encryption: null }, custodianAccountId: 'account', serverId: 'home',
-      machineId: 'machine', serverHttpBaseUrl, isTrackedCurrent: () => true, callRpc,
+      machineId: 'machine', serverHttpBaseUrl, isTrackedCurrent: () => true, callRpc, ...(signal ? { signal } : {}),
     }, call => call('session.providerInput.admission', { action: 'activity_read' }));
 
-    await expect(observe()).rejects.toMatchObject({ rpcErrorCode: code });
+    await expect(observe(caller.signal)).rejects.toThrow();
     await expect(observe()).resolves.toEqual({ session: 'idle', input: 'idle' });
     expect(home).not.toHaveBeenCalled();
+  });
+
+  it('opens a runner once for observers that ask at the same moment, and reads again after a failed read', async () => {
+    const tracked: TrackedSession = {
+      trackingKey: legacyPidSessionTrackingKey(321), pid: 321, startedBy: 'daemon', happySessionId: sessionId,
+    };
+    const released = deferred();
+    let sessionReads = 0;
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      sessionReads += 1;
+      if (sessionReads === 1) return { status: 429, data: { error: 'rate_limited' } };
+      await released.promise;
+      return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, encryptionMode: 'plain', metadata: '{}', dataEncryptionKey: null }) } };
+    });
+    const observe = (signal?: AbortSignal) => withTrackedSessionRpcContext({
+      tracked, credentials: { token: 'observer-token', encryption: null }, custodianAccountId: 'account', serverId: 'home',
+      machineId: 'machine', serverHttpBaseUrl: 'http://127.0.0.1:3210', isTrackedCurrent: () => true,
+      callRpc: async () => ({ session: 'idle', input: 'idle' }), ...(signal ? { signal } : {}),
+    }, call => call('session.providerInput.admission', { action: 'activity_read' }));
+
+    await expect(observe()).rejects.toThrow();
+    const leaving = new AbortController();
+    const first = Promise.allSettled([observe(leaving.signal)]);
+    const others = [observe(), observe(), observe()];
+    await vi.waitFor(() => expect(sessionReads).toBeGreaterThan(1));
+    leaving.abort();
+    // The first observer leaves at once; the read it began still serves the others.
+    expect((await first)[0]).toMatchObject({ status: 'rejected' });
+    released.resolve();
+    await expect(Promise.all(others)).resolves.toEqual(others.map(() => ({ session: 'idle', input: 'idle' })));
+    expect(sessionReads).toBe(2);
   });
 
   it('borrow the held Account observation for read usage and keep the fresh witness otherwise', async () => {
