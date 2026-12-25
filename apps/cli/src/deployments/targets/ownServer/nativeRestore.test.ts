@@ -100,6 +100,22 @@ describe('native restore adapter', () => {
         }, { nativeExecutableIo: true });
     }, 60_000);
 
+    it('can still look at the destination while a stopped restore has the database `postgres` set aside', async () => {
+        await withFiniteComposeFixture(async ({ project, root, source, io }) => {
+            const render = await project.render();
+            const activation = await machineNativeEffectAdmission.run({ operation: { operationId: 'observe-aside-seed', kind: 'deploy' },
+                keys: render.keys, settleNative: project.settleNative }, context => project.activate({ render, context }));
+            await source.commit();
+            await installRestoreBoundary(root, 'postgresSetAside');
+            const observed = await machineNativeEffectAdmission.run({ operation: { operationId: 'observe-aside', kind: 'restore' },
+                keys: render.keys, settleNative: project.settleNative }, context => adapter.observeOwnServerNativeRestoreDestination({
+                    project, render, activation, context, io, readDatabaseUsername: async () => undefined,
+                }, { operationId: 'observe-aside', environmentId: source.environmentId, revision: 1,
+                    target: { service: 'worker', adapter: 'postgres-v1', database: 'postgres' } }));
+            expect(observed).toMatchObject({ databaseExists: false, hasMeaningfulData: false });
+        }, { nativeExecutableIo: true });
+    }, 60_000);
+
     it.each([false, true])('starts both volume observations and settles both before cleanup (unknown state: %s)', async unknownState => {
         await withFiniteComposeFixture(async ({ project, source, io }) => {
             const render = await project.render();

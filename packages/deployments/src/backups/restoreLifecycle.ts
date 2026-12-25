@@ -262,8 +262,16 @@ function postgresSqlArgv(databaseArgument: string, statement: string): readonly 
     return ['psql', '-X', '-v', 'ON_ERROR_STOP=1', databaseArgument, '-At', '-c', statement];
 }
 
+/**
+ * Where to connect to create, rename or remove databases. PostgreSQL refuses to rename the database a connection is in,
+ * and an app that names none keeps its data in `postgres`.
+ */
+export function postgresMaintenanceDatabase(database: string): string {
+    return database === 'postgres' ? 'template1' : 'postgres';
+}
+
 function sql(destination: DeploymentRestoreDatabaseDestinationV1, statement: string) {
-    return service(destination, postgresSqlArgv('--dbname=postgres', statement));
+    return service(destination, postgresSqlArgv(`--dbname=${postgresMaintenanceDatabase(destination.database)}`, statement));
 }
 const POSTGRES_DATABASE_ACCESS_SQL = `SELECT pg_catalog.json_build_object(
     'version', pg_catalog.current_setting('server_version_num')::int,
@@ -853,7 +861,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         const password = globalThis.crypto.randomUUID().replaceAll('-', '') + globalThis.crypto.randomUUID().replaceAll('-', '');
         const environmentOverrides = { PGPASSWORD: password };
         const roleCommand = async (statement: string) => completed(await execute({ kind: 'service', mode: 'exec',
-            service: destination.service, argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', '--dbname=postgres'],
+            service: destination.service, argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${postgresMaintenanceDatabase(destination.database)}`],
             stdin: statement, sensitiveValues: [password] }));
         const readAccess = async (database: string) => {
             const observed = completed(await execute({ ...service(destination, postgresSqlArgv(
@@ -904,7 +912,8 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         // refuses it the public schema of its own database, and with it the whole import.
         await roleCommand(`CREATE ROLE ${identifier(role)} LOGIN PASSWORD ${literal(password)} NOSUPERUSER INHERIT NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT ${identifier(role)} TO CURRENT_USER;`);
         try {
-            completed(await execute(service(destination, ['createdb', '--maintenance-db=postgres', '--template=template0',
+            completed(await execute(service(destination, ['createdb',
+                `--maintenance-db=${postgresMaintenanceDatabase(destination.database)}`, '--template=template0',
                 `--owner=${role}`, '--', destination.stagingDatabase])));
             const completeStageImport = (result: DeploymentRestoreNativeResultV1) => completed(result,
                 result.kind === 'completed' && result.exitCode !== 0

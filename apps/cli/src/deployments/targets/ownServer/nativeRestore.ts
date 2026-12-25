@@ -5,7 +5,7 @@ import type { DeploymentExecEnvPortV1 } from '@happier-dev/plugin-sdk/exec';
 import type { DeploymentImageV1, DeploymentReceiptDetailV1, DeploymentRestoreUploadFormatV1, DeploymentRestoreUploadSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { prepareDeploymentRestoreV1, confirmDeploymentRestoreV1, recoverDeploymentRestoreV1, runDeploymentBackupV1, resolveDeploymentRestoreCaptureV1,
-    deploymentRestoreStepProgressV1, buildPostgresAmcheckInstallationProbeArgv, formatPostgresDatabaseConninfo,
+    deploymentRestoreStepProgressV1, buildPostgresAmcheckInstallationProbeArgv, formatPostgresDatabaseConninfo, postgresMaintenanceDatabase,
     type DeploymentRestorePrepareInputV1, type DeploymentRestoreConfirmInputV1,
     type DeploymentRestorePrepareReceiptV1, type DeploymentRestoreResultV1,
     type DeploymentRestoreNativeRequestV1, type DeploymentRestoreNativeResultV1,
@@ -222,7 +222,8 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
                 return answer.stdout;
             };
             const probeDatabase = async (): Promise<Readonly<{ exists: boolean; hasContent: boolean }>> => {
-                const databases: unknown = JSON.parse(await query('postgres', 'SELECT COALESCE(json_agg(datname),\'[]\'::json) FROM pg_database'));
+                const databases: unknown = JSON.parse(await query(postgresMaintenanceDatabase(target.database),
+                    'SELECT COALESCE(json_agg(datname),\'[]\'::json) FROM pg_database'));
                 if (!Array.isArray(databases) || databases.some(value => typeof value !== 'string')) return unsupported();
                 if (!databases.includes(target.database)) return { exists: false, hasContent: false };
                 const content = (await query(formatPostgresDatabaseConninfo(target.database), POSTGRES_HAS_CONTENT_SQL)).trim();

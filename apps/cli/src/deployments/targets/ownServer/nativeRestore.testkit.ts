@@ -431,6 +431,11 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
                 event({kind:'roleControl',operation:statement.startsWith('CREATE ROLE ') ? 'create' : 'retire'});
             });
         } else {
+        // What PostgreSQL answers while a stopped restore has that database set aside.
+        if (state.mode === 'postgresSetAside' && argv.includes('--dbname=postgres')) {
+            process.stderr.write('psql: error: FATAL:  database "postgres" does not exist\n');
+            process.exit(2);
+        }
         const sql = argv.at(-1);
         const databaseArgument = argv.find(arg => arg.startsWith('--dbname=dbname='));
         const selectedDatabase = /^--dbname=dbname='(.*)'$/.exec(databaseArgument)?.[1]?.replace(/\\(.)/g, '$1');
