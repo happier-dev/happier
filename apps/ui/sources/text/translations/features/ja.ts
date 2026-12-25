@@ -6202,6 +6202,7 @@ const ja: ConnectedServicesSettingsCopy = {
     usageReadFailed: '使用量を読み取れませんでした',
     usageWindowPin: ({ meter }: { meter: string }) => `${meter} を入力欄の横に表示`,
     noLimitsBilledPerUse: '上限の報告なし · 従量課金',
+    usageOff: '使用量の読み取りはオフです',
     needsYouCount: ({ count }) => `${count} 件の対応が必要`,
     connectToolsTitle: 'コードホストやツールを接続',
     inviteTitle: ({ names }) => `エージェントは ${names} も使えます`,

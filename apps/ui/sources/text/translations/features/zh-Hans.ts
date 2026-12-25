@@ -6142,6 +6142,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     usageReadFailed: '无法读取用量',
     usageWindowPin: ({ meter }: { meter: string }) => `在输入框旁显示 ${meter}`,
     noLimitsBilledPerUse: '未报告限额 · 按用量计费',
+    usageOff: '用量读取已关闭',
     needsYouCount: ({ count }) => `${count} 个需要你处理`,
     connectToolsTitle: '连接代码托管或工具',
     inviteTitle: ({ names }) => `你的代理还可以使用 ${names}`,

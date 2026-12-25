@@ -142,6 +142,7 @@ export const en = {
     usageReadFailed: "Couldn't read usage",
     usageWindowPin: ({ meter }: { meter: string }) => `Show ${meter} beside the composer`,
     noLimitsBilledPerUse: 'No limits reported · billed per use',
+    usageOff: 'Usage is off',
     needsYouCount: ({ count }: { count: number }) => count === 1 ? '1 needs you' : `${count} need you`,
     connectToolsTitle: 'Connect a code host or tool',
     inviteTitle: ({ names }: { names: string }) => `Your agents can also use ${names}`,

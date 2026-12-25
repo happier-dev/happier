@@ -6278,6 +6278,7 @@ const fr: ConnectedServicesSettingsCopy = {
     usageReadFailed: 'Utilisation illisible',
     usageWindowPin: ({ meter }: { meter: string }) => `Afficher ${meter} à côté du composer`,
     noLimitsBilledPerUse: 'Aucune limite signalée · facturé à l’usage',
+    usageOff: 'Lecture de l’utilisation désactivée',
     needsYouCount: ({ count }) => count === 1 ? '1 a besoin de toi' : `${count} ont besoin de toi`,
     connectToolsTitle: 'Connecter un hébergeur de code ou un outil',
     inviteTitle: ({ names }) => `Tes agents peuvent aussi utiliser ${names}`,

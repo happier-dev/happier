@@ -6243,6 +6243,7 @@ const ca: ConnectedServicesSettingsCopy = {
     usageReadFailed: 'No s’ha pogut llegir l’ús',
     usageWindowPin: ({ meter }: { meter: string }) => `Mostra ${meter} al costat del compositor`,
     noLimitsBilledPerUse: 'Sense límits informats · es factura per ús',
+    usageOff: 'Lectura d’ús desactivada',
     needsYouCount: ({ count }) => count === 1 ? '1 et necessita' : `${count} et necessiten`,
     connectToolsTitle: 'Connecta un allotjament de codi o una eina',
     inviteTitle: ({ names }) => `Els teus agents també poden fer servir ${names}`,

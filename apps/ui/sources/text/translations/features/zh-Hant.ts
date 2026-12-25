@@ -6163,6 +6163,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     usageReadFailed: '無法讀取用量',
     usageWindowPin: ({ meter }: { meter: string }) => `在輸入框旁顯示 ${meter}`,
     noLimitsBilledPerUse: '未回報限額 · 按用量計費',
+    usageOff: '用量讀取已關閉',
     needsYouCount: ({ count }) => `${count} 個需要你處理`,
     connectToolsTitle: '連接程式碼託管或工具',
     inviteTitle: ({ names }) => `你的代理還可以使用 ${names}`,

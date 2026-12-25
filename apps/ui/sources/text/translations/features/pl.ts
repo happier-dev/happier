@@ -6267,6 +6267,7 @@ const pl: ConnectedServicesSettingsCopy = {
     usageReadFailed: 'Nie udało się odczytać użycia',
     usageWindowPin: ({ meter }: { meter: string }) => `Pokaż ${meter} obok pola wpisywania`,
     noLimitsBilledPerUse: 'Brak zgłoszonych limitów · płatność za użycie',
+    usageOff: 'Odczyt użycia wyłączony',
     needsYouCount: ({ count }) => `${count} wymaga uwagi`,
     connectToolsTitle: 'Połącz hosting kodu lub narzędzie',
     inviteTitle: ({ names }) => `Twoi agenci mogą też używać: ${names}`,

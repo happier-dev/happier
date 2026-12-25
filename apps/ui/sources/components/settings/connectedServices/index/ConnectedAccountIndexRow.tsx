@@ -59,6 +59,8 @@ export type ConnectedAccountIndexUsage =
     | Readonly<{ kind: 'error'; retry: () => void; error: string }>
     /** Keys: the provider reports no limits and bills per use. */
     | Readonly<{ kind: 'noLimits' }>
+    /** Its usage can be read, but "Read account usage" on its page is off. */
+    | Readonly<{ kind: 'off' }>
     | Readonly<{ kind: 'none' }>;
 
 /** Everything an account row or card shows from the account's usage record. */
@@ -161,6 +163,13 @@ export const ConnectedAccountIndexUsageBlock = React.memo(function ConnectedAcco
             </View>
         );
     }
+    if (usage.kind === 'off') {
+        return (
+            <Text testID={`${props.testID}:usage-off`} style={[styles.quiet, props.align === 'end' ? styles.alignEnd : null]} numberOfLines={1}>
+                {t('connectedServicesSettings.usageOff')}
+            </Text>
+        );
+    }
     if (usage.kind === 'noLimits') {
         return (
             <Text testID={`${props.testID}:no-limits`} style={[styles.quiet, props.align === 'end' ? styles.alignEnd : null]} numberOfLines={1}>
@@ -240,14 +249,14 @@ export const ConnectedAccountIndexActions = React.memo(function ConnectedAccount
 });
 
 /**
- * The usage an account can read again: none while it needs a sign-in or reports no limits. A failed first read is
+ * The usage an account can read again: none while it needs a sign-in, reports no limits or has its usage off. A failed first read is
  * read again through its own retry, so a card's ↻ is its one retry while its band stays passive.
  */
 export function resolveConnectedAccountUsageRefresh(
     facts: ConnectedAccountIndexFacts,
     signedOut: ConnectedAccountIndexEntry['signedOut'],
 ): (() => void) | null {
-    if (signedOut || facts.usage.kind === 'noLimits') return null;
+    if (signedOut || facts.usage.kind === 'noLimits' || facts.usage.kind === 'off') return null;
     return facts.refresh ?? (facts.usage.kind === 'error' ? facts.usage.retry : null);
 }
 
@@ -394,7 +403,7 @@ export const ConnectedAccountUsageFreshnessLine = React.memo(function ConnectedA
 });
 
 /** Reads a V4 account's usage record: quota (meters, plan, resets) and its subscription. */
-function useQualifiedFacts(account: QualifiedConnectedAccountRef, billedPerUse: boolean, now: number): ConnectedAccountIndexFacts {
+function useQualifiedFacts(account: QualifiedConnectedAccountRef, billedPerUse: boolean, now: number, usageOff: boolean): ConnectedAccountIndexFacts {
     const quota = useQualifiedConnectedAccountQuota(account, { fetchPolicy: 'cache_only' });
     const pinnedByKey = useSetting('connectedServicesQuotaPinnedMeterIdsByKey');
     const pinnedMeterIds = resolveQualifiedConnectedAccountProfilePreference({
@@ -408,6 +417,7 @@ function useQualifiedFacts(account: QualifiedConnectedAccountRef, billedPerUse: 
     const meters = snapshot ? projectIndexMeters(snapshot.meters, now, pinnedMeterIds) : [];
     const usage: ConnectedAccountIndexUsage = meters.length > 0
         ? { kind: 'meters', meters, error: quota.error }
+        : usageOff && quota.supported !== false ? { kind: 'off' }
         : quota.loading ? { kind: 'loading' }
             : quota.error ? { kind: 'error', retry, error: quota.error }
                 : billedPerUse && snapshot?.meters.length === 0 ? { kind: 'noLimits' } : { kind: 'none' };
@@ -421,7 +431,7 @@ function useQualifiedFacts(account: QualifiedConnectedAccountRef, billedPerUse: 
         recoveryCredits: snapshot?.recoveryCredits ?? null,
         ...presentConnectedServiceQuotaFreshness(snapshot, now),
         refreshing: quota.refreshing,
-        refresh: quota.supported === false ? null : retry,
+        refresh: quota.supported === false || usage.kind === 'off' ? null : retry,
     };
 }
 
@@ -469,6 +479,8 @@ type LiveProps = Readonly<{
     /** Tools and code hosts never report usage. */
     showsUsage: boolean;
     signedOut: boolean;
+    /** The account's "Read account usage" is off. */
+    usageOff?: boolean;
     /** "Refresh all": each bump reads this account again. */
     refreshToken?: number;
     render: (facts: ConnectedAccountIndexFacts, now?: number) => React.ReactElement;
@@ -486,7 +498,7 @@ function useRefreshOnToken(token: number | undefined, refresh: (() => void) | nu
 
 const QualifiedFacts = React.memo(function QualifiedFacts(props: LiveProps & { account: QualifiedConnectedAccountRef }) {
     const now = Date.now();
-    const facts = useQualifiedFacts(props.account, props.billedPerUse, now);
+    const facts = useQualifiedFacts(props.account, props.billedPerUse, now, props.usageOff ?? false);
     useRefreshOnToken(props.refreshToken, facts.refresh);
     return props.render(facts, now);
 });

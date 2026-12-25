@@ -16,6 +16,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useSetting } from '@/sync/domains/state/storage';
 import { TeamCredentialCatalogSettingsGroup } from '@/components/settings/teams/credentials/TeamCredentialCatalogSettingsGroup';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
 import { useUsageSummary } from '@/components/hub/usage/useUsageSummary';
@@ -40,6 +42,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { AgentDefaultMenuButton } from './defaults/AgentDefaultMenuButton';
 import { ConnectedAccountPrivacyToggle } from './usage/ConnectedAccountPrivacyToggle';
+import { isConnectedAccountUsageOff } from './consent/connectedAccountUsageReads';
 import { buildAgentDefaultChoices } from './defaults/agentDefaultChoices';
 import { ConnectedAccountIndexLiveFacts } from './index/ConnectedAccountIndexRow';
 import { ConnectedServicePoolIndexItem } from './index/ConnectedServicePoolIndexItem';
@@ -160,6 +163,13 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
   }, [router]);
 
   const agents = agentsKnown ? agentEntries : null;
+  const registry = useProjectedConnectedServicesRegistry();
+  const usageReads = useSetting('connectedServicesAccountUsageReadsByServiceIdV1');
+  const agentAccountStatus = useSetting('connectedAccountStatusEnabledByTargetKey');
+  const isUsageOff = (sheet: ConnectedServicesIndexSheet, account: QualifiedConnectedAccountRef) => isConnectedAccountUsageOff({
+    account, registry, agentEntries: agents, pools: sheet.pools,
+    accountSettings: { connectedServicesAccountUsageReadsByServiceIdV1: usageReads, connectedAccountStatusEnabledByTargetKey: agentAccountStatus },
+  });
   const renderStar = React.useCallback((target: QualifiedConnectedAccountPurposeBindingTargetV1, testID: string) => {
     if (!agents) return null;
     const choices = purposeCatalog.value
@@ -405,6 +415,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
           billedPerUse={account.kind === 'qualified' && resolveConnectedAccountAccessMode(account.profile)?.kind === 'apiKey'}
           showsUsage={sheet.section === 'agents'}
           signedOut={isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(account.status))}
+          usageOff={sheet.section === 'agents' && account.kind === 'qualified' && isUsageOff(sheet, account.profile.ref)}
           refreshToken={refreshToken}
           render={render}
         />

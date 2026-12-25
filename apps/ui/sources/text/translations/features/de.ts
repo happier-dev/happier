@@ -6255,6 +6255,7 @@ const de: ConnectedServicesSettingsCopy = {
     usageReadFailed: 'Nutzung nicht lesbar',
     usageWindowPin: ({ meter }: { meter: string }) => `${meter} neben dem Composer anzeigen`,
     noLimitsBilledPerUse: 'Keine Limits gemeldet · Abrechnung nach Nutzung',
+    usageOff: 'Nutzung wird nicht gelesen',
     needsYouCount: ({ count }) => `${count} braucht dich`,
     connectToolsTitle: 'Code-Host oder Werkzeug verbinden',
     inviteTitle: ({ names }) => `Deine Agenten können auch ${names} nutzen`,

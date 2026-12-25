@@ -6277,6 +6277,7 @@ const ru: ConnectedServicesSettingsCopy = {
     usageReadFailed: 'Не удалось получить расход',
     usageWindowPin: ({ meter }: { meter: string }) => `Показывать ${meter} рядом с полем ввода`,
     noLimitsBilledPerUse: 'Лимиты не сообщаются · оплата по факту',
+    usageOff: 'Считывание использования отключено',
     needsYouCount: ({ count }) => `Требуют внимания: ${count}`,
     connectToolsTitle: 'Подключите хостинг кода или инструмент',
     inviteTitle: ({ names }) => `Ваши агенты также могут использовать ${names}`,

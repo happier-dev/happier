@@ -155,6 +155,26 @@ describe('ConnectedServicesSettingsView row presentation', () => {
         show.mockRestore();
     });
 
+    it.each(['off', 'on'] as const)('says that usage is off only on an account whose own switch is off (%s)', async reading => {
+        const { buildQualifiedConnectedAccountLocalSubjectId } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence');
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+            features: { providers: { enabled: false }, connectedServices: { quotas: { enabled: true }, accountGroups: { enabled: false } },
+                teams: { enabled: false, credentialResources: { enabled: false } } },
+            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+        }) } });
+        const ref = { service: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }, accountId: 'work' };
+        profileState.connectedAccountsV4 = [...PROFILES.map(profile => ({ ...profile })), { ...PROFILES[1], ref, status: 'connected' }];
+        storage.getState().applySettingsLocal({ connectedServicesAccountUsageReadsByServiceIdV1:
+            reading === 'on' ? { [buildQualifiedConnectedAccountLocalSubjectId(ref)]: true } : {} });
+        const tree = await renderView();
+        const row = 'connected-services-account:happier.agent.antigravity/antigravity-account:work';
+        expect(tree.findHostByTestId(row)).not.toBeNull();
+        // Claude's usage needs no permission and GitHub reports none: neither says anything.
+        expect(tree.findHostByTestId('connected-services-account:happier.agent.claude/anthropic:work:usage-off')).toBeNull();
+        expect(tree.findHostByTestId('connected-services-account:happier.scm.forge.github/github-account:personal:usage-off')).toBeNull();
+        expect(tree.findHostByTestId(`${row}:usage-off`) !== null).toBe(reading === 'off');
+    });
+
     it('opens npm profile management from Code and tools through the same Connect presenter', async () => {
         const { Modal } = await import('@/modal');
         const show = vi.spyOn(Modal, 'show').mockReturnValue('connect-sheet');

@@ -1,6 +1,4 @@
 import * as React from 'react';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 import { AgentAccountStatusRows } from '@/components/settings/agents/detail/AgentAccountStatusRows';
@@ -9,6 +7,7 @@ import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plu
 import { readConnectedAccountStatusConsent } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 
 import { useConnectedServicesAgents } from '../model/useConnectedServicesAgents';
+import { readUsageReadsAgentTargets } from './connectedAccountUsageReads';
 
 type Props = Readonly<{
     account: QualifiedConnectedAccountRef;
@@ -26,12 +25,7 @@ function ConsentSetting({ account, serverId }: Props) {
     const { service, accountId } = account;
     const { agentEntries } = useConnectedServicesAgents({ agents: 'cached' });
     const declarations = React.useMemo(() => [{ service }], [service]);
-    const agentTargets = React.useMemo(() => {
-        const serviceKey = buildQualifiedPluginContributionKey(service);
-        return agentEntries.flatMap(({ identity, connectedAccounts }) =>
-            identity && connectedAccounts.some(declaration => buildQualifiedPluginContributionKey(declaration.service) === serviceKey)
-                ? [buildBackendTargetKeyV2({ kind: 'agent', identity })] : []);
-    }, [agentEntries, service]);
+    const agentTargets = React.useMemo(() => readUsageReadsAgentTargets(service, agentEntries), [agentEntries, service]);
     const accountView = React.useMemo(() => ({ serverId, agentTargets, accountId, testID: 'qualified-account-detail:usage-reads' }), [serverId, agentTargets, accountId]);
     return (
         <ItemGroup>

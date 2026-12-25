@@ -1,29 +1,21 @@
 import * as React from 'react';
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { hasConnectedAccountUsageReadsSwitch, resolveConnectedAccountUsageReadsEnabled, usesQualifiedAccountUsageReads } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
-import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { resolveConnectedAccountUsageReadsEnabled } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import {
     useProjectedConnectedServicesRegistry,
     useProjectedPluginLocalizedTextResolver,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { readUsageReadsService, type UsageReadsService } from '@/components/settings/connectedServices/consent/connectedAccountUsageReads';
 import { useConnectedAccountStatusConsentConfirm } from '@/components/settings/connectedServices/consent/useConnectedAccountStatusConsentConfirm';
 import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { Switch } from '@/components/ui/forms/Switch';
-import {
-    getQualifiedConnectedServiceRegistryEntry,
-    getConnectedAccountAuthentication,
-    readConnectedAccountStatusConsent,
-    readConnectedServiceDeclaredCapabilities,
-} from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { getQualifiedConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { AGENT_SETTINGS } from '../agentsSettings';
-
-type UsageReadsService = Readonly<{ service: PluginContributionIdentityV1; serviceKey: string; accountId?: string; consentRequired: boolean }>;
 
 const NO_SERVICES: readonly UsageReadsService[] = Object.freeze([]);
 const TEST_ID = 'settings.agents.detail.accountStatus';
@@ -53,17 +45,8 @@ export const AgentAccountStatusRows = React.memo(function AgentAccountStatusRows
     const services = React.useMemo(() => {
         const byKey = new Map<string, UsageReadsService>();
         for (const { service } of props.declarations) {
-            const accountStatusConsent = readConnectedAccountStatusConsent(service, registry);
-            const capabilities = readConnectedServiceDeclaredCapabilities(service, registry);
-            if (!hasConnectedAccountUsageReadsSwitch({ capabilities, accountStatusConsent })) continue;
-            const accountScoped = usesQualifiedAccountUsageReads(service, accountStatusConsent,
-                getConnectedAccountAuthentication(service, registry)?.modes);
-            if (accountScoped && viewAccountId === undefined) continue;
-            const accountId = accountScoped ? viewAccountId : undefined;
-            const serviceKey = accountId === undefined
-                ? buildQualifiedPluginContributionKey(service)
-                : buildQualifiedConnectedAccountLocalSubjectId({ service, accountId });
-            byKey.set(serviceKey, { service, serviceKey, accountId, consentRequired: accountStatusConsent !== null });
+            const entry = readUsageReadsService(service, registry, viewAccountId);
+            if (entry) byKey.set(entry.serviceKey, entry);
         }
         return byKey.size > 0 ? [...byKey.values()] : NO_SERVICES;
     }, [props.declarations, registry, viewAccountId]);

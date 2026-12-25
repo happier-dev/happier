@@ -6138,6 +6138,7 @@ const es: ConnectedServicesSettingsCopy = {
     usageReadFailed: 'No se pudo leer el uso',
     usageWindowPin: ({ meter }: { meter: string }) => `Mostrar ${meter} junto al compositor`,
     noLimitsBilledPerUse: 'Sin límites informados · se factura por uso',
+    usageOff: 'Lectura de uso desactivada',
     needsYouCount: ({ count }) => count === 1 ? '1 te necesita' : `${count} te necesitan`,
     connectToolsTitle: 'Conecta un alojamiento de código o una herramienta',
     inviteTitle: ({ names }) => `Tus agentes también pueden usar ${names}`,
