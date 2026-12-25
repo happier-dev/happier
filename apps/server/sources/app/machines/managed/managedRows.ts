@@ -144,8 +144,10 @@ const StoredManagedComputeInputSchema = z.union([
         reviewedFacts: z.optional(ManagedConfigurationFactsV1ReadSchema),
     }),
 ]);
+/** The form a person signed, the due time it was admitted for, and what the Broker answered. */
 export const StoredPrivateProvisionBrokerSchema = z.strictObject({
     arm: PrivateProvisionBrokerArmV1Schema,
+    scheduledFor: z.number().check(z.int(), z.nonnegative()),
     receipt: PrivateProvisionBrokerOperationReceiptV1Schema,
 });
 

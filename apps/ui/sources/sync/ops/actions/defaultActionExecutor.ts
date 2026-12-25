@@ -3471,7 +3471,8 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     accountHostedWorkflowsSetAction: async ({ input, signal }) => {
       if (!accountContext) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-      return await accountContext.runPrepared(() => setHostedWorkflowCustody(accountContext, input, signal));
+      return await accountContext.runPrepared(() => setHostedWorkflowCustody(accountContext, input,
+        turnOffSignal => readOwnedWorkflowAction!().turnOffPrivateProvisionWorkflows(turnOffSignal), signal));
     },
     accountHistoricalEncryptionKeyForgetAction: async ({ context, signal }) => {
       const scope = accountContext?.accountLifetime.scope ?? getActiveServerAccountScope();

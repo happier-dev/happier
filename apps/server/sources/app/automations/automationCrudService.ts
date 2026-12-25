@@ -90,7 +90,7 @@ import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } fr
 import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
-import { ensureAutomationScheduleCursorsTx, resolveScheduledRunDueAt } from "./automationRunQueueService";
+import { ensureAutomationScheduleCursorsTx, resolveScheduledRunDueAt, startSignedIntervalInTx } from "./automationRunQueueService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
 import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
@@ -5782,7 +5782,10 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     let hasEnabledRunLifecycleTrigger = false;
     let hasCreatedScheduleCursor = false;
     const createdTriggers: AutomationTriggerItem[] = [];
-    for (const { triggerId, trigger: input, intervalStartsAt } of triggerInputs) {
+    const signedStart = armedWorkflowGrant?.issuerMode === 'private_provision_broker' && armedWorkflowGrant.brokerArm.trigger.schedule.kind === 'interval'
+        ? armedWorkflowGrant.brokerArm : undefined;
+    for (const { triggerId, trigger: input, intervalStartsAt: reviewedStart } of triggerInputs) {
+        const intervalStartsAt = signedStart?.triggerId === triggerId ? signedStart.startsAt : reviewedStart;
         const normalized = await normalizeAutomationTriggerWriteTx({
             tx,
             accountId: params.accountId,
@@ -6476,6 +6479,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
         const now = new Date();
         const ranScheduleCursors = effectiveEnabled && (scheduleChanged || existing.triggers.some((trigger) => trigger.kind === "schedule" && trigger.enabled));
         if (ranScheduleCursors) {
+            await startSignedIntervalInTx(tx, existing.id, armedWorkflowGrant);
             await ensureAutomationScheduleCursorsTx({
                 tx,
                 automationId: existing.id,
@@ -7114,6 +7118,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             await deleteSupersededAutomationEventSourceStatusTx({ tx, triggerId });
         }
         if (params.input.enabled) {
+            await startSignedIntervalInTx(tx, existing.id, armedWorkflowGrant);
             await ensureAutomationScheduleCursorsTx({ tx, automationId: existing.id, now,
                 ...(presetPoolSelections ? { presetPoolSelections } : {}) });
             if (currentDefinition?.changed) wakeDueScheduleAfterTemplateWriteTx(tx, existing, now);

@@ -27,6 +27,8 @@ export type AccountTriggerRow = Readonly<{
     subtitlePending?: true;
     /** Turned off: the row says "Off". */
     off: boolean;
+    /** Turned off by the person, but it may still start: the row says so, and its switch turns it off again. */
+    turnOffPending?: true;
     /** Its Workflow can no longer be opened: the row offers only Remove trigger. */
     sourceGone?: true;
     legacy?: NonNullable<ReturnType<typeof describeLegacyTriggerSet>>;
@@ -93,7 +95,8 @@ export function projectAccountTriggerRows(params: Readonly<{
                     : describeTriggerTarget(target, params.resolveWorkflowTitle),
                 ...(!legacy && (ownStepsUnread ? params.setsPending
                     : target?.kind === 'workflow' && params.isWorkflowTitlePending?.(target.ref)) ? { subtitlePending: true as const } : {}),
-                off: !attachment.enabled,
+                off: set?.turnOffPending !== true && !attachment.enabled,
+                ...(set?.turnOffPending ? { turnOffPending: true as const } : {}),
                 ...(set && isWorkflowTriggerSourceGone(set) ? { sourceGone: true as const } : {}),
                 ...(legacy ? { legacy } : {}),
                 attachment,
@@ -122,7 +125,8 @@ export function projectAccountTriggerRows(params: Readonly<{
             title: leadsWithThen ? then : when,
             glyph: trigger ? resolveTriggerEventGroup(trigger).glyph : 'play',
             subtitle: leadsWithThen ? when : then,
-            off: !set.enabled || trigger?.enabled === false,
+            off: set.turnOffPending !== true && (!set.enabled || trigger?.enabled === false),
+            ...(set.turnOffPending ? { turnOffPending: true as const } : {}),
             ...(isWorkflowTriggerSourceGone(set) ? { sourceGone: true as const } : {}),
             ...(legacy ? { legacy } : {}),
         };

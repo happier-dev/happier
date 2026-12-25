@@ -51,6 +51,7 @@ import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
 import { TriggerApprovalHostContext } from './triggerApprovalHost';
 import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
+import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { TriggerCustodyAction, TriggerCustodyItem, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
@@ -600,6 +601,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 testID={`${props.testIDPrefix}-trigger-${props.set?.executionPlacement === 'cloud' ? 'controller' : 'runs-on'}`} />
         </>
         : null;
+    const turnOffPending = props.set?.turnOffPending ? <TriggerTurnOffPendingCard testID={`${props.testIDPrefix}-trigger-turn-off-pending`}
+        set={props.set} accountLifetime={props.accountLifetime} /> : null;
     // Triggers in another set that run this workflow (a Team's, another Automation's) are read here with their
     // History, in the card and on the Canvas's Starts card alike.
     const sharedRows = sharedTriggers.map(trigger => {
@@ -668,7 +671,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             <View ref={scheduleAnchor} collapsable={false}>
                 <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
                     onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
-                    status={props.status === 'failed' ? readState : <WorkflowTriggerSentenceStatus testIDPrefix={props.testIDPrefix} custody={shownCustody}
+                    status={props.status === 'failed' ? readState : turnOffPending ?? <WorkflowTriggerSentenceStatus testIDPrefix={props.testIDPrefix} custody={shownCustody}
                         pendingReason={pendingReason} />} editable />
                 {controllerField ?? (rows.length > 0 && runsOnDiffers
                     ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
@@ -704,7 +707,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : null)}
-            <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />
+            {turnOffPending ?? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />}
             {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} /> : null}
             {after ? (
                 <ItemGroup header="none" surface="none">

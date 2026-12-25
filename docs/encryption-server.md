@@ -167,6 +167,8 @@ analytics Data Views.
    `HAPPIER_COMPUTE_PROVIDERS` and `HAPPIER_COMPUTE_PROVIDER_KEYS` on the worker
    with the same entry ids as on the Home. All entries must belong to the same
    operator. The Home sends only an id. The Broker uses its own key for it.
+   This is all an encrypted Workflow with every device off needs. Steps 4 to 6 are
+   for deployments and Data Views.
 4. Verify the Account recovery public key, tenant and Project owner with the
    operator channel. Run the same worker in one-shot mode by setting
    `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE` to a JSON file with `binding`,
@@ -272,7 +274,12 @@ reviewed Source and pinned repository to match the package.
    any restored credential whose operation history could have been lost. The
    operator must reconcile potentially consumed operations before resuming it.
 4. Distribute the replacement public key through the enrollment channel and
-   re-enroll protected credentials under the replacement key. Keep each retired
+   re-enroll protected credentials under the replacement key. Encrypted Workflows
+   that make cloud computers stay sealed to the old key until they are saved again.
+   Keep it readable by the worker with `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PREVIOUS_KEYS`,
+   space-separated `keyId=/path/to/seed` entries, as long as such Workflows exist. On a
+   self-hosted Home a new key turns each person's Allow off at their next save, so tell
+   them the new fingerprint. Keep each retired
    seed offline while a supported database backup can still contain ciphertext
    sealed to it. Verify a restore with the replacement before retiring the old
    key from the supported recovery set.

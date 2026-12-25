@@ -3,7 +3,7 @@ import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 
 import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
 import { resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
-import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../../crypto/accountMlDsa65.js';
+import { deriveAccountMlDsa65PublicKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../../crypto/accountMlDsa65.js';
 import { RpcError } from '../../rpc/errors.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { bundledUsageModelPriceCatalog } from '../../usage/usageModelPriceCatalog.js';
@@ -47,7 +47,8 @@ import { getActionSpec } from '../actionSpecs.js';
 import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1, readWorkflowActionOutputSchemaV1 } from '../actionCatalog.js';
 import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
-import { AutomationStoredWorkflowDefinitionRecipeV2Schema, openAutomationStoredWorkflowDefinitionV2 } from '../../automations/automationWorkflowRecipeV2.js';
+import { AutomationStoredWorkflowDefinitionRecipeV2Schema, type AutomationStoredWorkflowDefinitionRecipeV2, openAutomationStoredWorkflowDefinitionV2 } from '../../automations/automationWorkflowRecipeV2.js';
+import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { readAutomationDefinitionDisplayV1 } from '../../automations/automationDefinitionDisplayReaderV1.js';
 import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '../../automations/automationApiV3.js';
 import { SessionInitialTriggerAdmissionV1Schema } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
@@ -559,6 +560,184 @@ it.each([
   expect(refusal).toMatchObject({ ok: false, errorCode: code, details: { blockId: 'cannot-run' } });
   expect(prepareArm).not.toHaveBeenCalled();
   expect([...f.rows.entries()]).toEqual(before);
+});
+
+describe('a Workflow a Broker may start while every device is off', () => {
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const listed = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
+    { kind: 'action', id: 'list', actionId: 'session.list', input: {} } ] });
+  const draft = { project: { directory: '~' as const, sessionPlacement: { kind: 'preset' as const, homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'preset' } },
+  trigger, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const };
+
+  /** Signing and the Broker are the boundary; the Broker answers only while `reachable`. */
+  async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target'> = { target: { kind: 'inline', definition: listed } }) {
+    const f = fixture(listed);
+    const broker = { reachable: true, armed: [] as string[], off: [] as string[], asked: [] as string[] };
+    const prepareArm = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>(async input => {
+      if (!input.scheduled || !input.presetTarget) return null;
+      const armId = `arm-${broker.armed.length + 1}`;
+      broker.armed.push(armId);
+      broker.asked.push(JSON.stringify(input));
+      const { triggerId, trigger: schedule, withdrawalPublicKey } = input.scheduled;
+      // The fields the owner holds against its own request; the sealed rest is the material builder's.
+      return { issuerMode: 'private_provision_broker', automationId: input.automationId, templateVersion: input.templateVersion,
+        homeId: input.presetTarget.homeId, brokerArm: { v: 1, brokerId: 'broker', homeId: input.presetTarget.homeId, accountId: 'owner', armId,
+          automationId: input.automationId, templateVersion: input.templateVersion, presetId: input.presetTarget.presetId,
+          triggerId, trigger: schedule, withdrawalPublicKey, armingDelegation: { delegate: { mlDsa65Pk: withdrawalPublicKey } } },
+      } as unknown as Awaited<ReturnType<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>>;
+    });
+    const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm,
+      openContext: row => f.deps.openContext(row),
+      sealContext: async ({ templateVersion, context }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion,
+        workflow: { t: 'plain', v: context }, triggerEvidence: null, presetTarget: { homeId: draft.project.sessionPlacement.homeId, presetId: 'preset' },
+        ...(context.privateProvisionArm ? { privateProvisionArm: true } : {}) }),
+      withdrawPrivateProvisionArm: async arm => {
+      if (!broker.reachable) throw new Error('broker_unavailable');
+      broker.off.push(arm.armId);
+    } });
+    const saved = await actions.add({ ...draft, ...source }, caller);
+    const read = () => f.rows.get(saved.set.automationId);
+    const reference = () => {
+      const recipe = read()?.executionRecipe;
+      return recipe?.v === 2 && recipe.workflow.t === 'plain'
+        ? AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.v).privateProvisionArm : undefined;
+    };
+    const update = (patch: Parameters<typeof actions.update>[0]['patch']) => actions.update({ automationId: saved.set.automationId,
+      triggerId: saved.triggerId, expectedRevision: read()!.templateVersion, patch }, caller);
+    return { f, actions, broker, prepareArm, read, reference, update, saved };
+  }
+
+  it('keeps the only key that turns it off with the Workflow, and turns it off with a receipt', async () => {
+    const { broker, prepareArm, read, reference, update } = await signed();
+    expect(reference()).toMatchObject({ armId: 'arm-1' });
+    const seed = Buffer.from(reference()!.withdrawalSigningSeed, 'base64url');
+    expect(prepareArm.mock.calls[0]![0].scheduled!.withdrawalPublicKey)
+      .toBe(Buffer.from(await deriveAccountMlDsa65PublicKey(seed)).toString('base64url'));
+    expect(broker.asked[0]).not.toContain(reference()!.withdrawalSigningSeed);
+
+    await update({ enabled: false });
+    expect(broker.off).toEqual(['arm-1']);
+    expect(reference()).toBeUndefined();
+    expect(read()!.triggers[0]!.enabled).toBe(false);
+    expect(prepareArm).toHaveBeenCalledTimes(1);
+  });
+
+  it('signs a changed Workflow again without another question, and ends the version it replaces', async () => {
+    const { broker, reference, update } = await signed();
+    await update({ trigger: { kind: 'schedule', schedule: { kind: 'interval', scheduleExpr: null, everyMs: 7_200_000, timezone: null } } });
+    expect(broker.off).toEqual(['arm-1']);
+    expect(reference()).toMatchObject({ armId: 'arm-2' });
+  });
+
+  it.each(['switched off', 'edited', 'deleted', 'deleted with its saved Workflow', 'no longer allowed'] as const)(
+    'stays marked as not turned off while the Broker cannot answer after it was %s, and ends at the next try', async change => {
+      const { actions, broker, read, reference, update, saved } = await signed(change === 'deleted with its saved Workflow' ? { workflow } : undefined);
+      const { automationId } = saved.set;
+      const attempt = () => change === 'switched off' ? update({ enabled: false })
+        : change === 'edited' ? update({ trigger: { kind: 'schedule', schedule: { kind: 'interval', scheduleExpr: null, everyMs: 7_200_000, timezone: null } }, enabled: true })
+          : change === 'deleted' ? actions.remove({ automationId }, caller)
+            : change === 'no longer allowed' ? actions.turnOffPrivateProvisionWorkflows() : actions.removeForWorkflow(workflow, caller);
+      broker.reachable = false;
+      const refused = attempt();
+      if (change === 'no longer allowed') await refused;
+      else await expect(refused).rejects.toMatchObject({ code: 'automation_not_turned_off' });
+      expect(read()).toMatchObject({ enabled: false });
+      expect(reference()).toMatchObject({ armId: 'arm-1', withdrawalPending: true });
+      const [listed] = (await actions.list({ automationId })).sets;
+      expect(listed).toMatchObject({ enabled: false, turnOffPending: true });
+      expect(JSON.stringify(listed)).not.toContain(reference()!.withdrawalSigningSeed);
+      const { templateVersion } = read()!;
+      await Promise.resolve(attempt()).catch(() => undefined);
+      expect(read()!.templateVersion).toBe(templateVersion);
+
+      broker.reachable = true;
+      await attempt();
+      expect(broker.off).toEqual(['arm-1']);
+      expect(reference()?.armId).toBe(change === 'edited' ? 'arm-4' : undefined);
+    });
+
+  it('signs a schedule only where it is the set\u2019s one trigger, so no other trigger can end or outlive its form', async () => {
+    const { f, actions, broker, read, saved } = await signed({ workflow });
+    const other = await actions.add({ workflow, project: draft.project, trigger }, caller);
+    expect(other.set.automationId).not.toBe(saved.set.automationId);
+    expect(read()!.triggers).toHaveLength(1);
+
+    const shared = await actions.add({ workflow, project: draft.project, trigger }, caller);
+    expect(shared.set.automationId).toBe(other.set.automationId);
+    const before = f.rows.get(other.set.automationId);
+    expect(before!.triggers).toHaveLength(2);
+    await expect(actions.update({ automationId: other.set.automationId, triggerId: other.triggerId, expectedRevision: shared.set.revision,
+      patch: { enabled: true }, armingCustody: 'hosted', armingIssuer: 'private_provision_broker' }, caller))
+      .rejects.toMatchObject({ code: 'automation_rearm_required' });
+    expect(f.rows.get(other.set.automationId)).toBe(before);
+    expect(broker.armed).toEqual(['arm-1']);
+  });
+
+  it('turns off a Workflow it can no longer open at the Home alone, keeps it marked, and turns the others off as usual', async () => {
+    const { f, actions, broker, read, saved } = await signed();
+    const second = await actions.add({ ...draft, target: { kind: 'inline', definition: listed } }, caller);
+    const open = f.deps.openContext;
+    vi.spyOn(f.deps, 'openContext').mockImplementation(async row => {
+      if (row.id === saved.set.automationId) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+      return open(row);
+    });
+    await actions.turnOffPrivateProvisionWorkflows();
+    expect(broker.off).toEqual(['arm-2']);
+    expect(read()!.enabled).toBe(false);
+    const { sets } = await actions.list({ scope: 'account_all' });
+    expect(sets.find(set => set.automationId === saved.set.automationId))
+      .toMatchObject({ enabled: false, turnOffPending: true, health: 'source_unavailable' });
+    const other = sets.find(set => set.automationId === second.set.automationId);
+    expect(other).toMatchObject({ enabled: false, health: 'available' });
+    expect(other).not.toHaveProperty('turnOffPending');
+  });
+
+  it.each(['deleted', 'trigger removed', 'deleted with its saved Workflow', 'no longer allowed'] as const)(
+    'asks the Broker when it is %s although the Home left the readable mark out', async change => {
+      const { f, actions, broker, saved } = await signed(change === 'deleted with its saved Workflow' ? { workflow } : undefined);
+      const { automationId } = saved.set;
+      const row = f.rows.get(automationId)!;
+      const { privateProvisionArm: _mark, ...recipe } = row.executionRecipe as AutomationStoredWorkflowDefinitionRecipeV2;
+      f.rows.set(automationId, { ...row, executionRecipe: recipe });
+      if (change === 'deleted') await actions.remove({ automationId }, caller);
+      else if (change === 'trigger removed') await actions.remove({ automationId, triggerId: saved.triggerId }, caller);
+      else if (change === 'no longer allowed') await actions.turnOffPrivateProvisionWorkflows();
+      else await actions.removeForWorkflow(workflow, caller);
+      expect(broker.off).toEqual(['arm-1']);
+    });
+
+  it('treats a Workflow with the mark but without a form inside as an ordinary one', async () => {
+    const { f, actions, broker, update, saved } = await signed();
+    const { automationId } = saved.set;
+    await update({ enabled: false });
+    expect(broker.off).toEqual(['arm-1']);
+    const row = f.rows.get(automationId)!;
+    f.rows.set(automationId, { ...row, executionRecipe: { ...row.executionRecipe as AutomationStoredWorkflowDefinitionRecipeV2, privateProvisionArm: true } });
+    expect((await actions.list({ automationId })).sets[0]).not.toHaveProperty('turnOffPending');
+    await actions.turnOffPrivateProvisionWorkflows();
+    await actions.remove({ automationId }, caller);
+    expect(f.rows.has(automationId)).toBe(false);
+    expect(broker.off).toEqual(['arm-1']);
+  });
+
+  it.each([['once', 1], ['again after a fresh read', 2]] as const)(
+    'turns off a Workflow another device changed meanwhile, and says so when the save is refused %s', async (_name, refusals) => {
+      const { f, actions, broker, read, saved } = await signed();
+      const second = await actions.add({ ...draft, target: { kind: 'inline', definition: listed } }, caller);
+      const reconcile = f.deps.automations.reconcile;
+      let left = refusals as number;
+      vi.spyOn(f.deps.automations, 'reconcile').mockImplementation(async (id, ...rest) => {
+        if (id === saved.set.automationId && left-- > 0) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
+        return reconcile(id, ...rest);
+      });
+      const off = actions.turnOffPrivateProvisionWorkflows();
+      if (refusals === 1) await off;
+      else await expect(off).rejects.toMatchObject({ code: 'currentness_conflict' });
+      expect(read()!.enabled).toBe(refusals === 2);
+      // One that stays on never keeps the others on.
+      expect(f.rows.get(second.set.automationId)!.enabled).toBe(false);
+      expect(broker.off).toContain('arm-2');
+    });
 });
 
 it('lets an Agent request a detached Cloud Social Run through server admission without a Machine assignment', async () => {
@@ -3636,6 +3815,7 @@ describe('workflow trigger Automation composition', () => {
         v: 1, brokerId: 'private-broker', homeId: 'home-one', accountId: 'owner', armId: 'private-arm',
         automationId: row.id, templateVersion: row.templateVersion, triggerId: original.triggerId,
         delegatePublicKey: Buffer.alloc(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES).toString('base64url'),
+        withdrawalSigningSeed: Buffer.alloc(32).toString('base64url'),
       } } },
     });
     f.rows.set(row.id, { ...row, executionRecipe });

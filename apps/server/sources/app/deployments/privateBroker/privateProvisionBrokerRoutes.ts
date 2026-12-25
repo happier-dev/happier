@@ -1,22 +1,21 @@
 import { randomBytes } from 'node:crypto';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
-import { resolveSandboxResourceTier } from '@/app/sandboxes/sandboxLedger';
 import { loadHomeCompute, readHomeComputerLaunch } from '@/app/sandboxes/homeComputeProviders';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 
-import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { verifyRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import {
     createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1,
-    createPrivateProvisionBrokerArmWithdrawalSigningInputV1,
+    derivePrivateProvisionBrokerIdsV1,
     digestPrivateProvisionBrokerSetupV1,
     openPrivateProvisionBrokerArmV1,
     PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
+    PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
     PrivateProvisionBrokerArmV1Schema,
     PrivateProvisionBrokerArmWithdrawalReceiptV1Schema,
@@ -25,25 +24,26 @@ import {
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
     PrivateProvisionBrokerOperationCompletionV1Schema,
     PrivateProvisionBrokerOperationReceiptV1Schema,
+    type PrivateProvisionBrokerOccurrenceV1,
     type PrivateProvisionBrokerOperationResultV1Schema,
+    type PrivateProvisionBrokerPublicKeyV1,
     verifyPrivateProvisionBrokerOperationReceiptV1,
     PrivateProvisionBrokerOperationRequestV1Schema,
     verifyPrivateProvisionBrokerArmV1,
-    verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
+    verifyPrivateProvisionBrokerArmWithdrawalV1,
     type PrivateProvisionBrokerArmV1,
     type PrivateProvisionBrokerArmWithdrawalReceiptV1,
     type PrivateProvisionBrokerOperationReceiptV1,
-    type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
-import { isProviderRefusedProvisionResult, privateProvisionErasureCleanupOutcomeSchema, type PrivateProvisionArm } from './privateProvisionBrokerStore';
 import {
     completePrivateProvisionBrokerOperation,
     provisionPrivateProvisionBrokerOperation,
     runPrivateProvisionBrokerLifecycle,
 } from './privateProvisionBrokerEffect';
-import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
+import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
+import type { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain } from './runPrivateBrokerOperation';
 
 const armRequestSchema = z.strictObject({ arm: PrivateProvisionBrokerArmV1Schema });
@@ -56,168 +56,59 @@ const operationRequestSchema = z.union([
 ]);
 
 type PrivateProvisionBrokerStore = Awaited<ReturnType<typeof connectPrivateProvisionBrokerStore>>;
-type PrivateProvisionBrokerKey = PrivateBrokerPublicKeyV1 & Readonly<{ privateKey: Uint8Array }>;
+export type PrivateProvisionBrokerKey = PrivateBrokerPublicKeyV1 & Readonly<{ privateKey: Uint8Array }>;
 
-function parsePinnedArm(serialized: string): PrivateProvisionBrokerArmV1 | null {
-    try {
-        const parsed = PrivateProvisionBrokerArmV1Schema.safeParse(JSON.parse(serialized));
-        return parsed.success ? parsed.data : null;
-    } catch {
-        return null;
-    }
+/** Admission checked and pinned these exact bytes; only an erased Account's form is empty. */
+function readPinnedArm(serialized: string): PrivateProvisionBrokerArmV1 | null {
+    return serialized === '' ? null : PrivateProvisionBrokerArmV1Schema.parse(JSON.parse(serialized));
 }
 
-function matchesPinnedArm(arm: PrivateProvisionBrokerArmV1, pinned: PrivateProvisionArm): boolean {
-    return arm.brokerId === pinned.brokerId && arm.homeId === pinned.homeId && arm.accountId === pinned.accountId
-        && arm.fundingGrantId === pinned.fundingGrantId && arm.armId === pinned.armId
-        && arm.automationId === pinned.automationId && arm.templateVersion === pinned.templateVersion
-        && arm.triggerId === pinned.triggerId && createCanonicalJsonSigningInput(arm) === pinned.serializedArm;
+async function readDelegateSeed(arm: PrivateProvisionBrokerArmV1, encoded: string): Promise<Uint8Array | null> {
+    const seed = decodeCanonicalBase64UrlFixedLength(encoded, 32);
+    if (!seed) return null;
+    if (encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') === arm.armingDelegation.delegate.mlDsa65Pk) return seed;
+    seed.fill(0);
+    return null;
 }
 
-function matchesBrokerKey(enrollment: Readonly<{ wrappingKeyId: string; wrappingPublicKey: string }>, key: PrivateProvisionBrokerKey): boolean {
-    return enrollment.wrappingKeyId === key.keyId
-        && enrollment.wrappingPublicKey === encodeBase64(key.publicKey, 'base64url');
-}
-
-async function verifiesArm(arm: PrivateProvisionBrokerArmV1, accountSigningPublicKey: string): Promise<boolean> {
-    if (arm.armingDelegation.capability !== 'restrictedEnrollmentAndFirstRun') return false;
-    return await verifyPrivateProvisionBrokerArmV1(arm, accountSigningPublicKey)
-        && await verifyRestrictedArmingDelegationV1({ delegation: arm.armingDelegation, accountMlDsa65Pk: accountSigningPublicKey });
-}
-
-/** Prove that what the Account signed in the clear is what it sealed, and that the operator's grant covers it. */
-async function openFundedEscrow(input: Readonly<{
-    arm: PrivateProvisionBrokerArmV1;
-    key: PrivateProvisionBrokerKey;
-    fundingGrant: Readonly<{ resourceTier: string; maxLeaseSeconds: number }>;
-}>) {
-    const { arm, key, fundingGrant } = input;
+/** What was signed in the clear, for the Home to read, is what was sealed for the Broker. */
+async function sealsWhatItShows(arm: PrivateProvisionBrokerArmV1, key: PrivateProvisionBrokerKey): Promise<boolean> {
     const opened = await openPrivateProvisionBrokerArmV1(key, arm);
-    if (!opened) return null;
-    const { material } = opened;
-    const preset = material.scopedPreset;
-    if (material.hostedWakeCredential !== undefined || !preset
-        || material.scope.homeId !== arm.homeId || material.scope.accountId !== arm.accountId
-        || material.scope.automationId !== arm.automationId || material.scope.templateVersion !== arm.templateVersion
-        || material.scope.armingGrantId !== arm.armId || material.scope.presetId !== arm.presetId
+    const preset = opened?.material.scopedPreset;
+    if (!opened || !preset) return false;
+    const { scope, hostedWakeCredential } = opened.material;
+    if (hostedWakeCredential !== undefined || scope.homeId !== arm.homeId || scope.accountId !== arm.accountId
+        || scope.automationId !== arm.automationId || scope.templateVersion !== arm.templateVersion
+        || scope.armingGrantId !== arm.armId || scope.presetId !== arm.presetId
         || preset.homeId !== arm.homeId || preset.id !== arm.presetId
         || createCanonicalJsonSigningInput(preset.content.funding ?? null) !== createCanonicalJsonSigningInput(arm.funding)
-        || digestPrivateProvisionBrokerSetupV1(preset) !== arm.setupDigest
-        || resolveSandboxResourceTier(arm.funding.size) !== fundingGrant.resourceTier
-        || arm.maxLeaseSeconds !== fundingGrant.maxLeaseSeconds) return null;
-    const seed = decodeCanonicalBase64UrlFixedLength(opened.delegateSigningSeed, 32);
+        || digestPrivateProvisionBrokerSetupV1(preset) !== arm.setupDigest) return false;
+    const seed = await readDelegateSeed(arm, opened.delegateSigningSeed);
+    seed?.fill(0);
+    return seed !== null;
+}
+
+/** Signed with the key only the Broker can have opened, so nobody in between can say that a Workflow is off. */
+async function createWithdrawalReceipt(
+    arm: PrivateProvisionBrokerArmV1, key: PrivateProvisionBrokerKey,
+): Promise<PrivateProvisionBrokerArmWithdrawalReceiptV1 | null> {
+    const opened = await openPrivateProvisionBrokerArmV1(key, arm);
+    const seed = opened && await readDelegateSeed(arm, opened.delegateSigningSeed);
     if (!seed) return null;
     try {
-        return await matchesDelegateSigningKey(arm, seed) ? opened : null;
+        const { brokerId, homeId, accountId, armId, automationId, templateVersion, triggerId } = arm;
+        const unsigned = { v: 1 as const, brokerId, homeId, accountId, armId, automationId, templateVersion, triggerId, state: 'withdrawn' as const };
+        return PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.parse({ ...unsigned, receiptSignature: encodeBase64(await signAccountMlDsa65(
+            createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1(unsigned), seed, length => new Uint8Array(randomBytes(length)),
+        ), 'base64url') });
     } finally {
         seed.fill(0);
     }
 }
 
-async function matchesDelegateSigningKey(arm: PrivateProvisionBrokerArmV1, seed: Uint8Array): Promise<boolean> {
-    return encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') === arm.armingDelegation.delegate.mlDsa65Pk;
-}
-
-async function verifiesWithdrawal(input: z.output<typeof PrivateProvisionBrokerArmWithdrawalV1Schema>, accountSigningPublicKey: string): Promise<boolean> {
-    const signature = decodeCanonicalBase64UrlFixedLength(input.accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
-    const accountKey = decodeCanonicalBase64UrlFixedLength(accountSigningPublicKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
-    if (!signature || !accountKey) return false;
-    const { accountSignature: _accountSignature, ...unsigned } = input;
-    return await verifyAccountMlDsa65(createPrivateProvisionBrokerArmWithdrawalSigningInputV1(unsigned), signature, accountKey);
-}
-
-async function createWithdrawalReceipt(input: Readonly<{
-    arm: PrivateProvisionBrokerArmV1;
-    key: PrivateProvisionBrokerKey;
-}>): Promise<PrivateProvisionBrokerArmWithdrawalReceiptV1 | null> {
-    const opened = await openPrivateProvisionBrokerArmV1(input.key, input.arm);
-    if (!opened) return null;
-    const seed = decodeCanonicalBase64UrlFixedLength(opened.delegateSigningSeed, 32);
-    if (!seed) return null;
-    try {
-        if (!await matchesDelegateSigningKey(input.arm, seed)) return null;
-        const unsigned = {
-            v: 1 as const,
-            brokerId: input.arm.brokerId,
-            homeId: input.arm.homeId,
-            accountId: input.arm.accountId,
-            armId: input.arm.armId,
-            automationId: input.arm.automationId,
-            templateVersion: input.arm.templateVersion,
-            triggerId: input.arm.triggerId,
-            state: 'withdrawn' as const,
-        };
-        return PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.parse({
-            ...unsigned,
-            receiptSignature: encodeBase64(await signAccountMlDsa65(
-                createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1(unsigned), seed,
-                length => new Uint8Array(randomBytes(length)),
-            ), 'base64url'),
-        });
-    } finally {
-        seed.fill(0);
-    }
-}
-
-function withdrawalReceiptReference(arm: PrivateProvisionBrokerArmV1) {
-    return {
-        v: 1 as const,
-        brokerId: arm.brokerId,
-        homeId: arm.homeId,
-        accountId: arm.accountId,
-        armId: arm.armId,
-        automationId: arm.automationId,
-        templateVersion: arm.templateVersion,
-        triggerId: arm.triggerId,
-        delegatePublicKey: arm.armingDelegation.delegate.mlDsa65Pk,
-    };
-}
-
-async function verifyStoredWithdrawalReceipt(result: unknown, arm: PrivateProvisionBrokerArmV1) {
-    const stored = PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.safeParse(result);
-    return stored.success && await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(stored.data, withdrawalReceiptReference(arm))
-        ? stored.data : null;
-}
-
-async function verifyStoredProvisionReceipt(result: unknown, arm: PrivateProvisionBrokerArmV1) {
+async function verifyStoredProvisionReceipt(result: unknown, occurrence: PrivateProvisionBrokerOccurrenceV1) {
     const stored = PrivateProvisionBrokerOperationReceiptV1Schema.safeParse(result);
-    return stored.success && await verifyPrivateProvisionBrokerOperationReceiptV1(stored.data, arm) ? stored.data : null;
-}
-
-function readExactProvisionSchedule(
-    arm: PrivateProvisionBrokerArmV1,
-    request: PrivateProvisionBrokerOperationRequestV1,
-) {
-    const schedule = arm.trigger.schedule;
-    if (schedule.kind !== 'once' || request.occurrence.kind !== 'schedule') return null;
-    return request.brokerId === arm.brokerId && request.armId === arm.armId && request.operationId === arm.operationId
-        && request.triggerId === arm.triggerId && request.runId === arm.runId && request.managedId === arm.managedId
-        && request.occurrence.scheduledFor === schedule.scheduledAt ? schedule : null;
-}
-
-function exactOperationCorrelation(arm: PrivateProvisionBrokerArmV1, input: Readonly<{
-    brokerId: string; armId: string; operationId: string; runId: string; managedId: string;
-}>): boolean {
-    return input.brokerId === arm.brokerId && input.armId === arm.armId && input.operationId === arm.operationId
-        && input.runId === arm.runId && input.managedId === arm.managedId;
-}
-
-function operationDigest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvisionBrokerOperationRequestV1,
-    fundingGrant: Readonly<{
-        resourceTier: string; rateMicrosPerHour: number;
-        maxLeaseSeconds: number; reservedCredits: number; maxSpendMicros: number;
-    }>): string {
-    return `sha256:${computeSha256HexDigest(createCanonicalJsonSigningInput({
-        armId: arm.armId,
-        runId: arm.runId,
-        operationId: arm.operationId,
-        managedId: arm.managedId,
-        triggerId: arm.triggerId,
-        occurrence: request.occurrence,
-        setupDigest: arm.setupDigest,
-        leaseExpiresAt: request.leaseExpiresAt,
-        reservation: fundingGrant,
-    }))}`;
+    return stored.success && await verifyPrivateProvisionBrokerOperationReceiptV1(stored.data, occurrence) ? stored.data : null;
 }
 
 function createRequestAbortSignal(reply: FastifyReply) {
@@ -232,6 +123,8 @@ function createRequestAbortSignal(reply: FastifyReply) {
 export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, settings: Readonly<{
     brokerId: string;
     key: PrivateProvisionBrokerKey;
+    /** Keys this Broker had before. They open the Workflows people signed while one of them was current. */
+    previousKeys?: readonly PrivateProvisionBrokerKey[];
     store: PrivateProvisionBrokerStore;
     authenticatedHome: (request: FastifyRequest) => string | undefined;
     fetchProvider?: typeof fetch;
@@ -239,72 +132,49 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
     computeEnv?: NodeJS.ProcessEnv;
 }>) {
     const env = settings.computeEnv ?? {};
+    const keyOf = (arm: PrivateProvisionBrokerArmV1) =>
+        [settings.key, ...settings.previousKeys ?? []].find(key => key.keyId === arm.envelope.keyId);
+
+    app.post(PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1, async (): Promise<PrivateProvisionBrokerPublicKeyV1> => ({
+        brokerId: settings.brokerId, keyId: settings.key.keyId, publicKey: encodeBase64(settings.key.publicKey, 'base64url'),
+    }));
+
     app.post(PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, async (request, reply) => {
         const parsed = requestSchema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send(brokerUnavailable());
 
         if ('arm' in parsed.data) {
-            const arm = parsed.data.arm;
-            if (arm.brokerId !== settings.brokerId) return reply.code(400).send(brokerUnavailable());
-            if (arm.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
-            const fundingAdmission = await settings.store.readFundingAdmission({
-                brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId,
-            }).catch(() => null);
-            if (fundingAdmission === null) return reply.code(503).send(brokerUncertain());
-            const enrollment = fundingAdmission?.enrollment;
-            if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
-                || !matchesBrokerKey(enrollment, settings.key)
-                || arm.envelope.keyId !== settings.key.keyId
-                || !await verifiesArm(arm, enrollment.accountSigningPublicKey)) {
+            const { arm } = parsed.data;
+            const { brokerId, armId, homeId, accountId } = arm;
+            if (brokerId !== settings.brokerId) return reply.code(400).send(brokerUnavailable());
+            if (homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
+            const key = keyOf(arm);
+            if (!key || arm.armingDelegation.capability !== 'restrictedEnrollmentAndFirstRun' || !await verifyPrivateProvisionBrokerArmV1(arm)
+                || !await verifyRestrictedArmingDelegationV1({ delegation: arm.armingDelegation, accountMlDsa65Pk: arm.accountSigningPublicKey })) {
                 return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
             }
-            const fundingGrant = fundingAdmission.fundingGrant;
-            if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId
-                || !await openFundedEscrow({ arm, key: settings.key, fundingGrant })) {
-                return reply.code(400).send(brokerUnavailable());
-            }
-            const pinned = await settings.store.pinVerifiedArm({
-                brokerId: arm.brokerId,
-                homeId: arm.homeId,
-                accountId: arm.accountId,
-                fundingGrantId: arm.fundingGrantId,
-                armId: arm.armId,
-                automationId: arm.automationId,
-                templateVersion: arm.templateVersion,
-                triggerId: arm.triggerId,
-                serializedArm: createCanonicalJsonSigningInput(arm),
-            }).catch(() => null);
+            if (!await sealsWhatItShows(arm, key)) return reply.code(400).send(brokerUnavailable());
+            const pinned = await settings.store.pinForm({ brokerId, armId, homeId, accountId,
+                serializedArm: createCanonicalJsonSigningInput(arm) }).catch(() => null);
             return pinned === null ? reply.code(503).send(brokerUncertain())
                 : pinned ? { state: 'armed' } : reply.code(409).send(brokerUnavailable());
         }
 
-        const withdrawal = parsed.data.withdrawal;
+        const { withdrawal } = parsed.data;
         if (withdrawal.brokerId !== settings.brokerId) return reply.code(400).send(brokerUnavailable());
         if (withdrawal.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
-        const current = await settings.store.readProvisionAdmission({ brokerId: settings.brokerId, armId: withdrawal.armId }).catch(() => null);
-        if (current === null) return reply.code(503).send(brokerUncertain());
-        if (!current || current.arm.homeId !== withdrawal.homeId || current.arm.accountId !== withdrawal.accountId
-            || current.arm.automationId !== withdrawal.automationId || current.arm.templateVersion !== withdrawal.templateVersion
-            || current.arm.triggerId !== withdrawal.triggerId) return reply.code(403).send(brokerUnavailable());
-        const arm = parsePinnedArm(current.arm.serializedArm);
-        if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
-        const enrollment = current.enrollment;
-        if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
-            || !matchesBrokerKey(enrollment, settings.key)
-            || !await verifiesWithdrawal(withdrawal, enrollment.accountSigningPublicKey)) {
-            return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
+        try {
+            const current = await settings.store.readForm(settings.brokerId, withdrawal.armId);
+            const arm = current && readPinnedArm(current.form.serializedArm);
+            if (!arm || !await verifyPrivateProvisionBrokerArmWithdrawalV1(withdrawal, arm)) {
+                return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
+            }
+            await settings.store.withdrawForm(arm.brokerId, arm.armId);
+            const key = keyOf(arm);
+            return (key && await createWithdrawalReceipt(arm, key)) ?? reply.code(503).send(brokerUncertain());
+        } catch {
+            return reply.code(503).send(brokerUncertain());
         }
-        const consumed = await settings.store.consumeWithdrawal(current.arm).catch(() => null);
-        if (!consumed) return reply.code(409).send(brokerUnavailable());
-        if (consumed.kind === 'replay') {
-            return await verifyStoredWithdrawalReceipt(consumed.result, arm) ?? reply.code(503).send(brokerUncertain());
-        }
-        const receipt = await createWithdrawalReceipt({ arm, key: settings.key });
-        if (!receipt) return reply.code(503).send(brokerUncertain());
-        const selector = { brokerId: arm.brokerId, armId: arm.armId };
-        if (await settings.store.settleWithdrawal(selector, receipt).catch(() => false)) return receipt;
-        const durable = await settings.store.readWithdrawalOutcome(selector).catch(() => undefined);
-        return await verifyStoredWithdrawalReceipt(durable, arm) ?? reply.code(503).send(brokerUncertain());
     });
 
     app.post(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, async (request, reply) => {
@@ -313,170 +183,72 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         const operation = parsed.data;
         const authenticatedHome = settings.authenticatedHome(request);
         if (!authenticatedHome) return reply.code(403).send(brokerUnavailable());
-        const selector = { brokerId: settings.brokerId, armId: operation.armId };
-        const isProvisionAdmission = operation.operation === 'managed.provision';
-        const admission = isProvisionAdmission
-            ? await settings.store.readProvisionAdmission(selector).catch(() => null)
-            : undefined;
-        const current = isProvisionAdmission
-            ? admission
-            : await settings.store.readPinnedArm(selector).catch(() => null);
+        const { brokerId, armId, scheduledFor } = operation;
+        const { store } = settings;
+        const current = await store.readForm(brokerId, armId).catch(() => null);
         if (current === null) return reply.code(503).send(brokerUncertain());
         if (!current) return reply.code(409).send(brokerUnavailable());
-        if (current.arm.homeId !== authenticatedHome) return reply.code(403).send(brokerUnavailable());
-        if (isProvisionAdmission && current.withdrawn) return reply.code(403).send(brokerUnavailable());
+        if (current.form.homeId !== authenticatedHome) return reply.code(403).send(brokerUnavailable());
+        const { operationId } = derivePrivateProvisionBrokerIdsV1(current.form, scheduledFor);
+        const fetchProvider = settings.fetchProvider ?? globalThis.fetch;
 
         if (operation.operation !== 'managed.provision') {
-            const erasureAccountId = operation.operation === 'managed.lifecycle' ? operation.erasureAccountId : undefined;
-            if (erasureAccountId !== undefined && current.arm.accountId !== erasureAccountId) {
-                return reply.code(403).send(brokerUnavailable());
-            }
-            const readPersisted = async () => await settings.store.readProvisionOperation({
-                brokerId: settings.brokerId, operationId: operation.operationId });
-            let persisted = await readPersisted().catch(() => null);
-            if (persisted === null) return reply.code(503).send(brokerUncertain());
-            if (erasureAccountId !== undefined) {
-                const cleaned = privateProvisionErasureCleanupOutcomeSchema.safeParse(persisted?.result);
-                if (persisted && cleaned.success) {
-                    if (persisted.arm.homeId !== authenticatedHome || persisted.arm.accountId !== erasureAccountId
-                        || persisted.arm.armId !== current.arm.armId || cleaned.data.runId !== operation.runId
-                        || cleaned.data.managedId !== operation.managedId) return reply.code(403).send(brokerUnavailable());
-                    return { state: 'cleaned' };
-                }
-                if (persisted && current.withdrawn && isProviderRefusedProvisionResult(persisted.result)) {
-                    if (persisted.arm.homeId !== authenticatedHome || persisted.arm.accountId !== erasureAccountId
-                        || persisted.arm.armId !== current.arm.armId) return reply.code(403).send(brokerUnavailable());
-                    // The provider refused this create and no other entry gets it any more. Account close may have shredded the arm.
-                    return { state: 'cleaned' };
-                }
-                if (!persisted && current.withdrawn && current.arm.serializedArm === '') {
-                    // An admitted arm answers only for its own recorded operation, matched above.
-                    const admitted = await settings.store.hasArmOperation(current.arm).catch(() => null);
-                    if (admitted === null) return reply.code(503).send(brokerUncertain());
-                    if (admitted) return reply.code(403).send(brokerUnavailable());
-                    // The Account-close owner already shredded this never-admitted arm under its admission lock.
-                    return { state: 'cleaned' };
-                }
-            }
-            const arm = parsePinnedArm(current.arm.serializedArm);
-            if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
-            if (!exactOperationCorrelation(arm, operation)) return reply.code(403).send(brokerUnavailable());
-            const holdsNothing = () => persisted === undefined || isProviderRefusedProvisionResult(persisted?.result);
-            if (holdsNothing() && operation.operation === 'managed.lifecycle' && operation.intent === 'cleanup') {
-                try {
-                    // Withdrawal shares the provision admission lock, so no late request can allocate after it,
-                    // neither at the first entry nor at the next one after a refusal.
-                    const withdrawal = await settings.store.consumeWithdrawal(current.arm);
-                    persisted = await readPersisted();
-                    if (withdrawal && holdsNothing()) return { state: 'cleaned' };
-                } catch {
-                    return reply.code(503).send(brokerUncertain());
-                }
-            }
-            if (!persisted || !matchesPinnedArm(arm, persisted.arm)) return reply.code(409).send(brokerUnavailable());
-
+            const erasure = operation.operation === 'managed.lifecycle' && operation.erasureAccountId !== undefined;
+            if (erasure && current.form.accountId !== operation.erasureAccountId) return reply.code(403).send(brokerUnavailable());
             const abort = createRequestAbortSignal(reply);
             try {
-                if (operation.operation === 'managed.provision.complete') {
-                    if (persisted.completion !== null && persisted.completion !== undefined) {
-                        const completed = PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.safeParse(persisted.completion);
-                        return completed.success ? completed.data : reply.code(503).send(brokerUncertain());
-                    }
-                    let completed;
-                    try {
-                        completed = await completePrivateProvisionBrokerOperation({
-                            store: settings.store,
-                            env,
-                            brokerId: settings.brokerId,
-                            operation: persisted,
-                            request: operation,
-                            signal: abort.signal,
-                            fetchProvider: settings.fetchProvider ?? globalThis.fetch,
-                        });
-                    } catch (error) {
-                        if (error instanceof ManagedMachineNativeRefusal) return reply.code(409).send(brokerFailure(error.code));
-                        return reply.code(503).send(brokerUncertain());
-                    }
-                    if (!completed) return reply.code(409).send(brokerUnavailable());
-                    const durable = await settings.store.settleCompletion(operation.operationId, completed).catch(() => undefined);
-                    const accepted = PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.safeParse(durable);
-                    return accepted.success ? accepted.data : reply.code(503).send(brokerUncertain());
+                if (operation.operation === 'managed.lifecycle' && operation.intent === 'cleanup') {
+                    // A due time without a computer is closed for good, so no late request can still make one.
+                    const cleaned = await store.closeUnmade({ brokerId, armId, operationId, scheduledFor })
+                        ? { state: 'cleaned' } : await store.readCleaned(operationId);
+                    if (cleaned) return cleaned;
                 }
+                const persisted = await store.readOperation(operationId);
+                const arm = readPinnedArm(current.form.serializedArm);
+                if (!persisted || !arm) return reply.code(409).send(brokerUnavailable());
 
-                let lifecycle;
-                try {
-                    lifecycle = await runPrivateProvisionBrokerLifecycle({
-                        store: settings.store,
-                        env,
-                        operation: persisted,
-                        arm,
-                        request: operation,
-                        signal: abort.signal,
-                        fetchProvider: settings.fetchProvider ?? globalThis.fetch,
-                    });
-                } catch (error) {
-                    if (error instanceof ManagedMachineNativeRefusal) return reply.code(409).send(brokerFailure(error.code));
-                    return reply.code(503).send(brokerUncertain());
+                if (operation.operation === 'managed.provision.complete') {
+                    if (persisted.completion != null) {
+                        return PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.parse(persisted.completion);
+                    }
+                    const completed = await completePrivateProvisionBrokerOperation({
+                        env, arm, operation: persisted, request: operation, signal: abort.signal, fetchProvider });
+                    if (!completed) return reply.code(409).send(brokerUnavailable());
+                    return PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.parse(await store.settleCompletion(operationId, completed));
                 }
-                if (lifecycle?.state === 'cleaned' && erasureAccountId !== undefined) {
-                    const recorded = await settings.store.settleErasureCleanup({
-                        operationId: persisted.operationId,
-                        arm: persisted.arm,
-                        outcome: { state: 'cleaned', runId: arm.runId, managedId: arm.managedId },
-                    }).catch(() => false);
-                    return recorded ? { state: 'cleaned' } : reply.code(503).send(brokerUncertain());
-                }
-                return lifecycle ? lifecycle : reply.code(409).send(brokerUnavailable());
+                const lifecycle = await runPrivateProvisionBrokerLifecycle({
+                    store, env, arm, operation: persisted, request: operation, signal: abort.signal, fetchProvider });
+                if (!lifecycle) return reply.code(409).send(brokerUnavailable());
+                if (lifecycle.state === 'cleaned') await store.settleCleanup({ brokerId, armId, operationId, outcome: lifecycle, erasure });
+                return erasure && lifecycle.state === 'cleaned' ? { state: 'cleaned' } : lifecycle;
+            } catch (error) {
+                if (error instanceof ManagedMachineNativeRefusal) return reply.code(409).send(brokerFailure(error.code));
+                return reply.code(503).send(brokerUncertain());
             } finally {
                 abort.dispose();
             }
         }
 
-        const arm = parsePinnedArm(current.arm.serializedArm);
-        if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
-        const schedule = readExactProvisionSchedule(arm, operation);
-        if (!schedule) return reply.code(403).send(brokerUnavailable());
-        if (Date.now() < schedule.scheduledAt) return reply.code(409).send(brokerUnavailable());
-        const fundingGrant = admission?.fundingGrant;
-        if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId) {
+        const arm = readPinnedArm(current.form.serializedArm);
+        if (!arm || current.withdrawn) return reply.code(403).send(brokerUnavailable());
+        if (!isPrivateBrokerDueOccurrence({ schedule: arm.trigger.schedule, startsAt: arm.startsAt }, scheduledFor, Date.now())) {
             return reply.code(409).send(brokerUnavailable());
         }
-        const enrollment = admission?.enrollment;
-        if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
-            || !matchesBrokerKey(enrollment, settings.key)
-            || !await verifiesArm(arm, enrollment.accountSigningPublicKey)) {
-            return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
-        }
-        const material = await openFundedEscrow({ arm, key: settings.key, fundingGrant });
+        const key = keyOf(arm);
+        const material = key && await openPrivateProvisionBrokerArmV1(key, arm);
         if (!material) return reply.code(409).send(brokerUnavailable());
-        const [home, compute] = await Promise.all([
-            settings.store.readHomeConnectionDescriptor({ brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId }), loadHomeCompute(env),
-        ]).catch(() => []);
-        if (!home || !compute || home.homeId !== arm.homeId) return reply.code(503).send(brokerUncertain());
+        const compute = await loadHomeCompute(env).catch(() => null);
+        if (!compute) return reply.code(503).send(brokerUncertain());
         // The Home only names the entry. What it stands for comes from the Broker's own list.
         const entry = compute.providers.find(item => item.entry.id === operation.provider);
         const launch = entry ? readHomeComputerLaunch(entry, arm.funding.size) : null;
-        const consumed = await settings.store.consumeProvision({
-            brokerId: arm.brokerId,
-            homeId: arm.homeId,
-            accountId: arm.accountId,
-            fundingGrantId: arm.fundingGrantId,
-            armId: arm.armId,
-            automationId: arm.automationId,
-            templateVersion: arm.templateVersion,
-            triggerId: arm.triggerId,
-            scheduledFor: operation.occurrence.scheduledFor,
-            operationId: operation.operationId,
-            digest: operationDigest(arm, operation, fundingGrant),
-            leaseExpiresAt: operation.leaseExpiresAt,
-            reservation: fundingGrant,
-            provider: operation.provider,
-            launch,
-        }).catch(() => undefined);
+        const consumed = await store.consumeProvision({ brokerId, armId, operationId, scheduledFor, launch,
+            leaseExpiresAt: operation.leaseExpiresAt, maxLeaseSeconds: arm.maxLeaseSeconds, provider: operation.provider }).catch(() => undefined);
         if (consumed === undefined) return reply.code(503).send(brokerUncertain());
         if (!consumed) return launch ? reply.code(403).send(brokerUnavailable()) : reply.code(409).send(brokerFailure('provider_unavailable'));
+        const occurrence = { arm, scheduledFor };
         if (consumed.kind === 'replay') {
-            return await verifyStoredProvisionReceipt(consumed.result, arm) ?? reply.code(503).send(brokerUncertain());
+            return await verifyStoredProvisionReceipt(consumed.result, occurrence) ?? reply.code(503).send(brokerUncertain());
         }
         const nothingMade = (code: string) => ({ state: 'nothing_made', code }) satisfies z.input<typeof PrivateProvisionBrokerOperationResultV1Schema>;
         if (consumed.nativeResult?.kind === 'rejected') return nothingMade(consumed.nativeResult.code);
@@ -487,20 +259,16 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             try {
                 receipt = await provisionPrivateProvisionBrokerOperation({
                     arm,
-                    fundingGrant: consumed.fundingGrant,
+                    operation: consumed.operation,
                     material,
                     env,
-                    home,
-                    launch: consumed.launch,
-                    expiresAt: consumed.expiresAt,
-                    request: operation,
                     ...(consumed.nativeResult ? { retainedResult: consumed.nativeResult } : {}),
                     async reportResult(result) {
-                        await settings.store.recordNativeProvisionResult(arm.operationId, operation.provider, result);
+                        await store.recordNativeProvisionResult(operationId, operation.provider, result);
                         if (result.kind === 'rejected') refusal = result.code;
                     },
                     signal: abort.signal,
-                    fetchProvider: settings.fetchProvider ?? globalThis.fetch,
+                    fetchProvider,
                 });
             } catch (error) {
                 if (refusal) return nothingMade(refusal);
@@ -508,10 +276,10 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                 return reply.code(503).send(brokerUncertain());
             }
             if (!receipt) return reply.code(503).send(brokerUncertain());
-            if (await settings.store.settleProvision(operation.operationId, receipt).catch(() => false)) return receipt;
+            if (await store.settleProvision(operationId, receipt).catch(() => false)) return receipt;
             // A concurrent finisher or lost UPDATE acknowledgement can leave a different durable receipt.
-            const durable = await settings.store.readOutcome(operation.operationId).catch(() => undefined);
-            return await verifyStoredProvisionReceipt(durable?.result, arm) ?? reply.code(503).send(brokerUncertain());
+            const durable = await store.readOperation(operationId).catch(() => undefined);
+            return await verifyStoredProvisionReceipt(durable?.result, occurrence) ?? reply.code(503).send(brokerUncertain());
         } finally {
             abort.dispose();
         }

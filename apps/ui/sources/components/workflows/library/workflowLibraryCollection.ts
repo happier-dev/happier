@@ -40,8 +40,9 @@ export type WorkflowLibraryRecordRow = LibraryRecordFacts & (Readonly<{
     triggerOpenTargets: readonly AccountWorkflowOpenTarget[];
 }>);
 
-/** Turned off as a whole: the set or every trigger it has. */
+/** Turned off as a whole: the set or every trigger it has. One that may still start isn't off yet. */
 export function isWorkflowLibraryTriggerSetOff(set: WorkflowTriggerSetV1): boolean {
+    if (set.turnOffPending) return false;
     return !set.enabled || (set.triggers.length > 0 && set.triggers.every(trigger => !trigger.enabled));
 }
 
@@ -62,7 +63,8 @@ export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1, 
         ...(inline === null ? {} : { form: 'clause' }),
     });
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
-    const triggerSummary = cloudSchedule ? joinHappierFacts(summary,
+    const triggerSummary = set.turnOffPending ? joinHappierFacts(t('workflows.triggers.custody.turnOffPending.title'), summary)
+        : cloudSchedule ? joinHappierFacts(summary,
         cloudSchedule.schedule.kind === 'cron' ? cloudSchedule.schedule.timezone : null, t('setupOnboarding.relayCloudTitle')) : summary;
     // Automatic deployment observers can store their Environment identity as the name.
     const named = set.name === set.automationId || set.name === set.observationOnly?.deploymentEnvironment?.environmentId

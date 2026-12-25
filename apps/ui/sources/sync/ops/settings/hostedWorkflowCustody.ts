@@ -4,6 +4,8 @@ import type { AutomationRequestContext } from '@/sync/api/automations/apiAutomat
 import { getAutomationHostedEscrowSetting, setAutomationHostedEscrowSetting } from '@/sync/api/automations/apiAutomations';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
+import { readBrokerDigestToRemember } from './provisionBroker';
+
 /** `unfinished`: only one of the two records holds, so nothing new may be sent and the person decides again. */
 export type HostedWorkflowCustodyChoice = 'off' | 'on' | 'unfinished';
 
@@ -28,15 +30,22 @@ export async function readHostedWorkflowCustody(
 /**
  * Changes both records. The Allow is written last and cleared first, so it is never there without
  * the Home's setting. A failure between the two throws and leaves the choice `unfinished`.
+ * Turning it off also turns off, through this Home, every Workflow a Broker may start. One whose Broker
+ * can't be reached, or whose content can't be opened, stays marked in its own place; one that couldn't be saved as off leaves the choice `unfinished`.
  */
 export async function setHostedWorkflowCustody(
-    account: AutomationRequestContext & Pick<LazyActionAccountContext, 'credentials' | 'mutateRawSettings'>,
+    account: AutomationRequestContext & Pick<LazyActionAccountContext, 'credentials' | 'mutateRawSettings' | 'assertCurrent'>,
     { enabled }: AutomationV3HostedEscrowSetting,
+    turnOffWorkflows: (signal?: AbortSignal) => Promise<void>,
     signal?: AbortSignal,
 ): Promise<AutomationV3HostedEscrowSetting> {
+    const hostedWorkflowCustodyBrokerDigest = enabled ? await readBrokerDigestToRemember(account, signal) : null;
     const storeAllow = () => account.mutateRawSettings(
-        raw => ({ ...raw, hostedWorkflowCustodyAllowed: enabled }), signal ? { signal } : undefined);
-    if (!enabled) await storeAllow();
+        raw => ({ ...raw, hostedWorkflowCustodyAllowed: enabled, hostedWorkflowCustodyBrokerDigest }), signal ? { signal } : undefined);
+    if (!enabled) {
+        await storeAllow();
+        await turnOffWorkflows(signal);
+    }
     const home = await setAutomationHostedEscrowSetting(account.credentials, { enabled }, account, signal);
     if (home.enabled) await storeAllow();
     return home;

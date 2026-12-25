@@ -1,12 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Pool } from 'pg';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, type PrivateProvisionBrokerArmV1,
+import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -29,7 +28,6 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { computeProviderSettings, createSignedArm } from './privateProvisionBroker.testFixture';
-import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 
 const homeId = `srv_${'h'.repeat(32)}`;
 const brokerId = 'private-broker';
@@ -49,7 +47,8 @@ afterEach(async () => {
  * Only the provider's web address and the computer behind it are stand-ins.
  */
 async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; broker: readonly string[] }>,
-    alter: (arm: PrivateProvisionBrokerArmV1) => object = arm => arm, funding: PrivateProvisionBrokerArmV1['funding'] = { kind: 'home', size: 'small' }) {
+    alter: (arm: PrivateProvisionBrokerArmV1) => object = arm => arm, funding: PrivateProvisionBrokerArmV1['funding'] = { kind: 'home', size: 'small' },
+    schedule?: Parameters<typeof createSignedArm>[0]['schedule'], firstDueAt = Date.now() - 1_000) {
     const home = await createLightSqliteHarness({ tempDirPrefix: 'private-home-providers-', initAuth: true, initEncrypt: true,
         env: { ...homeGuestCliEnv(), ...computeProviderSettings(lists.home, 'boat'), HAPPIER_SERVER_IDENTITY_ID: homeId,
             HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }), HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin,
@@ -58,24 +57,13 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const { accountId, currentRecipient } = await createRotatedE2eeAccount({ seed: 82 });
     // The fixture rotates the recovery seed by twelve before publishing its current key.
     const recoverySecret = new Uint8Array(32).fill(94);
-    const fundingGrantId = 'funding-a';
     const wrapping = await createXWingDraft11Recipient(new Uint8Array(randomBytes(32)));
     const key = { keyId: 'wrap-key', publicKey: wrapping.publicKey, privateKey: wrapping.secretKey };
-    const { arm, accountSigningPublicKey } = await createSignedArm({ brokerId, homeId, accountId, fundingGrantId, ...key, recoverySecret,
-        funding, scheduledAt: Date.now() - 1_000, maxLeaseSeconds: 3_600 });
+    const { arm, scheduledFor, runId, managedId } = await createSignedArm({ brokerId, homeId, accountId, ...key, recoverySecret,
+        funding, schedule, scheduledAt: firstDueAt, maxLeaseSeconds: 3_600 });
 
     const storage = await createBrokerTestDatabase();
     closing.push(() => storage.close());
-    const operator = new Pool({ connectionString: storage.url });
-    const store = await connectPrivateProvisionBrokerStore(operator);
-    await store.pinVerifiedEnrollment({ brokerId, homeId, accountId, fundingGrantId, accountSigningPublicKey,
-        wrappingKeyId: key.keyId, wrappingPublicKey: encodeBase64(key.publicKey, 'base64url') });
-    await store.pinOperatorFundingGrant({ brokerId, homeId, accountId, fundingGrantId, billingAdjustmentKey: 'grant-a', resourceTier: 'standard_2vcpu_4gb',
-        rateMicrosPerHour: 400_000, maxLeaseSeconds: 3_600, reservedCredits: 1_000, maxSpendMicros: 400_000 });
-    await store.pinHomeConnectionDescriptor({ brokerId, homeId, fundingGrantId, descriptor: { v: 1, homeServerIdentityId: homeId,
-        canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] } });
-    await operator.end();
-
     const web = createBoatWeb(homeId);
     const vendor: { calls: { key: string; call: string }[]; answersCreate?: (key: string) => Response | undefined } = { calls: [] };
     const brokerEnv: NodeJS.ProcessEnv = { ...computeProviderSettings(lists.broker, 'boat') };
@@ -113,15 +101,14 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
         recipientCensus: census.recipients, randomBytes, actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey } });
     await db.managedMachinePreset.create({ data: { id: arm.presetId, homeId, custodianAccountId: accountId, name: 'My computer',
         launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] }) } });
-    const { automationId, templateVersion, triggerId, managedId } = arm;
+    const { automationId, templateVersion, triggerId } = arm;
     await db.automation.create({ data: { id: automationId, accountId, name: 'At night', enabled: true, templateVersion, templateCiphertext: 'sealed-workflow',
         armedWorkflowGrant: { v: 1, homeId, accountId, automationId, templateVersion, armingGrantId: arm.armId, resources: [],
             issuerMode: 'private_provision_broker', brokerArm: alter(arm), tokenEpoch: 0,
             recipientBindingDigest: encodeBase64(new Uint8Array(randomBytes(32)), 'base64url') } } });
-    const scheduledFor = arm.trigger.schedule.scheduledAt;
     const occurrence = { v: 1, kind: 'schedule', scheduledFor } as const;
     const at = new Date(scheduledFor);
-    await db.automationRun.create({ data: { id: arm.runId, accountId, automationId, scheduledAt: at, dueAt: at, triggerId, causeTriggerKind: 'schedule',
+    await db.automationRun.create({ data: { id: runId, accountId, automationId, scheduledAt: at, dueAt: at, triggerId, causeTriggerKind: 'schedule',
         causeTriggerRevision: 1, causeScheduledFor: at, causeOccurredAt: at, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
         executionInputEnvelope: 'sealed-workflow', admittedPresetPlacement: { kind: 'hosted', homeId, presetId: arm.presetId, templateVersion } } });
     await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits: 10_000, key: 'hours' }));
@@ -133,10 +120,10 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const errors: unknown[] = [];
     const row = () => db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
     return {
-        web, vendor, brokerEnv, arm, row,
+        web, vendor, brokerEnv, managedId, row,
         /** Everything the Home asked the Broker, in short. */
         asked: () => requests.map(({ operation, provider, intent }) => [operation, provider ?? intent].filter(Boolean).join(' ')),
-        run: () => db.automationRun.findUniqueOrThrow({ where: { id: arm.runId } }),
+        run: () => db.automationRun.findUniqueOrThrow({ where: { id: runId } }),
         lease: () => db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } }),
         why: () => errors.map(error => error instanceof Error ? error.stack : String(error)).join('\n'),
         start() {
@@ -150,9 +137,13 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
                     input: { homeId, managedId, when: 'now', expectedRevision: (await row()).intentRevision, ...input } } });
             expect(response.statusCode, response.body).toBe(200);
         },
+        /** A Home that asks for a computer of any due time. */
+        askBrokerAt: async (scheduledFor: number, leaseExpiresAt: number) => (await ask(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, JSON.stringify({ v: 1,
+            operation: 'managed.provision', brokerId, armId: arm.armId, scheduledFor, provider: 'first', leaseExpiresAt }))).statusCode,
+        managedIdAt: (scheduledFor: number) => derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).managedId,
         /** A Home that asks for another entry than the one the Broker recorded. */
         askBrokerFor: async (provider: string) => (await ask(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, JSON.stringify({ v: 1, operation: 'managed.provision',
-            brokerId, armId: arm.armId, operationId: arm.operationId, triggerId, runId: arm.runId, managedId, provider, occurrence,
+            brokerId, armId: arm.armId, scheduledFor, provider,
             leaseExpiresAt: (await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).expiresAt.getTime() }))).statusCode,
     };
 }
@@ -161,13 +152,13 @@ const noCredit = () => Response.json({ ok: false, code: 'billing_required' }, { 
 const soon = { timeout: 45_000, interval: 100 };
 
 it('gets the computer from the next provider when the first one made nothing, and stops and deletes it there after a reorder', async () => {
-    const { web, vendor, brokerEnv, arm, asked, lease, row, start, control, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
+    const { web, vendor, brokerEnv, managedId, asked, lease, row, start, control, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
     vendor.answersCreate = key => key === 'key-of-first' ? noCredit() : undefined;
     start();
     await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running', provider: 'second' }); }, soon);
     expect(asked()).toEqual(['managed.provision first', 'managed.provision second', 'managed.provision.complete']);
     const [sandboxId, sandbox] = [...web.sandboxes][0]!;
-    expect(sandbox).toMatchObject({ managedId: arm.managedId, type: 'small' });
+    expect(sandbox).toMatchObject({ managedId, type: 'small' });
     expect(web.state.created).toBe(1);
     expect(vendor.calls.filter(({ call }) => call === 'POST /api/v1/sandboxes').map(({ key }) => key)).toEqual(['key-of-first', 'key-of-second']);
     const { enrolledMachineId } = await row();
@@ -202,17 +193,17 @@ it('ends the Run with no provider left when the bill at every one is unpaid, and
 }, 120_000);
 
 it.each(['after', 'before'] as const)('makes one computer at the first provider when its answer gets lost %s it was made', async losesCreate => {
-    const { web, arm, asked, lease, start, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
+    const { web, managedId, asked, lease, start, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
     web.state.losesCreate = losesCreate;
     start();
     await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running', provider: 'first' }); }, soon);
     expect(asked().filter(request => request.includes('second'))).toEqual([]);
-    expect([...web.sandboxes.values()].map(({ managedId }) => managedId)).toEqual([arm.managedId]);
+    expect([...web.sandboxes.values()].map(({ managedId }) => managedId)).toEqual([managedId]);
     expect(web.state.created).toBe(1);
 }, 120_000);
 
 it('stays at a provider that did not answer, also when it refuses later and the Home asks for another', async () => {
-    const { web, vendor, arm, asked, lease, start, askBrokerFor, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
+    const { web, vendor, asked, lease, start, askBrokerFor, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
     let creates = 0;
     vendor.answersCreate = () => { if (++creates === 1) throw new TypeError('fetch failed'); return noCredit(); };
     const worker = start();
@@ -230,9 +221,8 @@ it('stays at a provider that did not answer, also when it refuses later and the 
 
 it.each([
     { why: 'the Broker does not know the entry the Home names', home: ['elsewhere'], errorCode: 'provider_unavailable', asks: ['managed.provision elsewhere', 'managed.lifecycle cleanup'] },
-    { why: 'the arm was saved in the old form', home: ['first'], errorCode: 'automation_rearm_required', asks: [],
-        alter: ({ funding: _funding, maxLeaseSeconds: _time, setupDigest, ...arm }: PrivateProvisionBrokerArmV1) => ({ ...arm,
-            provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, launchDigest: setupDigest }) },
+    { why: 'the person has a new recovery key since', home: ['first'], errorCode: 'automation_rearm_required', asks: [],
+        alter: (arm: PrivateProvisionBrokerArmV1) => ({ ...arm, accountSigningPublicKey: arm.withdrawalPublicKey }) },
     { why: 'the person is not in the Team that should pay', home: ['first'], errorCode: 'insufficient_credits', asks: [],
         funding: { kind: 'home', size: 'small', teamId: 'team-of-others' } as const },
 ])('ends the Run without a computer when $why', async ({ home, errorCode, asks, alter, funding }) => {
@@ -241,4 +231,18 @@ it.each([
     await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'failed', errorCode }); }, soon);
     expect(asked()).toEqual(asks);
     expect(vendor.calls).toEqual([]);
+}, 120_000);
+
+it('makes one computer for each due time of a repeating Workflow and none for any other time', async () => {
+    const everyMs = 60_000;
+    const first = Date.now() - 2 * everyMs - 5_000;
+    const { web, vendor, askBrokerAt, managedIdAt } = await openHomeAndBroker({ home: ['first'], broker: ['first'] }, undefined, undefined,
+        { kind: 'interval', everyMs, timezone: null, scheduleExpr: null }, first);
+    const leaseExpiresAt = Date.now() + 600_000;
+    const wrong = { 'before the first': first - everyMs, 'between two': first + 1, 'not come yet': first + 3 * everyMs };
+    for (const [why, at] of Object.entries(wrong)) expect(await askBrokerAt(at, leaseExpiresAt), why).toBe(409);
+    expect(vendor.calls).toEqual([]);
+    for (const at of [first, first, first + everyMs]) expect(await askBrokerAt(at, leaseExpiresAt)).toBe(200);
+    expect([...web.sandboxes.values()].map(({ managedId }) => managedId)).toEqual([managedIdAt(first), managedIdAt(first + everyMs)]);
+    expect(web.state.created).toBe(2);
 }, 120_000);

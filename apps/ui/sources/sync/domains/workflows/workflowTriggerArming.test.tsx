@@ -24,7 +24,8 @@ import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machine
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import {
-    digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1, verifyPrivateProvisionBrokerArmV1,
+    digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1, PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
+    PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, verifyPrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -73,8 +74,9 @@ const { Modal } = await import('@/modal');
 const { HAPPIER_CLOUD_ORIGIN } = await import('@happier-dev/cli-common/happierCloud');
 const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
-const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+const { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
+const { AccountTriggersSection } = await import('@/components/workflows/triggers/AccountTriggersSection');
 const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
 const { WorkflowSentenceView } = await import('@/components/workflows/sentence/WorkflowSentenceView');
 const { useControlledWorkflowEditorDraftStore } = await import('@/components/workflows/editor/workflowEditorDraftStore');
@@ -211,7 +213,11 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
         return { status: response.status, body };
     };
     harness.answer(serverId, 'POST /v3/automations', { select: persist('POST') });
-    return { serverId, settings, automations, persistCreate: persist('POST'), ownerWriteRecipient, content, preset, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
+    harness.answer(serverId, 'POST /v3/automations/query', { select: async (_raw, request) => {
+        const response = await automations.handle(new URL(request.url), request.init);
+        return { status: response?.status ?? 404, body: await response?.json() };
+    } });
+    return { serverId, settings, automations, persistCreate: persist('POST'), persistUpdate: persist('PUT'), ownerWriteRecipient, content, preset, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
         accountSigningPublicKey: binding.mlDsa65Pk };
 }
 
@@ -540,6 +546,98 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             await screen.pressByTestIdAsync(`automation-settings-hosted-workflows-${enabled ? 'allow' : 'turn-off'}`);
             await vi.waitFor(() => expect(toggle()?.props.value).toBe(enabled));
             expect(home.settings.readAllow()).toBe(enabled);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    /** The person allows it in Run settings and saves Workflows this Home's private Broker may start. The Broker gives no receipt. */
+    async function saveSignedWorkflows(count: number) {
+        const home = await createArmingHome();
+        const stored = storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
+        const brokerKey = await createXWingDraft11Recipient(getRandomBytes(32));
+        brokerKey.secretKey.fill(0);
+        harness.answer(home.serverId, `GET ${PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1}`, {
+            body: { brokerId: 'broker-test', keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') } });
+        const asked: unknown[] = [];
+        harness.answer(home.serverId, `POST ${PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1}`, { select: input => {
+            asked.push((input as { armId: string }).armId);
+            return { status: 503, body: { ok: false, errorCode: 'broker_unavailable', error: 'broker_unavailable' } };
+        } });
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={home.credentials}>
+            <HostedWorkflowCustodySection scope={{ serverId: home.serverId, accountId }} /></InjectedAuthProvider>);
+        const toggle = () => screen.findByTestId('automation-settings-hosted-workflows-switch');
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
+        await act(async () => { toggle()!.props.onValueChange(true); });
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
+        const url = 'https://hosted-trigger-arm.example';
+        await adoptHomeProfile({ source: 'account-directory', descriptorAuthority: 'current_connection_observation', descriptor: {
+            v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] } });
+        const ids: string[] = [];
+        for (let index = 0; index < count; index += 1) {
+            const added = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule, armingCustody: 'hosted', armingIssuer: 'private_provision_broker' });
+            ids.push(added.set.automationId);
+        }
+        const armIds = home.writes.map(({ input }) => {
+            const grant = AutomationArmingGrantV1Schema.parse(input.restrictedArmingGrant);
+            return grant.issuerMode === 'private_provision_broker' ? grant.brokerArm.armId : null;
+        });
+        const readState = async (id: string) => {
+            const set = (await listWorkflowTriggerSets({ scope: 'account_all' })).find(({ automationId }) => automationId === id);
+            return { enabled: set?.enabled, turnOffPending: set?.turnOffPending, health: set?.health };
+        };
+        return { home, stored, screen, toggle, ids, armIds, asked, readState };
+    }
+
+    it('says a signed Workflow can still run when it could not be saved as off, and turns it off at the next try', async () => {
+        const { home, stored, screen, toggle, ids: [id], readState } = await saveSignedWorkflows(1);
+        try {
+            const path = `PUT /v3/automations/${id!}`;
+            harness.answer(home.serverId, path, { status: 503, body: { error: 'unavailable' } });
+            await act(async () => { toggle()!.props.onValueChange(false); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(optIn('unfinished')));
+            expect(toggle()).toBeNull();
+            expect(stored.enabled).toBe(true);
+            expect(home.settings.readAllow()).toBe(false);
+            expect(await readState(id!)).toEqual({ enabled: true, turnOffPending: undefined, health: 'available' });
+
+            harness.answer(home.serverId, path, { select: home.persistUpdate });
+            await screen.pressByTestIdAsync('automation-settings-hosted-workflows-turn-off');
+            await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
+            expect(await readState(id!)).toEqual({ enabled: false, turnOffPending: true, health: 'available' });
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('turns the Home off although one signed Workflow can never be opened again, and keeps that one marked', async () => {
+        const { home, stored, toggle, ids: [lost, normal], armIds, asked, readState } = await saveSignedWorkflows(2);
+        try {
+            const saved = home.rows.get(lost!)!;
+            if (saved.executionRecipe?.v !== 2) throw new Error('Expected the saved Workflow');
+            // Its key is gone: what is saved was sealed with one this Account no longer has.
+            home.rows.set(lost!, { ...saved, executionRecipe: { ...saved.executionRecipe, workflow: { t: 'encrypted',
+                c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', payload: {}, randomBytes: getRandomBytes,
+                    material: { type: 'legacy', secret: getRandomBytes(32) },
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) } } });
+            await act(async () => { toggle()!.props.onValueChange(false); });
+            await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
+            expect(stored.enabled).toBe(false);
+            expect(asked).toEqual([armIds[1]]);
+            expect(await readState(lost!)).toEqual({ enabled: false, turnOffPending: true, health: 'source_unavailable' });
+            expect(await readState(normal!)).toMatchObject({ enabled: false, health: 'available' });
+
+            // Its row says so, and opening it says what helps.
+            const list = await renderScreen(<InjectedAuthProvider credentials={home.credentials}><AccountTriggersSection /></InjectedAuthProvider>);
+            const row = `workflows-column:trigger:${lost!}`;
+            await vi.waitFor(() => expect(list.findByTestId(row)).not.toBeNull());
+            expect(list.getTextContent()).toContain(t('workflows.triggers.custody.turnOffPending.title'));
+            await list.pressByTestIdAsync(row);
+            await vi.waitFor(() => expect(list.getTextContent()).toContain(t('workflows.triggers.custody.turnOffPending.reason')));
         } finally {
             home.encryption.retireAccountMaterial();
         }
@@ -893,74 +991,82 @@ describe('saving an unattended trigger held by Happier', () => {
         }
     });
 
-    it('seals one signed occurrence for a funded preset to the enrolled broker once the person lets Happier hold it', async () => {
+    it('signs two Workflows for the Home\u2019s private Broker after one Allow, keeps the first key it saw, and turns both off when another key appears', async () => {
         const home = await createArmingHome();
-        answerHostedEscrow(home.serverId, { body: { enabled: false } });
+        const stored = storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
         const brokerKey = await createXWingDraft11Recipient(getRandomBytes(32));
+        const published = { brokerId: 'broker-test', keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') };
+        harness.answer(home.serverId, `GET ${PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1}`, { body: published });
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const withdrawn: unknown[] = [];
+        harness.answer(home.serverId, `POST ${PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1}`, { select: input => {
+            withdrawn.push(input);
+            return { status: 503, body: { ok: false, errorCode: 'broker_unavailable', error: 'broker_unavailable' } };
+        } });
         try {
             const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
-            const trigger = { kind: 'schedule', enabled: true,
-                schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } } as const;
-            prompt.mockResolvedValue(JSON.stringify({ v: 1, homeId, accountId,
-                brokerId: 'broker-test', fundingGrantId: 'funded-test', accountSigningPublicKey: home.accountSigningPublicKey,
-                wrappingKey: { keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') }, maxLeaseSeconds: 600,
-            }));
-            const request = { target: { kind: 'inline' as const, definition: createWorkflowDefinitionFixture({
+            const request = (trigger: Parameters<typeof addWorkflowTrigger>[0]['trigger']) => ({ target: { kind: 'inline' as const, definition: createWorkflowDefinitionFixture({
                 defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-            }) }, project, trigger, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const };
+            }) }, project, trigger, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const });
+            const once = { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } } as const;
 
-            // A Broker's keys are held by Happier too: the same opt-in decides, before any package is asked for.
-            const refused = await addWorkflowTrigger(request).then(() => null, (error: unknown) => error);
-            expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe('automation_hosted_escrow_not_enabled');
-            expect(prompt).not.toHaveBeenCalled();
+            // Without the person's Allow nothing is sealed to them.
+            await expect(addWorkflowTrigger(request(once))).rejects.toMatchObject({ rawCode: 'automation_hosted_escrow_not_enabled' });
             expectNoMaterialSent();
-            expect(home.writes).toEqual([]);
 
-            answerHostedEscrow(home.serverId, { body: { enabled: true } });
-            const added = await addWorkflowTrigger(request);
-            expect(home.writes.map(write => write.method)).toEqual(['POST']);
-            const created = home.writes[0]!.input;
-            const grant = AutomationArmingGrantV1Schema.parse(created.restrictedArmingGrant);
-            if (grant.issuerMode !== 'private_provision_broker') throw new Error('Expected the broker-signed Run authority');
-            expect(grant).toMatchObject({ homeId, automationId: added.set.automationId, templateVersion: 1 });
-            expect(grant.brokerArm).toMatchObject({ homeId, accountId, presetId, trigger, fundingGrantId: 'funded-test',
-                // What the person signs: whose computer, how large and for how long. Its name and setup stay sealed.
-                funding: home.content.funding, maxLeaseSeconds: 600 });
-            expect(grant.brokerArm).not.toHaveProperty('provider');
-            expect(JSON.stringify(grant.brokerArm)).not.toContain('Scoped preset');
-            expect(await verifyPrivateProvisionBrokerArmV1(grant.brokerArm, home.accountSigningPublicKey)).toBe(true);
-            const opened = await openPrivateProvisionBrokerArmV1({
+            const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={project} />);
+            await vi.waitFor(() => expect(row.findByTestId('custody-allow')).not.toBeNull());
+            await row.pressByTestIdAsync('custody-allow');
+            await vi.waitFor(() => expect(home.settings.readAllow()).toBe(true));
+
+            await expect(addWorkflowTrigger(request(once)), 'the Home publishes no address').rejects.toMatchObject({ rawCode: 'home_not_guest_reachable' });
+            const url = 'https://hosted-trigger-arm.example';
+            await adoptHomeProfile({ source: 'account-directory', descriptorAuthority: 'current_connection_observation', descriptor: {
+                v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] } });
+            const added = await addWorkflowTrigger(request(once));
+            await addWorkflowTrigger(request(schedule));
+            // One Allow, and no question for either Workflow.
+            expect(confirm).toHaveBeenCalledOnce();
+            expect(prompt).not.toHaveBeenCalled();
+            expect(home.writes).toHaveLength(2);
+            const [first, second] = home.writes.map(({ input }) => {
+                const grant = AutomationArmingGrantV1Schema.parse(input.restrictedArmingGrant);
+                if (grant.issuerMode !== 'private_provision_broker') throw new Error('Expected the broker-signed Run authority');
+                return grant.brokerArm;
+            });
+            expect(first).toMatchObject({ homeId, accountId, presetId, trigger: once, automationId: added.set.automationId, templateVersion: 1,
+                accountSigningPublicKey: home.accountSigningPublicKey, home: { homeServerIdentityId: homeId },
+                // What the person signs: whose computer and how large. Its name and setup stay sealed.
+                funding: home.content.funding });
+            expect(second).toMatchObject({ trigger: schedule });
+            expect(second!.withdrawalPublicKey).not.toBe(first!.withdrawalPublicKey);
+            expect(JSON.stringify(home.writes)).not.toContain('Scoped preset');
+            expect(await verifyPrivateProvisionBrokerArmV1(first!)).toBe(true);
+            const material = (await openPrivateProvisionBrokerArmV1({
                 keyId: 'wrap-test', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey,
-            }, grant.brokerArm);
-            const material = opened?.material;
+            }, first!))?.material;
             if (!material) throw new Error('Expected a private scoped preset');
-            expect(grant.brokerArm.setupDigest).toBe(digestPrivateProvisionBrokerSetupV1(material.scopedPreset));
-            expect(material.scope).toMatchObject({ homeId, presetId, accountId, automationId: added.set.automationId, templateVersion: 1 });
+            expect(first!.setupDigest).toBe(digestPrivateProvisionBrokerSetupV1(material.scopedPreset));
             expect(material.runKeyCensus.ownerWriteRecipient).toEqual(home.ownerWriteRecipient);
             expect(material.scopedPreset).toMatchObject({ homeId, id: presetId, revision: 4, setupRevision: 0, content: home.content });
-            expect(material.definition.workspace).toMatchObject({ directory: '/repo', sessionPlacement: project.sessionPlacement });
-            expect(JSON.stringify(created)).not.toContain(encodeBase64(sourceKey));
+            expect(JSON.stringify(home.writes)).not.toContain(encodeBase64(sourceKey));
+
+            // Whoever controls the Home now names another reader. Nothing goes to it, and the Allow ends.
+            const other = await createXWingDraft11Recipient(getRandomBytes(32));
+            harness.answer(home.serverId, `GET ${PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1}`, {
+                body: { ...published, publicKey: encodeBase64(other.publicKey, 'base64url') } });
+            await expect(addWorkflowTrigger(request(once))).rejects.toMatchObject({ rawCode: 'automation_broker_changed' });
+            expect(home.settings.readAllow()).toBe(false);
+            expect(stored.enabled).toBe(false);
+            expect(withdrawn.map(input => (input as { armId: string }).armId).sort()).toEqual([first!.armId, second!.armId].sort());
+            // This Broker gave no receipt, so both stay marked, and nothing new was signed.
+            const sets = await listWorkflowTriggerSets({ scope: 'account_all' });
+            expect(sets.map(({ enabled, turnOffPending }) => ({ enabled, turnOffPending }))).toEqual([
+                { enabled: false, turnOffPending: true }, { enabled: false, turnOffPending: true }]);
+            expect(home.writes.filter(({ input }) => input.restrictedArmingGrant)).toHaveLength(2);
         } finally {
             brokerKey.secretKey.fill(0);
-            home.encryption.retireAccountMaterial();
-        }
-    });
-
-    it('refuses a selected Broker after cancellation without arming at Home', async () => {
-        const home = await createArmingHome();
-        try {
-            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
-            const request = {
-                target: { kind: 'inline' as const, definition: createWorkflowDefinitionFixture({
-                    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-                }) }, project, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const,
-                trigger: { kind: 'schedule' as const, enabled: true,
-                    schedule: { kind: 'once' as const, scheduledAt: Date.now() + 60_000 } },
-            };
-            await expect(addWorkflowTrigger(request)).rejects.toMatchObject({ rawCode: 'automation_rearm_required' });
-            expect(prompt).toHaveBeenCalledOnce();
-            expect(home.writes).toEqual([]);
-        } finally {
             home.encryption.retireAccountMaterial();
         }
     });

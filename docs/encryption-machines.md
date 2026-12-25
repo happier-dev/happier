@@ -1138,15 +1138,15 @@ bind the exact guest keys for verification by the guest and other clients.
 The Account's server-readable Automation setting defaults to off, including
 when the Account has a retained arm. Enabling it allows controllerless arming
 and start admission. An arm sealed for the private broker counts as **Held by
-Happier** too: it needs this setting and the person's Allow, the device reads
-both before it asks for the enrollment package, and opt-out withdraws it with
-its queued occurrence. Happier Cloud uses `hosted_secret_delegation` Terms
+Happier** too: it needs this setting and the person's Allow, and the device reads
+both before it asks for the Broker's key. Happier Cloud uses `hosted_secret_delegation` Terms
 acceptance. A self-hosted Home skips that legal confirmation. Both check the
 selected resources' `hostedWorkerConsents`. Account opt-out, sign-out
 everywhere (which recovery-key rotation and disabling an Account include) and
 retirement delete the arm this Home holds and fail its queued starts through the
-queued-start owner. For a private Broker arm the Home deletes its own record and
-no longer asks the Broker to start it; the Broker's stored copy stays. After a
+queued-start owner. For a private Broker arm this deletes only the Home's record,
+so the Home no longer asks the Broker to start it. The Broker's copy ends only when
+the App turns the Workflow off (see [private Broker](#an-encrypted-workflow-with-every-device-off)). After a
 disabled Account is enabled again, these arms must be saved again. The arming
 device requires
 two records before it opens the preset, and reads both each time: this setting,
@@ -1175,17 +1175,56 @@ app can say who keeps a saved set's access. It holds only the arm's kind
 back as `hosted`. The arming owner derives it from ids; the read returns no
 grant or sealed bytes.
 
-An encrypted Run with every device off gets its computer from the Home's ordered
-provider list. The person's signed arm says in clear that the Home provides the
-computer, its size, who pays and the longest time. `setupDigest` covers the sealed
+#### An encrypted Workflow with every device off
+
+This Workflow gets its computer from the Home's ordered provider list, through the
+operator's private Broker. One Allow covers all of the person's Workflows; nothing
+is pinned or enrolled per Workflow. The person's signed arm names the Workflow
+version and its schedule, and says in clear that the Home provides the computer,
+its size, who pays and the longest time (always 24 hours). `setupDigest` covers the sealed
 setup, including its random copy key, so the Home can't guess the setup from it.
-The arm names no provider and no launch. A stored arm of the earlier form does not
-parse and the Run ends with `automation_rearm_required`.
+The arm names no provider and no launch.
+
+**Which Broker.** The App seals only to a key it trusts, and
+`apps/ui/sources/sync/ops/settings/provisionBroker.ts` is the one place that decides
+this. For Happier Cloud the key ships in the App; as long as it holds none, the save
+refuses with `automation_hosted_escrow_not_supported`. A later App may carry a new
+key: the next save uses it and the Allow stays. A self-hosted Home publishes its
+Broker's key at `GET /v3/automations/private-provision-broker/key`. The Account keeps
+the first one it sees in its encrypted settings (`hostedWorkflowCustodyBrokerDigest`),
+and Workflows' Run settings shows its fingerprint. When the Home later names another
+key, the save refuses with `automation_broker_changed`, the Allow goes off and the
+person decides again. This doesn't protect against a self-hosted Home that was
+already broken into when the person allowed it, with the Broker on another computer:
+that Home could name its own key from the start.
+
+**Due times.** `derivePrivateProvisionBrokerIdsV1` derives the Run, operation and
+computer ids from the arm and the due time, on both sides. The Broker checks with its
+own clock that the due time is one the signed schedule names, isn't before the signed
+start and isn't in the future. Two requests for one due time have the same ids, so
+they can't make two computers. An interval stays on its signed times.
+
+**Turning off.** Each arm has its own withdrawal key. The public half is in the signed
+arm; the secret half is in the encrypted Workflow, never in what an Agent or a plugin
+reads. After a withdrawal signed with that key the Broker never starts the arm again and
+answers with a signed receipt. It keeps the sealed copy until the Account is deleted,
+so that it can give the receipt again. A new recovery key therefore doesn't stop a withdrawal. Until
+the receipt is there, the trigger set carries `turnOffPending` and the App shows
+**Not turned off yet** beside it. An edit withdraws the old version first, and so does
+a delete: without a receipt neither is saved, and the Workflow stays paused and marked.
+Taking back the Allow turns off every such Workflow this way. When one can't be saved
+as off, the others still go off, the Home's setting stays as it was, and Run settings
+says the change was only half saved and offers to turn it off again. The saved recipe
+says outside its sealed content that a private Broker may start it. That counts only for a
+Workflow whose content can no longer be opened: the Home turns it off without a receipt,
+the Home's setting goes off too, and the Workflow stays listed as **Not turned off yet**. When
+the content opens, the signed form inside decides, also if the Home left that word out. A Broker that lost its database can't answer
+with a receipt; signing out the accounts the Workflow uses is what helps then.
 
 Home reserves cloud computer hours for the signed size, payer and time, picks an
 entry with the same policy as for a plain Account, and sends the Broker only the
 entry's name. The Broker checks the signature, that the sealed setup, size, payer
-and time say the same, and that they fit the operator's grant. It takes provider,
+and time say the same. It takes provider,
 key and launch from its own settings and refuses a name it doesn't have there. It
 records the entry it used. It accepts another entry only after it has recorded
 that provider's refusal as the first answer, and tells Home so with
@@ -1198,7 +1237,7 @@ A Broker that runs from source needs `HAPPIER_DEV_GUEST_CLI_EXPORT=1` and
 same Happier files its Home serves, or it makes no computers.
 
 The Broker caps the allocation at
-the earlier of Home's lease expiry and the operator grant's deadline. Customer
+the earlier of Home's lease expiry and the signed longest time. Customer
 metering begins after the Broker confirms guest setup. Managed Machines Stop
 and plan lapse suspend the sandbox through the Broker. After confirmed cleanup,
 the ledger records measured provider spend even if setup failed. A failed setup

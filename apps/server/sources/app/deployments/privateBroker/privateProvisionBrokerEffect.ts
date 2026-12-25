@@ -6,7 +6,6 @@ import { serializeArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/autom
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -14,8 +13,8 @@ import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import {
     createPrivateProvisionBrokerReceiptSigningInputV1,
+    derivePrivateProvisionBrokerIdsV1,
     openPrivateProvisionBrokerArmV1,
-    PrivateProvisionBrokerArmV1Schema,
     PrivateProvisionBrokerLifecycleResultV1Schema,
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
     PrivateProvisionBrokerOperationReceiptV1Schema,
@@ -26,7 +25,6 @@ import {
     type PrivateProvisionBrokerOperationCompletionAcceptedV1,
     type PrivateProvisionBrokerOperationCompletionV1,
     type PrivateProvisionBrokerOperationReceiptV1,
-    type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { AcquireResultV1Schema, MANAGED_NATIVE_NO_MATCH_V1, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
@@ -39,8 +37,7 @@ import { readHomeComputeProviderKeys } from '@/app/sandboxes/homeComputeSettings
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { openManagedMachineProviderEffectHost, runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision } from '@/app/workers/hostedMachineProviderEffectHost';
 
-import type { PrivateProvisionFundingGrant, PrivateProvisionHomeConnection, PrivateProvisionPersistedOperation } from './privateProvisionBrokerStore';
-import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
+import type { connectPrivateProvisionBrokerStore, PrivateProvisionOperation } from './privateProvisionBrokerStore';
 
 type PrivateProvisionBrokerStore = Awaited<ReturnType<typeof connectPrivateProvisionBrokerStore>>;
 
@@ -63,63 +60,33 @@ async function openRecordedProvider({ env, provider, launch }: Readonly<{ env: N
 }
 
 /** The image holds no Happier, so the computer gets it from its Home. The setup itself travels sealed and is no part of this. */
-function describeGuest(arm: PrivateProvisionBrokerArmV1, launch: HomeComputerLaunch, home: PrivateProvisionHomeConnection) {
+function describeGuest(arm: PrivateProvisionBrokerArmV1, launch: HomeComputerLaunch) {
     return {
         preset: { v: 1 as const, name: launch.provider.localId, funding: arm.funding, launch: { ...launch, name: launch.provider.localId } },
         guestCli: readServerGuestCliIdentity(),
         async readHomeUrl() {
-            const url = resolveDescriptorApplicationOrigin(home.descriptor, 'remote');
+            const url = resolveDescriptorApplicationOrigin(arm.home, 'remote');
             if (!url) throw new ManagedMachineNativeRefusal('home_not_guest_reachable');
             return url;
         },
     };
 }
 
-function allocationCorrelationDigest(input: Readonly<{
-    arm: PrivateProvisionBrokerArmV1;
-    fundingGrant: PrivateProvisionFundingGrant;
-    request: Pick<PrivateProvisionBrokerOperationRequestV1, 'provider'>;
-    launch: HomeComputerLaunch;
-    expiresAt: number;
-    nativeResult: Extract<AcquireResultV1, { kind: 'bound' }>;
-}>): string {
-    return `sha256:${computeSha256HexDigest(createCanonicalJsonSigningInput({
-        armId: input.arm.armId,
-        runId: input.arm.runId,
-        operationId: input.arm.operationId,
-        managedId: input.arm.managedId,
-        setupDigest: input.arm.setupDigest,
-        provider: input.request.provider,
-        launch: input.launch,
-        reservation: {
-            resourceTier: input.fundingGrant.resourceTier,
-            rateMicrosPerHour: input.fundingGrant.rateMicrosPerHour,
-            maxLeaseSeconds: input.fundingGrant.maxLeaseSeconds,
-            reservedCredits: input.fundingGrant.reservedCredits,
-            maxSpendMicros: input.fundingGrant.maxSpendMicros,
-        },
-        expiresAt: input.expiresAt,
-        nativeResource: input.nativeResult.resource.value,
-    }))}`;
-}
-
 async function createReceipt(input: Readonly<{
     arm: PrivateProvisionBrokerArmV1;
-    request: PrivateProvisionBrokerOperationRequestV1;
-    fundingGrant: PrivateProvisionFundingGrant;
-    launch: HomeComputerLaunch;
-    expiresAt: number;
+    operation: PrivateProvisionOperation;
     material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
     nativeResult: Extract<AcquireResultV1, { kind: 'bound' }>;
     installation: MachineInstallationPublicFactsV1;
 }>): Promise<PrivateProvisionBrokerOperationReceiptV1 | null> {
     const delegateSigningSeed = decodeBase64(input.material.delegateSigningSeed, 'base64url');
     try {
-        const { arm, installation } = input;
+        const { arm, installation, operation: { scheduledFor, expiresAt } } = input;
+        const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
         const machineId = deriveManagedRestrictedMachineIdV1({
             homeId: arm.homeId,
             accountId: arm.accountId,
-            managedId: arm.managedId,
+            managedId,
             installationId: installation.installationId,
         });
         const scope = {
@@ -128,11 +95,11 @@ async function createReceipt(input: Readonly<{
             machineId,
             ...installation,
             automationId: arm.automationId,
-            runId: arm.runId,
-            managedId: arm.managedId,
+            runId,
+            managedId,
             templateVersion: arm.templateVersion,
             armingGrantId: arm.armId,
-            automationRunId: arm.runId,
+            automationRunId: runId,
         };
         const signer = { scope, delegation: arm.armingDelegation, delegateSigningSeed, randomBytes: random };
         const installationBinding = await signMachineInstallationBindingV2(signer);
@@ -155,14 +122,9 @@ async function createReceipt(input: Readonly<{
         const unsigned = {
             v: 1 as const,
             brokerId: arm.brokerId,
-            operationId: arm.operationId,
             armId: arm.armId,
-            triggerId: arm.triggerId,
-            occurrence: input.request.occurrence,
-            runId: arm.runId,
-            managedId: arm.managedId,
-            expiresAt: input.expiresAt,
-            allocationCorrelationDigest: allocationCorrelationDigest(input),
+            scheduledFor,
+            expiresAt,
             nativeResult: input.nativeResult,
             installation,
             installationBinding,
@@ -194,29 +156,26 @@ async function createReceipt(input: Readonly<{
  */
 export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
     arm: PrivateProvisionBrokerArmV1;
-    fundingGrant: PrivateProvisionFundingGrant;
+    operation: PrivateProvisionOperation;
     material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
     env: NodeJS.ProcessEnv;
-    home: PrivateProvisionHomeConnection;
-    launch: HomeComputerLaunch;
-    expiresAt: number;
-    request: PrivateProvisionBrokerOperationRequestV1;
     retainedResult?: AcquireResultV1;
     reportResult(result: AcquireResultV1): Promise<void>;
     signal: AbortSignal;
     fetchProvider: typeof fetch;
 }>): Promise<PrivateProvisionBrokerOperationReceiptV1 | null> {
-    if (Date.now() >= input.expiresAt) return null;
+    const { arm, operation: { operationId, scheduledFor, provider, launch, expiresAt } } = input;
+    if (Date.now() >= expiresAt) return null;
     let nativeResult = input.retainedResult;
     const provisioned = await runManagedMachineProviderSandboxProvision({
-        ...await openRecordedProvider({ env: input.env, provider: input.request.provider, launch: input.launch }),
-        choices: input.launch.choices,
-        guest: describeGuest(input.arm, input.launch, input.home),
-        managedId: input.arm.managedId,
-        retention: { kind: 'deadline', at: input.expiresAt, effect: 'delete' },
+        ...await openRecordedProvider({ env: input.env, provider, launch }),
+        choices: launch.choices,
+        guest: describeGuest(arm, launch),
+        managedId: derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).managedId,
+        retention: { kind: 'deadline', at: expiresAt, effect: 'delete' },
         signal: input.signal,
         fetch: input.fetchProvider,
-        requestId: input.arm.operationId,
+        requestId: operationId,
         ...(input.retainedResult ? { retainedResult: input.retainedResult } : {}),
         reportResult: async result => {
             await input.reportResult(result);
@@ -230,35 +189,11 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
     return await createReceipt({ ...input, nativeResult, installation: provisioned.installation });
 }
 
-/** Fail closed when a persisted operation no longer names its exact signed receipt. */
-export async function readPrivateProvisionBrokerReceipt(input: Readonly<{
-    operation: PrivateProvisionPersistedOperation;
-}>): Promise<Readonly<{ arm: PrivateProvisionBrokerArmV1; receipt: PrivateProvisionBrokerOperationReceiptV1 }> | null> {
-    try {
-        const arm = JSON.parse(input.operation.arm.serializedArm);
-        const parsedArm = PrivateProvisionBrokerArmV1Schema.safeParse(arm);
-        const parsedReceipt = PrivateProvisionBrokerOperationReceiptV1Schema.safeParse(input.operation.result);
-        if (!parsedArm.success || !parsedReceipt.success || parsedArm.data.brokerId !== input.operation.arm.brokerId
-            || parsedArm.data.homeId !== input.operation.arm.homeId || parsedArm.data.accountId !== input.operation.arm.accountId
-            || parsedArm.data.fundingGrantId !== input.operation.arm.fundingGrantId || parsedArm.data.armId !== input.operation.arm.armId
-            || parsedArm.data.automationId !== input.operation.arm.automationId
-            || parsedArm.data.templateVersion !== input.operation.arm.templateVersion
-            || parsedArm.data.triggerId !== input.operation.arm.triggerId || parsedReceipt.data.expiresAt !== input.operation.expiresAt
-            || !await verifyPrivateProvisionBrokerOperationReceiptV1(parsedReceipt.data, parsedArm.data)) return null;
-        return { arm: parsedArm.data, receipt: parsedReceipt.data };
-    } catch {
-        return null;
-    }
-}
-
-function exactCompletion(arm: PrivateProvisionBrokerArmV1, request: PrivateProvisionBrokerOperationCompletionV1): boolean {
-    return request.brokerId === arm.brokerId && request.armId === arm.armId && request.operationId === arm.operationId
-        && request.runId === arm.runId && request.managedId === arm.managedId;
-}
-
-function exactLifecycle(arm: PrivateProvisionBrokerArmV1, request: PrivateProvisionBrokerLifecycleRequestV1): boolean {
-    return request.brokerId === arm.brokerId && request.armId === arm.armId && request.operationId === arm.operationId
-        && request.runId === arm.runId && request.managedId === arm.managedId;
+/** The receipt this Broker signed for the operation, or nothing while its result still is something else. */
+async function readReceipt(arm: PrivateProvisionBrokerArmV1, operation: PrivateProvisionOperation) {
+    const receipt = PrivateProvisionBrokerOperationReceiptV1Schema.safeParse(operation.result);
+    return receipt.success && receipt.data.expiresAt === operation.expiresAt
+        && await verifyPrivateProvisionBrokerOperationReceiptV1(receipt.data, { arm, scheduledFor: operation.scheduledFor }) ? receipt.data : null;
 }
 
 function receiptResource(receipt: PrivateProvisionBrokerOperationReceiptV1): Record<string, unknown> | null {
@@ -273,55 +208,50 @@ function requireUnexpiredReceipt(receipt: PrivateProvisionBrokerOperationReceipt
 
 /** Deliver the Home-issued bearer only to the exact receipt-bound guest through the broker's fixed native executor. */
 export async function completePrivateProvisionBrokerOperation(input: Readonly<{
-    store: PrivateProvisionBrokerStore;
     env: NodeJS.ProcessEnv;
-    brokerId: string;
-    operation: PrivateProvisionPersistedOperation;
+    arm: PrivateProvisionBrokerArmV1;
+    operation: PrivateProvisionOperation;
     request: PrivateProvisionBrokerOperationCompletionV1;
     signal: AbortSignal;
     fetchProvider: typeof fetch;
 }>): Promise<PrivateProvisionBrokerOperationCompletionAcceptedV1 | null> {
-    const verified = await readPrivateProvisionBrokerReceipt({ operation: input.operation });
-    if (!verified || !exactCompletion(verified.arm, input.request) || verified.receipt.nativeResult.kind !== 'bound') return null;
-    const enrollment = await input.store.readEnrollment({ brokerId: input.brokerId, fundingGrantId: verified.arm.fundingGrantId });
-    const home = await input.store.readHomeConnectionDescriptor({ brokerId: input.brokerId, fundingGrantId: verified.arm.fundingGrantId });
-    if (!enrollment || enrollment.homeId !== verified.arm.homeId || enrollment.accountId !== verified.arm.accountId
-        || !home || home.homeId !== verified.arm.homeId) return null;
-    if (Date.now() >= verified.receipt.expiresAt) return null;
-    const { provider, launch } = input.operation;
+    const { arm, operation: { operationId, scheduledFor, provider, launch } } = input;
+    const receipt = await readReceipt(arm, input.operation);
+    if (receipt?.nativeResult.kind !== 'bound' || Date.now() >= receipt.expiresAt) return null;
+    const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
     const provisioned = await runManagedMachineProviderSandboxProvision({
         ...await openRecordedProvider({ env: input.env, provider, launch }),
         choices: launch.choices,
         // It answered with its installation key before the receipt was signed.
-        guest: { ...describeGuest(verified.arm, launch, home), installed: true },
-        managedId: verified.arm.managedId,
-        retention: { kind: 'deadline', at: verified.receipt.expiresAt, effect: 'delete' },
+        guest: { ...describeGuest(arm, launch), installed: true },
+        managedId,
+        retention: { kind: 'deadline', at: receipt.expiresAt, effect: 'delete' },
         signal: input.signal,
         fetch: input.fetchProvider,
-        retainedResult: verified.receipt.nativeResult,
-        requestId: verified.arm.operationId,
+        retainedResult: receipt.nativeResult,
+        requestId: operationId,
         reportResult: async () => { throw new Error('Receipt-bound private bootstrap must not acquire a second sandbox'); },
     });
-    if (!sameStrictJsonValue(provisioned.nativeResource, verified.receipt.nativeResult.resource.value)
-        || createCanonicalJsonSigningInput(provisioned.installation) !== createCanonicalJsonSigningInput(verified.receipt.installation)) {
+    if (!sameStrictJsonValue(provisioned.nativeResource, receipt.nativeResult.resource.value)
+        || createCanonicalJsonSigningInput(provisioned.installation) !== createCanonicalJsonSigningInput(receipt.installation)) {
         return null;
     }
     await runHostedGuestBootstrap({
         executor: provisioned.nativeExecutor, service: provisioned.service,
-        homeTargetInput: { kind: 'descriptor', descriptor: home.descriptor, authority: 'trusted_enrollment' },
+        homeTargetInput: { kind: 'descriptor', descriptor: arm.home, authority: 'trusted_enrollment' },
         managedEnrollment: {
-            homeId: verified.arm.homeId,
-            managedId: verified.arm.managedId,
+            homeId: arm.homeId,
+            managedId,
             expectedIntentRevision: input.request.intentRevision,
-            requestId: verified.arm.runId,
+            requestId: runId,
         },
         registration: {
             kind: 'hosted',
-            installationBinding: verified.receipt.installationBinding,
-            privateProvisionTrust: { accountMlDsa65Pk: enrollment.accountSigningPublicKey },
+            installationBinding: receipt.installationBinding,
+            privateProvisionTrust: { accountMlDsa65Pk: arm.accountSigningPublicKey },
             token: input.request.token,
         },
-        assertCurrent: async () => { requireUnexpiredReceipt(verified.receipt); },
+        assertCurrent: async () => { requireUnexpiredReceipt(receipt); },
         signal: input.signal,
     });
     return PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.parse({ state: 'completed' });
@@ -331,27 +261,26 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
 export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
     store: PrivateProvisionBrokerStore;
     env: NodeJS.ProcessEnv;
-    operation: PrivateProvisionPersistedOperation;
+    operation: PrivateProvisionOperation;
     arm: PrivateProvisionBrokerArmV1;
     request: PrivateProvisionBrokerLifecycleRequestV1;
     signal: AbortSignal;
     fetchProvider: typeof fetch;
 }>): Promise<PrivateProvisionBrokerLifecycleResultV1 | null> {
     const cleanup = input.request.intent === 'cleanup';
-    if (!exactLifecycle(input.arm, input.request)) return null;
+    const { arm, operation: { operationId, scheduledFor, provider, launch } } = input;
     const interim = cleanup ? AcquireResultV1Schema.safeParse(input.operation.result) : null;
-    const verified = cleanup && (interim?.success || input.operation.result == null)
-        ? null : await readPrivateProvisionBrokerReceipt({ operation: input.operation });
-    if (!verified && (!cleanup || (!interim?.success && input.operation.result != null))) return null;
-    const { provider, launch } = input.operation;
+    const receipt = cleanup && (interim?.success || input.operation.result == null)
+        ? null : await readReceipt(arm, input.operation);
+    if (!receipt && (!cleanup || (!interim?.success && input.operation.result != null))) return null;
     const { provisioner, invoke } = openManagedMachineProviderEffectHost({
         ...await openRecordedProvider({ env: input.env, provider, launch }),
         signal: input.signal,
         fetch: input.fetchProvider,
     });
-    if (!cleanup && verified) {
+    if (!cleanup && receipt) {
         const stopping = input.request.intent === 'stop';
-        const resource = stopping || Date.now() < verified.receipt.expiresAt ? receiptResource(verified.receipt) : null;
+        const resource = stopping || Date.now() < receipt.expiresAt ? receiptResource(receipt) : null;
         if (!resource) return null;
         const power = provisioner.actions?.power;
         if (!power) return null;
@@ -368,14 +297,14 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
         if (result.kind === 'refused') throw new ManagedMachineNativeRefusal(result.code);
         throw new Error('Private broker wake is not confirmed');
     }
-    let native = verified?.receipt.nativeResult ?? interim?.data;
+    let native = receipt?.nativeResult ?? interim?.data;
     if (!native || native.kind === 'unknown' || native.kind === 'pending') {
         const reconcile = provisioner.reconciliation?.action;
         if (!reconcile) return null;
         native = AcquireResultV1Schema.parse(await invoke(reconcile, native?.kind === 'pending'
             ? { nativeOperation: native.nativeOperationRef.value }
-            : { correlation: { managedId: input.arm.managedId, requestId: input.arm.operationId, launch: launch.choices } }));
-        if (native.kind === 'bound') await input.store.recordNativeProvisionResult(input.arm.operationId, provider, native);
+            : { correlation: { managedId: derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).managedId, requestId: operationId, launch: launch.choices } }));
+        if (native.kind === 'bound') await input.store.recordNativeProvisionResult(operationId, provider, native);
     }
     // Nothing is made for this operation after its admitted expiry, so only then does an empty, successful
     // exact lookup close an unbound occurrence.

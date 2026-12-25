@@ -31,8 +31,8 @@ import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managed
 import { ManagedMachinePresetRevisionV1Schema, type ManagedMachinePresetV1 } from '../machines/managed/managedMachinePresetV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBrokerSetupV1,
-  PrivateProvisionBrokerEnrollmentPackageV1Schema, sealPrivateProvisionBrokerArmV1,
-  type PrivateProvisionBrokerArmV1 } from '../machines/managed/privateProvisionBrokerV1.js';
+  PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1, sealPrivateProvisionBrokerArmV1,
+  type PrivateProvisionBrokerArmV1, type PrivateProvisionBrokerPublicKeyV1 } from '../machines/managed/privateProvisionBrokerV1.js';
 import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1,
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
@@ -213,9 +213,9 @@ export type PrepareAutomationArmingGrantV1Input =
   }>)
   | (ArmAuthoring & Readonly<{
     kind: 'hosted-workflow';
-    privateBroker?: Readonly<Pick<PrivateProvisionBrokerArmV1, 'triggerId' | 'trigger'> & { enrollment: unknown }>;
+    privateBroker?: Readonly<Pick<PrivateProvisionBrokerArmV1, 'triggerId' | 'trigger' | 'home' | 'withdrawalPublicKey'>
+      & { broker: PrivateProvisionBrokerPublicKeyV1 }>;
     signBrokerArm: (message: Uint8Array, accountSigningPublicKey: string) => Promise<string | null>;
-    createOperationId: () => string;
     now: () => number;
   }>)
   | Readonly<{
@@ -263,7 +263,6 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
   if (input.kind === 'hosted-workflow') {
     const broker = input.privateBroker;
     if (!material.scopedPreset?.copyDataKey) return null;
-    const enrollment = PrivateProvisionBrokerEnrollmentPackageV1Schema.safeParse(broker?.enrollment);
     const presetContent = material.scopedPreset?.content;
     const seed = input.randomBytes(32);
     try {
@@ -275,23 +274,22 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
         return readPreparedArm({ ...fields, issuerMode: 'hosted_escrow', armingDelegation,
           delegateSigningSeed: encodeBase64(seed, 'base64url'), hostedMaterial: projectNativeJsonValueForTransport(material) });
       }
-      if (!enrollment.success || enrollment.data.homeId !== homeId || enrollment.data.accountId !== accountId
-        || enrollment.data.accountSigningPublicKey !== requesterBinding.binding.mlDsa65Pk
-        || presetContent?.funding?.kind !== 'home'
-        || presetContent.hostedProviderSecretRef || material.hostedWakeCredential || broker.trigger.schedule.kind !== 'once'
+      if (presetContent?.funding?.kind !== 'home' || presetContent.hostedProviderSecretRef || material.hostedWakeCredential
         || !broker.trigger.enabled) return null;
-      const { brokerId, fundingGrantId, wrappingKey, accountSigningPublicKey, maxLeaseSeconds } = enrollment.data;
-      const publicKey = decodeCanonicalBase64UrlFixedLength(wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+      const { broker: { brokerId, keyId, publicKey: encodedKey }, home, triggerId, trigger, withdrawalPublicKey } = broker;
+      const publicKey = decodeCanonicalBase64UrlFixedLength(encodedKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
       if (!publicKey) return null;
       const issuedAt = input.now();
-      if (broker.trigger.schedule.scheduledAt <= issuedAt) return null;
-      const scope = { v: 1 as const, brokerId, fundingGrantId, homeId, accountId, automationId, templateVersion,
-        presetId: material.scope.presetId, armId: armingGrantId, triggerId: broker.triggerId, trigger: broker.trigger,
-        runId: input.createOperationId(), operationId: input.createOperationId(), managedId: input.createOperationId(),
-        funding: presetContent.funding, maxLeaseSeconds,
+      const { schedule } = trigger;
+      if (schedule.kind === 'once' && schedule.scheduledAt <= issuedAt) return null;
+      const accountSigningPublicKey = requesterBinding.binding.mlDsa65Pk;
+      const scope = { v: 1 as const, brokerId, homeId, accountId, automationId, templateVersion,
+        presetId: material.scope.presetId, armId: armingGrantId, triggerId, trigger, home, accountSigningPublicKey, withdrawalPublicKey,
+        startsAt: schedule.kind === 'interval' ? issuedAt + schedule.everyMs : issuedAt,
+        funding: presetContent.funding, maxLeaseSeconds: PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1,
         setupDigest: digestPrivateProvisionBrokerSetupV1(material.scopedPreset),
         issuedAt, armingDelegation };
-      const envelope = await sealPrivateProvisionBrokerArmV1({ keyId: wrappingKey.keyId, publicKey }, scope,
+      const envelope = await sealPrivateProvisionBrokerArmV1({ keyId, publicKey }, scope,
         { material, delegateSigningSeed: encodeBase64(seed, 'base64url') }, input.randomBytes);
       const request = { ...scope, envelope };
       const accountSignature = await input.signBrokerArm(createPrivateProvisionBrokerArmSigningInputV1(request), accountSigningPublicKey);

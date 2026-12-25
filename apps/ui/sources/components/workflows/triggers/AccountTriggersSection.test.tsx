@@ -2545,7 +2545,7 @@ describe('Account Workflow Library and settings', () => {
         }
     });
 
-    it('offers funded provisioning only for a one-time preset schedule on an installed client', async () => {
+    it('offers a computer from the Home for any preset schedule on an installed client', async () => {
         const { Platform } = await import('react-native');
         const os = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         const { FieldSelect } = await import('./TriggerPopover');
@@ -2564,8 +2564,7 @@ describe('Account Workflow Library and settings', () => {
             await act(async () => choose(placement));
             expect((await choices(once)).join()).not.toContain('funded-provisioning');
             Object.defineProperty(Platform, 'OS', { ...os, value: 'ios' });
-            expect((await choices(recurring)).join()).not.toContain('funded-provisioning');
-            expect(await choices(once)).toContain('workflows-column-new-trigger-funded-provisioning workflows.triggers.hosted.fundedProvisioningProvider');
+            for (const when of [once, recurring]) expect(await choices(when)).toContain('workflows-column-new-trigger-funded-provisioning workflows.triggers.hosted.fundedProvisioningProvider');
             // Released builds don't offer it: the Run would start on the new computer and stop there.
             vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'workflows.hostedEscrow');
             expect((await choices(once)).join()).not.toContain('funded-provisioning');

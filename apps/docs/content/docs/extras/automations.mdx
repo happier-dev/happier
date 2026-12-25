@@ -241,7 +241,7 @@ would run this way is refused and nothing is sent. Turning it off deletes the
 copies the Home holds and stops the Workflows that rely on them. Scheduled Data
 View deliveries stop too, and you have to set them up again. **Sign out
 everywhere**, replacing your recovery key, or an admin disabling your Account
-also deletes the copies the Home holds, and the Home stops using a copy in your
+also deletes the copies the Home holds, and the Home stops using a copy in the
 private Broker. Save those triggers again afterwards. Only you can change this setting,
 in the app. Your choice is also kept in your encrypted settings, so a Home can't
 turn it on for you. The Workflow still needs your consent for the resources it
@@ -254,15 +254,14 @@ If you replace the cloud key such a preset uses in the app, the triggers held by
 Happier are saved again with the new key; if you replace it anywhere else, such as
 with the CLI or through an Agent, save those triggers again yourself.
 
-In unreleased 0.3 development, a one-time schedule of an encrypted Account can
+In unreleased 0.3 development, a scheduled Workflow of an encrypted Account can
 also run on a cloud computer your Home provides, with all your own computers
-off. This uses the same **Held by Happier** choice: allow it first, or saving is
-refused and nothing is sent. Turning it off also withdraws the waiting Run.
+off. This uses the same **Held by Happier** choice. You allow it once for all your
+Workflows. Without it, saving is refused and nothing is sent.
 
 Under **Runs on**, choose a preset for a computer your Home provides and set a
-one-time schedule. Then set **Use a cloud computer from the Home** to **Yes** in
-the installed app. It asks for the enrollment package you got from your Home's
-operator.
+schedule. Then set **Use a cloud computer from the Home** to **Yes** in the
+installed app. A repeating schedule gets a new computer each time.
 
 Your app signs the size of the computer, who pays for it, the longest time it may
 exist and its setup. The setup itself, with its name and files, is sealed so that
@@ -270,11 +269,20 @@ only the operator's private Broker can open it. The Home chooses the provider. I
 can't make the computer, the next one in the operator's order is asked. One Run
 gets one computer.
 
+On a self-hosted Home, your app remembers the first Broker key it sees and shows its
+fingerprint in **Run settings**. If the Home later names another key, the app turns
+your choice off and asks you again. It can't notice a Home that was already broken
+into when you allowed it.
+
 The hours come from your own plan or from the Team you chose in the preset. If too few
 are left, the Run fails before a computer is made. The computer can open only
 what this Run was given, never your Account key. You can stop it under Managed
-Machines. It is deleted at the end of the longest time. To withdraw the Run
-before it starts, turn off or remove the schedule in the installed app.
+Machines. It is deleted after one hour at the latest, also when the Workflow isn't
+finished.
+
+To stop the Workflow, turn off or remove its schedule. It is off once the Broker has
+confirmed it. Until then the app shows **Not turned off yet** and the Workflow may
+still run. Choose **Try again**, or sign out the accounts this Workflow uses.
 
 If a saved Workflow asks to be saved again, open it and save it once more.
 

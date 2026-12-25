@@ -206,6 +206,8 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     })),
     /** Content-free Machine Pool of the trigger's own Account. The Pool chooses the Run's computer at admission. */
     poolTarget: z.optional(lazyZodSchema(() => zMini.pick(WorkflowPoolPlacementV1Schema, { homeId: true, poolId: true }))),
+    /** A private Broker may start this. Readable without its content, so it can be turned off when that can't be opened. */
+    privateProvisionArm: z.optional(z.literal(true)),
     /** Selected Run audience, readable without opening the private trigger context. */
     visibleTeamId: visibleTeamIdSchema,
     deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),

@@ -57,6 +57,9 @@ describe('projectAccountTriggerRows', () => {
         const [inlineRow] = projectAccountTriggerRows({ sets: [set('off-inline', { enabled: false, triggers: [daily('t2', '0 7 * * *', false)] })], accountId: 'viewer', resolveWorkflowTitle: () => null });
         expect(inlineRow?.off).toBe(true);
         expect(inlineRow?.title).not.toContain('workflows.triggers.row.off');
+        // Turned off here, but the Broker that may start it hasn't confirmed.
+        const [pendingRow] = projectAccountTriggerRows({ sets: [set('pending-inline', { enabled: false, turnOffPending: true, triggers: [daily('t3', '0 7 * * *', false)] })], accountId: 'viewer', resolveWorkflowTitle: () => null });
+        expect(pendingRow).toMatchObject({ off: false, turnOffPending: true });
     });
 
     it('projects a saved Action attachment through the ordinary trigger row owner', () => {

@@ -1,12 +1,20 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
+import { deriveAccountMlDsa65PublicKey } from '../../crypto/accountMlDsa65.js';
+import { encodeBase64 } from '../../crypto/base64.js';
 import {
+    derivePrivateProvisionBrokerIdsV1,
     PrivateProvisionBrokerLifecycleRequestV1Schema,
     PrivateProvisionBrokerLifecycleResultV1Schema,
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
     PrivateProvisionBrokerOperationCompletionV1Schema,
     PrivateProvisionBrokerOperationRequestV1Schema,
     PrivateProvisionBrokerOperationResultV1Schema,
+    signPrivateProvisionBrokerArmWithdrawalV1,
+    verifyPrivateProvisionBrokerArmWithdrawalV1,
+    type PrivateProvisionBrokerArmReferenceV1,
+    type PrivateProvisionBrokerArmV1,
 } from './privateProvisionBrokerV1.js';
 
 describe('private provision broker protocol', () => {
@@ -16,9 +24,7 @@ describe('private provision broker protocol', () => {
             operation: 'managed.provision.complete',
             brokerId: 'private-broker',
             armId: 'arm-a',
-            operationId: '0deaa1a9-7ad4-41d8-a113-669e34a90233',
-            runId: 'run-a',
-            managedId: '4ea89c44-895f-47a0-a30d-7dc1b67c1266',
+            scheduledFor: 1,
             token: 'opaque-restricted-enrollment-token',
             intentRevision: 7,
         } as const;
@@ -42,11 +48,10 @@ describe('private provision broker protocol', () => {
 
     it('lets the Home name a provider entry and nothing about it, and hears only that nothing was made', () => {
         const request = { v: 1, operation: 'managed.provision', brokerId: 'private-broker', armId: 'arm-a', provider: 'first',
-            operationId: '0deaa1a9-7ad4-41d8-a113-669e34a90233', runId: 'run-a', managedId: '4ea89c44-895f-47a0-a30d-7dc1b67c1266',
-            triggerId: 'trigger-a', occurrence: { v: 1, kind: 'schedule', scheduledFor: 1 }, leaseExpiresAt: 2 } as const;
+            scheduledFor: 1, leaseExpiresAt: 2 } as const;
         const { provider: _provider, ...withoutEntry } = request;
         expect(PrivateProvisionBrokerOperationRequestV1Schema.safeParse(request).success).toBe(true);
-        for (const refused of [withoutEntry, { ...request, launch: { choices: {} } }, { ...request, key: 'k' }, { ...request, region: 'eu' },
+        for (const refused of [withoutEntry, { ...request, launch: { choices: {} } }, { ...request, key: 'k' }, { ...request, region: 'eu' }, { ...request, runId: 'run-a' },
             { ...withoutEntry, operation: 'managed.provision.funding' }]) {
             expect(PrivateProvisionBrokerOperationRequestV1Schema.safeParse(refused).success, JSON.stringify(refused)).toBe(false);
         }
@@ -59,9 +64,7 @@ describe('private provision broker protocol', () => {
             operation: 'managed.lifecycle',
             brokerId: 'private-broker',
             armId: 'arm-a',
-            operationId: '0deaa1a9-7ad4-41d8-a113-669e34a90233',
-            runId: 'run-a',
-            managedId: '4ea89c44-895f-47a0-a30d-7dc1b67c1266',
+            scheduledFor: 1,
             intent: 'cleanup',
         } as const;
 
@@ -81,5 +84,32 @@ describe('private provision broker protocol', () => {
             state: 'cleanup_pending', reason: 'home_requested_delete',
         }).success).toBe(false);
         expect(PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.safeParse({ state: 'completed' }).success).toBe(true);
+    });
+
+    it('names the Run, the computer and the work of one due time once, so no second one can be asked for', () => {
+        const form = { homeId: 'home-a', accountId: 'account-a', armId: 'arm-a' };
+        const first = derivePrivateProvisionBrokerIdsV1(form, 1_000);
+        expect(derivePrivateProvisionBrokerIdsV1({ ...form }, 1_000)).toEqual(first);
+        const others = [first, derivePrivateProvisionBrokerIdsV1(form, 2_000), derivePrivateProvisionBrokerIdsV1({ ...form, armId: 'arm-b' }, 1_000)];
+        expect(new Set(others.flatMap(ids => Object.values(ids))).size).toBe(9);
+    });
+
+    it('is turned off with the key kept in its own Workflow, and by nobody else', async () => {
+        const seed = randomBytes(32);
+        const withdrawalPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
+        const scope = { v: 1, brokerId: 'broker-a', homeId: 'home-a', accountId: 'account-a', armId: 'arm-a',
+            automationId: 'automation-a', templateVersion: 3, triggerId: 'trigger-a' as PrivateProvisionBrokerArmV1['triggerId'] } as const;
+        const reference: PrivateProvisionBrokerArmReferenceV1 = { ...scope, delegatePublicKey: withdrawalPublicKey,
+            withdrawalSigningSeed: encodeBase64(seed, 'base64url'), withdrawalPending: true };
+        // The arm fields a withdrawal is held against; none of them is the Account's key.
+        const arm = { ...scope, withdrawalPublicKey } as PrivateProvisionBrokerArmV1;
+
+        const withdrawal = await signPrivateProvisionBrokerArmWithdrawalV1(reference, 5, randomBytes);
+        expect(withdrawal).not.toHaveProperty('withdrawalSigningSeed');
+        await expect(verifyPrivateProvisionBrokerArmWithdrawalV1(withdrawal, arm)).resolves.toBe(true);
+        await expect(verifyPrivateProvisionBrokerArmWithdrawalV1(withdrawal, { ...arm, armId: 'arm-b' })).resolves.toBe(false);
+        const stranger = await signPrivateProvisionBrokerArmWithdrawalV1(
+            { ...reference, withdrawalSigningSeed: encodeBase64(randomBytes(32), 'base64url') }, 5, randomBytes);
+        await expect(verifyPrivateProvisionBrokerArmWithdrawalV1(stranger, arm)).resolves.toBe(false);
     });
 });

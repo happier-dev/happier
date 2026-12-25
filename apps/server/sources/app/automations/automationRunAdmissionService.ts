@@ -1,3 +1,4 @@
+import { derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import type { Prisma } from "@prisma/client";
 import { prismaRuntime } from "@/storage/prisma";
 import type { WorkflowRunCustodyState } from "@/storage/enums.generated";
@@ -888,12 +889,11 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         && cause.kind === 'trigger' && cause.triggerKind === 'schedule' && automation.armedWorkflowGrant !== null
         ? AccountArmedWorkflowGrantV1Schema.safeParse(automation.armedWorkflowGrant).data : undefined;
     const arm = storedArm?.issuerMode === 'private_provision_broker' ? storedArm.brokerArm : undefined;
-    // The local Run row projects the installed Account's occurrence. The broker independently verifies the same signed arm.
+    // The Broker names the Run of a due time, so its row here has that name. Which times are due is the Broker's to check.
     const pinnedRunId = arm && cause.kind === 'trigger' && cause.triggerKind === 'schedule'
         && presetTarget?.homeId === arm.homeId && presetTarget.presetId === arm.presetId
         && arm.accountId === params.accountId && arm.automationId === automation.id && arm.templateVersion === automation.templateVersion
-        && arm.triggerId === cause.triggerId && arm.trigger.schedule.kind === 'once'
-        && arm.trigger.schedule.scheduledAt === cause.evidence.scheduledFor ? arm.runId : null;
+        && arm.triggerId === cause.triggerId ? derivePrivateProvisionBrokerIdsV1(arm, cause.evidence.scheduledFor).runId : null;
     const cloudLearning = !terminal ? params.admission.cloudLearning : undefined;
     const runId = pinnedRunId ?? (cloudLearning || (!botPaused && request.replyHandoff) ? randomUUID() : null);
     const workflowSource = parseWorkflowDefinitionRefV1(automation.workflowDefinitionId);

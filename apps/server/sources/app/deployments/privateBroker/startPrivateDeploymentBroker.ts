@@ -13,7 +13,21 @@ import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { createPrivateGscOAuth } from './privateGscOAuth';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
-import { pinPrivateProvisionBrokerFromOperator } from './privateProvisionBrokerOperator';
+
+/** One key file: the 32 bytes its X-Wing pair comes from. */
+async function readBrokerKey(keyId: string, keyFile: string) {
+    const encodedSeed = (await readFile(keyFile, 'utf8')).trim();
+    const seed = decodeBase64(encodedSeed, 'base64url');
+    try {
+        if (seed.length !== 32 || encodeBase64(seed, 'base64url') !== encodedSeed) {
+            throw new Error('Private deployment broker key file is invalid');
+        }
+        const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(seed);
+        return { keyId, publicKey, privateKey };
+    } finally {
+        seed.fill(0);
+    }
+}
 
 export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Promise<void> {
     const databaseUrl = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_DB_URL?.trim();
@@ -46,86 +60,75 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
         || gscCallbackPort < 1 || gscCallbackPort > 65535 || gscCallbackPort === port)))) {
         throw new Error('Private Search Console OAuth requires a distinct callback listener and its provider client');
     }
-    const encodedSeed = (await readFile(keyFile, 'utf8')).trim();
-    const seed = decodeBase64(encodedSeed, 'base64url');
+    const previous = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PREVIOUS_KEYS?.split(/\s+/u).filter(Boolean) ?? [];
+    const key = await readBrokerKey(keyId, keyFile);
+    const previousKeys: Awaited<ReturnType<typeof readBrokerKey>>[] = [];
     try {
-        if (seed.length !== 32 || encodeBase64(seed, 'base64url') !== encodedSeed) {
-            throw new Error('Private deployment broker key file is invalid');
+        for (const assignment of previous) {
+            const separator = assignment.indexOf('=');
+            const previousId = DeploymentIdentifierV1Schema.parse(assignment.slice(0, Math.max(separator, 0)));
+            if ([key, ...previousKeys].some(known => known.keyId === previousId)) {
+                throw new Error('Private deployment broker keys must have different names');
+            }
+            previousKeys.push(await readBrokerKey(previousId, assignment.slice(separator + 1)));
         }
-        const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(seed);
-        try {
-            if (pinFile) {
-                const operatorInput: unknown = JSON.parse(await readFile(pinFile, 'utf8'));
-                const kind = operatorInput && typeof operatorInput === 'object' && 'kind' in operatorInput ? operatorInput.kind : undefined;
-                if (kind === 'gsc-oauth') {
-                    if (!gscOAuth) throw new Error('Private Search Console OAuth is unavailable');
-                    const input = z.strictObject({ kind: z.literal('gsc-oauth'), enrollment: z.unknown() }).parse(operatorInput);
-                    const store = await connectPrivateBrokerStore(databaseUrl);
+        if (pinFile) {
+            const operatorInput: unknown = JSON.parse(await readFile(pinFile, 'utf8'));
+            const kind = operatorInput && typeof operatorInput === 'object' && 'kind' in operatorInput ? operatorInput.kind : undefined;
+            if (kind === 'gsc-oauth') {
+                if (!gscOAuth) throw new Error('Private Search Console OAuth is unavailable');
+                const input = z.strictObject({ kind: z.literal('gsc-oauth'), enrollment: z.unknown() }).parse(operatorInput);
+                const store = await connectPrivateBrokerStore(databaseUrl);
+                try {
+                    const enrollment = await createPrivateGscOAuth(store, { ...gscOAuth, brokerId,
+                        key, fetcher: globalThis.fetch });
                     try {
-                        const enrollment = await createPrivateGscOAuth(store, { ...gscOAuth, brokerId,
-                            key: { keyId, publicKey, privateKey }, fetcher: globalThis.fetch });
-                        try {
-                            process.stdout.write(`${await enrollment.beginEnrollment(input.enrollment)}\n`);
-                        } finally {
-                            await enrollment.callback.close();
-                        }
+                        process.stdout.write(`${await enrollment.beginEnrollment(input.enrollment)}\n`);
                     } finally {
-                        await store.close();
+                        await enrollment.callback.close();
                     }
-                    return;
+                } finally {
+                    await store.close();
                 }
-                if (kind === 'managed_provision') {
-                    const store = await connectPrivateBrokerStore(databaseUrl);
-                    try {
-                        const enrollment = await pinPrivateProvisionBrokerFromOperator(store.pool, {
-                            brokerId, key: { keyId, publicKey, privateKey }, instructions: operatorInput,
-                        });
-                        process.stdout.write(`${JSON.stringify(enrollment)}\n`);
-                        return;
-                    } finally {
-                        await store.close();
-                    }
-                }
-                const pinned = await registerPrivateBrokerCredential(databaseUrl, operatorInput, brokerId);
-                const schema = 'provider' in pinned.target ? PrivateWebhookEnrollmentPackageV1Schema
-                    : 'kind' in pinned.target ? PrivateBrokerDataViewEnrollmentPackageV1Schema : DeploymentBrokerEnrollmentPackageV1Schema;
-                const enrollment = schema.parse({
-                    ...pinned, v: 1,
-                    wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
-                });
-                process.stdout.write(`${JSON.stringify(enrollment)}\n`);
                 return;
             }
-            const broker = await createPrivateDeploymentBroker({
-                databaseUrl, brokerId, key: { keyId, publicKey, privateKey }, submissionTokens: submissionTokens.data,
-                analyticsEnv: {
-                    HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL,
-                    HAPPIER_ANALYTICS_RETENTION_DAYS: env.HAPPIER_ANALYTICS_RETENTION_DAYS,
-                },
-                databaseEnv: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: env.HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST },
-                computeEnv: {
-                    HAPPIER_COMPUTE_PROVIDERS: env.HAPPIER_COMPUTE_PROVIDERS,
-                    HAPPIER_COMPUTE_PROVIDER_KEYS: env.HAPPIER_COMPUTE_PROVIDER_KEYS,
-                },
-                gscOAuth,
+            const pinned = await registerPrivateBrokerCredential(databaseUrl, operatorInput, brokerId);
+            const schema = 'provider' in pinned.target ? PrivateWebhookEnrollmentPackageV1Schema
+                : 'kind' in pinned.target ? PrivateBrokerDataViewEnrollmentPackageV1Schema : DeploymentBrokerEnrollmentPackageV1Schema;
+            const enrollment = schema.parse({
+                ...pinned, v: 1,
+                wrappingKey: { keyId, publicKey: encodeBase64(key.publicKey, 'base64url') },
             });
-            try {
-                if (broker.gscOAuth) await broker.gscOAuth.callback.listen({ host: '127.0.0.1', port: gscCallbackPort });
-                await broker.app.listen({ host: '127.0.0.1', port });
-            } catch (error) {
-                await broker.close();
-                throw error;
-            }
-            const unregister = onShutdown('api:http', broker.close);
-            try {
-                await awaitShutdown();
-            } finally {
-                unregister();
-            }
+            process.stdout.write(`${JSON.stringify(enrollment)}\n`);
+            return;
+        }
+        const broker = await createPrivateDeploymentBroker({
+            databaseUrl, brokerId, key, previousKeys, submissionTokens: submissionTokens.data,
+            analyticsEnv: {
+                HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL,
+                HAPPIER_ANALYTICS_RETENTION_DAYS: env.HAPPIER_ANALYTICS_RETENTION_DAYS,
+            },
+            databaseEnv: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: env.HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST },
+            computeEnv: {
+                HAPPIER_COMPUTE_PROVIDERS: env.HAPPIER_COMPUTE_PROVIDERS,
+                HAPPIER_COMPUTE_PROVIDER_KEYS: env.HAPPIER_COMPUTE_PROVIDER_KEYS,
+            },
+            gscOAuth,
+        });
+        try {
+            if (broker.gscOAuth) await broker.gscOAuth.callback.listen({ host: '127.0.0.1', port: gscCallbackPort });
+            await broker.app.listen({ host: '127.0.0.1', port });
+        } catch (error) {
+            await broker.close();
+            throw error;
+        }
+        const unregister = onShutdown('api:http', broker.close);
+        try {
+            await awaitShutdown();
         } finally {
-            privateKey.fill(0);
+            unregister();
         }
     } finally {
-        seed.fill(0);
+        for (const { privateKey } of [key, ...previousKeys]) privateKey.fill(0);
     }
 }

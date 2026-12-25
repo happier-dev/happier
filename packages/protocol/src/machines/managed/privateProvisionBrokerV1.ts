@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { AutomationScheduleOccurrenceEvidenceV1Schema } from '../../automations/automationOccurrenceV1.js';
+import { HomeConnectionDescriptorV1Schema } from '../../auth/homeConnectionDescriptorV1.js';
 import { AutomationScheduleTriggerInputSchema } from '../../automations/automationTriggerDefinition.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { ArmedWorkflowRunMaterialV1Schema } from '../../automations/automationArmedWorkflowMaterialV1.js';
@@ -10,10 +10,11 @@ import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
 import { openXWingBoxV1WithPortableKem, sealXWingBoxV1, type PrivateBrokerPublicKeyV1 } from '../../crypto/xWingBoxV1.js';
 import { loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
-import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65 } from '../../crypto/accountMlDsa65.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, signAccountMlDsa65, verifyAccountMlDsa65 } from '../../crypto/accountMlDsa65.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { PrivateBrokerCredentialEnvelopeV1Schema } from '../../deployments/deploymentActionsV1.js';
-import { DeploymentDigestV1Schema, DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
+import { DeploymentDigestV1Schema, DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema, DeploymentRevisionV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
+import { derivePrivateBrokerOccurrenceIdV1 } from '../../deployments/privateBrokerOccurrenceIdV1.js';
 import { RestrictedArmingDelegationV1Schema } from '../../deployments/machineSecretGrantV1.js';
 import { MachineInstallationBindingV2Schema } from '../identity/machineInstallationBindingV1.js';
 import { MachineInstallationPublicFactsV1Schema } from '../identity/installationKeySchemas.js';
@@ -24,47 +25,57 @@ import { AcquireResultV1Schema } from './providerFactsV1.js';
 
 export const PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 = '/v1/private/managed-machines/arm';
 export const PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1 = '/v1/private/managed-machines/provision';
+export const PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1 = '/v1/private/managed-machines/key';
+export const PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1 = '/v3/automations/private-provision-broker/key';
 export const PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1 = '/v3/automations/private-provision-arm/withdraw';
 
 const canonicalKey = (length: number) => z.string().check(z.refine(value =>
   decodeCanonicalBase64UrlFixedLength(value, length) !== null));
 
-const enrollmentAudience = () => ({
+const audience = () => ({
   brokerId: DeploymentIdentifierV1Schema,
   homeId: DeploymentIdentifierV1Schema,
   accountId: DeploymentIdentifierV1Schema,
-  fundingGrantId: DeploymentIdentifierV1Schema,
 });
 
-export const PrivateProvisionBrokerEnrollmentPackageV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  ...enrollmentAudience(),
-  wrappingKey: z.strictObject({
-    keyId: DeploymentIdentifierV1Schema,
-    publicKey: canonicalKey(XWING_DRAFT11_PUBLIC_KEY_BYTES),
-  }),
-  accountSigningPublicKey: canonicalKey(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
-  /** The longest time the operator lets one computer run; the person signs it with each Workflow. */
-  maxLeaseSeconds: DeploymentRevisionV1Schema,
+/** The Broker's own public key. Whoever chooses it decides who can read what is sealed to it. */
+export const PrivateProvisionBrokerPublicKeyV1Schema = lazyZodSchema(() => z.strictObject({
+  brokerId: DeploymentIdentifierV1Schema,
+  keyId: DeploymentIdentifierV1Schema,
+  publicKey: canonicalKey(XWING_DRAFT11_PUBLIC_KEY_BYTES),
 }));
-export type PrivateProvisionBrokerEnrollmentPackageV1 = z.infer<typeof PrivateProvisionBrokerEnrollmentPackageV1Schema>;
+export type PrivateProvisionBrokerPublicKeyV1 = z.infer<typeof PrivateProvisionBrokerPublicKeyV1Schema>;
+
+/** What an Account remembers of a Broker's key, and what a person can compare. */
+export function digestPrivateProvisionBrokerPublicKeyV1(key: PrivateProvisionBrokerPublicKeyV1): string {
+  return `sha256:${computeSha256HexDigest(createCanonicalJsonSigningInput(key))}`;
+}
+
+/**
+ * The longest one computer of a signed Workflow may exist. The provider ends it then, so a Home that stops
+ * looking after it can cost its operator one day at most.
+ */
+export const PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1 = 24 * 60 * 60;
 
 const armScope = () => ({
   v: z.literal(1),
-  ...enrollmentAudience(),
+  ...audience(),
   armId: DeploymentIdentifierV1Schema,
   automationId: RestrictedArmingDelegationV1Schema.shape.automationId,
   templateVersion: RestrictedArmingDelegationV1Schema.shape.templateVersion,
   presetId: RestrictedArmingDelegationV1Schema.shape.presetId,
-  runId: z.uuid(),
-  operationId: z.uuid(),
-  managedId: z.uuid(),
   triggerId: AutomationTriggerIdSchema,
-  trigger: AutomationScheduleTriggerInputSchema.check(z.refine(trigger =>
-    trigger.enabled && trigger.schedule.kind === 'once')),
+  trigger: AutomationScheduleTriggerInputSchema.check(z.refine(trigger => trigger.enabled)),
+  /** No due time lies before this one. The times of an interval are counted from it. */
+  startsAt: DeploymentTimestampV1Schema,
+  /** Where the computer finds its Home. */
+  home: HomeConnectionDescriptorV1Schema,
+  accountSigningPublicKey: canonicalKey(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
+  /** Only the matching secret, kept with the encrypted Workflow, can turn this arm off. It outlives a new Account key. */
+  withdrawalPublicKey: canonicalKey(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
   /** The computer the person allows, readable by the Home: one it provides, its size, and who pays (a Team, or the person's own plan). */
   funding: z.strictObject({ kind: z.literal('home'), size: HomeComputeSizeV1Schema, teamId: z.optional(DeploymentIdentifierV1Schema) }),
-  maxLeaseSeconds: DeploymentRevisionV1Schema,
+  maxLeaseSeconds: DeploymentRevisionV1Schema.check(z.maximum(PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1)),
   setupDigest: DeploymentDigestV1Schema,
   issuedAt: DeploymentTimestampV1Schema,
   armingDelegation: RestrictedArmingDelegationV1Schema,
@@ -74,8 +85,8 @@ export const PrivateProvisionBrokerArmV1Schema = lazyZodSchema(() => z.strictObj
   ...armScope(),
   envelope: PrivateBrokerCredentialEnvelopeV1Schema,
   accountSignature: RestrictedArmingDelegationV1Schema.shape.accountSignature,
-}).check(z.refine(({ armingDelegation, armId, homeId, accountId, automationId, templateVersion, presetId }) =>
-  armingDelegation.armingGrantId === armId && armingDelegation.homeId === homeId
+}).check(z.refine(({ armingDelegation, armId, homeId, accountId, automationId, templateVersion, presetId, home }) =>
+  home.homeServerIdentityId === homeId && armingDelegation.armingGrantId === armId && armingDelegation.homeId === homeId
   && armingDelegation.accountId === accountId && armingDelegation.automationId === automationId
   && armingDelegation.templateVersion === templateVersion && armingDelegation.presetId === presetId
   && armingDelegation.delegate.kind === 'home' && armingDelegation.delegate.keyId === armId)));
@@ -102,12 +113,14 @@ export function createPrivateProvisionBrokerArmSigningInputV1(arm: Omit<PrivateP
   return textEncoder.encode(`happier:private-provision-broker:arm:v1\0${createCanonicalJsonSigningInput(arm)}`);
 }
 
-export async function verifyPrivateProvisionBrokerArmV1(
-  arm: PrivateProvisionBrokerArmV1, accountSigningPublicKey: string,
-): Promise<boolean> {
+/**
+ * The signature is checked with the key the arm itself names. That proves the arm is whole, not who the person is:
+ * a Home compares that key with the Account's current one, and a Broker has no other word on it.
+ */
+export async function verifyPrivateProvisionBrokerArmV1(arm: PrivateProvisionBrokerArmV1): Promise<boolean> {
   const { accountSignature, ...unsigned } = arm;
   const signature = decodeCanonicalBase64UrlFixedLength(accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
-  const key = decodeCanonicalBase64UrlFixedLength(accountSigningPublicKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+  const key = decodeCanonicalBase64UrlFixedLength(arm.accountSigningPublicKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
   return signature !== null && key !== null && await verifyAccountMlDsa65(
     createPrivateProvisionBrokerArmSigningInputV1(unsigned), signature, key,
   );
@@ -115,9 +128,7 @@ export async function verifyPrivateProvisionBrokerArmV1(
 
 const withdrawalScope = () => ({
   v: z.literal(1),
-  brokerId: DeploymentIdentifierV1Schema,
-  homeId: DeploymentIdentifierV1Schema,
-  accountId: DeploymentIdentifierV1Schema,
+  ...audience(),
   armId: DeploymentIdentifierV1Schema,
   automationId: RestrictedArmingDelegationV1Schema.shape.automationId,
   templateVersion: RestrictedArmingDelegationV1Schema.shape.templateVersion,
@@ -128,6 +139,9 @@ const withdrawalScope = () => ({
 export const PrivateProvisionBrokerArmReferenceV1Schema = lazyZodSchema(() => z.strictObject({
   ...withdrawalScope(),
   delegatePublicKey: canonicalKey(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
+  withdrawalSigningSeed: canonicalKey(32),
+  /** The person turned it off and no receipt has come yet: it may still start until one does. */
+  withdrawalPending: z.optional(z.literal(true)),
 }));
 export type PrivateProvisionBrokerArmReferenceV1 = z.infer<typeof PrivateProvisionBrokerArmReferenceV1Schema>;
 
@@ -135,14 +149,45 @@ export const PrivateProvisionBrokerArmWithdrawalV1Schema = lazyZodSchema(() => z
   ...withdrawalScope(),
   operation: z.literal('withdraw'),
   issuedAt: DeploymentTimestampV1Schema,
-  accountSignature: RestrictedArmingDelegationV1Schema.shape.accountSignature,
+  withdrawalSignature: RestrictedArmingDelegationV1Schema.shape.accountSignature,
 }));
 export type PrivateProvisionBrokerArmWithdrawalV1 = z.infer<typeof PrivateProvisionBrokerArmWithdrawalV1Schema>;
 
-export function createPrivateProvisionBrokerArmWithdrawalSigningInputV1(
-  withdrawal: Omit<PrivateProvisionBrokerArmWithdrawalV1, 'accountSignature'>,
-): Uint8Array {
+function createWithdrawalSigningInput(withdrawal: Omit<PrivateProvisionBrokerArmWithdrawalV1, 'withdrawalSignature'>): Uint8Array {
   return textEncoder.encode(`happier:private-provision-broker:withdraw:v1\0${createCanonicalJsonSigningInput(withdrawal)}`);
+}
+
+/** Needs no Account key, so a paired computer or an Account with a new recovery key can turn a Workflow off too. */
+export async function signPrivateProvisionBrokerArmWithdrawalV1(
+  arm: PrivateProvisionBrokerArmReferenceV1, issuedAt: number, randomBytes: (length: number) => Uint8Array,
+): Promise<PrivateProvisionBrokerArmWithdrawalV1> {
+  const { delegatePublicKey: _delegate, withdrawalSigningSeed, withdrawalPending: _pending, ...scope } = arm;
+  const withdrawal = { ...scope, operation: 'withdraw' as const, issuedAt };
+  const seed = decodeBase64(withdrawalSigningSeed, 'base64url');
+  try {
+    return { ...withdrawal, withdrawalSignature: encodeBase64(
+      await signAccountMlDsa65(createWithdrawalSigningInput(withdrawal), seed, randomBytes), 'base64url') };
+  } finally {
+    seed.fill(0);
+  }
+}
+
+export async function verifyPrivateProvisionBrokerArmWithdrawalV1(
+  input: PrivateProvisionBrokerArmWithdrawalV1, arm: PrivateProvisionBrokerArmV1,
+): Promise<boolean> {
+  const { withdrawalSignature, ...withdrawal } = input;
+  const signature = decodeCanonicalBase64UrlFixedLength(withdrawalSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+  const key = decodeCanonicalBase64UrlFixedLength(arm.withdrawalPublicKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+  return namesArm(withdrawal, arm) && signature !== null && key !== null
+    && await verifyAccountMlDsa65(createWithdrawalSigningInput(withdrawal), signature, key);
+}
+
+type WithdrawalScope = Pick<PrivateProvisionBrokerArmV1,
+  'brokerId' | 'homeId' | 'accountId' | 'armId' | 'automationId' | 'templateVersion' | 'triggerId'>;
+function namesArm(left: WithdrawalScope, right: WithdrawalScope): boolean {
+  return left.brokerId === right.brokerId && left.homeId === right.homeId && left.accountId === right.accountId
+    && left.armId === right.armId && left.automationId === right.automationId
+    && left.templateVersion === right.templateVersion && left.triggerId === right.triggerId;
 }
 
 export const PrivateProvisionBrokerArmWithdrawalReceiptV1Schema = lazyZodSchema(() => z.strictObject({
@@ -159,11 +204,9 @@ export function createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1(
 }
 
 export async function verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(
-  receipt: PrivateProvisionBrokerArmWithdrawalReceiptV1, arm: PrivateProvisionBrokerArmReferenceV1,
+  receipt: PrivateProvisionBrokerArmWithdrawalReceiptV1, arm: WithdrawalScope & Readonly<{ delegatePublicKey: string }>,
 ): Promise<boolean> {
-  if (receipt.brokerId !== arm.brokerId || receipt.homeId !== arm.homeId || receipt.accountId !== arm.accountId
-    || receipt.armId !== arm.armId || receipt.automationId !== arm.automationId
-    || receipt.templateVersion !== arm.templateVersion || receipt.triggerId !== arm.triggerId) return false;
+  if (!namesArm(receipt, arm)) return false;
   const { receiptSignature, ...received } = receipt;
   const signature = decodeCanonicalBase64UrlFixedLength(receiptSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
   const key = decodeCanonicalBase64UrlFixedLength(arm.delegatePublicKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
@@ -216,19 +259,26 @@ export async function openPrivateProvisionBrokerArmV1(
   }
 }
 
-const operationCorrelation = () => ({
+/** One due time of one arm. The Run, its computer and the Broker's work for them are named after it, so none can exist twice. */
+export type PrivateProvisionBrokerOccurrenceV1 = Readonly<{ arm: PrivateProvisionBrokerArmV1; scheduledFor: number }>;
+
+/** The one place that names them, for the Home, the Broker and the App. */
+export function derivePrivateProvisionBrokerIdsV1(
+  { homeId, accountId, armId }: Pick<PrivateProvisionBrokerArmV1, 'homeId' | 'accountId' | 'armId'>, scheduledFor: number,
+): Readonly<{ runId: string; operationId: string; managedId: string }> {
+  const id = (kind: string) => derivePrivateBrokerOccurrenceIdV1(`managed.provision.${kind}`, homeId, accountId, armId, scheduledFor);
+  return { runId: id('run'), operationId: id('operation'), managedId: id('machine') };
+}
+
+const occurrenceSelector = () => ({
   v: z.literal(1),
   brokerId: DeploymentIdentifierV1Schema,
-  operationId: z.uuid(),
   armId: DeploymentIdentifierV1Schema,
-  triggerId: AutomationTriggerIdSchema,
-  occurrence: AutomationScheduleOccurrenceEvidenceV1Schema,
-  runId: DeploymentIdentifierV1Schema,
-  managedId: DeploymentIdentifierV1Schema,
+  scheduledFor: DeploymentTimestampV1Schema,
 });
 
 export const PrivateProvisionBrokerOperationRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  ...operationCorrelation(), operation: z.literal('managed.provision'),
+  ...occurrenceSelector(), operation: z.literal('managed.provision'),
   /** An entry of the Home's provider list, by name only: the Broker takes everything else from its own list. */
   provider: DeploymentIdentifierV1Schema,
   leaseExpiresAt: z.number().check(z.int(), z.positive()),
@@ -241,13 +291,8 @@ export type PrivateProvisionBrokerOperationRequestV1 = z.infer<typeof PrivatePro
  * from its protected operation record before using its fixed native executor.
  */
 export const PrivateProvisionBrokerOperationCompletionV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
+  ...occurrenceSelector(),
   operation: z.literal('managed.provision.complete'),
-  brokerId: DeploymentIdentifierV1Schema,
-  armId: DeploymentIdentifierV1Schema,
-  operationId: z.uuid(),
-  runId: DeploymentIdentifierV1Schema,
-  managedId: z.uuid(),
   token: z.string().check(z.minLength(1)),
   intentRevision: DeploymentRevisionV1Schema,
 }));
@@ -259,21 +304,12 @@ export const PrivateProvisionBrokerOperationCompletionAcceptedV1Schema = lazyZod
 }));
 export type PrivateProvisionBrokerOperationCompletionAcceptedV1 = z.infer<typeof PrivateProvisionBrokerOperationCompletionAcceptedV1Schema>;
 
-const lifecycleCorrelation = () => ({
-  v: z.literal(1),
-  brokerId: DeploymentIdentifierV1Schema,
-  operationId: z.uuid(),
-  armId: DeploymentIdentifierV1Schema,
-  runId: DeploymentIdentifierV1Schema,
-  managedId: z.uuid(),
-});
-
 /**
  * Home can name an admitted operation, but cannot select a native resource,
  * deadline, credential, or provider action. The broker reloads those facts.
  */
 export const PrivateProvisionBrokerLifecycleRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  ...lifecycleCorrelation(),
+  ...occurrenceSelector(),
   operation: z.literal('managed.lifecycle'),
   intent: z.enum(['start', 'stop', 'cleanup']),
   erasureAccountId: z.optional(DeploymentIdentifierV1Schema),
@@ -289,11 +325,10 @@ export const PrivateProvisionBrokerLifecycleResultV1Schema = lazyZodSchema(() =>
 export type PrivateProvisionBrokerLifecycleResultV1 = z.infer<typeof PrivateProvisionBrokerLifecycleResultV1Schema>;
 
 export const PrivateProvisionBrokerOperationReceiptV1Schema = lazyZodSchema(() => z.strictObject({
-  ...operationCorrelation(),
+  ...occurrenceSelector(),
   // Broker-clock deadline. Home may schedule a sweep from this signed fact but
   // cannot authorize expiry or extend the allocation.
   expiresAt: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
-  allocationCorrelationDigest: DeploymentDigestV1Schema,
   nativeResult: AcquireResultV1Schema,
   installation: MachineInstallationPublicFactsV1Schema,
   installationBinding: MachineInstallationBindingV2Schema,
@@ -315,11 +350,12 @@ export function createPrivateProvisionBrokerReceiptSigningInputV1(
 }
 
 export async function verifyPrivateProvisionBrokerOperationReceiptV1(
-  receipt: PrivateProvisionBrokerOperationReceiptV1, arm: PrivateProvisionBrokerArmV1,
+  receipt: PrivateProvisionBrokerOperationReceiptV1, { arm, scheduledFor }: PrivateProvisionBrokerOccurrenceV1,
 ): Promise<boolean> {
-  if (receipt.brokerId !== arm.brokerId || receipt.armId !== arm.armId || receipt.triggerId !== arm.triggerId
-    || receipt.runId !== arm.runId || receipt.operationId !== arm.operationId || receipt.managedId !== arm.managedId
-    || arm.trigger.schedule.kind !== 'once' || receipt.occurrence.scheduledFor !== arm.trigger.schedule.scheduledAt) return false;
+  const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
+  const { hostedRunDelivery: delivery } = receipt;
+  if (receipt.brokerId !== arm.brokerId || receipt.armId !== arm.armId || receipt.scheduledFor !== scheduledFor
+    || delivery.runId !== runId || delivery.automationRunId !== runId || delivery.managedId !== managedId) return false;
   const { receiptSignature, ...received } = receipt;
   const signature = decodeCanonicalBase64UrlFixedLength(receiptSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
   const key = decodeCanonicalBase64UrlFixedLength(arm.armingDelegation.delegate.mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);

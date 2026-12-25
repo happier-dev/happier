@@ -15,9 +15,7 @@ import type { PluginEventAutomationSetupSeed } from '@/components/automations/ed
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { buildManagedCreationScopeTriggerTarget } from '@/sync/domains/machines/managedCreationScopeTrigger';
-import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
-import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { ReviewHabitLaunchProfileField } from '@/components/reviews/habit/ReviewHabitLaunchProfileField';
 import { findAccountReviewHabit, readReviewHabitLaunchProfile, setReviewHabitLaunchProfile } from '@/components/reviews/habit/reviewHabit';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
@@ -54,7 +52,7 @@ import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awa
 import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
-import { t, tLoose } from '@/text';
+import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -65,6 +63,7 @@ import { TriggerRow } from './TriggerRow';
 import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from './DeploymentPushTriggerFields';
 import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
+import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedDataViewPicker';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
 import { buildTriggerExecutionTarget, isSessionLifecycleWhen, readWorkflowTriggerSetForm, type SessionTriggerWhenKind, type TriggerWhenValue } from './sessionTriggerForm';
@@ -188,7 +187,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
     const { open, setOpen, sets, workflowOptions, refresh, toggle, openTriggerAsWorkflow } = props;
     const actionOptions = props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime };
     const openTrigger = open.triggerId == null ? undefined : open.set.triggers.find((trigger) => trigger.id === open.triggerId);
-    const openEnabled = open.set.enabled && openTrigger?.enabled !== false;
+    const openEnabled = open.set.turnOffPending === true || (open.set.enabled && openTrigger?.enabled !== false);
     // A one-time schedule that already ran stays enabled on the server; Turn off/on would read as armed (R12 M12).
     const openSpent = openTrigger ? presentSpentOnceSchedule(openTrigger) : null;
     // History reads the current list's occurrence, not the revision kept open for editing.
@@ -335,7 +334,8 @@ const AccountTriggerRowView = React.memo(function AccountTriggerRowView(props: R
                 qualifierTime={row.legacy?.qualifierTime}
                 enabled={!row.off}
                 multiline={!!row.legacy}
-                attention={props.reviewRequired ? t('workflows.triggers.legacy.reviewRequired') : undefined}
+                attention={props.reviewRequired ? t('workflows.triggers.legacy.reviewRequired')
+                    : row.turnOffPending ? t('workflows.triggers.custody.turnOffPending.title') : undefined}
                 toggleDisabled={props.pending || props.reviewRequired || props.row.sourceGone === true}
                 onToggle={handleToggle}
                 onPress={handlePress}
@@ -498,6 +498,8 @@ function AccountTriggerPopover(props: Readonly<{
             setRows={(when, onChange) => {
                 const filter = when.kind === 'turnEnds' ? when.filter : undefined;
                 return <>
+                {set.turnOffPending ? <TriggerTurnOffPendingCard testID="workflows-column-trigger-turn-off-pending" set={set}
+                    accountLifetime={props.accountLifetime} onTurnedOff={(written) => { props.onWritten(written); props.onRequestClose(); }} /> : null}
                 {accountReviewHabit && when.kind === 'turnEnds' && filter ? <ReviewHabitLaunchProfileField
                     accountLifetime={props.accountLifetime} profileId={readReviewHabitLaunchProfile(filter)}
                     onChange={profileId => onChange({ ...when, filter: setReviewHabitLaunchProfile(filter, profileId) })} /> : null}
@@ -762,7 +764,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                         cloudDraft.current = null;
                         setDelivery(next);
                     }} /> : null}
-                {canChooseProvisioning() && when.kind === 'schedule' && when.once && <FieldSelect
+                {canChooseProvisioning() && when.kind === 'schedule' && <FieldSelect
                     testID="workflows-column-new-trigger-funded-provisioning"
                     title={t('workflows.triggers.hosted.fundedProvisioning')}
                     subtitle={t('workflows.triggers.hosted.fundedProvisioningProvider')}
@@ -819,10 +821,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     return;
                 }
                 if (write.target === null || write.trigger === null || project === null) return;
-                const useFundedProvisioning = fundedProvisioning && canChooseProvisioning()
-                    && write.trigger.kind === 'schedule' && write.trigger.schedule.kind === 'once';
-                if (useFundedProvisioning && !await requestHostedTermsAcceptance(undefined,
-                    tLoose('settingsAccount.nativePassword.cloudMachineTermsConsent'))) return false;
+                const useFundedProvisioning = fundedProvisioning && canChooseProvisioning() && write.trigger.kind === 'schedule';
                 const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(props.scheduleEnvironment, write.trigger.kind);
                 finish(await addWorkflowTrigger({
                     target: write.target,
@@ -831,9 +830,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     executionTarget: buildTriggerExecutionTarget(value.then, props.initialActionTargets ? { kind: 'detached_run' } : undefined),
                     inputs: write.inputs,
                     ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
-                    ...(useFundedProvisioning ? {
-                        armingCustody: 'hosted', armingIssuer: 'private_provision_broker', termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
-                    } : {}),
+                    ...(useFundedProvisioning ? { armingCustody: 'hosted', armingIssuer: 'private_provision_broker' } : {}),
                 }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
             }}
         />

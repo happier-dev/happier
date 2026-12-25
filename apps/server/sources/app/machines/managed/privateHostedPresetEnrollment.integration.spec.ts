@@ -14,6 +14,7 @@ import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines
 import {
     createPrivateProvisionBrokerArmSigningInputV1,
     createPrivateProvisionBrokerReceiptSigningInputV1,
+    derivePrivateProvisionBrokerIdsV1,
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
     type PrivateProvisionBrokerArmV1,
     type PrivateProvisionBrokerOperationReceiptV1,
@@ -45,10 +46,10 @@ describe('Private hosted preset enrollment', () => {
         try {
             const { accountId, currentRecipient } = await createRotatedE2eeAccount({ seed: 81 });
             const presetId = randomUUID();
-            const runId = randomUUID();
-            const managedId = randomUUID();
             const automationId = randomUUID();
             const armingGrantId = randomUUID();
+            const scheduledAt = Date.now();
+            const { runId, managedId } = derivePrivateProvisionBrokerIdsV1({ homeId, accountId, armId: armingGrantId }, scheduledAt);
             const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
             const maxLeaseSeconds = 300;
             const funding = { kind: 'home', size: 'small' } as const;
@@ -71,15 +72,16 @@ describe('Private hosted preset enrollment', () => {
                 accountMlDsa65Pk: base64(await deriveAccountMlDsa65PublicKey(signingSeed)), recoverySecret, randomBytes });
             const expectedAccountMlDsa65Pk = base64(await deriveAccountMlDsa65PublicKey(signingSeed));
             if (!delegation) throw new Error('Expected the signed Account standing delegation');
-            const scheduledAt = Date.now();
             const occurrence = { v: 1 as const, kind: 'schedule' as const, scheduledFor: scheduledAt };
             await db.automation.create({ data: {
                 id: automationId, accountId, name: 'Funded sandbox', enabled: true, templateVersion: 1,
                 templateCiphertext: 'broker-test-workflow',
             } });
             const unauthenticated = { v: 1 as const, homeId, accountId, automationId, templateVersion: 1,
-                brokerId: 'private-broker', fundingGrantId: 'paid-funding', armId: armingGrantId,
-                runId, managedId, operationId: randomUUID(), presetId, triggerId: AutomationTriggerIdSchema.parse(randomUUID()),
+                brokerId: 'private-broker', armId: armingGrantId, startsAt: scheduledAt,
+                home: { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
+                    endpoints: [{ kind: 'https' as const, url: 'https://home.example.test' }] },
+                accountSigningPublicKey: expectedAccountMlDsa65Pk, withdrawalPublicKey: delegation.delegate.mlDsa65Pk, presetId, triggerId: AutomationTriggerIdSchema.parse(randomUUID()),
                 trigger: { kind: 'schedule' as const, enabled: true, schedule: { kind: 'once' as const, scheduledAt } },
                 funding, maxLeaseSeconds, setupDigest: `sha256:${'a'.repeat(64)}`, issuedAt: scheduledAt - 1000, armingDelegation: delegation,
                 envelope: { keyId: 'broker-wrap', ciphertext: 'AA' } };
@@ -99,7 +101,7 @@ describe('Private hosted preset enrollment', () => {
                 admittedPresetPlacement: { kind: 'hosted', homeId, presetId, templateVersion: 1 },
             } });
             const job = { kind: 'hosted_runtime_controller_job' as const, homeId, requesterAccountId: accountId,
-                requestId: runId, presetId, privateProvisionArm: arm };
+                requestId: runId, presetId, privateProvision: { arm, scheduledFor: scheduledAt } };
             if (guestState !== 'refused') {
                 const admission = await admitHostedPresetSandbox({ job });
                 expect(admission.machine.id).toBe(managedId);
@@ -124,10 +126,7 @@ describe('Private hosted preset enrollment', () => {
             await inTx(tx => recordSandboxCreditEntryInTx(tx, {
                 accountId, kind: 'purchased', credits: 10_000, key: 'private-enrollment-test-credit',
             }));
-            const body = { v: 1 as const, brokerId: arm.brokerId, armId: arm.armId, runId, managedId,
-                operationId: arm.operationId, triggerId: arm.triggerId,
-                occurrence, expiresAt,
-                allocationCorrelationDigest: `sha256:${'b'.repeat(64)}`,
+            const body = { v: 1 as const, brokerId: arm.brokerId, armId: arm.armId, scheduledFor: scheduledAt, expiresAt,
                 nativeResult: { kind: 'bound' as const, resource: { contributionRef: provider, schemaVersion: 1, value: nativeResource } },
                 installation, installationBinding, hostedRunDelivery: { v: 1 as const, ...runScope, installationId,
                     sealedContent: 'broker-sealed-run', originProof } };
@@ -135,11 +134,11 @@ describe('Private hosted preset enrollment', () => {
                 createPrivateProvisionBrokerReceiptSigningInputV1(body), delegateSigningSeed, randomBytes)) };
             const enroll = (privateReceipt = receipt) => {
                 const request = { job, managedId, nativeResource, installationPublicKey,
-                    privateProvision: { arm, receipt: privateReceipt } };
+                    privateProvision: { arm, scheduledFor: scheduledAt, receipt: privateReceipt } };
                 return inTx(tx => enrollHostedPresetSandboxInTx(tx, request));
             };
             if (guestState !== 'refused') {
-                await expect(enroll({ ...receipt, managedId: randomUUID() })).rejects.toThrow();
+                await expect(enroll({ ...receipt, hostedRunDelivery: { ...receipt.hostedRunDelivery, managedId: randomUUID() } })).rejects.toThrow();
                 await expect(enroll({ ...receipt, receiptSignature: base64(await signAccountMlDsa65(
                     createPrivateProvisionBrokerReceiptSigningInputV1(body), signingSeed, randomBytes)) }))
                     .rejects.toMatchObject({ code: 'automation_rearm_required' });
@@ -202,9 +201,9 @@ describe('Private hosted preset enrollment', () => {
                 expect(await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } }))
                     .toMatchObject({ status: 'reserved', settledCredits: 0 });
                 const workerRequests = readBrokerRequests();
-                const exactCleanup = { operation: 'managed.lifecycle', intent: 'cleanup', managedId, operationId: arm.operationId };
+                const exactCleanup = { operation: 'managed.lifecycle', intent: 'cleanup', armId: arm.armId, scheduledFor: scheduledAt };
                 expect(workerRequests).toEqual([
-                    expect.objectContaining({ operation: 'managed.provision', provider: 'first', managedId, operationId: arm.operationId, leaseExpiresAt: expiresAt }),
+                    expect.objectContaining({ operation: 'managed.provision', provider: 'first', armId: arm.armId, scheduledFor: scheduledAt, leaseExpiresAt: expiresAt }),
                     expect.objectContaining(exactCleanup),
                 ]);
                 await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
@@ -228,10 +227,10 @@ describe('Private hosted preset enrollment', () => {
             const registration = await enroll();
             expect(registration).toMatchObject({ managedId, enrolledMachineId: machineId, installationId,
                 nativeRegistration: { kind: 'hosted', installationBinding, privateProvisionTrust: { accountMlDsa65Pk: expectedAccountMlDsa65Pk }, token: expect.any(String) } });
-            const brokerCorrelation = { v: 1, brokerId: arm.brokerId, armId: arm.armId, runId, managedId, operationId: arm.operationId };
+            const brokerCorrelation = { v: 1, brokerId: arm.brokerId, armId: arm.armId, scheduledFor: scheduledAt };
             expect(readBrokerRequests()).toEqual([
                 ...(guestState === 'stopped' ? [{ ...brokerCorrelation, operation: 'managed.lifecycle', intent: 'start' }] : []),
-                { ...brokerCorrelation, operation: 'managed.provision', provider: 'first', triggerId: arm.triggerId, occurrence: body.occurrence, leaseExpiresAt: expiresAt },
+                { ...brokerCorrelation, operation: 'managed.provision', provider: 'first', leaseExpiresAt: expiresAt },
                 { ...brokerCorrelation, operation: 'managed.provision.complete', token: expect.any(String),
                     intentRevision: registration.nativeRegistrationIntentRevision },
             ]);

@@ -27,7 +27,7 @@ import { createAutomation, runAutomationNow, setAutomationEnabled, updateAutomat
 import { runAutomationScheduleWorkerPass, startAutomationScheduleWorker } from "./automationScheduleWorker";
 import { readAutomationRunNowMachineReachRefusalInTx } from "./automationRunAdmissionService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
-import { ensureAutomationScheduleCursorsTx } from "./automationRunQueueService";
+import { ensureAutomationScheduleCursorsTx, startSignedIntervalInTx } from "./automationRunQueueService";
 import { toAutomationDefinitionListItemApiDto } from "./automationApiProjection";
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -39,7 +39,7 @@ import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { createPrivateProvisionBrokerArmSigningInputV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { createPrivateProvisionBrokerArmSigningInputV1, derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
 // Only the external push service is replaced.
@@ -113,6 +113,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             () => db.managedMachinePreset.deleteMany(),
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
+            () => db.accountPushToken.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -383,7 +384,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             data: { topic: 'workflow_run_update', runId: run.id, updateKind: 'failed', accountId } })]);
     });
 
-    it('materializes the installed Account’s signed Run ID for the exact funded once occurrence', async () => {
+    it.each(['once', 'interval'] as const)('names the Run of a signed due time as the Broker does, and stays on the signed times (%s)', async scheduleKind => {
         const homeId = await getOrCreateServerIdentityId();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: account.id, name: 'Funded sandbox',
@@ -393,14 +394,14 @@ describe("Automation schedule trigger firing (integration)", () => {
                     name: 'Sandbox', choices: {} } } }, recipients: [] } } });
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const trigger = { kind: 'schedule' as const, enabled: true,
-            schedule: { kind: 'once' as const, scheduledAt: dueAt.getTime() } };
+            schedule: scheduleKind === 'once' ? { kind: 'once' as const, scheduledAt: dueAt.getTime() } : { kind: 'interval' as const, everyMs: 60_000, timezone: null, scheduleExpr: null } };
         const automation = await createAutomation({ accountId: account.id, input: {
-            automationId: randomUUID(), name: 'Funded once', enabled: true,
+            automationId: randomUUID(), name: 'Funded', enabled: true,
             executionRecipe: { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } },
             triggers: [{ triggerId, trigger }],
         } });
-        const pinnedRunId = randomUUID();
         const armingGrantId = randomUUID();
+        const { runId: pinnedRunId } = derivePrivateProvisionBrokerIdsV1({ homeId, accountId: account.id, armId: armingGrantId }, dueAt.getTime());
         const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
         const accountSeed = 81;
         const recoverySecret = new Uint8Array(32).fill(accountSeed + 12);
@@ -408,16 +409,18 @@ describe("Automation schedule trigger firing (integration)", () => {
         const delegateSeed = random(32);
         const scope = { v: 1 as const, homeId, accountId: account.id, automationId: automation.id, templateVersion: 1,
             armingGrantId, resources: [] };
+        const accountSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
         const armingDelegation = await signRestrictedArmingDelegationV1({
             scope: { ...scope, presetId: preset.id, capability: 'restrictedEnrollmentAndFirstRun',
                 delegate: { kind: 'home', keyId: armingGrantId,
                     mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSeed), 'base64url') } },
-            accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
-            recoverySecret, randomBytes: random,
+            accountMlDsa65Pk: accountSigningPublicKey, recoverySecret, randomBytes: random,
         });
         const unsigned = { v: 1 as const, brokerId: 'broker', homeId, accountId: account.id,
-            fundingGrantId: 'funding', armId: armingGrantId, automationId: automation.id, templateVersion: 1,
-            runId: pinnedRunId, operationId: randomUUID(), managedId: randomUUID(), presetId: preset.id, triggerId, trigger,
+            armId: armingGrantId, automationId: automation.id, templateVersion: 1, presetId: preset.id, triggerId, trigger,
+            startsAt: dueAt.getTime(), accountSigningPublicKey, withdrawalPublicKey: accountSigningPublicKey,
+            home: { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
+                endpoints: [{ kind: 'https' as const, url: 'https://home.example.test' }] },
             funding: { kind: 'home' as const, size: 'small' as const }, maxLeaseSeconds: 300,
             setupDigest: `sha256:${'a'.repeat(64)}`, issuedAt: dueAt.getTime() - 1_000,
             armingDelegation, envelope: { keyId: 'test-wrap', ciphertext: 'AA' } };
@@ -430,21 +433,31 @@ describe("Automation schedule trigger firing (integration)", () => {
             resources: [], issuerMode: 'private_provision_broker' as const,
             brokerArm: { ...unsigned, armingDelegation, accountSignature: encodeBase64(signature, 'base64url') },
         };
-        const { templateCiphertext } = await db.automation.update({ where: { id: automation.id }, data: { armedWorkflowGrant: {
-            ...requestArm, accountId: account.id, tokenEpoch: 0, recipientBindingDigest: encodeBase64(random(32), 'base64url'),
-        } }, select: { templateCiphertext: true } });
+        const storedArm = { ...requestArm, accountId: account.id, tokenEpoch: 0, recipientBindingDigest: encodeBase64(random(32), 'base64url') };
+        const { templateCiphertext } = await db.automation.update({ where: { id: automation.id }, data: { armedWorkflowGrant: storedArm },
+            select: { templateCiphertext: true } });
 
+        // What saving the signed form does: an interval starts at the signed time, not one interval after this save.
+        const readNextDueAt = async () => (await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } })).nextRunAt;
+        await inTx(tx => startSignedIntervalInTx(tx, automation.id, storedArm));
+        expect(await readNextDueAt()).toEqual(dueAt);
         await runAutomationScheduleWorkerPass({ now: dueAt });
         const runs = await db.automationRun.findMany({ where: { automationId: automation.id }, select: { id: true, state: true } });
         expect(runs).toEqual([{ id: pinnedRunId, state: 'queued' }]);
+        if (scheduleKind === 'interval') {
+            // Home looks half an interval late. The next due time is one the person signed, not one counted from now.
+            expect(await readNextDueAt()).toEqual(new Date(dueAt.getTime() + 60_000));
+            await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 90_000) });
+            expect(await readNextDueAt()).toEqual(new Date(dueAt.getTime() + 120_000));
+        }
         const { loadAutomationArmingReadbacks, prepareArmedWorkflowGrantInTx, readArmedWorkflowStartForRunInTx } = await import('./automationArmingGrant');
         const { setAutomationHostedEscrowSetting } = await import('./automationSettingsService');
-        await expect(inTx(tx => readArmedWorkflowStartForRunInTx(tx, {
-            accountId: account.id, runId: pinnedRunId,
-        }))).resolves.toMatchObject({ status: 'automation_rearm_required', privateStartRequired: true });
+        const readStart = () => inTx(tx => readArmedWorkflowStartForRunInTx(tx, { accountId: account.id, runId: pinnedRunId }));
+        await expect(readStart(), 'signed with a key that is not the person’s now').resolves.toEqual({ status: 'automation_rearm_required' });
 
         const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
         await createRotatedE2eeAccount({ existingAccountId: account.id, seed: accountSeed });
+        await expect(readStart()).resolves.toMatchObject({ privateStartRequired: true, privateProvision: { scheduledFor: dueAt.getTime() } });
         const previousCanonicalUrl = process.env.HAPPIER_CANONICAL_SERVER_URL;
         process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://api.happier.dev';
         try {
@@ -462,7 +475,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             await expect(admit(terms, JSON.stringify({ ...executionRecipe(), presetTarget: { homeId, presetId: 'other-preset' } })))
                 .rejects.toThrow('automation_rearm_required');
             await expect(admit(terms)).resolves.toMatchObject({
-                issuerMode: 'private_provision_broker', brokerArm: { runId: pinnedRunId },
+                issuerMode: 'private_provision_broker', brokerArm: { armId: armingGrantId },
             });
             expect(await acceptances()).toBe(1);
 

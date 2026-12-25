@@ -21,7 +21,8 @@ import { PrivateBrokerDataViewResultSchema } from '@/app/dataViews/privateBroker
 import { HOSTED_DATA_VIEW_LIMITS } from '@/app/dataViews/hostedDataViewEffect';
 import { readHostedDatabaseNetworkPolicy } from '@/app/home/settings/hostedDatabaseNetworkPolicy';
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
-import { isPrivateBrokerDueOccurrence, privateBrokerOccurrenceOperationId } from './privateBrokerSchedule';
+import { derivePrivateBrokerOccurrenceIdV1 } from '@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1';
+import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
 
 
@@ -158,7 +159,7 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
         if (reply.raw.destroyed) controller.abort();
         try {
             const result = await runPrivateBrokerOperation({
-                store, request: { ...arm, operationId: privateBrokerOccurrenceOperationId('private-data-view-occurrence-v1', arm, run.scheduledFor) }, digest: stored.digest,
+                store, request: { ...arm, operationId: derivePrivateBrokerOccurrenceIdV1('private-data-view-occurrence-v1', arm.homeId, arm.accountId, arm.triggerId, run.scheduledFor) }, digest: stored.digest,
                 success: PrivateBrokerDataViewResultSchema, standing: { ...run, digest: stored.digest, needsCredential: source.kind === 'database_query' },
                 signal: controller.signal, async run(envelope) {
                     const common = {

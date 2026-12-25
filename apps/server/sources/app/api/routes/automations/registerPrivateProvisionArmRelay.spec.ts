@@ -2,12 +2,12 @@ import fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { expect, it, vi } from 'vitest';
 
-import { PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
 import { PRESENT_USER_REQUIRED_ERROR } from '../../utils/requirePresentUser';
 import { registerAutomationV3Routes } from './registerAutomationV3Routes';
 
-it('serves funded arm withdrawal only to the same installed Account authority', async () => {
+it('passes the Broker key and a withdrawal on, only for a person at their own App', async () => {
     const app = fastify().withTypeProvider<ZodTypeProvider>();
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
@@ -31,7 +31,7 @@ it('serves funded arm withdrawal only to the same installed Account authority', 
         const submitAs = (authorization: string) => app.inject({
             method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
             headers: { authorization },
-            payload: { ...scope, operation: 'withdraw', issuedAt: 1000, accountSignature: signature },
+            payload: { ...scope, operation: 'withdraw', issuedAt: 1000, withdrawalSignature: signature },
         });
         const foreign = await submitAs('other-account');
         expect(foreign.statusCode).toBe(403);
@@ -47,6 +47,13 @@ it('serves funded arm withdrawal only to the same installed Account authority', 
         const receipt = { ...scope, state: 'withdrawn', receiptSignature: signature };
         fetchBoundary.mockResolvedValueOnce(Response.json(receipt));
         expect((await submitAs('installed-account')).json()).toEqual(receipt);
+        const readKeyAs = (authorization: string) => app.inject({ method: 'GET', url: PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, headers: { authorization } });
+        const key = { brokerId: 'private-broker', keyId: 'key-a', publicKey: Buffer.alloc(1216, 1).toString('base64url') };
+        fetchBoundary.mockResolvedValueOnce(Response.json(key));
+        expect((await readKeyAs('installed-account')).json()).toEqual(key);
+        fetchBoundary.mockResolvedValueOnce(Response.json({ ...key, publicKey: 'short' }));
+        expect((await readKeyAs('installed-account')).json()).toMatchObject({ ok: false });
+        expect((await readKeyAs('agent-action')).statusCode).toBe(403);
     } finally {
         await app.close();
         vi.unstubAllGlobals();

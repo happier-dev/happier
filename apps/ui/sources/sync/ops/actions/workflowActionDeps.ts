@@ -41,14 +41,6 @@ import { projectAccountEncryptionIdentity, readRpcRequestDisposition } from '@ha
 import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { selectAdmittedMachinePresetReadProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import {
-    PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
-    PrivateProvisionBrokerArmWithdrawalReceiptV1Schema,
-    PrivateProvisionBrokerEnrollmentPackageV1Schema,
-    createPrivateProvisionBrokerArmWithdrawalSigningInputV1,
-    verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
-} from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { signInstalledPrivateBrokerProof } from './actionAccountAutomationArming';
 
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -76,7 +68,9 @@ import {
 } from '@/sync/api/automations/apiAutomations';
 import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { setHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCustody';
+import { readTrustedProvisionBroker, withdrawProvisionArm } from '@/sync/ops/settings/provisionBroker';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
@@ -228,6 +222,8 @@ export type UiWorkflowAction = WorkflowActionExecute
     /** The start's effective target, including a Project inherited from the origin Session. */
     resolveStartContext: (args: WorkflowActionExecuteArgs<'workflow.run.start'>) =>
         Promise<WorkflowActionExecuteArgs['context'] | ActionExecuteFailure>;
+    /** Turns off every Workflow this Account signed for a Broker, once the Account no longer allows that. */
+    turnOffPrivateProvisionWorkflows: (signal?: AbortSignal) => Promise<void>;
 }>;
 
 type UiWorkflowActionInput = Readonly<{
@@ -265,7 +261,8 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const checkRetryApproval: UiWorkflowAction['checkRetryApproval'] = args => read().checkRetryApproval(args);
     const resolveStartContext: UiWorkflowAction['resolveStartContext'] = args => read().resolveStartContext(args);
     const openOwnActionTriggers: UiWorkflowAction['openOwnActionTriggers'] = references => read().openOwnActionTriggers(references);
-    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers, prepareTriggerMutation, checkRetryApproval, resolveStartContext });
+    const turnOffPrivateProvisionWorkflows: UiWorkflowAction['turnOffPrivateProvisionWorkflows'] = signal => read().turnOffPrivateProvisionWorkflows(signal);
+    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers, prepareTriggerMutation, checkRetryApproval, resolveStartContext, turnOffPrivateProvisionWorkflows });
 }
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
@@ -547,7 +544,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         },
         randomBytes: getRandomBytes,
     });
-    const triggers = createAccountWorkflowTriggerActions({
+    const turnOffPrivateProvisionWorkflows = (signal?: AbortSignal) => triggers.turnOffPrivateProvisionWorkflows(signal ? { signal } : undefined);
+    const triggers: ReturnType<typeof createAccountWorkflowTriggerActions> = createAccountWorkflowTriggerActions({
         preparePrivateGscSchedule: async ({ cloudGrowth, automationId, triggerId, triggerRevision, schedule, enrollment: suppliedEnrollment }, signal) => {
             account.assertCurrent();
             signal?.throwIfAborted();
@@ -596,36 +594,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             // The broker forgot the access, but Google did not confirm the revocation.
             if ('cleanup' in result && result.cleanup) throw new Error(result.cleanup);
         },
-        withdrawPrivateProvisionArm: async (arm, signal) => {
-            account.assertCurrent();
-            signal?.throwIfAborted();
-            const signerUnavailable = () => Object.assign(new Error('broker_signer_unavailable'), { code: 'broker_signer_unavailable' });
-            if (Platform.OS === 'web' || arm.homeId !== account.serverIdentityId || arm.accountId !== account.accountId) throw signerUnavailable();
-            const { signedXWingRecipient } = await readAccountResourceSealRecipient({
-                request: account.request, accountId: account.accountId, homeId: arm.homeId, signal,
-                assertCurrent: account.assertCurrent,
-                readLocalXWingPublicKey: async () => (await account.resolveAccountEncryption(signal)).encryption?.readOwnAccountXWingPublicKey(),
-            });
-            const { delegatePublicKey: _delegatePublicKey, ...scope } = arm;
-            const withdrawal = { ...scope, operation: 'withdraw' as const, issuedAt: Date.now() };
-            const accountSignature = await signInstalledPrivateBrokerProof({
-                homeId: arm.homeId, accountId: account.accountId, credentials: account.credentials,
-                isCurrent: () => account.accountLifetime.isCurrent() && !signal?.aborted,
-            }, signedXWingRecipient.binding.mlDsa65Pk, createPrivateProvisionBrokerArmWithdrawalSigningInputV1(withdrawal));
-            if (!accountSignature) throw signerUnavailable();
-            const response = await account.request(PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1, {
-                method: 'POST', headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ...withdrawal, accountSignature }), signal,
-            }, { includeAuth: false });
-            const body = await response.json();
-            account.assertCurrent();
-            const failure = ActionExecuteFailureSchema.safeParse(body);
-            if (failure.success) throw createActionExecuteFailureError(failure.data);
-            const receipt = PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.safeParse(body);
-            if (!receipt.success || !await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(receipt.data, arm)) {
-                throw Object.assign(new Error('broker_operation_outcome_uncertain'), { code: 'broker_operation_outcome_uncertain' });
-            }
-        },
+        withdrawPrivateProvisionArm: (arm, signal) => withdrawProvisionArm(account, arm, signal),
         listContributedActionDefinitions: async (selection, caller, placement) => {
             const machineId = placement?.machineId
                 ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined);
@@ -646,10 +615,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         workflowRequesterCustody,
         prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage, observedPreset: params.workflowTriggerArmingPreset, prepareBrokerArm: async (input, signal) => {
             if (Platform.OS === 'web' || input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
-                || input.presetTarget.homeId !== account.serverIdentityId || input.context.visibleTeamId != null
-                || input.scheduled.trigger.schedule.kind !== 'once') return null;
+                || input.presetTarget.homeId !== account.serverIdentityId || input.context.visibleTeamId != null) return null;
             const { homeId, presetId } = input.presetTarget;
-            const { triggerId, trigger, definition } = input.scheduled;
+            const { triggerId, trigger, definition, withdrawalPublicKey } = input.scheduled;
             const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
             account.assertCurrent();
             if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });
@@ -660,21 +628,18 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const recipientProjection = selectAdmittedMachinePresetReadProjectionV1(preset, account.accountId);
             if (typeof recipientProjection === 'string') return null;
 
-            const [{ Modal }, { t }, { prepareHostedWorkflowAutomationArmV1 }] = await Promise.all([
-                import('@/modal'), import('@/text'), import('@/sync/ops/machines/managedMachinePresetCustody'),
-            ]);
+            const serverProfile = getServerProfileById(account.serverId);
+            const home = serverProfile && buildHomeConnectionDescriptorForProfile(serverProfile);
+            // The new computer finds this Home by the address the Home publishes. Without one it could never report back.
+            if (!home) throw Object.assign(new Error('home_not_guest_reachable'), { code: 'home_not_guest_reachable' });
+            const broker = await readTrustedProvisionBroker(account, signal);
+            if (!broker) {
+                await setHostedWorkflowCustody(account, { enabled: false }, turnOffPrivateProvisionWorkflows, signal);
+                throw Object.assign(new Error('automation_broker_changed'), { code: 'automation_broker_changed' });
+            }
+            const { prepareHostedWorkflowAutomationArmV1 } = await import('@/sync/ops/machines/managedMachinePresetCustody');
             account.assertCurrent();
             signal?.throwIfAborted();
-            const packageText = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
-                t('projects.deployments.platformLink.brokerPilot.packageBody'),
-                { inputType: 'secure-text', confirmText: t('projects.deployments.platformLink.brokerPilot.usePackage') });
-            account.assertCurrent();
-            signal?.throwIfAborted();
-            if (packageText === null) return null;
-            let rawPackage: unknown;
-            try { rawPackage = JSON.parse(packageText); } catch { return null; }
-            const enrollment = PrivateProvisionBrokerEnrollmentPackageV1Schema.safeParse(rawPackage);
-            if (!enrollment.success || enrollment.data.homeId !== homeId || enrollment.data.accountId !== account.accountId) return null;
 
             const [current, owner, settings] = await Promise.all([
                 resolveEncryption(signal),
@@ -692,7 +657,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     runKeyCensus: { ownerAccountId: account.accountId, ownerAccountCurrentness: current.witness,
                         ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(owner.recipient.publicKey),
                             bindingFingerprint: owner.recipient.bindingFingerprint } },
-                }, authoring: { resources: input.resources, privateBroker: { enrollment: enrollment.data, triggerId, trigger } },
+                }, authoring: { resources: input.resources, privateBroker: { broker, home, triggerId, trigger, withdrawalPublicKey } },
             });
         } }),
         resolveMaterializer: async (target, caller) => {
@@ -1155,7 +1120,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             await executeAccount.cancelAutomaticCheck(args);
         },
     };
-    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers: triggers.openOwnActionTriggers,
+    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers: triggers.openOwnActionTriggers, turnOffPrivateProvisionWorkflows,
         resolveStartContext: async (rawArgs: WorkflowActionExecuteArgs<'workflow.run.start'>) => {
             const context = normalizeAccountCallerContext(rawArgs.context);
             const resolved = context ? await resolveStartContext({ ...rawArgs, context }) : context;

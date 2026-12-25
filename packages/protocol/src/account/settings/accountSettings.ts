@@ -177,6 +177,7 @@ import { ClientEncryptionRequirementSchema } from '../../encryption/clientEncryp
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '../../providers/selection/v1.js';
 import { CollectionSpacesV1Schema } from '../../collections/spaces/collectionSpacesV1.js';
 import { CollectionSpacesEnabledV1Schema } from '../../collections/spaces/collectionSpaceEnablementV1.js';
+import { DeploymentDigestV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
 export { AccountSettingsPersistedObjectSchema } from './accountSettingsPersistedObject.js';
 export type { AccountSettingsPersistedObject } from './accountSettingsPersistedObject.js';
 export {
@@ -2468,6 +2469,8 @@ const ACCOUNT_SETTING_CANDIDATES = {
     // The person's own Allow. A Home's setting alone never counts: this copy is encrypted, so a Home can't write it.
     // Not a settings declaration: only the person-only `account.encryption.hostedWorkflows.set` Action changes it.
     hostedWorkflowCustodyAllowed: accountPolicy(z.boolean(), false, 'hosted encrypted Workflow consent'),
+    // The first Broker key this Account saw at a self-hosted Home, as a digest. The Allow holds for that key only.
+    hostedWorkflowCustodyBrokerDigest: accountPolicy(z.nullable(DeploymentDigestV1Schema), null, 'hosted encrypted Workflow Broker key'),
     managedMachineCreationEnabled: accountCatalogDefinition(z._default(z.boolean(), true), true, { semanticDomain: 'managed machine acquisition', classification: 'policy', maximumSerializedValueBytes: 5 }),
     workspaceFileViewerPreferencesV1: withAccountSettingAnalytics(accountCatalogDefinition(z._default(z.catch(WorkspaceFileViewerPreferencesV1Schema, DEFAULT_WORKSPACE_FILE_VIEWER_PREFERENCES_V1), DEFAULT_WORKSPACE_FILE_VIEWER_PREFERENCES_V1), DEFAULT_WORKSPACE_FILE_VIEWER_PREFERENCES_V1, { semanticDomain: 'workspace file viewing', classification: 'preference', maximumSerializedValueBytes: WORKSPACE_FILE_VIEWER_PREFERENCES_V1_MAX_ENCODED_BYTES }), {
         valueKind: 'presence',

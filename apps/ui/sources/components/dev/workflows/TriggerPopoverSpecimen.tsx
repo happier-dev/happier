@@ -8,6 +8,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from '@/components/workflows/triggers/HostedDataViewScheduleFields';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
+import { TriggerTurnOffPendingCard } from '@/components/workflows/triggers/TriggerTurnOffPendingCard';
 import { TriggerArmCustodyRow } from '@/components/workflows/triggers/TriggerArmCustodyRow';
 import type { HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
 import type { AutomationArmingPlacementV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -24,9 +25,9 @@ const noop = () => {};
 
 type CustodyScene = 'custody-hosted' | 'custody-off' | 'custody-home-off' | 'custody-checking' | 'custody-unreadable' | 'custody-save-failed' | 'custody-unfinished' | 'custody-home' | 'custody-own' | 'custody-team' | 'custody-channels';
 type DeliveryScene = 'alert' | 'digest';
-type SavedScene = 'daily' | 'hourly' | 'pull-request';
+type SavedScene = 'daily' | 'hourly' | 'pull-request' | 'turn-off-pending';
 /** The same choice on Run settings. */
-const RUN_SETTINGS_SCENES = ['run-settings-off', 'run-settings-on', 'run-settings-home', 'run-settings-checking', 'run-settings-unreadable', 'run-settings-save-failed', 'run-settings-unfinished'] as const;
+const RUN_SETTINGS_SCENES = ['run-settings-off', 'run-settings-on', 'run-settings-home', 'run-settings-fingerprint', 'run-settings-checking', 'run-settings-unreadable', 'run-settings-save-failed', 'run-settings-unfinished'] as const;
 export type TriggerPopoverSpecimenScene = SavedScene | 'new' | DeliveryScene | CustodyScene | typeof RUN_SETTINGS_SCENES[number];
 type Scene = TriggerPopoverSpecimenScene;
 
@@ -92,23 +93,26 @@ const PULL_REQUEST_FORM = {
   then: { kind: 'notifyMe', title: 'Review comment', message: 'Someone commented on the pull request.', channels: [] },
 } as const satisfies TriggerFormValue;
 
+const DAILY_FORM = {
+  enabled: true,
+  when: {
+    kind: 'schedule',
+    schedule: { repeat: 'daily', hour: 2, minute: 0, day: 1 },
+    expression: '0 2 * * *',
+    timezone: 'Europe/Zurich',
+  },
+  then: {
+    kind: 'notifyMe',
+    title: 'Nightly release check',
+    message: 'The release build finished.',
+    channels: [],
+  },
+} as const satisfies TriggerFormValue;
+
 const FORMS: Readonly<Record<SavedScene, TriggerFormValue>> = {
   'pull-request': PULL_REQUEST_FORM,
-  daily: {
-    enabled: true,
-    when: {
-      kind: 'schedule',
-      schedule: { repeat: 'daily', hour: 2, minute: 0, day: 1 },
-      expression: '0 2 * * *',
-      timezone: 'Europe/Zurich',
-    },
-    then: {
-      kind: 'notifyMe',
-      title: 'Nightly release check',
-      message: 'The release build finished.',
-      channels: [],
-    },
-  },
+  daily: DAILY_FORM,
+  'turn-off-pending': DAILY_FORM,
   hourly: {
     enabled: true,
     when: {
@@ -128,12 +132,12 @@ const FORMS: Readonly<Record<SavedScene, TriggerFormValue>> = {
 
 /**
  * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|hourly|new`), a pull request
- * trigger (`?scene=pull-request`, with the approval profile chosen on it in `profile`, on its set in `set` and on its
+ * trigger (`?scene=turn-off-pending` is a set whose turning off isn't confirmed yet; `?scene=pull-request`, with the approval profile chosen on it in `profile`, on its set in `set` and on its
  * workflow in `workflow`; `settings` is the person's own settings, any other value a profile's id), a scheduled
  * saved View that sends an alert or a digest (`?scene=alert|digest`, lab data-views v6 and v8), or a new trigger
  * with its unattended custody row (`?scene=custody-hosted|custody-home|custody-own|custody-team|custody-channels`; `custody-home` is a self-hosted Home;
  * `custody-off|custody-home-off|custody-checking|custody-unreadable|custody-save-failed|custody-unfinished` are the Account's choice),
- * or the same choice on Run settings (`?scene=run-settings-off|-on|-home|-checking|-unreadable|-save-failed|-unfinished`), anchored
+ * or the same choice on Run settings (`?scene=run-settings-off|-on|-home|-fingerprint|-checking|-unreadable|-save-failed|-unfinished`), anchored
  * under a button the way a Library row anchors it. Never linked from product surfaces.
  */
 export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals?: SpecimenApprovals }>) {
@@ -156,7 +160,8 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
     return (
       <ItemList>
         <HostedWorkflowCustodyGroup custody={custody}
-          homeServerUrl={props.scene === 'run-settings-home' ? 'https://home.example.test' : HAPPIER_CLOUD_ORIGIN} />
+          homeServerUrl={props.scene === 'run-settings-home' || props.scene === 'run-settings-fingerprint' ? 'https://home.example.test' : HAPPIER_CLOUD_ORIGIN}
+          brokerDigest={props.scene === 'run-settings-fingerprint' ? 'sha256:4f1c9ab2e07d5836c1a4f0927be3d85a' : null} />
       </ItemList>
     );
   }
@@ -195,6 +200,8 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
             <HostedDataViewScheduleFields lifetime={null} artifactId="dev-checkout-conversion" draft={delivery} onChange={setDelivery} />
           ) : (
             <>
+              {props.scene === 'turn-off-pending' ? <TriggerTurnOffPendingCard testID="trigger-popover-specimen-turn-off-pending"
+                set={{ automationId: 'nightly', revision: 1 }} accountLifetime={null} /> : null}
               <TriggerRunsOnRow
                 testID="trigger-popover-specimen-runs-on"
                 target={project}

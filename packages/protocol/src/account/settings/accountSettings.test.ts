@@ -98,7 +98,7 @@ it('keeps hosted encrypted Workflows off until the person allows them, and only 
   expect(accountSettingsParse({ hostedWorkflowCustodyAllowed: 'true' }).hostedWorkflowCustodyAllowed).toBe(false);
   expect(accountSettingsParse({ hostedWorkflowCustodyAllowed: true }).hostedWorkflowCustodyAllowed).toBe(true);
   // A declared setting can be changed by agents through `settings.set`.
-  expect(JSON.stringify(BUILT_IN_SETTINGS_METADATA_V1)).not.toContain('hostedWorkflowCustodyAllowed');
+  expect(JSON.stringify(BUILT_IN_SETTINGS_METADATA_V1)).not.toContain('hostedWorkflowCustody');
 });
 
 it('enables side question transcript access by default and preserves an explicit opt-out', () => {

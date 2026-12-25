@@ -10,8 +10,8 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import {
-    createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1,
-    PrivateProvisionBrokerArmV1Schema, sealPrivateProvisionBrokerArmV1, type PrivateProvisionBrokerArmV1,
+    createPrivateProvisionBrokerArmSigningInputV1, derivePrivateProvisionBrokerIdsV1, digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1,
+    PrivateProvisionBrokerArmV1Schema, sealPrivateProvisionBrokerArmV1, type PrivateProvisionBrokerArmReferenceV1, type PrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
 const random = (length: number) => new Uint8Array(randomBytes(length));
@@ -24,18 +24,21 @@ export function computeProviderSettings(ids: readonly string[], plugin: 'boat' |
     };
 }
 
-/** An arm as a person's App makes it. `change` alters what they sign next to a setup that stays as it was. */
+/** An arm as a person's App makes it, with what the App keeps to turn it off, and the ids of its first due time. `change` alters what they sign next to a setup that stays as it was. */
 export async function createSignedArm(input: Readonly<{
     brokerId: string;
     homeId: string;
     accountId: string;
-    fundingGrantId: string;
     keyId: string;
     publicKey: Uint8Array;
     privateKey: Uint8Array;
     recoverySecret: Uint8Array;
     invalidEscrow?: boolean;
+    /** The due time asked for: the only one, unless `schedule` says more. */
     scheduledAt?: number;
+    schedule?: PrivateProvisionBrokerArmV1['trigger']['schedule'];
+    /** Defaults to the first due time. */
+    startsAt?: number;
     funding?: PrivateProvisionBrokerArmV1['funding'];
     maxLeaseSeconds?: number;
     change?: Partial<Pick<PrivateProvisionBrokerArmV1, 'funding' | 'maxLeaseSeconds' | 'setupDigest'>>;
@@ -44,6 +47,8 @@ export async function createSignedArm(input: Readonly<{
     const armId = randomUUID();
     const accountSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
     const delegateSeed = random(32);
+    const withdrawalSeed = random(32);
+    const scheduledFor = input.scheduledAt ?? Date.now() + 60_000;
     try {
         const delegation = await signRestrictedArmingDelegationV1({
             scope: {
@@ -58,12 +63,15 @@ export async function createSignedArm(input: Readonly<{
         const funding = input.funding ?? { kind: 'home' as const, size: 'standard' as const };
         const scopedPreset = { homeId: input.homeId, id: 'preset-a', revision: 1, setupRevision: 1, copyDataKey: encodeBase64(randomBytes(32)),
             content: { v: 1 as const, name: 'Funded preset', setup: { scripts: [] }, funding } };
+        const withdrawalPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSeed), 'base64url');
         const scope = {
-            v: 1 as const, brokerId: input.brokerId, homeId: input.homeId, accountId: input.accountId,
-            fundingGrantId: input.fundingGrantId, armId, automationId: 'automation-a', templateVersion: 4,
-            presetId: 'preset-a', runId: randomUUID(), operationId: randomUUID(), managedId: randomUUID(), triggerId: AutomationTriggerIdSchema.parse('once-trigger'),
+            v: 1 as const, brokerId: input.brokerId, homeId: input.homeId, accountId: input.accountId, armId, automationId: 'automation-a', templateVersion: 4,
+            presetId: 'preset-a', triggerId: AutomationTriggerIdSchema.parse('once-trigger'),
             trigger: { kind: 'schedule' as const, enabled: true,
-                schedule: { kind: 'once' as const, scheduledAt: input.scheduledAt ?? Date.now() + 60_000 } },
+                schedule: input.schedule ?? { kind: 'once' as const, scheduledAt: scheduledFor } },
+            startsAt: input.startsAt ?? scheduledFor, accountSigningPublicKey, withdrawalPublicKey,
+            home: { v: 1 as const, homeServerIdentityId: input.homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
+                endpoints: [{ kind: 'https' as const, url: 'https://home.example.test' }] },
             funding, maxLeaseSeconds: input.maxLeaseSeconds ?? 300, setupDigest: digestPrivateProvisionBrokerSetupV1(scopedPreset),
             issuedAt: Date.now(), armingDelegation: delegation, ...input.change,
         };
@@ -102,10 +110,13 @@ export async function createSignedArm(input: Readonly<{
         if (!input.invalidEscrow && !await openPrivateProvisionBrokerArmV1({
             keyId: input.keyId, publicKey: input.publicKey, privateKey: input.privateKey,
         }, arm)) throw new Error('Expected the signed test arm to contain readable escrow');
-        // The parsed contract admits every schedule kind; this fixture always signs a once trigger.
-        return { arm: { ...arm, trigger: scope.trigger }, accountSigningPublicKey };
+        const { v, brokerId, homeId, accountId, automationId, templateVersion, triggerId } = arm;
+        const reference: PrivateProvisionBrokerArmReferenceV1 = { v, brokerId, homeId, accountId, armId, automationId, templateVersion, triggerId,
+            delegatePublicKey: arm.armingDelegation.delegate.mlDsa65Pk, withdrawalSigningSeed: encodeBase64(withdrawalSeed, 'base64url') };
+        return { arm, reference, scheduledFor, ...derivePrivateProvisionBrokerIdsV1(arm, scheduledFor) };
     } finally {
         signingSeed.fill(0);
         delegateSeed.fill(0);
+        withdrawalSeed.fill(0);
     }
 }

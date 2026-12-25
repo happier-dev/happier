@@ -79,7 +79,8 @@ export const AccountWorkflowRowAnchor = React.memo(
             id: String(index),
             testID: `${props.row.key}:setting:${target.triggerId ?? 'manual'}`,
             title: formatTriggerSetSummary(trigger ? [trigger] : []),
-            ...(trigger && (!trigger.enabled || !set.enabled)
+            ...(set.turnOffPending ? { subtitle: t('workflows.triggers.custody.turnOffPending.title') }
+              : trigger && (!trigger.enabled || !set.enabled)
               ? { subtitle: t('workflows.triggers.row.off') }
               : {}),
             icon: (

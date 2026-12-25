@@ -1,5 +1,6 @@
 import { isPluginAutomationActionSubjectV1, readPluginAutomationSubjectV1 } from '../../automations/automationPluginSubjectV1.js';
 import { encodeBase64 } from '../../crypto/base64.js';
+import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { GSC_ACCESS_WITHDRAWAL_UNCONFIRMED } from '../../growth/privateGscOAuth.js';
 import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../mcp/protocol2026V1.js';
 import { collectWorkflowTriggerEventReferencesV1, createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
@@ -79,6 +80,8 @@ import { collectWorkflowLeavesV1, resolveWorkflowDestinationsV1 } from '../../wo
 import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { ActionExecutorDeps, WorkflowActionExecuteArgs } from './types.js';
 import { admitActionAgentStartV1, isActionCallerOwnSessionV1, resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
+import { randomBytes } from '@noble/hashes/utils.js';
+import { deriveAccountMlDsa65PublicKey } from '../../crypto/accountMlDsa65.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import type { AutomationRunLifecycleSource } from '../../automations/automationRunLifecycle.js';
 import { ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema } from '../../machines/managed/actionsV1.js';
@@ -170,7 +173,7 @@ export type WorkflowTriggerArmInput = Readonly<{
   presetTarget: NonNullable<AutomationStoredWorkflowDefinitionRecipeV2['presetTarget']>;
   armingIssuer?: 'private_provision_broker';
   scheduled?: Readonly<{ triggerId: z.infer<typeof AutomationTriggerIdSchema>;
-    trigger: AutomationScheduleTriggerInput; definition: WorkflowDefinitionV1 }>;
+    trigger: AutomationScheduleTriggerInput; definition: WorkflowDefinitionV1; withdrawalPublicKey: string }>;
 }> | Readonly<{
   context: Readonly<{ observationOnly: AutomationObservationOnlyDefinitionV1; cloudDataView: AutomationCloudDataViewTarget;
     hostedDeliverySelection?: HostedDataViewDeliverySelectionV1 }>;
@@ -310,6 +313,8 @@ export interface WorkflowTriggerActions {
   update: (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller) => Promise<WorkflowTriggerWriteResult>;
   remove: (raw: WorkflowTriggerRemoveRequestV1, caller?: Caller) => Promise<ReturnType<typeof WorkflowTriggerRemoveResultV1Schema.parse>>;
   removeForWorkflow: (workflow: string, caller?: Caller) => Promise<ActionExecuteFailure | undefined>;
+  /** The Account's Allow ended: every Workflow a Broker may still start is turned off, or stays marked as not turned off yet. */
+  turnOffPrivateProvisionWorkflows: (caller?: Caller) => Promise<void>;
   prepareSessionInitialTriggers: (input: Readonly<{
     initialTriggers: readonly SessionInitialTriggerV1[]; project: WorkflowProjectTargetV1; preparedFinalSessionId: string; caller?: Caller;
   }>) => Promise<SessionInitialTriggerAdmissionV1[]>;
@@ -459,6 +464,10 @@ export function isWorkflowTriggerAgentCallerV1(caller?: Caller) {
   return caller?.surface === 'agent' || caller?.actionCaller?.kind === 'session' || caller?.actionCaller?.kind === 'workflowRun'
     || caller?.actionCaller?.kind === 'automationRun';
 }
+function isSignedForBroker(row: Pick<AutomationDefinitionDetail, 'executionRecipe'>): boolean {
+  return row.executionRecipe?.v === 2 && row.executionRecipe.privateProvisionArm === true;
+}
+
 function retainedTriggers(row: AutomationDefinitionDetail): AutomationTriggerReconcileExistingItem[] {
   return row.triggers.map((trigger) => ({ kind: 'existing', triggerId: trigger.id, expectedRevision: trigger.revision }));
 }
@@ -1051,6 +1060,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (!deps.prepareArm) refuse('automation_rearm_required');
     const scope = { ...identity, armingCustody, resources: [] };
     let request: WorkflowTriggerArmInput;
+    /** Stays with the encrypted Workflow; the Home and the Broker get only its public half. */
+    let withdrawalSigningSeed: Uint8Array | undefined;
     if ('observationOnly' in context) {
       if (armingCustody !== 'hosted' || !context.cloudDataView) refuse('automation_rearm_required');
       request = { ...scope, context: { ...context, cloudDataView: context.cloudDataView }, presetTarget: undefined };
@@ -1060,9 +1071,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const { homeId, presetId } = placement;
       const schedule = AutomationScheduleTriggerInputSchema.safeParse(reviewed?.trigger);
       if (armingIssuer && (!reviewed || !schedule.success)) refuse('automation_rearm_required');
+      if (armingIssuer) withdrawalSigningSeed = randomBytes(32);
       request = { ...scope, context, presetTarget: { homeId, presetId },
-        ...(armingIssuer && reviewed && schedule.success
-          ? { armingIssuer, scheduled: { ...reviewed, trigger: schedule.data } } : {}) };
+        ...(armingIssuer && reviewed && schedule.success && withdrawalSigningSeed
+          ? { armingIssuer, scheduled: { ...reviewed, trigger: schedule.data,
+            withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSigningSeed), 'base64url') } } : {}) };
     }
     signal?.throwIfAborted();
     const grant = await deps.prepareArm(request, signal);
@@ -1074,14 +1087,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (request.presetTarget) {
       if (grant.homeId !== request.presetTarget.homeId || pin !== undefined) refuse('automation_rearm_required');
       if (grant.issuerMode === 'private_provision_broker' && (!request.scheduled
+        || grant.brokerArm.withdrawalPublicKey !== request.scheduled.withdrawalPublicKey
         || grant.brokerArm.triggerId !== request.scheduled.triggerId || grant.brokerArm.presetId !== request.presetTarget.presetId
         || createCanonicalJsonSigningInput(grant.brokerArm.trigger) !== createCanonicalJsonSigningInput(request.scheduled.trigger))) {
         refuse('automation_rearm_required');
       }
-      if (grant.issuerMode === 'private_provision_broker' && !('observationOnly' in context)) {
+      if (grant.issuerMode === 'private_provision_broker' && !('observationOnly' in context) && withdrawalSigningSeed) {
         const { v, brokerId, homeId, accountId, armId, automationId, templateVersion, triggerId, armingDelegation } = grant.brokerArm;
         context.privateProvisionArm = { v, brokerId, homeId, accountId, armId, automationId, templateVersion,
-          triggerId, delegatePublicKey: armingDelegation.delegate.mlDsa65Pk };
+          triggerId, delegatePublicKey: armingDelegation.delegate.mlDsa65Pk,
+          withdrawalSigningSeed: encodeBase64(withdrawalSigningSeed, 'base64url') };
       }
     } else {
       const view = request.context.cloudDataView;
@@ -1089,15 +1104,39 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     return { ...terms, restrictedArmingGrant: grant };
   };
-  const withdrawPrivateProvisionArm = async (
-    arm: WorkflowTriggerContextV1['privateProvisionArm'],
-    actionId: typeof WORKFLOW_TRIGGER_UPDATE_ACTION_ID | typeof WORKFLOW_TRIGGER_REMOVE_ACTION_ID,
-    input: Readonly<Record<string, unknown>>, caller?: Caller,
-  ) => {
+  /**
+   * Turns a signed Workflow off at its Broker. Until the Broker's receipt is there it may still start, so without one
+   * the Workflow stays: paused, marked, and with what the next try needs.
+   */
+  const withdrawPrivateProvisionArm = async (row: AutomationDefinitionDetail, current: Awaited<ReturnType<typeof opened>>, caller?: Caller) => {
+    const { context, target, storedContext } = current;
+    const arm = context.privateProvisionArm;
     if (!arm) return;
-    if (!caller || !hasPresentUserActionConsentV1(actionId, input, caller)) refuse('present_user_required');
     if (!deps.withdrawPrivateProvisionArm) refuse('automation_rearm_required');
-    await deps.withdrawPrivateProvisionArm(arm, caller.signal);
+    try {
+      await deps.withdrawPrivateProvisionArm(arm, caller?.signal);
+    } catch {
+      caller?.signal?.throwIfAborted();
+      if (row.enabled || !arm.withdrawalPending) {
+        await reconcile(row, { ...context, privateProvisionArm: { ...arm, withdrawalPending: true } }, target, savedProject(row, context),
+          { triggers: retainedTriggers(row), removedTriggers: [] }, false, true, storedContext, caller);
+      }
+      refuse('automation_not_turned_off');
+    }
+  };
+  /**
+   * The content of a Workflow that may be signed for a Broker, or null. What opens decides whether it is signed: a Home
+   * may leave the readable mark out. The mark only counts where nothing opens, and there it refuses instead of passing.
+   */
+  const openedForBroker = async (row: AutomationDefinitionDetail, caller?: Caller) => {
+    const recipe = row.executionRecipe;
+    const signed = isSignedForBroker(row);
+    if (recipe?.v !== 2 || !(signed || recipe.presetTarget)) return null;
+    return opened(row, false, caller).catch((error: unknown) => {
+      const code = readActionErrorCodeV1(error);
+      if (signed || (code !== 'content_unavailable' && code !== 'source_unavailable')) throw error;
+      return null;
+    });
   };
   const withdrawPrivateGscSchedule = async (
     arm: PrivateGscSchedule | undefined,
@@ -1269,6 +1308,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       ...(row.maxConcurrentRuns === undefined ? {} : { maxActiveRuns: row.maxConcurrentRuns }),
       ...(row.templateCiphertext !== undefined && !row.observationOnly ? { legacy: { editable: false as const, reason: 'created_in_0_2' as const } } : {}) };
   };
+  /** Whoever reads a set may learn that it is not turned off yet, never the secret that turns it off. */
+  const disclosedContext = ({ privateProvisionArm, ...context }: WorkflowTriggerContextV1) => ({ context,
+    ...(privateProvisionArm?.withdrawalPending ? { turnOffPending: true as const } : {}) });
   const projectedDefinition = async (row: AutomationDefinitionDetail, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
     project?: WorkflowProjectTargetV1 }>, prepared?: PreparedTriggerProjection, options?: Readonly<{
       sourceUnavailable?: boolean;
@@ -1328,19 +1370,24 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const workspace = context?.workspace;
       const placed = context && savedProject(row, context);
       return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields,
-        ...(context ? { ...(placed ? { project: placed } : {}),
+        ...(context ? { ...disclosedContext(context), ...(placed ? { project: placed } : {}),
           placements: workspace ? row.assignments.filter(assignment => assignment.enabled).map(({ machineId }) => ({
             machineId, directory: workspace.directory,
           })) : [] } : {}),
       } };
     }
+    const signed = isSignedForBroker(row);
+    // Without its content nobody can ask the Broker for a receipt, so one that is off here stays marked.
+    let turnOffPending: Pick<WorkflowTriggerSetV1, 'turnOffPending'> = signed && !row.enabled ? { turnOffPending: true } : {};
     try {
       if (base.legacy && !reviewed && await deps.requiresLegacyReview?.(row)) {
         return { set: { ...base, health: 'source_unavailable', legacy: { ...base.legacy, lockedReason: 'review_required' } } };
       }
       const value = reviewed ?? await opened(row, true);
+      const { context, ...pending } = disclosedContext(value.context);
+      turnOffPending = pending;
       if (row.hostedWorkflow) return { set: { ...base, health: 'available',
-        target: value.target, context: value.context, placements: [] } };
+        target: value.target, context, placements: [] } };
       // Source selection already resolved this reference. Still open through the Account codec before disclosure.
       if (options?.sourceUnavailable) refuse('source_unavailable');
       const targetProject = reviewed?.project ?? savedProject(row, value.context);
@@ -1357,7 +1404,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       };
       const prepared = await prepareTriggerProjection(value, row.scopeSessionId, await resolveTarget(value.target, !base.legacy, undefined, resolveWorkflow), resolveWorkflow);
       const workspace = value.context.workspace;
-      return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields,
+      return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields, context, ...turnOffPending,
         ...(targetProject ? { project: targetProject } : {}),
         ...(reviewed && base.legacy ? { legacy: { ...base.legacy, lockedReason: 'review_required' as const } } : {}),
         placements: workspace ? row.assignments.filter(assignment => assignment.enabled).map(({ machineId }) => ({
@@ -1366,7 +1413,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       } };
     } catch (error) {
       if (error instanceof PlacedWorkflowSourceUnavailable) {
-        return { set: { ...base, health: 'source_unavailable', sourceUnavailableCode: error.code } };
+        return { set: { ...base, ...turnOffPending, health: 'source_unavailable', sourceUnavailableCode: error.code } };
       }
       const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
       const lockedReason = code === 'session_key_required' || code === 'encryption_material_unavailable' ? 'session_key_required' as const
@@ -1374,9 +1421,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         : code === 'invalid_template' ? 'decryption_failed' as const : undefined;
       if (base.legacy && lockedReason) return { set: { ...base, health: 'source_unavailable', legacy: { ...base.legacy, lockedReason } } };
       // A retained existing-Session target may have lost its Session. It does not block listing or removal.
-      if (code !== 'source_unavailable' && code !== 'invalid_input'
+      if (code !== 'source_unavailable' && code !== 'invalid_input' && !(signed && code === 'content_unavailable')
         && !(base.legacy && (code === 'target_unavailable' || code === 'legacy_conversion_unsupported'))) throw error;
-      return { set: { ...base, health: 'source_unavailable' } };
+      return { set: { ...base, ...turnOffPending, health: 'source_unavailable' } };
     }
   };
   const backupTargets = (value: Awaited<ReturnType<typeof projectedDefinition>>) => {
@@ -2111,6 +2158,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const row = await read(input.automationId, scope?.sessionId, caller);
       if (row.templateVersion !== input.expectedRevision) refuse('currentness_conflict', { revision: row.templateVersion });
       if (input.triggerId && !row.triggers.some((item) => item.id === input.triggerId)) refuse('content_unavailable');
+      // The form covers the whole set, so a signed schedule is its only trigger. `add` never joins one to a signed set.
+      if (input.armingIssuer && row.triggers.length !== 1) refuse('automation_rearm_required');
       const { enablingDisabledSet, setEnabled } = resolveTriggerUpdateEnablement(row, input.triggerId, input.patch.enabled);
       const { approvalProfileId: echoedProfile, approvalProfileChosen: _echoedChoice,
         approvalProfileChoice, ...patch } = input.patch;
@@ -2193,10 +2242,23 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         await withdrawPrivateGscSchedule(privateGsc, WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller);
       }
       const previousArm = current.context.privateProvisionArm;
-      if (previousArm && input.armingIssuer !== 'private_provision_broker'
-        && (enabled !== false || (input.triggerId !== undefined && input.triggerId !== previousArm.triggerId))) {
+      if (previousArm && enabled === false && Object.keys(input.patch).length === 1) {
+        // Turning off depends on nothing but the arm: not on its setup, its Workflow or the Account's keys.
+        await withdrawPrivateProvisionArm(row, current, caller);
+        const { privateProvisionArm: _withdrawn, ...context } = current.context;
+        return writeResult(await reconcile(row, context, current.target, savedProject(row, context), {
+          triggers: retainedTriggers(row).map(item => item.triggerId === input.triggerId ? { ...item, enabled } : item), removedTriggers: [],
+        }, setEnabled, true, current.storedContext, caller), input.triggerId);
+      }
+      const armedTrigger = previousArm && (trigger ?? row.triggers.find(item => item.id === previousArm.triggerId));
+      // The person changes a Workflow they let run while away, so the change is signed again without another question.
+      const rearms = armedTrigger?.kind === 'schedule' && input.armingCustody === undefined && setEnabled && enabled !== false
+        && (nextProject ?? current.context.workspace)?.sessionPlacement?.kind === 'preset';
+      if (rearms && (!caller || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller))) {
         refuse('automation_rearm_required');
       }
+      const armingRequest = rearms ? { armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const,
+        ...(input.termsAcceptance === undefined ? {} : { termsAcceptance: input.termsAcceptance }) } : input;
       const usesInvocationPlacement = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'action_invocation';
       if (usesInvocationPlacement && !nextProject
         && (trigger && (trigger.kind !== 'action' || 'consentFor' in trigger)
@@ -2330,7 +2392,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       ];
       if (target.kind === 'inline' && context.visibleTeamId !== undefined) refuseInput('inline_trigger_team_not_allowed');
       const admittedSource = await assertWrite(target, context, targetProject, caller, scope?.sessionId, false, false, scope, triggerEvents, triggerWrites,
-        input.armingCustody === 'hosted' ? 'restricted' : cloudGrowth ? 'unavailable' : undefined,
+        armingRequest.armingCustody === 'hosted' ? 'restricted' : cloudGrowth ? 'unavailable' : undefined,
         undefined, nextTarget ? undefined : current.context.visibleTeamId);
       if (input.triggerId !== undefined) await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target,
         triggerKind: trigger?.kind ?? previousTrigger?.kind,
@@ -2341,12 +2403,17 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       await keepOwnApprovals({ context, definition: admittedSource.definition, project: targetProject, target,
         row, previous: current, edited: { triggerId: input.triggerId, kind: trigger?.kind, chosen: actionApproval !== undefined },
         parent: { actionId: 'workflow.trigger.update', input: approvalInput(input) }, caller });
-      if (input.armingCustody !== undefined) context.display ??= { name: row.name, description: row.description };
+      if (armingRequest.armingCustody !== undefined) context.display ??= { name: row.name, description: row.description };
       const prepared = await prepareTriggerProjection({ target, context }, row.scopeSessionId, admittedSource, resolveSelectedWorkflow(targetProject, caller));
-      const arming = await prepareArming(input, { automationId: row.id, templateVersion: row.templateVersion + 1 },
-        context, caller?.signal, input.triggerId === undefined || !setEnabled || trigger?.kind !== 'schedule' ? undefined
-          : { triggerId: input.triggerId, trigger: { ...trigger, enabled: enabled ?? previousTrigger?.enabled ?? false }, definition: admittedSource.definition });
-      await withdrawPrivateProvisionArm(previousArm, WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller);
+      delete context.privateProvisionArm;
+      const armedTriggerId = input.triggerId ?? previousArm?.triggerId;
+      const armedSchedule = trigger ?? row.triggers.find(item => item.id === armedTriggerId);
+      const arming = await prepareArming(armingRequest, { automationId: row.id, templateVersion: row.templateVersion + 1 },
+        context, caller?.signal, armedTriggerId === undefined || !setEnabled || armedSchedule?.kind !== 'schedule' ? undefined
+          : { triggerId: AutomationTriggerIdSchema.parse(armedTriggerId), trigger: { kind: 'schedule', schedule: armedSchedule.schedule,
+            ...('overlapPolicy' in armedSchedule && armedSchedule.overlapPolicy !== undefined ? { overlapPolicy: armedSchedule.overlapPolicy } : {}),
+            enabled: enabled ?? true }, definition: admittedSource.definition });
+      await withdrawPrivateProvisionArm(row, current, caller);
       const savedTriggers = registrationRepository === undefined ? triggers : triggers.map(item => item.triggerId === input.triggerId
         ? { ...item, managedGithubRepositoryId: registrationRepository } : item);
       return writeResult(await reconcile(row, context, target, targetProject, { triggers: savedTriggers, removedTriggers: [], ...dispatchSettings({ priority, maxActiveRuns }),
@@ -2360,15 +2427,17 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const trigger = row.triggers.find((item) => item.id === input.triggerId);
       if (!trigger) return writeResult(row, input.triggerId);
       let removedGscSchedule: PrivateGscSchedule | undefined;
-      if (row.executionRecipe?.v === 2 && (row.executionRecipe.presetTarget || row.cloudGscSchedule?.issuer === 'private_broker')) {
-        const { privateProvisionArm, privateGscSchedule } = (await opened(row, false, caller)).context;
+      const current = row.executionRecipe?.v === 2 && row.cloudGscSchedule?.issuer === 'private_broker'
+        ? await opened(row, false, caller) : await openedForBroker(row, caller);
+      if (current) {
+        const { privateProvisionArm, privateGscSchedule } = current.context;
         if (row.cloudGscSchedule?.issuer === 'private_broker' && !privateGscSchedule) refuse('gsc_rearm_required');
         if (privateGscSchedule?.triggerId === trigger.id) {
           await withdrawPrivateGscSchedule(privateGscSchedule, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);
           removedGscSchedule = privateGscSchedule;
         }
         if (privateProvisionArm?.triggerId === trigger.id) {
-          await withdrawPrivateProvisionArm(privateProvisionArm, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);
+          await withdrawPrivateProvisionArm(row, current, caller);
         }
       }
       // A missing source still projects as unavailable and never prevents removal.
@@ -2394,11 +2463,50 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     removeForWorkflow: (workflow: string, caller?: Caller) => removeWorkflowTriggersForDefinition({
       list: deps.automations.list,
       delete: async (automationId, row, signal) => {
+        // Only a Workflow without a device of its own can have been signed for a Broker; the list leaves its recipe out.
+        const armed = row?.assignments.length === 0 ? await deps.automations.get(automationId) : null;
+        const current = armed && await openedForBroker(armed, caller);
+        if (current) await withdrawPrivateProvisionArm(armed, current, caller);
         const deleted = await deps.automations.delete(automationId, row, signal);
         if (row) await detachPullRequests(row, caller);
         return deleted;
       },
     }, workflow, caller?.signal),
+    turnOffPrivateProvisionWorkflows: async (caller?: Caller) => {
+      const turnOff = async (row: AutomationDefinitionDetail | null) => {
+        if (!row) return;
+        const content = await openedForBroker(row, caller).catch((error: unknown) => {
+          const code = readActionErrorCodeV1(error);
+          if (code !== 'content_unavailable' && code !== 'source_unavailable') throw error;
+          return 'unreadable' as const;
+        });
+        if (content === 'unreadable') {
+          // Its withdrawal key can't be read, so only this Home can turn it off. It stays marked.
+          if (row.enabled) await deps.automations.reconcile(row.id, { expectedTemplateVersion: row.templateVersion,
+            name: row.name, description: row.description, enabled: false,
+            assignments: row.assignments.map(({ machineId, enabled, priority }) => ({ machineId, enabled, priority })),
+            triggers: retainedTriggers(row), removedTriggers: [] }, row, undefined, caller?.signal);
+          return;
+        }
+        if (!content?.context.privateProvisionArm) return;
+        await actions.update({ automationId: row.id, expectedRevision: row.templateVersion, patch: { enabled: false } }, caller)
+          // One without a receipt is paused and marked by its own update.
+          .catch((error: unknown) => { if (readActionErrorCodeV1(error) !== 'automation_not_turned_off') throw error; });
+      };
+      const stillOn: unknown[] = [];
+      for (const row of await automationRows(deps.automations.listDetails, {})) {
+        // Another device may have changed it since the list was read, so it gets one try with what is saved now.
+        await turnOff(row).catch(async () => {
+          caller?.signal?.throwIfAborted();
+          await turnOff(await deps.automations.get(row.id));
+        }).catch((error: unknown) => {
+          caller?.signal?.throwIfAborted();
+          stillOn.push(error);
+        });
+      }
+      // One that stays on must not keep the others on, and is never reported as turned off.
+      if (stillOn.length > 0) throw stillOn[0];
+    },
   };
   const findScoped = async (sessionId: string, triggerId: string) => {
     const row = (await scopedRows(deps.automations, sessionId)).find((row) => row.triggers.some((trigger) => trigger.id === triggerId));
@@ -2569,10 +2677,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const row = admission?.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID && admission.row.id === input.automationId
         ? admission.row : await readRemovalSet(input.automationId, caller);
       let removedGscSchedule: PrivateGscSchedule | undefined;
-      if (row.executionRecipe?.v === 2 && (row.executionRecipe.presetTarget || row.cloudGscSchedule?.issuer === 'private_broker')) {
-        const { privateProvisionArm, privateGscSchedule } = (await opened(row, false, caller)).context;
+      const current = row.executionRecipe?.v === 2 && row.cloudGscSchedule?.issuer === 'private_broker'
+        ? await opened(row, false, caller) : await openedForBroker(row, caller);
+      if (current) {
+        const { privateGscSchedule } = current.context;
         if (row.cloudGscSchedule?.issuer === 'private_broker' && !privateGscSchedule) refuse('gsc_rearm_required');
-        await withdrawPrivateProvisionArm(privateProvisionArm, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);
+        await withdrawPrivateProvisionArm(row, current, caller);
         await withdrawPrivateGscSchedule(privateGscSchedule, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);
         removedGscSchedule = privateGscSchedule;
       }

@@ -11,6 +11,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 
 import { useHostedWorkflowCustody, type HostedWorkflowCustody } from './useHostedWorkflowCustody';
@@ -23,21 +24,35 @@ export function HostedWorkflowCustodySection(props: Readonly<{ scope: ServerAcco
     const encrypted = useAccountEncryptionMode() === 'e2ee';
     const homeServerUrl = getServerProfileById(props.scope.serverId)?.serverUrl ?? '';
     const custody = useHostedWorkflowCustody(encrypted ? props.scope : null, homeServerUrl);
-    return encrypted ? <HostedWorkflowCustodyGroup homeServerUrl={homeServerUrl} custody={custody} /> : null;
+    const brokerDigest = useSetting('hostedWorkflowCustodyBrokerDigest');
+    return encrypted ? <HostedWorkflowCustodyGroup homeServerUrl={homeServerUrl} custody={custody} brokerDigest={brokerDigest} /> : null;
 }
 
-export function HostedWorkflowCustodyGroup(props: Readonly<{ homeServerUrl: string; custody: HostedWorkflowCustody }>): React.ReactElement {
+/** Short enough to read to the person who runs the Home. */
+function formatKeyFingerprint(digest: string): string {
+    return digest.replace(/^sha256:/u, '').slice(0, 16).replace(/(.{4})(?=.)/gu, '$1 ');
+}
+
+export function HostedWorkflowCustodyGroup(props: Readonly<{
+    homeServerUrl: string;
+    custody: HostedWorkflowCustody;
+    /** The key a self-hosted Home's encrypted Workflows are sealed to, once this Account has seen it. */
+    brokerDigest?: string | null;
+}>): React.ReactElement {
     const { choice, saving, saveFailed, change, retry } = props.custody;
     const happier = isHappierCloudServerUrl(props.homeServerUrl);
     const title = t(happier ? 'workflows.triggers.custody.optIn.settingTitle' : 'workflows.triggers.custody.optIn.settingTitleHome');
     const description = choice === 'unreadable' || choice === 'unfinished' ? t(`workflows.triggers.custody.optIn.${choice}`)
         : t(happier ? 'workflows.triggers.custody.optIn.settingDescription' : 'workflows.triggers.custody.optIn.settingDescriptionHome');
+    const subtitle = [description,
+        ...(choice === 'on' && props.brokerDigest ? [t('workflows.triggers.custody.optIn.keyFingerprint', { fingerprint: formatKeyFingerprint(props.brokerDigest) })] : []),
+        ...(saveFailed ? [t('workflows.triggers.custody.optIn.saveFailed')] : [])].join('\n');
     return (
         <ItemGroup title={t('workflows.triggers.custody.optIn.sectionTitle')}>
             <Item
                 testID="automation-settings-hosted-workflows"
                 title={title}
-                subtitle={saveFailed ? `${description}\n${t('workflows.triggers.custody.optIn.saveFailed')}` : description}
+                subtitle={subtitle}
                 subtitleLines={0}
                 showChevron={false}
                 accessoryLayout={choice === 'unfinished' ? 'adaptive' : undefined}

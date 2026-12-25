@@ -55,7 +55,7 @@ type HostedChannelsArm = Extract<PrepareAutomationArmingGrantV1Input, { kind: 'h
 export type ScopedAutomationArmingGrantInput =
     | (Omit<DeviceArm, AccountCustodyFacts | 'kind' | 'installation' | 'controllerAccountMlDsa65Pk' | 'requestAttestation'>
         & Readonly<{ kind: 'device'; controller: DeviceController }>)
-    | Omit<HostedWorkflowArm, AccountCustodyFacts | 'signBrokerArm' | 'createOperationId' | 'now'>
+    | Omit<HostedWorkflowArm, AccountCustodyFacts | 'signBrokerArm' | 'now'>
     | HostedChannelsArm;
 
 type PreparedScopedAutomationArmingGrant = Readonly<{
@@ -275,7 +275,7 @@ export async function prepareScopedAutomationArmingGrant(
     const common = { material: material.data, resources, requesterBinding,
         requesterXWingPublicKey: own.recipient.publicKey, randomBytes: getRandomBytes };
     const prepare = async (placement: Pick<DeviceArm, 'kind' | 'installation' | 'controllerAccountMlDsa65Pk' | 'requestAttestation'>
-        | Pick<HostedWorkflowArm, 'kind' | 'privateBroker' | 'signBrokerArm' | 'createOperationId' | 'now'>) => {
+        | Pick<HostedWorkflowArm, 'kind' | 'privateBroker' | 'signBrokerArm' | 'now'>) => {
         const expected = { scope: material.data.scope, resources, requesterBinding,
             installation: placement.kind === 'hosted-workflow' ? undefined : placement.installation };
         const prepared = await prepareAutomationArmingGrantV1({ ...common, ...placement,
@@ -283,7 +283,7 @@ export async function prepareScopedAutomationArmingGrant(
         return prepared && authority.isCurrent() ? { kind: placement.kind, grant: prepared } : null;
     };
     if (input.kind === 'hosted-workflow') {
-        return await prepare({ kind: input.kind, privateBroker: input.privateBroker, now: Date.now, createOperationId: randomUUID,
+        return await prepare({ kind: input.kind, privateBroker: input.privateBroker, now: Date.now,
             signBrokerArm: (message, accountSigningPublicKey) => signInstalledPrivateBrokerProof(authority, accountSigningPublicKey, message),
         });
     }

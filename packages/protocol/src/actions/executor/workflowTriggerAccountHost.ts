@@ -170,7 +170,7 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   /** Set on a computer that can't open this Account's rules: those its sealed start brought along. */
   carriedActionTriggers?: readonly OpenedActionTriggerV1[];
-}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'withdrawPrivateProvisionArm' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type RequesterScopeTrigger = Readonly<{
   id: string;
@@ -253,6 +253,7 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
     ...(payload.workspace === undefined ? { placement: 'action_invocation' } : {}),
     ...(placement?.kind === 'preset' ? { presetTarget: { homeId: placement.homeId, presetId: placement.presetId } } : {}),
     ...(placement?.kind === 'pool' ? { poolTarget: { homeId: placement.homeId, poolId: placement.poolId } } : {}),
+    ...(payload.privateProvisionArm ? { privateProvisionArm: true as const } : {}),
     ...(deploymentEnvironment ? { deploymentEnvironment } : {}),
     managedTarget: managed ? { homeId: managed.input.homeId, managedId: managed.input.managedId } : null });
   return { recipe, context: payload, current };
@@ -586,7 +587,14 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   };
   const materializePrivateDetail = async (row: AutomationDefinitionDetail): Promise<AutomationDefinitionDetail> => {
     if (!hasPrivateAutomationDefinitionDisplayCarrierV1(row)) return row;
-    return materializePrivateDisplay(row, await resolveReadEncryption());
+    const current = await resolveReadEncryption();
+    try {
+      return await materializePrivateDisplay(row, current);
+    } catch (error) {
+      // One a Broker may start stays in every list, or nobody could see it or turn it off.
+      if (row.executionRecipe?.v !== 2 || !row.executionRecipe.privateProvisionArm || readActionErrorCodeV1(error) !== 'content_unavailable') throw error;
+      return row;
+    }
   };
   const sealPrivateDisplay = async (recipe: Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'workflow' | 'deploymentEnvironment'>,
     templateVersion: number, display: AutomationDefinitionDisplayV1) => {
@@ -733,6 +741,8 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     const recipe = input.executionRecipe?.v === 2 ? input.executionRecipe
       : row.executionRecipe?.v === 2 ? row.executionRecipe : null;
     if (!recipe) return input;
+    // This name was never opened, so the saved one stays as it is.
+    if (input.executionRecipe === undefined && input.name === AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1) return input;
     const display = { name: input.name, description: input.description };
     const cached = input.executionRecipe?.v === 2 ? sealedWorkflowRecipes.get(input.executionRecipe) : undefined;
     if (cached && cached.context.display?.name === display.name && cached.context.display?.description === display.description) {
@@ -1371,6 +1381,7 @@ if (trigger.kind === 'sessionLifecycle') {
     newId: () => params.newId(),
     ...(params.prepareArm ? { prepareArm: params.prepareArm } : {}),
     ...(params.preparePrivateGscSchedule ? { preparePrivateGscSchedule: params.preparePrivateGscSchedule } : {}),
+    ...(params.withdrawPrivateProvisionArm ? { withdrawPrivateProvisionArm: params.withdrawPrivateProvisionArm } : {}),
     ...(params.withdrawPrivateGscSchedule ? { withdrawPrivateGscSchedule: params.withdrawPrivateGscSchedule } : {}),
     ...(params.withdrawPrivateGscAccess ? { withdrawPrivateGscAccess: params.withdrawPrivateGscAccess } : {}),
     ...(params.nativeAccount ? { nativeAccount: params.nativeAccount } : {}),
@@ -1572,6 +1583,7 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     runNow: (input, caller) => withOperationHistory(owner => owner.runNow(input, caller)),
     readWorkflowSummaries: ids => withOperationHistory(owner => owner.readWorkflowSummaries(ids)),
     removeForWorkflow: (workflow, caller) => withOperationHistory(owner => owner.removeForWorkflow(workflow, caller)),
+    turnOffPrivateProvisionWorkflows: caller => withOperationHistory(owner => owner.turnOffPrivateProvisionWorkflows(caller)),
     prepareSessionInitialTriggers: input => writeWithAccountWitness(owner => owner.prepareSessionInitialTriggers(input)),
     sessionList: (input, caller) => withOperationHistory(owner => owner.sessionList(input, caller)),
     sessionAdd: (input, caller) => withOperationHistory(owner => owner.sessionAdd(input, caller)),

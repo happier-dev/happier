@@ -1125,6 +1125,10 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'workflow_workspace_restore_unavailable', 'workflow_workspace_restore_failed',
   // Home's arm refusals on an unattended trigger save: renew the arm, or bring its controller online.
   'automation_rearm_required', 'automation_controller_online_required',
+  // The Broker has not confirmed that it stopped a Workflow, or it is not the one this Account allowed.
+  'automation_not_turned_off', 'automation_broker_changed',
+  // The Home publishes no address, so a computer made for an unattended Workflow could never reach it.
+  'home_not_guest_reachable',
   // The Account has not let its Home hold encrypted Workflows, or that setting could not be read.
   'automation_hosted_escrow_not_enabled', 'automation_hosted_escrow_unavailable',
   // This Home has no storage sealing keyring, so it cannot hold encrypted Workflows for anyone.
@@ -1223,6 +1227,9 @@ const workflowProblemCopy = {
   },
   armRenewalRequired: { key: 'workflows.triggers.custody.refusals.rearmRequired', text: "This workflow’s unattended access is out of date. Save the trigger again to renew it." },
   armControllerOnlineRequired: { key: 'workflows.triggers.custody.refusals.controllerOnlineRequired', text: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again." },
+  notTurnedOff: { key: 'workflows.triggers.custody.refusals.notTurnedOff', text: "This workflow isn’t turned off yet, so it can still start. Your change wasn’t saved. Try again. If it stays like this, sign out the accounts it uses." },
+  brokerChanged: { key: 'workflows.triggers.custody.refusals.brokerChanged', text: "This Home now uses a different key to run encrypted workflows, so your permission was turned off and nothing was sent. If the person who runs this Home changed it, allow it again." },
+  homeNotGuestReachable: { key: 'managedMachines.creation.homeNotGuestReachable', text: "The new machine can’t reach this Home. Check the Home address, DNS, network routes, and firewall access from the new machine, then try again." },
   hostedEscrowNotEnabled: { key: 'workflows.triggers.custody.refusals.hostedEscrowNotEnabled', text: "Your account doesn’t let this Home hold encrypted workflows, so this one can’t run while you’re away. Nothing was sent." },
   hostedEscrowUnavailable: { key: 'workflows.triggers.custody.refusals.hostedEscrowUnavailable', text: "Happier couldn’t check whether your account lets this Home hold encrypted workflows. Nothing was sent. Try again." },
   hostedEscrowNotSupported: { key: 'workflows.triggers.custody.refusals.hostedEscrowNotSupported', text: "This Home can’t hold encrypted workflows, so this one can’t run here while you’re away. Nothing was kept. Choose a preset that’s managed from one of your computers." },
@@ -1295,6 +1302,9 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   present_user_required: workflowProblemCopy.presentUserRequired,
   automation_rearm_required: workflowProblemCopy.armRenewalRequired,
   automation_controller_online_required: workflowProblemCopy.armControllerOnlineRequired,
+  automation_not_turned_off: workflowProblemCopy.notTurnedOff,
+  automation_broker_changed: workflowProblemCopy.brokerChanged,
+  home_not_guest_reachable: workflowProblemCopy.homeNotGuestReachable,
   automation_hosted_escrow_not_enabled: workflowProblemCopy.hostedEscrowNotEnabled,
   automation_hosted_escrow_unavailable: workflowProblemCopy.hostedEscrowUnavailable,
   automation_hosted_escrow_not_supported: workflowProblemCopy.hostedEscrowNotSupported,

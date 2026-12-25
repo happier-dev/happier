@@ -538,6 +538,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   hostedDataViewDeliveryReview: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview;
   cloudGscSchedule: typeof AutomationDefinitionDetailSchema.shape.cloudGscSchedule;
   arming: typeof AutomationDefinitionDetailSchema.shape.arming;
+  turnOffPending: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   deploymentEnvironment: typeof AutomationDefinitionDetailSchema.shape.deploymentEnvironment;
   legacy: z.ZodMiniOptional<z.ZodMiniObject<{
     editable: z.ZodMiniLiteral<false>;
@@ -591,6 +592,8 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   hostedDataViewDeliveryReview: AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview,
   cloudGscSchedule: AutomationDefinitionDetailSchema.shape.cloudGscSchedule,
   arming: AutomationDefinitionDetailSchema.shape.arming,
+  /** The person turned it off, but the Broker that starts it has not confirmed that yet: it may still run. */
+  turnOffPending: z.optional(z.literal(true)),
   deploymentEnvironment: AutomationDefinitionDetailSchema.shape.deploymentEnvironment,
   legacy: z.optional(z.strictObject({ editable: z.literal(false), reason: z.literal('created_in_0_2'),
     lockedReason: z.optional(z.enum(['session_key_required', 'migration_required', 'decryption_failed', 'review_required'])),

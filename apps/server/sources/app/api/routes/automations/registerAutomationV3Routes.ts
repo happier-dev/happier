@@ -117,6 +117,9 @@ import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataVi
 import {
     PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
+    PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
+    PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1,
+    PrivateProvisionBrokerPublicKeyV1Schema,
     PrivateProvisionBrokerArmAcceptedV1Schema,
     PrivateProvisionBrokerArmWithdrawalReceiptV1Schema,
     PrivateProvisionBrokerArmWithdrawalV1Schema,
@@ -247,12 +250,13 @@ const AutomationDefinitionQueryRequestSchema = z.union([
     AutomationTriggerEventDeclarationsRequestSchema, AutomationSavedHealthWatchersRequestV1Schema,
 ]);
 
-async function submitProvisionArmRequest<T extends z.ZodMiniType>(reply: FastifyReply, body: unknown, schema: T) {
+async function submitProvisionArmRequest<T extends z.ZodMiniType>(reply: FastifyReply, body: unknown, schema: T,
+    path: typeof PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 | typeof PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1 = PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1) {
     const controller = new AbortController();
     const abort = () => controller.abort();
     reply.raw.once('close', abort);
     try {
-        return await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, body, schema, controller.signal);
+        return await submitPrivateBrokerRequest(path, body, schema, controller.signal);
     } finally {
         reply.raw.off('close', abort);
     }
@@ -268,6 +272,9 @@ export function registerAutomationV3Routes(
 ): void {
     registerHostedDataViewInvalidationRoute(app);
     registerHostedDataViewRemovalRoute(app);
+    // The Home only passes it on. A person's App keeps the first one it saw, because this answer could name another reader.
+    app.get(PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, { preHandler: [app.authenticate, requireNonMachinePresentUserSignIn] },
+        async (_request, reply) => submitProvisionArmRequest(reply, {}, PrivateProvisionBrokerPublicKeyV1Schema, PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1));
     app.post(PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1, {
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: { body: PrivateProvisionBrokerArmWithdrawalV1Schema },

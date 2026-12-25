@@ -1,4 +1,4 @@
-import type { PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerOccurrenceV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { approvedWorkflowTriggerAdmissionSelect, approvedWorkflowTriggerAdmissionWhere } from '@/app/workflows/workflowTriggerAdmission';
 import { readPrivateProvisionBrokerReceiptInTx } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
 import { randomBytes } from 'node:crypto';
@@ -663,14 +663,14 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
         throw new AutomationValidationError('automation_rearm_required');
     }
     if (grant.issuerMode === 'private_provision_broker') {
-        // Home retains this signed arm only as a projection. The broker verifies the signature,
-        // enrollment, funding permit, and occurrence before any provider effect.
+        // Home retains this signed arm only as a projection. The broker verifies its signature
+        // and every due time before any provider effect. Whose key signed it is for Home to say.
         if (!preset || preset.controllerMachineId || grant.brokerArm.accountId !== accountId
             || grant.brokerArm.presetId !== preset.presetId) {
             throw new AutomationValidationError('automation_rearm_required');
         }
         const account = await readGrantAccountBindingInTx(tx, accountId, grant);
-        if (account === null) throw new AutomationValidationError('automation_rearm_required');
+        if (account?.mlDsa65Pk !== grant.brokerArm.accountSigningPublicKey) throw new AutomationValidationError('automation_rearm_required');
         const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
         if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal.code);
         await acceptHostedTermsOptInInTx(tx, { accountId, context: 'hosted_secret_delegation',
@@ -924,7 +924,7 @@ type TeamControllerArmedWorkflowStart = Readonly<{
 }>;
 /** No start here now, but the Run keeps waiting: it is another computer's to start, or an account it needs isn't settled. */
 const privateStartRequired = { ...rearmRequired, privateStartRequired: true } as const;
-type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{ privateProvisionArm?: PrivateProvisionBrokerArmV1 }>;
+type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{ privateProvision?: PrivateProvisionBrokerOccurrenceV1 }>;
 type AvailableArmedWorkflowStart = Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
@@ -983,14 +983,15 @@ export async function readArmedWorkflowStartForRunInTx(
     const grant = parsed.data;
     if (grant.issuerMode === 'private_provision_broker') {
         const arm = grant.brokerArm;
+        const scheduledFor = run.causeScheduledFor?.getTime();
         // Keep the admitted occurrence queued for the private worker.
-        return firstStart && !placedTarget && !installedController
-            && arm.runId === runId && arm.accountId === accountId && arm.automationId === run.automationId
+        return firstStart && !placedTarget && !installedController && scheduledFor !== undefined
+            && derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).runId === runId && arm.accountId === accountId && arm.automationId === run.automationId
             && arm.templateVersion === row.templateVersion && arm.triggerId === run.triggerId
             && run.causeKind === 'trigger' && run.causeTriggerKind === 'schedule'
-            && arm.trigger.schedule.kind === 'once'
-            && arm.trigger.schedule.scheduledAt === run.causeScheduledFor?.getTime()
-            ? { ...privateStartRequired, privateProvisionArm: arm } : rearmRequired;
+            // Signed with a key the person has replaced since, the computer could not become theirs.
+            && (await readCurrentAccountPqBindingInTx(tx, accountId))?.binding.mlDsa65Pk === arm.accountSigningPublicKey
+            ? { ...privateStartRequired, privateProvision: { arm, scheduledFor } } : rearmRequired;
     }
     const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(row.templateCiphertext);
     if (grant.accountId !== accountId || grant.automationId !== run.automationId || grant.templateVersion !== row.templateVersion

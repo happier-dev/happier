@@ -15,7 +15,7 @@ import { deriveAccountEncryptionCurrentnessFromRow, projectResourceBirthRecipien
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
 import { resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import type { PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerOccurrenceV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -119,7 +119,7 @@ export type HostedPresetControllerJobCapability = Readonly<{
     /** The Machine Pool the Run's computer belongs to. */
     poolId?: string;
     hostedEscrowArmingGrantId?: string;
-    privateProvisionArm?: PrivateProvisionBrokerArmV1;
+    privateProvision?: PrivateProvisionBrokerOccurrenceV1;
 }>;
 
 export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input: Readonly<{
@@ -147,14 +147,14 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
         throw new ManagedMachineError('permission_denied');
     }
     let hostedEscrowArmingGrantId: string | undefined;
-    let privateProvisionArm: PrivateProvisionBrokerArmV1 | undefined;
+    let privateProvision: PrivateProvisionBrokerOccurrenceV1 | undefined;
     if (hostedPreset && readAdmittedOpaquePresetLaunch(hostedPreset.launch).contentEncryptionMode === 'e2ee') {
         const start = await readArmedWorkflowStartForRunInTx(tx, {
             accountId: input.requesterAccountId, runId: input.requestId,
         });
-        if ('privateProvisionArm' in start && start.privateProvisionArm) {
-            privateProvisionArm = start.privateProvisionArm;
-            if (privateProvisionArm.homeId !== input.homeId || privateProvisionArm.presetId !== input.presetId) {
+        if ('privateProvision' in start && start.privateProvision) {
+            privateProvision = start.privateProvision;
+            if (privateProvision.arm.homeId !== input.homeId || privateProvision.arm.presetId !== input.presetId) {
                 throw new ManagedMachineError('automation_rearm_required');
             }
         } else {
@@ -173,7 +173,7 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
         presetId: input.presetId,
         ...(input.poolId ? { poolId: input.poolId } : {}),
         ...(hostedEscrowArmingGrantId ? { hostedEscrowArmingGrantId } : {}),
-        ...(privateProvisionArm ? { privateProvisionArm } : {}),
+        ...(privateProvision ? { privateProvision } : {}),
     });
 }
 
@@ -264,12 +264,12 @@ export function computeHostedPresetAcquireRequestEnvelopeDigest(input: Readonly<
     requestId: string;
     presetId: string;
     hostedEscrowArmingGrantId?: string;
-    privateProvisionArm?: Pick<PrivateProvisionBrokerArmV1, 'armId' | 'operationId'>;
+    privateProvision?: PrivateProvisionBrokerOccurrenceV1;
 }>): string {
     const hash = createHash('sha256')
         .update(`hosted_preset_acquire_v1:${input.homeId}:${input.requesterAccountId}:${input.requestId}:${input.presetId}`);
     if (input.hostedEscrowArmingGrantId) hash.update(`:hosted_escrow:${input.hostedEscrowArmingGrantId}`);
-    if (input.privateProvisionArm) hash.update(`:private_broker:${input.privateProvisionArm.armId}:${input.privateProvisionArm.operationId}`);
+    if (input.privateProvision) hash.update(`:private_broker:${input.privateProvision.arm.armId}:${input.privateProvision.scheduledFor}`);
     return hash.digest('hex');
 }
 
@@ -346,7 +346,8 @@ export async function admitHostedPresetSandbox(input: Readonly<{
     return await admitManagedAcquire({
         hostedPreset: true,
         ...(job.hostedEscrowArmingGrantId ? { hostedEscrowArmingGrantId: job.hostedEscrowArmingGrantId } : {}),
-        ...(job.privateProvisionArm ? { privateProvisionAllocationId: job.privateProvisionArm.managedId } : {}),
+        ...(job.privateProvision ? { privateProvisionAllocationId:
+            derivePrivateProvisionBrokerIdsV1(job.privateProvision.arm, job.privateProvision.scheduledFor).managedId } : {}),
         custodianAccountId: job.requesterAccountId,
         requesterAccountId: job.requesterAccountId,
         requestEnvelopeDigest,
@@ -374,7 +375,7 @@ export async function assertHostedPlainGuestAccessInTx(tx: Tx, input: Readonly<{
     job: HostedPresetControllerJobCapability; managedId: string;
 }>): Promise<void> {
     const { job, managedId } = input;
-    if (job.hostedEscrowArmingGrantId || job.privateProvisionArm) return;
+    if (job.hostedEscrowArmingGrantId || job.privateProvision) return;
     const account = await tx.account.findUniqueOrThrow({ where: { id: job.requesterAccountId }, select: { encryptionMode: true } });
     if (account.encryptionMode !== 'plain') return;
     const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
@@ -440,7 +441,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         throw new ManagedMachineError('admission_unavailable');
     }
     const hostedArmId = job.hostedEscrowArmingGrantId;
-    if (!sameManagedInput(job.privateProvisionArm ?? null, input.privateProvision?.arm ?? null)) {
+    if (!sameManagedInput(job.privateProvision?.arm ?? null, input.privateProvision?.arm ?? null)
+        || job.privateProvision?.scheduledFor !== input.privateProvision?.scheduledFor) {
         throw new ManagedMachineError('automation_rearm_required');
     }
     if (hostedArmId || input.restrictedInstallation || input.privateProvision) {
@@ -464,6 +466,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     const restricted = input.restrictedInstallation;
     const admitted = readManagedAdmissionState(row.admittedInput) ?? {};
     if (admitted.privateProvisionBroker && (!sameManagedInput(admitted.privateProvisionBroker.arm, input.privateProvision?.arm)
+        || admitted.privateProvisionBroker.scheduledFor !== input.privateProvision?.scheduledFor
         || (admitted.privateProvisionBroker.receipt && !sameManagedInput(admitted.privateProvisionBroker.receipt, input.privateProvision?.receipt)))) {
         throw new ManagedMachineError('automation_rearm_required');
     }
@@ -502,7 +505,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     }> | undefined;
     if (privateReceipt?.kind === 'verified') {
         const { arm, receipt, accountMlDsa65Pk } = privateReceipt;
-        const { homeId, accountId, managedId, runId, presetId, automationId, templateVersion, armId: armingGrantId, armingDelegation } = arm;
+        const { homeId, accountId, presetId, automationId, templateVersion, armId: armingGrantId, armingDelegation } = arm;
+        const { managedId, runId } = derivePrivateProvisionBrokerIdsV1(arm, receipt.scheduledFor);
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId: receipt.installation.installationId });
         const installation = { homeId, accountId, machineId, ...receipt.installation };
         const runScope = { automationId, templateVersion, armingGrantId, managedId, runId };

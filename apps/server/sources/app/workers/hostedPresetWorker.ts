@@ -46,6 +46,7 @@ import { readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/feature
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 import {
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+    derivePrivateProvisionBrokerIdsV1,
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
     PrivateProvisionBrokerOperationResultV1Schema,
     type PrivateProvisionBrokerOperationCompletionV1,
@@ -1162,7 +1163,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
     const env = options.env ?? process.env;
     const request = options.fetch ?? fetch;
     return async ({ job, managed, presetContent, signal }) => {
-        if (job.privateProvisionArm) throw new ManagedMachineError('automation_rearm_required');
+        if (job.privateProvision) throw new ManagedMachineError('automation_rearm_required');
         const escrow = job.hostedEscrowArmingGrantId ? await inReadSnapshot(async tx => {
             const row = await tx.managedMachine.findUnique({ where: { id: managed.id } });
             const pinned = row && row.intentRevision === managed.intentRevision
@@ -1259,12 +1260,12 @@ async function provisionPrivateHostedPreset(
     clockNow: () => Date,
     signal: AbortSignal,
 ): Promise<void> {
-    const arm = job.privateProvisionArm;
-    if (arm?.trigger.schedule.kind !== 'once') throw new ManagedMachineError('automation_rearm_required');
-    const { brokerId, armId, runId, operationId, managedId, triggerId } = arm;
+    if (!job.privateProvision) throw new ManagedMachineError('automation_rearm_required');
+    const { arm, scheduledFor } = job.privateProvision;
+    const { brokerId, armId } = arm;
+    const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
     const request = {
-        v: 1, operation: 'managed.provision', brokerId, armId, runId, operationId, managedId, triggerId, provider: lease.provider,
-        occurrence: { v: 1, kind: 'schedule', scheduledFor: arm.trigger.schedule.scheduledAt }, leaseExpiresAt: lease.expiresAt.getTime(),
+        v: 1, operation: 'managed.provision', brokerId, armId, scheduledFor, provider: lease.provider, leaseExpiresAt: lease.expiresAt.getTime(),
     } satisfies PrivateProvisionBrokerOperationRequestV1;
     const receipt = await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
         request, PrivateProvisionBrokerOperationResultV1Schema, signal);
@@ -1297,14 +1298,14 @@ async function provisionPrivateHostedPreset(
         return enrollHostedPresetSandboxInTx(tx, {
             job, managedId, nativeResource,
             installationPublicKey: decodeBase64(receipt.installation.installationEd25519Pk, 'base64url'),
-            privateProvision: { arm, receipt },
+            privateProvision: { arm, scheduledFor, receipt },
         });
     });
     if (!enrolled.nativeRegistration || enrolled.nativeRegistrationIntentRevision === undefined) {
         throw new ManagedMachineError('automation_rearm_required');
     }
     const completion = {
-        v: 1, brokerId, armId, runId, operationId, managedId,
+        v: 1, brokerId, armId, scheduledFor,
         operation: 'managed.provision.complete', token: enrolled.nativeRegistration.token,
         intentRevision: enrolled.nativeRegistrationIntentRevision,
     } satisfies PrivateProvisionBrokerOperationCompletionV1;
@@ -1781,7 +1782,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     homeId, requesterAccountId: candidate.requesterAccountId,
                     requestId: candidate.runId, presetId: candidate.presetId, poolId: candidate.poolId,
                 });
-                const reusable = issuedJob.hostedEscrowArmingGrantId || issuedJob.privateProvisionArm ? null
+                const reusable = issuedJob.hostedEscrowArmingGrantId || issuedJob.privateProvision ? null
                     : await findReusableHostedPresetMachineCandidateInTx(tx, {
                         homeId,
                         requesterAccountId: candidate.requesterAccountId,
@@ -1800,7 +1801,7 @@ export function startHostedPresetWorker(options: Readonly<{
             // One that is still shutting down goes off first: started now, it would go off under this Run.
             if (claimed) await powering.get(claimed.enrolledMachineId);
             if (signal.aborted) return;
-            if (!reusableCandidate && !job.hostedEscrowArmingGrantId && !job.privateProvisionArm && await waitsForSilentComputer({
+            if (!reusableCandidate && !job.hostedEscrowArmingGrantId && !job.privateProvision && await waitsForSilentComputer({
                 homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId, poolId: candidate.poolId, runId: candidate.runId })) {
                 retryPending = true;
                 scheduleRecovery();
@@ -1905,13 +1906,13 @@ export function startHostedPresetWorker(options: Readonly<{
             managedId = admitted.machine.id;
             await setWait(null);
             if (signal.aborted) return;
-            if (job.privateProvisionArm) {
+            if (job.privateProvision) {
                 const binding = { homeId, managedId, runId: candidate.runId,
                     requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId, job, signal };
                 let lease = await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } });
                 if (!lease) {
                     if (admitted.machine.allocation !== 'unsubmitted') throw new SandboxCreditError('lease_unavailable');
-                    const { funding: { size, teamId }, maxLeaseSeconds: maxSeconds } = job.privateProvisionArm;
+                    const { funding: { size, teamId }, maxLeaseSeconds: maxSeconds } = job.privateProvision.arm;
                     const { managedId: managedMachineId } = binding;
                     const home = await loadHomeCompute();
                     lease = await inTx(async tx => {
@@ -1931,7 +1932,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     }
                     if (lease.status === 'reserved') {
                         if (admitted.machine.allocation === 'unsubmitted' && !(await submitManagedAcquire({ homeId, managedId,
-                            requestId: candidate.runId, expectedIntentRevision: admitted.machine.intentRevision }, job.privateProvisionArm)).submitted) {
+                            requestId: candidate.runId, expectedIntentRevision: admitted.machine.intentRevision }, job.privateProvision)).submitted) {
                             throw new ManagedMachineError('intent_changed');
                         }
                         await provisionPrivateHostedPreset(job, lease, clockNow, signal);

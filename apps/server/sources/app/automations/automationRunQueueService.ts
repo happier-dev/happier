@@ -1,6 +1,6 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AutomationCloudGscTargetSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { Prisma } from '@prisma/client';
 
 import {
@@ -10,6 +10,7 @@ import {
 import { resolveReadableWorkflowRunIdsInTx } from "@/app/workflows/workflowRunAccess";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import type { ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { afterTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -249,7 +250,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     const recurringTriggersToAdvance: Array<TriggerRow & Readonly<{
         scheduleKind: Exclude<AutomationScheduleKind, "once">;
         nextRunAt: Date;
-        signedCadence: boolean;
+        run: AutomationRunItem;
     }>> = [];
     const queueTriggerCursorAdvance = (trigger: TriggerRow, run: AutomationRunItem): void => {
         if (trigger.nextRunAt === null || !isCanonicalScheduleKind(trigger.scheduleKind)) return;
@@ -260,7 +261,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 ...trigger,
                 scheduleKind: trigger.scheduleKind,
                 nextRunAt: trigger.nextRunAt,
-                signedCadence: hasSignedScheduleCadence(run),
+                run,
             });
         }
     };
@@ -418,6 +419,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             nextRunAt: Date | null;
             triggers: typeof recurringTriggersToAdvance;
         }>();
+        const signedCadence = await readSignedCadenceAutomationIdsInTx(params.tx, recurringTriggersToAdvance);
         for (const trigger of recurringTriggersToAdvance) {
             const nextRunAt = resolveScheduledRunDueAt({
                 now: params.now,
@@ -426,7 +428,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 scheduleExpr: trigger.scheduleExpr,
                 timezone: trigger.timezone,
                 nextRunAt: trigger.nextRunAt,
-                intervalAnchor: trigger.signedCadence ? trigger.nextRunAt : undefined,
+                intervalAnchor: signedCadence.has(trigger.automationId) ? trigger.nextRunAt : undefined,
             });
             const key = nextRunAt === null ? "null" : String(nextRunAt.getTime());
             const group = recurringByNextRunAt.get(key);
@@ -459,16 +461,42 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     return admitted;
 }
 
-function hasSignedScheduleCadence(run: AutomationRunItem): boolean {
-    return run.cloudJobKind === "data_view_run" || (run.cloudJobKind === "gsc_sync"
-        && AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget).data?.secret.issuer === "private_broker");
+type ScheduleCadence = Readonly<{ run: AutomationRunItem; automationId: string; scheduleKind: string | null }>;
+
+/** The Automations whose person signed when each due time is, so an interval stays on those times instead of moving with its Runs. */
+async function readSignedCadenceAutomationIdsInTx(tx: Tx, schedules: readonly ScheduleCadence[]): Promise<ReadonlySet<string>> {
+    const signed = new Set<string>();
+    const workflows = new Set<string>();
+    for (const { run, automationId, scheduleKind } of schedules) {
+        if (scheduleKind !== "interval") continue;
+        if (run.cloudJobKind === null) workflows.add(automationId);
+        else if (run.cloudJobKind === "data_view_run" || (run.cloudJobKind === "gsc_sync"
+            && AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget).data?.secret.issuer === "private_broker")) signed.add(automationId);
+    }
+    for (const ids of portableQueryChunks({ values: [...workflows], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.automation.findMany({ where: { id: { in: [...ids] },
+            armedWorkflowGrant: jsonPathEquals(["issuerMode"], "private_provision_broker") }, select: { id: true } });
+        for (const { id } of rows) signed.add(id);
+    }
+    return signed;
+}
+
+/** The first due time of an interval is the one the person signed for their private Broker, not one counted from this save. */
+export async function startSignedIntervalInTx(tx: Tx, automationId: string, armedWorkflowGrant: unknown): Promise<void> {
+    const grant = AccountArmedWorkflowGrantV1Schema.safeParse(armedWorkflowGrant).data;
+    if (grant?.issuerMode !== "private_provision_broker" || grant.brokerArm.trigger.schedule.kind !== "interval") return;
+    await tx.automationTrigger.updateMany({
+        where: { id: grant.brokerArm.triggerId, automationId, scheduleKind: "interval", enabled: true, deletedAt: null },
+        data: { nextRunAt: new Date(grant.brokerArm.startsAt) },
+    });
+    afterTx(tx, emitAutomationScheduleWake);
 }
 
 function resolveSettledScheduleCursor(params: Parameters<typeof resolveScheduledRunDueAt>[0] & Readonly<{
-    run: AutomationRunItem;
+    signedCadence: boolean;
     nextRunAt: Date;
 }>): Date | null {
-    if (params.scheduleKind !== "interval" || !hasSignedScheduleCadence(params.run)) {
+    if (params.scheduleKind !== "interval" || !params.signedCadence) {
         return resolveScheduledRunDueAt(params);
     }
     // The exact occurrence cursor is on the signed cadence. Keep the next tick
@@ -567,6 +595,10 @@ export async function advanceAutomationScheduleCursorsAfterTerminalRunsTx(params
     const onceTriggers: MatchedTrigger[] = [];
     const recurringByNextRunAt = new Map<string, { nextRunAt: Date | null; triggers: MatchedTrigger[] }>();
 
+    const signedCadence = await readSignedCadenceAutomationIdsInTx(params.tx, [...candidatesByKey.values()].flatMap(({ run, triggerId }) => {
+        const trigger = triggersById.get(triggerId);
+        return trigger ? [{ run, automationId: trigger.automationId, scheduleKind: trigger.scheduleKind }] : [];
+    }));
     for (const candidate of candidatesByKey.values()) {
         const trigger = triggersById.get(candidate.triggerId);
         if (
@@ -590,7 +622,7 @@ export async function advanceAutomationScheduleCursorsAfterTerminalRunsTx(params
         const nextRunAt = trigger.enabled && trigger.deletedAt === null
             ? resolveSettledScheduleCursor({
                 now: params.now,
-                run: candidate.run,
+                signedCadence: signedCadence.has(trigger.automationId),
                 scheduleKind: trigger.scheduleKind,
                 everyMs: trigger.everyMs,
                 scheduleExpr: trigger.scheduleExpr,
@@ -685,7 +717,7 @@ async function advanceAutomationScheduleCursorTx(params: Readonly<{
     const nextRunAt = trigger.scheduleKind !== "once" && trigger.enabled && trigger.deletedAt === null
         ? resolveSettledScheduleCursor({
             now: params.now,
-            run: params.run,
+            signedCadence: (await readSignedCadenceAutomationIdsInTx(params.tx, [{ run: params.run, ...trigger }])).has(trigger.automationId),
             scheduleKind: trigger.scheduleKind,
             everyMs: trigger.everyMs,
             scheduleExpr: trigger.scheduleExpr,

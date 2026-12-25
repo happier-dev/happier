@@ -26,7 +26,8 @@ import {
 import { resolveOauthStateAttemptTtlMsFromEnv } from '@/app/api/routes/connect/oauthExternal/oauthExternalConfig';
 
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
-import { isPrivateBrokerDueOccurrence, privateBrokerOccurrenceOperationId } from './privateBrokerSchedule';
+import { derivePrivateBrokerOccurrenceIdV1 } from '@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1';
+import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
 
 const CallbackSchema = z.strictObject({
@@ -149,7 +150,7 @@ export async function createPrivateGscOAuth(
             if (reply.raw.destroyed) cancel();
             try {
                 const result = await runPrivateBrokerOperation({ store, success: PrivateGscSyncResultSchema, signal: controller.signal,
-                    request: { ...scope, operationId: privateBrokerOccurrenceOperationId('private-gsc-occurrence-v1', arm, scheduledFor) },
+                    request: { ...scope, operationId: derivePrivateBrokerOccurrenceIdV1('private-gsc-occurrence-v1', arm.homeId, arm.accountId, arm.triggerId, scheduledFor) },
                     digest: stored.digest, standing: { ...scope, digest: stored.digest, needsCredential: true },
                     run: envelope => sync(arm, arm.property, latestFinalDate, controller.signal, envelope),
                 });

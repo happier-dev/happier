@@ -36,7 +36,7 @@ import { PrivateWebhookBrokerPinSchema } from '@happier-dev/protocol/plugins/web
 import { registerPrivateWebhookBroker } from './privateWebhookBroker';
 import { createPrivateGscOAuth, type PrivateGscOAuthSettings } from './privateGscOAuth';
 import { registerPrivateBrokerDataViewRoutes } from './privateBrokerDataView';
-import { registerPrivateProvisionBrokerRoutes } from './privateProvisionBrokerRoutes';
+import { registerPrivateProvisionBrokerRoutes, type PrivateProvisionBrokerKey } from './privateProvisionBrokerRoutes';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { brokerFailure as failure, brokerUnavailable as unavailable, brokerUncertain as uncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
 import { readPlatformDeploymentTarget } from '@/app/workers/platformTargetRole';
@@ -60,6 +60,8 @@ type WorkerBrokerSettings = Readonly<{
     brokerId: string;
     submissionTokens: readonly Readonly<{ homeId: string; token: string }>[];
     key: PrivateBrokerPublicKeyV1 & Readonly<{ privateKey: Uint8Array }>;
+    /** Only for Workflows people signed while one of these was the current key. */
+    previousKeys?: readonly PrivateProvisionBrokerKey[];
     fetchProvider?: typeof fetch;
     gscOAuth?: PrivateGscOAuthSettings;
     analyticsEnv?: NodeJS.ProcessEnv;
@@ -166,7 +168,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             const { homeId, accountId } = parsed.data;
             if (homeId !== authenticatedHome(request)) return reply.code(403).send(unavailable());
             const closed = await Promise.all([store.closeAccount(homeId, accountId),
-                provisionStore.closeAccountArms(homeId, accountId)]).then(() => true, () => false);
+                provisionStore.closeAccountForms(homeId, accountId)]).then(() => true, () => false);
             return closed ? { ok: true as const } : reply.code(503).send(uncertain());
         });
     } catch (error) {

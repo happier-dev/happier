@@ -114,7 +114,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
         if (input.presetTarget) requireStepsStartTheirSessions(input.context);
         if (input.presetTarget && input.armingIssuer === 'private_provision_broker') {
             if (!canArmWorkflowAwayFromOwnComputers()) refuse('automation_hosted_escrow_not_supported');
-            // The Broker's keys are held by Happier too: the same Allow decides before its package is asked for.
+            // The Broker's keys are held by Happier too: the same Allow decides before anything is sealed to them.
             await requireHeldByHappierAllowed(account, signal);
             return await prepareBrokerArm(input, signal);
         }

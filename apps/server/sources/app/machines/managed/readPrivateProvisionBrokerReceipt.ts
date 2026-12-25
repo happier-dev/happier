@@ -3,6 +3,7 @@ import { createActionExecuteFailureError, type ActionExecuteFailure } from '@hap
 import {
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
     PrivateProvisionBrokerLifecycleResultV1Schema,
+    derivePrivateProvisionBrokerIdsV1,
     verifyPrivateProvisionBrokerArmV1,
     verifyPrivateProvisionBrokerOperationReceiptV1,
     type PrivateProvisionBrokerLifecycleRequestV1,
@@ -28,11 +29,12 @@ export function readPrivateProvisionLifecycleRequest(
 ): PrivateProvisionBrokerLifecycleRequestV1 {
     const stored = readManagedAdmissionState(row.admittedInput).privateProvisionBroker;
     if (!stored) throw new ManagedMachineError('automation_rearm_required');
-    const { brokerId, armId, runId, operationId, managedId, homeId, accountId } = stored.arm;
+    const { arm: { brokerId, armId, homeId, accountId }, scheduledFor } = stored;
+    const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(stored.arm, scheduledFor);
     if (managedId !== row.id || runId !== row.admittedActionRequestId || homeId !== row.homeId || accountId !== row.custodianAccountId) {
         throw new ManagedMachineError('automation_rearm_required');
     }
-    return { v: 1, operation: 'managed.lifecycle', brokerId, armId, runId, operationId, managedId, intent };
+    return { v: 1, operation: 'managed.lifecycle', brokerId, armId, scheduledFor, intent };
 }
 
 export function submitPrivateProvisionLifecycle(
@@ -65,13 +67,15 @@ export async function readPrivateProvisionBrokerReceiptInTx(tx: Tx, input: Reado
     if (stored === undefined) return { kind: 'absent' } as const;
     const parsed = StoredPrivateProvisionBrokerSchema.safeParse(stored);
     if (!parsed.success) return { kind: 'invalid' } as const;
-    const { arm, receipt } = parsed.data;
-    if (arm.homeId !== input.homeId || arm.accountId !== input.accountId || arm.runId !== input.runId
-        || arm.presetId !== input.presetId || arm.managedId !== input.managedId
+    const { arm, scheduledFor, receipt } = parsed.data;
+    const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
+    if (arm.homeId !== input.homeId || arm.accountId !== input.accountId || runId !== input.runId
+        || arm.presetId !== input.presetId || managedId !== input.managedId
         || arm.armingDelegation.capability !== 'restrictedEnrollmentAndFirstRun') return { kind: 'invalid' } as const;
 
     const account = await readCurrentAccountPqBindingInTx(tx, input.accountId);
-    if (!account || account.binding.homeId !== input.homeId || !await verifyPrivateProvisionBrokerArmV1(arm, account.binding.mlDsa65Pk)
-        || !await verifyPrivateProvisionBrokerOperationReceiptV1(receipt, arm)) return { kind: 'invalid' } as const;
+    if (!account || account.binding.homeId !== input.homeId || account.binding.mlDsa65Pk !== arm.accountSigningPublicKey
+        || !await verifyPrivateProvisionBrokerArmV1(arm)
+        || !await verifyPrivateProvisionBrokerOperationReceiptV1(receipt, { arm, scheduledFor })) return { kind: 'invalid' } as const;
     return { kind: 'verified', arm, receipt, accountMlDsa65Pk: account.binding.mlDsa65Pk } as const;
 }
