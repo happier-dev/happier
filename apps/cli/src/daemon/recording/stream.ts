@@ -82,6 +82,7 @@ type ActiveStreamRecording<R extends RecordingSession> = Readonly<{
   captureSession: MachineLiveStreamCaptureSession;
   frameCount: () => number;
   fatalError: () => unknown;
+  sourceEnded: () => boolean;
 }>;
 
 function unavailable(
@@ -205,6 +206,7 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
 
       let frameCount = 0;
       let fatalError: unknown = null;
+      let sourceEnded = false;
       const pump = startMachineLiveStreamFramePump({
         streamId: input.recording.recordingId,
         routeKind: 'loopback_direct',
@@ -232,6 +234,7 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
             if (accepted !== false) frameCount += 1;
           } catch (error) {
             fatalError = error;
+            input.onEnded?.();
           }
         },
         emitReceipt: (receipt) => {
@@ -259,6 +262,9 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
         applyControl: pump.applyControl,
         emitReceipt: (receipt) => {
           options.emitReceipt?.(receipt);
+          if (receipt.terminal !== true) return;
+          sourceEnded = true;
+          input.onEnded?.();
         },
       }).catch(async () => {
         await encoder.discard({ recording: input.recording, reason: 'capture_failed' }).catch(() => undefined);
@@ -295,6 +301,7 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
         captureSession: capture.session,
         frameCount: () => frameCount,
         fatalError: () => fatalError,
+        sourceEnded: () => sourceEnded,
       });
       return { status: 'started' };
     },
@@ -305,7 +312,8 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
         throw new Error('Browser stream recording is not active.');
       }
       try {
-        await stopCaptureSession(active.captureSession);
+        // A stream that is gone can't confirm its own stop.
+        await stopCaptureSession(active.captureSession).catch((error: unknown) => { if (!active.sourceEnded()) throw error; });
         const fatalError = active.fatalError();
         if (fatalError) throw fatalError;
         const durationMs = Math.max(0, nowMs() - active.recording.startedAtMs);

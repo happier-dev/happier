@@ -56,6 +56,8 @@ type ActiveScreencastRecording = {
   readonly frames: {
     frameCount: number;
     fatalError: unknown;
+    /** The page went away. The frames captured until then stay a valid clip. */
+    sourceEnded: boolean;
     closed: boolean;
   };
 };
@@ -113,7 +115,7 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
 
       const recordingId = input.recording.recordingId;
       const frames: ActiveScreencastRecording['frames'] = {
-        frameCount: 0, fatalError: null, closed: false,
+        frameCount: 0, fatalError: null, sourceEnded: false, closed: false,
       };
 
       // The shared page producer owns ACKs, including frames arriving during capture startup.
@@ -134,9 +136,11 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
             }
           } catch (error) {
             frames.fatalError = error;
+            input.onEnded?.();
           }
         } catch (error) {
           frames.fatalError = error;
+          input.onEnded?.();
         }
       };
 
@@ -144,8 +148,11 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
         .start({
           recording: input.recording,
           onFrame,
-          onError: (error) => {
-            frames.fatalError = error;
+          onError: () => {
+            if (frames.closed) return;
+            frames.sourceEnded = true;
+            frames.closed = true;
+            input.onEnded?.();
           },
         })
         .catch(async () => {
@@ -163,7 +170,7 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
           ),
         };
       }
-      if (frames.fatalError) {
+      if (frames.fatalError || frames.sourceEnded) {
         frames.closed = true;
         try { await session.stop(); }
         finally { await encoder.discard({ recording: input.recording, reason: 'capture_failed' }); }
@@ -186,7 +193,8 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
       }
       try {
         active.frames.closed = true;
-        await active.session.stop();
+        // A page that is gone can't confirm its own stop.
+        await active.session.stop().catch((error: unknown) => { if (!active.frames.sourceEnded) throw error; });
         if (active.frames.fatalError) {
           throw active.frames.fatalError;
         }

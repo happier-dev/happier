@@ -97,6 +97,8 @@ export type BrowserRecordingDaemonService<R extends RecordingSession = BrowserRe
   startRecording(input: S, context?: RecordingOperationContext): Promise<BrowserRecordingRuntimeStartResult<R>>;
   stopRecording(input: BrowserRecordingRuntimeStopInput, context?: RecordingStopContext): Promise<BrowserRecordingRuntimeStopResult<R>>;
   cancelRecording(input: BrowserRecordingRuntimeCancelInput): Promise<BrowserRecordingRuntimeTerminalResult<R>>;
+  /** The captured page or window goes away: what was recorded until then is kept, as with Stop. */
+  endRecordingWithSource(recordingId: string): Promise<void>;
   cleanupExpiredRecordings(input: Readonly<{ nowMs: number; target?: Q; includeRecording?: (recording: R) => boolean; beforeEffect?: () => Promise<void> }>): Promise<Readonly<{
     discardedRecordingIds: readonly string[];
     failedRecordingIds: readonly string[];
@@ -189,6 +191,8 @@ export type BrowserRecordingCaptureStartInput<R extends RecordingSession = Brows
   recording: R;
   principalAccountId?: string;
   captureSource?: BrowserRecordingCaptureSourceV1;
+  /** An admitted capture ended by itself: its page, window or stream went away, or its encoder failed. */
+  onEnded?: () => void;
 }>;
 
 export type BrowserRecordingCaptureStopInput<R extends RecordingSession = BrowserRecordingSessionV1> = Readonly<{
@@ -433,12 +437,13 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   }
 
   const failedStopResults = new Map<string, BrowserRecordingRuntimeStopResult<R>>();
+  type FinalizeInput = Pick<BrowserRecordingRuntimeStopInput, 'stoppedAtMs' | 'expiresAtMs' | 'navigationGenerationEnd'>
+    & Readonly<{ sourceEnded?: true }>;
 
   function finalizeRecording(
     recording: R,
     adapter: BrowserRecordingCaptureAdapter<R>,
-    stopInput: Pick<BrowserRecordingRuntimeStopInput, 'stoppedAtMs' | 'expiresAtMs'> &
-      Readonly<{ navigationGenerationEnd?: number }>,
+    stopInput: FinalizeInput,
     control?: SurfaceInputControl,
     context?: RecordingStopContext,
   ): Promise<BrowserRecordingRuntimeStopResult<R>> {
@@ -462,8 +467,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   async function finishRecording(
     recording: R,
     adapter: BrowserRecordingCaptureAdapter<R>,
-    stopInput: Pick<BrowserRecordingRuntimeStopInput, 'stoppedAtMs' | 'expiresAtMs'> &
-      Readonly<{ navigationGenerationEnd?: number }>,
+    stopInput: FinalizeInput,
     control?: SurfaceInputControl,
     context?: RecordingStopContext,
   ): Promise<BrowserRecordingRuntimeStopResult<R>> {
@@ -472,7 +476,8 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     try {
       artifact = await adapter.stop({ recordingId: recording.recordingId, recording });
       // Capture has ended. Decide its cause once, before persistence can outlive a later hold.
-      const stopped = { ...recording, outcomeReason: control?.hasConfidentialityHold() ? 'policy_revoked' as const : 'user_stopped' as const };
+      const stopped = { ...recording, outcomeReason: control?.hasConfidentialityHold() ? 'policy_revoked' as const
+        : stopInput.sourceEnded ? 'session_closed' as const : 'user_stopped' as const };
       let capture: RetainedCapture | undefined;
       let mediaRef: BrowserEvidenceSessionMediaReferenceV1 | undefined;
       if (recording.destination?.kind === 'capture') {
@@ -508,7 +513,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
           phase: artifact ? 'recording.media_persistence' : 'recording.capture_stop' }),
         ...(context?.actionRequestId ? { requestId: context.actionRequestId } : {}),
       };
-      if (control?.isObservationHeld()) {
+      if (control?.hasConfidentialityHold()) {
         const outcome = await terminalOutcome(recording, 'policy_revoked', now());
         if (outcome.status === 'unavailable') return outcome;
         const result = { status: 'failed' as const, recording: outcome.recording, reason: 'policy_revoked' as const, ...diagnostic };
@@ -542,7 +547,10 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     async dispose() {
       for (const recordingId of activeAdapterByRecordingId.keys()) {
         const recording = readRecording(recordingId);
-        if (recording) await terminalOutcome(recording, 'session_closed', now());
+        // A clip that is already being saved is finished, not thrown away.
+        const stopping = activeAdapterByRecordingId.get(recordingId)?.stop;
+        if (stopping) await stopping;
+        else if (recording) await terminalOutcome(recording, 'session_closed', now());
       }
       for (const { recording, capture } of sessionsById.values()) {
         if (!capture) continue;
@@ -653,8 +661,16 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       await putRecording(recording, true, undefined, startInput.captureRequesterAccountId);
       const start = async (): Promise<BrowserRecordingRuntimeStartResult<R>> => {
         let adapterStart: BrowserRecordingCaptureAdapterStartResult;
+        let ended = false;
+        const endWithSource = () => {
+          void service.endRecordingWithSource(recordingId).catch(error => {
+            logger.warn('[recording] ending with its source failed', { failureCause: projectActionFailureCauseV1(error, 'recording.capture_stop') });
+          });
+        };
         try {
           adapterStart = await adapter.start({
+            // An end during startup is settled below, once the recording is really running.
+            onEnded: () => { ended = true; if (readRecording(recordingId)?.status === 'recording') endWithSource(); },
             recording, captureSource: startInput.captureSource,
             principalAccountId: startInput.captureRequesterAccountId ?? readActionPrincipalAccountId(context),
           });
@@ -702,6 +718,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
           active.durationTimer = setTimeout(onDuration, Math.min(durationMs, 2_147_483_647));
         }
         await putRecording(started, true);
+        if (ended) endWithSource();
         return { status: 'started', recording: started };
       };
       return (control ? await control.observeWhile(start) : await start()) ?? confidentialityUnavailable();
@@ -776,21 +793,24 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
           reason: createUnavailable('browser_recording_not_active', 'Browser recording is no longer active.'),
         };
       }
-      const stopping = activeAdapterByRecordingId.get(recording.recordingId)?.stop;
-      if (stopping && cancelInput.reason === 'session_closed') {
-        // The person already stopped this recording. Closing its source waits for the clip instead of throwing it away.
-        await stopping;
-        return {
-          status: 'unavailable',
-          reason: createUnavailable('browser_recording_not_active', 'Browser recording is no longer active.'),
-        };
-      }
       const control = activeAdapterByRecordingId.get(recording.recordingId)?.control;
       const cancel = () => terminalOutcome(recording, cancelInput.reason, cancelInput.atMs ?? now());
       // A closed input target still needs capture cleanup. For an open target, the same
       // observation tracker makes confidential delivery await an already-issued teardown.
       if (!control || control.isClosed()) return await cancel();
       return await control.observeWhile(cancel) ?? confidentialityUnavailable();
+    },
+
+    async endRecordingWithSource(recordingId) {
+      const recording = readRecording(recordingId);
+      const active = activeAdapterByRecordingId.get(recordingId);
+      if (!recording || !active) return;
+      if (recording.status === 'starting') {
+        await service.cancelRecording({ recordingId, reason: 'session_closed' });
+        return;
+      }
+      const finalize = () => finalizeRecording(recording, active.adapter, { sourceEnded: true }, active.control);
+      await (active.control ? active.control.drainWhile(finalize) : finalize());
     },
 
     async cleanupExpiredRecordings(cleanupInput) {

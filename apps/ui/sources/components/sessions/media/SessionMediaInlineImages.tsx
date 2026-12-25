@@ -130,9 +130,11 @@ function displayName(media: SessionMediaInlineImageAvailableSummary | SessionMed
 }
 
 function recordingStatus(media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary): string | undefined {
-    return media.browserRecording?.outcomeReason === 'policy_revoked'
-        ? t('browserRecording.status.stoppedForPrivacy')
-        : undefined;
+    switch (media.browserRecording?.outcomeReason) {
+        case 'policy_revoked': return t('browserRecording.status.stoppedForPrivacy');
+        case 'session_closed': return t('browserRecording.status.endedWithSource');
+        default: return undefined;
+    }
 }
 
 function RecordingStatusLabel({ media }: Readonly<{

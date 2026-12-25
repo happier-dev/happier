@@ -14199,6 +14199,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       turnedOff: 'La registrazione è disattivata.',
       notAllowed: 'Qui la registrazione non è consentita.',
       stoppedForPrivacy: 'Interrotto per proteggere la privacy',
+      endedWithSource: 'Terminata alla chiusura della pagina o della finestra',
     },
   },
 

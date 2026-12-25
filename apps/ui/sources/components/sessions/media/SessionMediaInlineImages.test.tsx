@@ -114,7 +114,7 @@ afterEach(async () => {
 
 describe('SessionMediaInlineImages', () => {
     it.each([
-        ['video', 'policy_revoked'], ['video', 'user_stopped'], ['video', undefined], ['image', 'policy_revoked'],
+        ['video', 'policy_revoked'], ['video', 'session_closed'], ['video', 'user_stopped'], ['video', undefined], ['image', 'policy_revoked'],
     ] as const)(
         'presents the persisted %s recording reason %s in its list and player', async (mediaKind, outcomeReason) => {
             const name = !outcomeReason ? 'private-policy_revoked.webm'
@@ -127,12 +127,13 @@ describe('SessionMediaInlineImages', () => {
                 ...(outcomeReason ? { browserRecording: { outcomeReason } } : {}),
             }] } });
             const { t } = await import('@/text');
-            const privacyLabel = t('browserRecording.status.stoppedForPrivacy');
+            const labels = [t('browserRecording.status.stoppedForPrivacy'), t('browserRecording.status.endedWithSource')];
+            const shown = outcomeReason === 'policy_revoked' ? [labels[0]] : outcomeReason === 'session_closed' ? [labels[1]] : [];
             const screen = await renderScreen(<SessionMediaInlineImages sessionId="s1" media={parsed!.inlineMedia}
                 onOpenPath={() => {}} fileOpenEnabled mediaPreviewEnabled />);
-            expect(screen.getTextContent().includes(privacyLabel)).toBe(outcomeReason === 'policy_revoked');
+            expect(labels.filter(label => screen.getTextContent().includes(label))).toEqual(shown);
             const tile = screen.findByTestId(`message-session-media-inline-${mediaKind}:${path}`)!;
-            expect(tile.props.accessibilityLabel.includes(privacyLabel)).toBe(outcomeReason === 'policy_revoked');
+            expect(labels.filter(label => tile.props.accessibilityLabel.includes(label))).toEqual(shown);
             const { Modal } = await import('@/modal');
             vi.mocked(Modal.show).mockClear();
             screen.pressByTestId(`message-session-media-inline-${mediaKind}:${path}`);
@@ -146,7 +147,7 @@ describe('SessionMediaInlineImages', () => {
                 </InjectedAuthProvider>);
                 // The stage's code loads when it first opens.
                 await vi.waitFor(() => expect(player.findByTestId('media-stage-close')).not.toBeNull());
-                expect(player.getTextContent().includes(privacyLabel)).toBe(outcomeReason === 'policy_revoked');
+                expect(labels.filter(label => player.getTextContent().includes(label))).toEqual(shown);
                 await player.unmount();
             } finally { setReducedMotionPreferenceOverride(null); }
         },

@@ -233,16 +233,10 @@ describe('Computer recording through the real Action entry', () => {
         expect(closed).toMatchObject({ ok: true, result: { status: 'dispatched' } });
         const recording = await fixture.routes.dispatch(recordingIds.status, clip, person('requester'));
         const kept = fixture.routes.recordingStorage.getStorageRecording(clip.recordingId);
-        if (first === 'stop') {
-          expect(stopped).toMatchObject({ ok: true, result: { status: 'finalized' } });
-          expect(recording).toMatchObject({ status: 'finalized' });
-          expect(kept).toMatchObject({ requesterAccountId: 'requester' });
-        } else {
-          // The close already ended it, so there is no clip and the stop does not claim one.
-          expect(stopped).not.toMatchObject({ result: { status: 'finalized' } });
-          expect(recording).toMatchObject({ status: expect.stringMatching(/^(discarded|failed)$/) });
-          expect(kept).toBeNull();
-        }
+        expect(stopped).toMatchObject({ ok: true, result: { status: 'finalized' } });
+        expect(recording).toMatchObject({ status: 'finalized',
+          outcomeReason: first === 'stop' ? 'user_stopped' : 'session_closed' });
+        expect(kept).toMatchObject({ requesterAccountId: 'requester' });
       } finally { finish.resolve(); await fixture.close(); }
     });
   });
@@ -467,7 +461,7 @@ describe('Computer recording through the real Action entry', () => {
     } finally { await fixture.close(); }
   });
 
-  it('reports lifecycle retirement before an agent Stop instead of claiming its capture adapter is missing', async () => {
+  it('keeps the clip when the shared window closes before an agent Stop', async () => {
     const fixture = await setup();
     try {
       const started = await fixture.invoke('computer.recording.start', { mediaTarget: { sessionId: 'session', messageLocalId: 'closed' } }, true);
@@ -476,9 +470,9 @@ describe('Computer recording through the real Action entry', () => {
       const recordingId = (started.result as { recording: { recordingId: string } }).recording.recordingId;
       await fixture.routes.closeSession('session');
       expect(await fixture.invoke('computer.recording.status', { recordingId }, true))
-        .toMatchObject({ ok: true, result: { status: 'discarded', outcomeReason: 'session_closed' } });
+        .toMatchObject({ ok: true, result: { status: 'finalized', outcomeReason: 'session_closed' } });
       expect(await fixture.invoke('computer.recording.stop', { recordingId }, true))
-        .toMatchObject({ ok: true, result: { status: 'unavailable', reason: { code: 'browser_recording_not_active' } } });
+        .toMatchObject({ ok: true, result: { status: 'finalized', recording: { recordingId } } });
     } finally { await fixture.close(); }
   });
 

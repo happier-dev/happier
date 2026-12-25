@@ -408,6 +408,46 @@ describe('browser recording stream-frame adapter', () => {
     }));
   });
 
+  it('says when its stream ends by itself and still finishes the frames it has', async () => {
+    const [
+      { createMachineLiveStreamCaptureRegistry },
+      { createBrowserRecordingStreamFrameCaptureAdapter },
+    ] = await Promise.all([
+      import('../../../peer/mediation/stream/captureRegistry'),
+      import('../../../recording/stream'),
+    ]);
+    const registry = createMachineLiveStreamCaptureRegistry();
+    let endStream = () => {};
+    registry.register({
+      sourceId: 'source_1',
+      streamFamily: 'simulator.preview',
+      capabilities: { v: 1, sourceId: 'source_1', sourceKind: 'simulator', supportedCodecs: ['image.mjpeg'],
+        maxFramesPerSecond: 30, inputMode: 'none', sidebands: [], health: { status: 'available' } },
+      adapter: {
+        start: async (input) => {
+          input.offerFrame(frame(1, Buffer.from('frame'), 1_000));
+          endStream = () => input.emitReceipt({ v: 1, id: 'peer.stream.paused', streamId: input.streamId,
+            routeKind: 'loopback_direct', flowKind: 'live_stream', reasonCode: 'source_unavailable',
+            terminal: true, terminalOutcome: 'error' });
+          return { ok: true as const, session: { stop: async () => { throw new Error('helper is gone'); } } };
+        },
+      },
+    });
+    const adapter = createBrowserRecordingStreamFrameCaptureAdapter({
+      captureRegistry: registry,
+      encoderFactory: async () => ({ appendFrame: () => undefined, discard: async () => {},
+        finish: async () => ({ source: { kind: 'local-file', path: '/clip.mp4' }, byteSize: 5 }) }),
+      nowMs: () => 3_000,
+    });
+    const onEnded = vi.fn();
+    expect(await adapter.start({ recording: createRecording(), onEnded,
+      captureSource: { kind: 'machineLiveStream', streamFamily: 'simulator.preview' } })).toEqual({ status: 'started' });
+    expect(onEnded).not.toHaveBeenCalled();
+    endStream();
+    expect(onEnded).toHaveBeenCalledOnce();
+    expect(await adapter.stop({ recordingId: 'recording_1', recording: createRecording() })).toMatchObject({ frameCount: 1 });
+  });
+
   it('discards encoder state when active encoder finish fails after frames were accepted', async () => {
     const [
       { createMachineLiveStreamCaptureRegistry },

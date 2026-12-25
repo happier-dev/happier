@@ -147,7 +147,8 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
         if (!media || media.mediaKind !== 'video') throw new Error('Attached recording video is unavailable.');
         return readFile(join(directory, media.path));
     };
-    return { execute, frame, commands, directory, encoded, control, attachments, readAttachedMedia, setNow: (value: number) => { now = value; },
+    const closePage = () => producer.closeView({ browserSessionId: 'session', viewId: 'view' }).catch(() => undefined);
+    return { execute, frame, closePage, commands, directory, encoded, control, attachments, readAttachedMedia, setNow: (value: number) => { now = value; },
         dispose: async () => { await recording.stop(); await producer.dispose(); await app.close(); await rm(directory, { recursive: true, force: true }); } };
 }
 
@@ -220,6 +221,29 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
                 expect(attached, JSON.stringify(attached)).toMatchObject({ ok: true, result: { attachmentId: expect.any(String) } });
             }
             expect(runtime.attachments).toHaveLength(1);
+        } finally { await runtime.dispose(); }
+    });
+
+    it('keeps the clip and frees the view when the page closes while it records', async () => {
+        let pageGone = false;
+        const runtime = await setup({ beforeCaptureStop: async () => { if (pageGone) throw new Error('Target closed'); } });
+        try {
+            const recordingId = await startRecording(runtime);
+            runtime.frame();
+            pageGone = true;
+            await runtime.closePage();
+            await vi.waitFor(async () => expect(await runtime.execute('browser.recording.status', { recordingId }))
+                .toMatchObject({ ok: true, result: { status: 'finalized', outcomeReason: 'session_closed', frameCount: 1 } }));
+            expect(runtime.encoded).toHaveLength(1);
+            expect(runtime.attachments.flatMap(meta => parseSessionMediaMessageMeta(meta.happier)?.inlineMedia ?? []))
+                .toMatchObject([{ mediaKind: 'video', browserRecording: { outcomeReason: 'session_closed' } }]);
+            // The person's own Stop, sent a moment too late, gets that same clip.
+            expect(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }))
+                .toMatchObject({ ok: true, result: { status: 'finalized' } });
+
+            pageGone = false;
+            expect(await runtime.execute('browser.recording.start', { ...start, recordingId: 'browser_recording_view_0_2000' }))
+                .toMatchObject({ ok: true, result: { status: 'started' } });
         } finally { await runtime.dispose(); }
     });
 

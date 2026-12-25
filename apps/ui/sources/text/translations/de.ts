@@ -13874,6 +13874,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             turnedOff: 'Aufnahme ist ausgeschaltet.',
             notAllowed: 'Aufnahmen sind hier nicht erlaubt.',
             stoppedForPrivacy: 'Zum Schutz der Privatsphäre gestoppt',
+            endedWithSource: 'Beendet, weil die Seite oder das Fenster geschlossen wurde',
         },
     },
 

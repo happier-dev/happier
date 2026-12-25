@@ -14977,6 +14977,7 @@ const enBrowserRecording = {
     turnedOff: 'Recording is turned off.',
     notAllowed: 'Recording isn’t allowed here.',
     stoppedForPrivacy: 'Stopped for privacy',
+    endedWithSource: 'Ended when the page or window closed',
   },
 };
 

@@ -14273,6 +14273,7 @@ localTailscale: {
       turnedOff: '録画はオフになっています。',
       notAllowed: 'ここでは録画できません。',
       stoppedForPrivacy: 'プライバシー保護のため停止',
+      endedWithSource: 'ページまたはウィンドウが閉じたため終了',
     },
   },
 

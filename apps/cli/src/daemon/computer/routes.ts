@@ -392,13 +392,15 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
     readRequesterAccountIds: () => [...new Set(input.registry.list()
       .flatMap(entry => entry.computer?.holder ? [entry.computer.holder.accountId] : []))],
     async dispose() {
+      // Shutdown discards what still records first; closing its window would otherwise save it.
+      const recordings = await Promise.allSettled([recording.service.dispose()]);
       try { await closeSession(); }
       finally {
         lifetime.abort();
-        const cleanup = await Promise.allSettled([recording.service.dispose(),
+        const cleanup = await Promise.allSettled([
           ...[...personalDesktops.values()].map(async pending => (await pending).dispose())]);
         await desktop.dispose();
-        const failed = cleanup.find(result => result.status === 'rejected');
+        const failed = [...recordings, ...cleanup].find(result => result.status === 'rejected');
         if (failed?.status === 'rejected') throw failed.reason;
       }
     },

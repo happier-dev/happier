@@ -13970,6 +13970,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       turnedOff: 'La grabación está desactivada.',
       notAllowed: 'Aquí no se permite grabar.',
       stoppedForPrivacy: 'Detenido para proteger la privacidad',
+      endedWithSource: 'Finalizó al cerrarse la página o la ventana',
     },
   },
 

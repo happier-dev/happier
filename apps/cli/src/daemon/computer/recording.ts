@@ -178,9 +178,7 @@ export function createComputerRecording(input: Readonly<{
     },
     async closeSource(sourceId: string) {
       for (const recording of service.listRecordingsForView({ sourceId })) {
-        if (recording.status === 'starting' || recording.status === 'recording' || recording.status === 'stopping') {
-          await service.cancelRecording({ recordingId: recording.recordingId, reason: 'session_closed' });
-        }
+        await service.endRecordingWithSource(recording.recordingId);
       }
     },
   };

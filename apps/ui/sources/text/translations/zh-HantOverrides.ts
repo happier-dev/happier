@@ -11618,6 +11618,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         status: {
             noView: '尚未選取瀏覽器檢視。',
             stoppedForPrivacy: '為保護隱私已停止',
+            endedWithSource: '頁面或視窗關閉時結束',
         },
     },
 
