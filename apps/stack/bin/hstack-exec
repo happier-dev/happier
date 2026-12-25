@@ -245,12 +245,12 @@ lock() {
 
 free_disk_mb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1000) }'; }
 
-# The free disk without what the runs of the last five minutes will still write: up to 3 GB each, 1.5 for small ones. Without this,
+# The free disk without what the runs of the last ten minutes will still write: 4 GB each, 1.5 for small ones. Without this,
 # many runs that start at the same time all see the same free disk and fill it together.
 disk_left_mb() {
   left=$(free_disk_mb "$HOME")
-  for start in $(find "$HOME/.happier-stack/run/places" -name '*.start' -mmin -5 2>/dev/null); do
-    (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) left=$((left - 1500)) ;; *) left=$((left - 3000)) ;; esac
+  for start in $(find "$HOME/.happier-stack/run/places" -name '*.start' -mmin -10 2>/dev/null); do
+    (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) left=$((left - 1500)) ;; *) left=$((left - 4000)) ;; esac
   done
   echo "$left"
 }
@@ -274,22 +274,22 @@ gives_way() { # size
   [ -n "$(find "$mark" -mmin -0.5 2>/dev/null)" ]
 }
 
-# Prints how much room this worker has when it can take a run now: a place, enough memory, 15 GB of disk. The worker with
-# the highest number gets the run. It is the free memory in GB, or four times the disk above those 15 GB if that is less:
-# a run takes up to 3 GB of disk where it takes 12 GB of memory. When it cannot take one, it prints the reason.
+# Prints how much room this worker has when it can take a run now: a place, enough memory, 20 GB of disk. The worker with
+# the highest number gets the run. It is the free memory in GB, or four times the disk above those 20 GB if that is less:
+# a run takes about 4 GB of disk where it takes 16 GB of memory. When it cannot take one, it prints the reason.
 # A Mac is used only by name: it cannot limit the memory of a run, and tests that need Linux would skip there unnoticed.
 probe_worker() { # caller size docker|- places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null && command -v rsync >/dev/null || { echo 'pnpm or rsync is missing'; return; }
-  disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 15 ] || { echo "$disk GB of disk free, needs 15"; return; }
+  disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk free, needs 20"; return; }
   memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB of memory free, needs $(needed_memory "$2")"; return; }
   [ "$3" = - ] || docker info >/dev/null 2>&1 || { echo 'Docker does not answer, a journey test needs it'; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
   if gives_way "$2"; then echo 'a run with --queue-first is next'; return; fi
   for place in $(seq "${4:-$(default_places "$2")}"); do
     if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then
-      room=$(( (disk - 15) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
+      room=$(( (disk - 20) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
       echo "$room"; return
     fi
   done
@@ -328,7 +328,7 @@ serve() { # checkout-id folder wait size places command...
         place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
         # Counted at once, so that runs that start together see each other; what is kept for this one doesn't count against it.
         touch "places/$place.start"
-        [ "$wait" = 0 ] && floor=15000 || floor=8600; [ "$size" = small ] && own=1500 || own=3000
+        [ "$wait" = 0 ] && floor=20000 || floor=8600; [ "$size" = small ] && own=1500 || own=4000
         [ $(($(disk_left_mb) + own)) -lt "$floor" ] || break 2
         exec 5>&-; break
       done
