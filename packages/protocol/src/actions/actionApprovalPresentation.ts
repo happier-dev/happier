@@ -20,6 +20,7 @@ import { readContributedActionReviewV1 } from './contributedActionReviewV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoiceV1Schema, NativePermissionChoicesV1Schema } from '../sessions/permissions/respondRpcParamsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { readSettledApprovalInputCustodyV1 } from '../approvals/approvalInputCustody.js';
 import { ApprovalStaleFailureDetailsSchema, buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
 import { readApprovalExecutionFailure } from '../approvals/approvalExecutionFailure.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
@@ -2047,6 +2048,11 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
     const details = { path: 'input', reason: 'missing_required_context' as const };
     return { rows: [{ kind: 'unrepresentable', ...details, title: 'Arguments' }], unrepresentable: details };
   };
+  // The settled receipt of a live question deliberately keeps no operands.
+  if (request.input === null && request.status !== undefined
+    && readSettledApprovalInputCustodyV1({ approvalInputCustody: request.approvalInputCustody, status: request.status }) === 'live_only') {
+    return { rows: [{ kind: 'value', path: 'input', title: 'Arguments', value: '', valueFormat: 'unavailable' }], unrepresentable: null };
+  }
   const projection = projectTargetActionApprovalInput(request.input, request.secretInputPaths);
   if (!projection) return unavailable();
   const { input: redacted, confidentialPaths } = projection;

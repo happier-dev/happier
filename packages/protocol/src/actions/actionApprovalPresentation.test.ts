@@ -455,6 +455,14 @@ describe('approval field presentation', () => {
     ]);
   });
 
+  it('says that a settled live question no longer keeps its details instead of printing an empty value', () => {
+    const request = { kind: 'plugin_target_action', secretInputPaths: [], input: null, approvalInputCustody: 'live_only' } as const;
+    expect(describeApprovalRequestFields({ ...request, status: 'rejected' })).toMatchObject({
+      rows: [{ kind: 'value', path: 'input', valueFormat: 'unavailable' }], unrepresentable: null });
+    expect(describeApprovalRequestFields({ ...request, status: 'open' }).rows).not.toContainEqual(
+      expect.objectContaining({ valueFormat: 'unavailable' }));
+  });
+
   it('names the exact Connected Account a plugin operand carries, and keeps anything beside it in view', () => {
     const account = { service: { pluginId: 'happier.social', localId: 'mastodon' }, accountId: 'one' };
     const read = (input: Record<string, unknown>) => describeApprovalRequestFields({

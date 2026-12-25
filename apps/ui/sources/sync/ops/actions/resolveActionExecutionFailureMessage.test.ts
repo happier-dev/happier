@@ -693,7 +693,8 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionErrorMessage(new PluginError({ code }), 'Fallback', options)).toBe('Not saved');
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Fallback', options)).toBe('Not saved');
         if (code !== 'approval_required') {
-            expect(resolveActionExecutionErrorMessage(new PluginError({ code }), 'Fallback')).toBe(t('voiceSurface.actionCanceled'));
+            expect(resolveActionExecutionErrorMessage(new PluginError({ code }), 'Fallback'))
+                .toBe(t(code === 'approval_canceled' ? 'voiceSurface.actionCanceled' : 'approvals.status.rejected'));
         }
         expect(resolveActionExecutionErrorMessage(new PluginError({ code: 'outcome_unknown' }), 'Fallback', options))
             .toBe(t('errors.scmOutcomeUnknown'));

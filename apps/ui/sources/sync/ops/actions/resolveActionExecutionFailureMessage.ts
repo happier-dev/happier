@@ -560,7 +560,10 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'team_authentication_unavailable') return t('session.access.authenticationUnavailable');
     // A person's decline keeps the approval vocabulary the App already uses; a surface's own not-applied message still wins.
     if (code === 'approval_rejected') return options?.notAppliedMessage ?? formatApprovalDecisionFailureLabel(code);
-    if (code === 'approval_canceled' || code === 'plugin_action_current_intent_rejected') {
+    if (code === 'plugin_action_current_intent_rejected') {
+        return options?.notAppliedMessage ?? formatApprovalDecisionFailureLabel('approval_rejected');
+    }
+    if (code === 'approval_canceled') {
         return options?.notAppliedMessage ?? t('voiceSurface.actionCanceled');
     }
     if (isActionTurnedOffErrorCode(code)) {
