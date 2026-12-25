@@ -8,7 +8,7 @@
 #   hstack-exec --script=NAME [ARG...]                                          `pnpm run NAME` in this package
 #
 # A run here, and one on a worker that names its tests or runs a patch, gets 8 GB of memory, any other 16.
-# --large gives it 16 too.
+# --large gives it 16 here and 20 on a worker.
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --required-tools=docker leaves out the workers without Docker. It knows no other tool.
 # --queue-first takes the next place on a worker before all runs of its size that wait without it.
@@ -167,7 +167,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
   limit=$1 folders=$2; shift 2
   unit=hstack-run-$$-$(date +%s)
   [ -n "${XDG_RUNTIME_DIR-}" ] || [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-  [ "$limit" = 16G ] && more='' || more=' With --large it may use 16 GB.'
+  [ -n "$large" ] && more='' || more=' With --large it may use more.'
   if systemctl --user show-environment >/dev/null 2>&1; then
     # The system may kill one process of a run for memory, and the rest then looks like a failed test.
     # The scope counts such kills; the shell in it reads the number.
@@ -298,15 +298,15 @@ free_memory() {
   if [ -n "$left" ] && [ "$left" -lt "${memory:-0}" ]; then memory=$left what='left for jobs'; fi
 }
 
-# How many runs a worker takes: one large one per 32 GB, which may use 16 GB, and one small one per 16 GB, which may
-# use 8 GB. Small are runs that name their test files and runs of a patch.
+# How many runs a worker takes: one large one per 32 GB, which may use 16 GB (20 with --large), and one small one per
+# 16 GB, which may use 8. Small are runs that name their test files and runs of a patch.
 default_places() { # size
   places=$(memory_gb MemTotal); [ "$1" = small ] && places=$((${places:-0} / 16)) || places=$((${places:-0} / 32))
   [ "$places" -ge 1 ] || places=1; echo "$places"
 }
 
 # What has to be free, in GB, before a run starts.
-needed_memory() { [ "$1" = small ] && echo 12 || echo 20; }
+needed_memory() { if [ "$1" = small ]; then echo 12; elif [ -n "$large" ]; then echo 24; else echo 20; fi; }
 
 # A run with --queue-first leaves a mark at each try. While the mark is fresh, the others leave it the next place.
 gives_way() { # size
@@ -505,7 +505,8 @@ serve() { # checkout-id folder wait size places needs command...
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &
   trap 'exit 143' TERM
-  [ "$size" = small ] && limit=8G || limit=16G
+  # 4 GB less than what had to be free.
+  limit=$((needed - 4))G
   run_scoped "$limit" "$run
 $temporary" "$@" </dev/null
   status=$?
@@ -597,7 +598,7 @@ run_there() {
 # for ten seconds: each question is a login, and many of them kept a full worker busy. First line: when it answered.
 ask_worker() {
   name=$one mine=$own/answer.$one
-  file=$answers/$one.$size.$needs.${first:-0}.$(printf %s "$host $ssh_config $places $small $path" | cksum | cut -d' ' -f1)
+  file=$answers/$one.$size${large:+.20}.$needs.${first:-0}.$(printf %s "$host $ssh_config $places $small $path" | cksum | cut -d' ' -f1)
   echo "$file" >"$own/file.$one"
   exec 5>"$file.lock"; lock 5
   cp "$file" "$mine" 2>/dev/null
@@ -615,7 +616,7 @@ ask_worker() {
 # What every script on a worker starts with.
 prelude() {
   [ "$path" = - ] || printf 'export PATH=%q\n' "$path:/usr/bin:/bin"
-  printf 'export PATH="$HOME/.local/bin:$PATH" first=%s\n' "$first"
+  printf 'export PATH="$HOME/.local/bin:$PATH" first=%s large=%s\n' "$first" "$large"
   # The pnpm set up for this worker comes first: the one of the system may be a dead link.
   printf 'for bin in "$HOME"/.happier/dev-targets/%q{,/*}/cache/pnpm-toolchain/bin; do [ ! -x "$bin/pnpm" ] || PATH=$bin:$PATH; done\n' "$name"
   printf '%s\n' "$functions"

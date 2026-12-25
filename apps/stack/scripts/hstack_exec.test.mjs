@@ -62,7 +62,8 @@ case "$*" in *MemAvailable*|*memory.max*) echo 64 ;; *) exec ${awk} "$@" ;; esac
   const args = [join(repo, 'apps/stack/bin/hstack-exec')];
   return {
     base, repo, worker, write, env, launcher: args[0],
-    run: (...options) => spawnSync(args[0], options, { cwd: repo, env, encoding: 'utf8' }),
+    // A run that never starts fails its test instead of holding up all of them.
+    run: (...options) => spawnSync(args[0], options, { cwd: repo, env, encoding: 'utf8', timeout: 120_000 }),
     start: (...options) => spawn(args[0], options, { cwd: repo, env, stdio: ['ignore', 'pipe', 'inherit'] }),
   };
 }
@@ -393,7 +394,7 @@ test('a run that lost a process to its memory limit says so instead of failing l
   execFileSync('git', ['config', 'happier.directTestMemory', '200M'], { cwd: repo });
   const result = run('--', 'sh', '-c', 'node -e "Buffer.alloc(6e8, 1)"; echo "1 failed"; exit 1');
   assert.equal(result.status, 137, result.stderr);
-  assert.match(result.stderr, /OUT OF MEMORY: this run may use 200M .* not a test result\. With --large it may use 16 GB\.\n/);
+  assert.match(result.stderr, /OUT OF MEMORY: this run may use 200M .* not a test result\. With --large it may use more\.\n/);
   assert.doesNotMatch(run('--', 'sh', '-c', 'exit 1').stderr, /OUT OF MEMORY/);
   assert.equal(run('--large', '--', 'node', '-e', 'Buffer.alloc(6e8, 1)').status, 0, 'a large run may use more');
 });
@@ -492,7 +493,7 @@ test('a large run starts on a worker with 20 GB of free memory, 4 more than it m
   writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
 case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 20 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
-  const { stdout, stderr } = run('--worker', '--large', '--', 'echo', 'ran');
+  const { stdout, stderr } = run('--worker', '--', 'echo', 'ran');
   assert.equal(stdout, 'ran\n', stderr);
   assert.doesNotMatch(stderr, /waiting/);
 });
@@ -513,7 +514,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo 64 ;; *) exec ${awk} "\${@/#*happ
   for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
     execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
   }
-  for (const [where, ...said] of [['--worker', 'w: 4 GB left for jobs, needs 20'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
+  for (const [where, ...said] of [['--worker', 'w: 4 GB left for jobs, needs 24'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
     slice(48 * 2 ** 30, 47);
     const waiting = spawn(command, [where, '--large', '--', 'echo', 'ran'], { cwd: repo, env });
     t.after(() => waiting.kill());
@@ -551,6 +552,10 @@ test('a named test that needs more memory than a small run gets a large place wi
   const place = (...options) => run('--worker', ...options, '--', 'sh', '-c', 'pwd', 'a.test.mjs').stdout.match(/runs\/(\w+)-/)?.[1];
   assert.equal(place(), 'small');
   assert.equal(place('--large'), 'large');
+  // What runs without systemd has no limit.
+  const limit = (...options) => run('--worker', ...options, '--', 'sh', '-c',
+    'systemctl --user show-environment >/dev/null 2>&1 || { echo none; exit; }; cat "/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.max"').stdout.trim();
+  for (const [gigabytes, ...options] of [[16], [20, '--large']]) assert.match(limit(...options), new RegExp(`^(${gigabytes * 2 ** 30}|none)$`));
 });
 
 test('a run with --queue-first gets the next place, also before one that asks more often', { skip, timeout: 60_000 }, async t => {
