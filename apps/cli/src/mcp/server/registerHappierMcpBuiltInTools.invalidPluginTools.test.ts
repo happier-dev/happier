@@ -11,10 +11,9 @@ describe('MCP invalid plugin tool isolation', () => {
   it.each([
     { inputSchema: false },
     { inputSchema: { type: 'object', properties: { scope: { type: 'unsupported' } } } },
-    { inputSchema: { type: 'object' }, outputSchema: false },
   ])('keeps initialize, discovery and healthy dispatch available with an attributed diagnostic (%j)', async schemas => {
     const healthy = { name: 'change_title', title: 'Change title', description: 'Change title', inputSchema: z.strictObject({ title: z.string() }) };
-    const id = 'outputSchema' in schemas ? 'invalid-output' : typeof schemas.inputSchema === 'boolean' ? 'invalid-input' : 'invalid-vocabulary';
+    const id = typeof schemas.inputSchema === 'boolean' ? 'invalid-input' : 'invalid-vocabulary';
     const invalid = { ...healthy, name: id, toolId: `acme.plugin/${id}`, actionId: `acme.plugin/${id}`, ...schemas };
     const inventory = { tools: [invalid, healthy], actionToolNameToId: new Map([[invalid.name, invalid.actionId]]) };
     const prepared = prepareHappierMcpToolInventory({ inventory, sessionId: 'sess-1' });

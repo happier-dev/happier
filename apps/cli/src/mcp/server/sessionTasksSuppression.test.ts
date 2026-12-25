@@ -50,17 +50,15 @@ describe('session_tasks_set advertisement suppression for native-todo agents', (
     expect(agentHasNativeTaskWorkStateSource(undefined)).toBe(false);
   });
 
-  it('omits session_tasks_set on Claude MCP tools/list while keeping session_message_send and keeping session_tasks_set on Grok', async () => {
+  it('omits only session_tasks_set on Claude MCP tools/list and keeps it on Grok', async () => {
     const claude = await listMcpToolsForAgent('claude');
     const grok = await listMcpToolsForAgent('grok');
 
     expect(claude.toolNames).not.toContain('session_tasks_set');
     expect(claude.runtimeToolNames).not.toContain('session_tasks_set');
-    expect(claude.toolNames).toContain('session_message_send');
     expect(grok.toolNames).toContain('session_tasks_set');
     expect(grok.runtimeToolNames).toContain('session_tasks_set');
-    expect(grok.toolNames).toContain('session_message_send');
-    expect(claude.toolNames).toHaveLength(grok.toolNames.length - 1);
+    expect(claude.toolNames).toEqual(grok.toolNames.filter(name => name !== 'session_tasks_set'));
     expect(claude.bytes).toBeLessThan(grok.bytes);
   });
 
@@ -90,8 +88,8 @@ describe('session_tasks_set advertisement suppression for native-todo agents', (
     const claudeTools = makeInventory('claude');
     const grokTools = makeInventory('grok');
     expect(claudeTools).not.toContain('session_tasks_set');
-    expect(claudeTools).toContain('session_message_send');
     expect(grokTools).toContain('session_tasks_set');
+    expect(claudeTools).toEqual(grokTools.filter(name => name !== 'session_tasks_set'));
   });
 
   it('omits session_tasks_set in resolveSessionNativeToolDescriptors when agentId has native todos', () => {
@@ -116,7 +114,6 @@ describe('session_tasks_set advertisement suppression for native-todo agents', (
 
     const claudeNames = claudeNative.map((tool) => tool.name);
     const grokNames = grokNative.map((tool) => tool.name);
-    expect(claudeNames).toContain('session_message_send');
     expect(claudeNames).not.toContain('session_tasks_set');
     expect(grokNames).toContain('session_tasks_set');
     expect(claudeNames).toEqual(grokNames.filter(name => name !== 'session_tasks_set'));

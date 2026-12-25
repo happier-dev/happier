@@ -1,5 +1,6 @@
-import '../../../../ui/sources/dev/artifactCacheVitestSetup';
-import { describe, expect, it, vi } from 'vitest';
+// The App's matching rules reach rendered components: use the platform stand-ins of its own suite.
+import '../../../../ui/sources/dev/vitestSetup';
+import { describe, expect, it } from 'vitest';
 import { Client } from "@modelcontextprotocol/client";
 import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { ActionsSettingsV1Schema, ApprovalRequestV2Schema, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
@@ -15,11 +16,6 @@ import { registerHappierMcpBuiltInTools } from './registerHappierMcpBuiltInTools
 import { doesApprovalMatchToolCall, selectMatchingToolApprovalRequests } from '../../../../ui/sources/components/tools/shell/views/toolApprovalPromptMatching';
 import { listTranscriptApprovalArtifactsForSession } from '../../../../ui/sources/sync/domains/artifacts/approvalArtifacts';
 import { TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from '../../../../ui/sources/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
-
-vi.mock('react-native', async () =>
-  (await import('../../../../ui/sources/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-vi.mock('react-native-unistyles', async () =>
-  (await import('../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 // Admit the shipped manifest Agents first so fixture variants spread a typed contribution.
 const CODEX_AGENT = PluginAgentContributionV2Schema.parse(CODEX_MANIFEST.contributes.agents?.[0]);
