@@ -148,11 +148,15 @@ details; this list is the overview.
   members wait until somebody who can share it shares it once more. At the first share of a
   Discussion whose title doesn't say yet which one it is, such as a review through a link, the
   Home can put another of your Discussions without such a title in its place.
-- **The owner of a Document gives its other readers the comments.** When you comment on a
-  Document that somebody shared with you, its owner can read the comment at once. The other
-  readers can open it once the owner's App has loaded the Document's comments. Comments on a
-  Design follow the same rule. A comment on a Document or Design without encryption reaches only
-  the people you name with it.
+- **Whoever can open a Document reads its comments.** A comment on an encrypted Document or
+  Design is sealed with the item's own key, so its readers can open the comments, also those from
+  before they had access. The comments are protected as the item's own text is, no more. Two
+  changes leave earlier comments behind. After the owner of the item turns encryption off, or off
+  and on again, people who weren't named with an earlier comment by somebody else can no longer
+  read it. After you turn encryption on, your earlier comments on somebody else's item stay
+  readable for the people who could open it then, not for those who join later; your comments on
+  your own items stay readable for later readers too. A comment on a Document or Design without
+  encryption reaches only the people you name with it.
 - **The owner of a plugin's item gives its key to later members.** Somebody who joins a Team
   after you shared a saved query or a connection with it can open the item once your App or CLI
   has opened it again or listed the Team's items. At the first share, the Home could put another

@@ -157,12 +157,12 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
 }
 
 async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http>, serverId = scope.serverId, serverIdentityId = recipientHome,
-    ...documentReaders: readonly string[]) {
+    commented: Readonly<{ dataKey: Uint8Array; ownerAccountId?: string }> | null = null) {
     const secret = ownerSecret;
     const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
     return createDiscussionActionAdapter({ scope: { ...scope, serverId }, serverIdentityId, request: transport.request,
         readSourceArtifactRecipients: artifactAccess(transport.request).readRecipients,
-        readArtifactReaders: async () => accountId => documentReaders.includes(accountId),
+        openCommentedArtifact: async () => commented,
         accountMode: mode, encryption, availability: 'available' });
 }
 const context = { surface: 'ui' as const, serverId: scope.serverId };
@@ -891,7 +891,7 @@ describe('Discussion UI Action adapter', () => {
         const commenter = await adapter('e2ee', { ...transport,
             request: (path, init) => path === '/v1/artifacts/doc-a/access/recipients'
                 ? Promise.resolve(json({ error }, status)) : transport.request(path, init),
-        });
+        }, scope.serverId, recipientHome, { dataKey: new Uint8Array(32).fill(51), ownerAccountId: 'doc-author' });
         expect(await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId: 'refused-comment', content },
             context, commenter)).toMatchObject({ ok: false, errorCode: error });
         expect(transport.creates).toHaveLength(0);
@@ -943,7 +943,7 @@ describe('Discussion UI Action adapter', () => {
             if (composer === 'closes at commit' && path === '/v1/discussions' && init?.method === 'POST' && response.ok) controller.abort();
             return response;
         };
-        const commenter = await adapter('e2ee', { ...transport, request }, scope.serverId, recipientHome, authorAccountId);
+        const commenter = await adapter('e2ee', { ...transport, request }, scope.serverId, recipientHome, { dataKey: docKey, ownerAccountId: authorAccountId });
         const callContext = { ...context, signal: controller.signal };
         const designTarget = { v: 1 as const, ref: { serverId: scope.serverId, artifactId: 'doc-a' },
             baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'pricing', frameRevision: 1, nodeId: 'heading' };
@@ -1174,40 +1174,52 @@ describe('Discussion UI Action adapter', () => {
             return { transport, execute, sent, titles, open, retitle };
         }
 
-        it('hands the comments of a loaded Document to its readers, whom it reads once, and passes on no thread that belongs elsewhere', async () => {
-            const reader = await enrolledDiscussionReader(recipientHome, 'account-b', new Uint8Array(32).fill(22));
-            const threads = await Promise.all(['first', 'second', 'moved'].map(async localId => {
+        it("opens the comments of a Document with the Document's key, each only as its own thread, and an own envelope first", async () => {
+            const documentKey = new Uint8Array(32).fill(51);
+            const readerSecret = new Uint8Array(32).fill(22);
+            const readerEncryption = await Encryption.create(readerSecret);
+            const sealToReader = async (dataKey: Uint8Array, purpose: 'artifact' | 'discussion') => encodeBase64(await readerEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose }));
+            const encryptedArtifactKey = await sealToReader(documentKey, 'artifact');
+            const [first, second] = await Promise.all(['first', 'second'].map(async localId => {
                 const transport = http('e2ee');
-                expect(await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId, content }, context, await adapter('e2ee', transport)))
-                    .toMatchObject({ ok: true });
+                expect(await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId, content }, context,
+                    await adapter('e2ee', transport, scope.serverId, recipientHome, { dataKey: documentKey, ownerAccountId: scope.accountId }))).toMatchObject({ ok: true });
                 const { discussion, firstMessage } = transport.readStored()!;
-                const { content: _content, ...latestMessage } = discussion.latestMessage;
-                return { ...discussion, latestMessage, recipientKeyPreparationRequired: true, firstMessage };
+                const wrappedDiscussionKey = transport.creates[0]!.artifactWrappedKey!;
+                return { ...discussion, access: 'edit' as const, firstMessage, dataEncryptionKey: null as string | null, artifactKey: { wrappedDiscussionKey, encryptedArtifactKey } };
             }));
-            const [first, second, moved] = threads;
-            const target = moved!.firstMessage.replyTarget;
-            if (target?.kind !== 'doc_passage') throw new Error('Expected a comment on a Document');
-            moved!.firstMessage = { ...moved!.firstMessage, replyTarget: { ...target, doc: { ...target.doc, ref: { ...target.doc.ref, artifactId: 'doc-b' } } } };
-            const sent: string[] = [];
-            const reads: string[] = [];
-            const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption: await Encryption.create(ownerSecret), accountMode: 'e2ee', availability: 'available',
-                readArtifactReaders: async artifactId => { reads.push(artifactId); return accountId => accountId === 'account-b'; },
-                request: async (path, init) => {
-                    if (path.startsWith('/v1/discussions?')) return json({ discussions: threads, nextCursor: null });
-                    const thread = threads.find(row => path.startsWith(`/v1/discussions/${row.id}/`));
-                    if (thread && path.endsWith('/data-key/recipients')) return json({ discussionId: thread.id, ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'e2ee',
-                        dataEncryptionKey: thread.dataEncryptionKey, callerDataEncryptionKey: thread.dataEncryptionKey,
-                        recipients: [reader, { ...reader, recipientAccountId: 'added-by-home' }].map(row => ({ ...row, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null })) });
-                    if (thread && path.endsWith('/data-key/envelopes')) {
-                        const { recipientKeyEnvelopes } = DiscussionRecipientKeyEnvelopeCommitInputV1Schema.parse(JSON.parse(String(init?.body)));
-                        sent.push(...recipientKeyEnvelopes.map(row => `${thread.id} ${row.recipientAccountId}`));
-                        return json({ appliedRecipientAccountIds: ['account-b'], skippedRecipientAccountIds: [] });
-                    }
-                    return http('e2ee').request(path, init);
-                } });
-            expect(await execute({ actionId: 'discussion.list', input: { state: 'active', anchorDocArtifactId: 'doc-a' }, context })).toMatchObject({ discussions: [{}, {}, {}] });
-            await vi.waitFor(() => expect(sent).toEqual([`${first!.id} account-b`, `${second!.id} account-b`]));
-            expect(reads).toEqual(['doc-a']);
+            const requests: string[] = [];
+            const read = async (thread: typeof first) => {
+                const execute = createDiscussionActionAdapter({ scope: { ...scope, accountId: 'account-b' }, serverIdentityId: recipientHome, encryption: readerEncryption,
+                    accountMode: 'e2ee', availability: 'available', request: async path => {
+                        requests.push(path);
+                        const { id: _id, firstMessage, ...row } = thread!;
+                        if (path.endsWith('/messages')) return json({ messages: [firstMessage], hasMoreOlder: false, messageSeq: 1,
+                            keyContext: { encryptionMode: row.encryptionMode, keyReadiness: true, dataEncryptionKey: row.dataEncryptionKey, artifactKey: row.artifactKey } });
+                        const { firstMessage: _first, ...discussion } = thread!;
+                        return json({ discussion });
+                    } });
+                return [await execute({ actionId: 'discussion.get', input: { discussionId: thread!.id }, context }),
+                    await execute({ actionId: 'discussion.read', input: { discussionId: thread!.id }, context })];
+            };
+            const opened = [{ discussion: { title: 'Document comments' } }, { incomplete: false, messages: [{ content: { content } }] }];
+            const locked = [{ discussion: { title: null } }, { incomplete: true, messages: [{ content: null }] }];
+            expect(await read(first)).toMatchObject(opened);
+            // Reading asks for nothing beyond the thread itself.
+            expect(requests).toHaveLength(2);
+            // A key that the Home moved here from another comment opens nothing, and never replaces the reader's own envelope.
+            const moved = { ...first!, artifactKey: second!.artifactKey };
+            expect(await read(moved)).toMatchObject(locked);
+            const documentCodec = createUiTaskResourceCrypto(null);
+            const sealed = await documentCodec.open(first!.artifactKey.wrappedDiscussionKey, documentKey) as { key: string };
+            expect(await read({ ...moved, dataEncryptionKey: await sealToReader(decodeBase64(sealed.key), 'discussion') })).toMatchObject(opened);
+        });
+
+        it('makes no such key for a Document that this device cannot open, and still comments', async () => {
+            const transport = http('e2ee');
+            expect(await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId: 'unopened', content }, context, await adapter('e2ee', transport)))
+                .toMatchObject({ ok: true });
+            expect(transport.creates[0]?.artifactWrappedKey).toBeUndefined();
         });
 
         it('refuses a new Discussion that the Home gave another id and shares nothing', async () => {

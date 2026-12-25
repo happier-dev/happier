@@ -3058,36 +3058,6 @@ describe('DiscussionDetailsView selection', () => {
     },
   );
 
-  it('names the owner of the commented Document whom a waiting reader needs, and nobody for a Document without encryption', async () => {
-    const thread = snapshot.threads['discussion-a'];
-    const previous = { status: thread.status, messages: thread.messages, anchor: thread.summary.anchor };
-    const notes = { id: 'notes', title: 'Notes', header: null, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true,
-      access: 'view', ownerDisplayName: 'Maya', storageMode: 'e2ee' } as const;
-    const { artifacts } = getStorage().getState();
-    thread.status = 'locked';
-    thread.messages = [] as never;
-    thread.summary.anchor = { kind: 'doc', doc: { ref: { kind: 'doc', serverId: 'srv_discussion_selection_a', artifactId: 'notes' }, revision: { headerVersion: 1, bodyVersion: 1 } } };
-    try {
-      for (const [storageMode, expected] of [['e2ee', true], ['plain', false]] as const) {
-        getStorage().setState({ profileScope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' }, artifacts: { ...artifacts, notes: { ...notes, storageMode } } });
-        const screen = await renderScreen(
-          <DiscussionDetailsView
-            target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
-            active
-          />,
-        );
-        expect(screen.getTextContent()).toContain('Can’t open this conversation on this device yet');
-        expect(screen.getTextContent().includes('Maya')).toBe(expected);
-        await screen.unmount();
-      }
-    } finally {
-      getStorage().setState({ artifacts });
-      thread.status = previous.status;
-      thread.messages = previous.messages;
-      thread.summary.anchor = previous.anchor;
-    }
-  });
-
   it.each([
     ['offline', 'This conversation isn’t available offline'],
     ['locked', 'Can’t open this conversation on this device yet'],

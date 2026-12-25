@@ -1097,7 +1097,7 @@
   "plugins.design.ui.loadingDiscussions": "Carregant les discussions…",
   "plugins.design.ui.retryDiscussions": "Torna a carregar les discussions",
   "plugins.design.ui.noResolvedDiscussions": "No hi ha discussions resoltes.",
-  "plugins.design.ui.someEarlierCommentsCantBe": "Alguns comentaris anteriors encara no es poden llegir aquí. S’obriran quan algú que els pugui llegir obri aquest disseny.",
+  "plugins.design.ui.someEarlierCommentsCantBe": "Alguns comentaris anteriors no es poden llegir aquí.",
   "plugins.design.ui.loadMoreComments": "Carrega més comentaris",
   "plugins.design.ui.onAnEarlierVersion": "En una versió anterior",
   "plugins.design.ui.loadGif": "Carrega el GIF",

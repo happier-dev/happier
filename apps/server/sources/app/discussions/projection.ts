@@ -15,7 +15,6 @@ import type { Prisma } from '@prisma/client';
 import { projectAuthenticatedAccountActorsById } from '@/app/session/messages/projectSessionMessageAccountActors';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
-import { discussionArtifactSource } from './docPassages';
 import type { DiscussionRow } from './discussionRow';
 
 export { DISCUSSION_SELECT, type DiscussionRow } from './discussionRow';
@@ -281,7 +280,7 @@ export function projectDiscussionMessageV1(
     return {
         id: row.id,
         discussionId: row.discussionId,
-        localId: row.authorAccountId === viewerAccountId || row.seq === 1 && discussionArtifactSource(row.replyTargetV1) !== null ? row.localId : null,
+        localId: row.authorAccountId === viewerAccountId ? row.localId : null,
         seq: row.seq,
         authorAccountId: row.authorAccountId,
         accountActor,
@@ -509,7 +508,6 @@ export function projectDiscussionSummaryV1(params: Readonly<{
     latestMessageRequesterAccountActor?: SessionMessageAccountActorV1 | null;
     participantAccounts: readonly SessionMessageAccountActorV1[];
     capabilities: DiscussionCapabilitiesV1;
-    recipientKeyPreparationRequired?: boolean;
     /** Undefined unless the viewer owns this link review; null once the link is closed. */
     publicReviewLink?: DiscussionPublicReviewLinkV1 | null;
 }>): DiscussionSummaryV1 {
@@ -528,8 +526,7 @@ export function projectDiscussionSummaryV1(params: Readonly<{
         keyReadiness: params.context.keyReadiness,
         dataEncryptionKey: params.context.dataEncryptionKey,
         ...(params.context.taskKey ? { taskKey: params.context.taskKey } : {}),
-        ...(params.recipientKeyPreparationRequired === undefined ? {}
-            : { recipientKeyPreparationRequired: params.recipientKeyPreparationRequired }),
+        ...(params.context.artifactKey ? { artifactKey: params.context.artifactKey } : {}),
         creationLocalId: discussion.createdByAccountId === viewerAccountId ? discussion.creationLocalId : null,
         titleContent: readEnvelope(discussion.titleContent),
         latestMessage: {

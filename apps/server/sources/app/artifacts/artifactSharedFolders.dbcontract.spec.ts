@@ -19,6 +19,8 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { resolveDiscussionAudienceInTx } from '@/app/discussions/access';
 import { createDiscussion } from '@/app/discussions/mutations';
+import { listDiscussions } from '@/app/discussions/queries';
+import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { listReviewsInTx } from '@/app/reviews/reviewListService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -528,6 +530,29 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipient: reader.currentRecipient, purpose: 'artifact',
                 kem: await loadXWingDraft11() })).toEqual(dataKey);
             expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: reader.retiredContent.secretKey })).toBeNull();
+
+            // A comment's key travels with the item's key: to the item's owner and to whoever has a copy of the item's key.
+            const authentication = createPresentUserSessionAccessAuthentication();
+            const authorKey = await sealEnrolledRecipientKey(reader.id, tweetnacl.randomBytes(32), 'discussion');
+            const artifactWrappedKey = privacyKit.encodeBase64(tweetnacl.randomBytes(120));
+            const doc = { ref: { kind: 'doc' as const, serverId: homeId, artifactId: item.id }, revision: { headerVersion: 1, bodyVersion: 1 } };
+            const evidence = (letter: string) => ({ kind: 'e2eeTag' as const, tag: letter.repeat(43) });
+            const comment = await createDiscussion({ actorAccountId: reader.id, authentication, request: {
+                creationLocalId: randomUUID(), anchor: { kind: 'doc', doc }, titleContent: { t: 'encrypted', c: 'opaque-title' }, creationEqualityEvidenceV1: evidence('A'),
+                dataEncryptionKey: authorKey.encryptedDataKey, expectedOwnerContentPublicKeyFingerprint: authorKey.recipientContentPublicKeyFingerprint, artifactWrappedKey,
+                firstMessage: { localId: randomUUID(), content: { t: 'encrypted', c: 'opaque-comment' }, requestEqualityEvidenceV1: evidence('B'),
+                    mentionedAccountIds: [], replyTarget: { kind: 'doc_passage', doc } },
+            } });
+            if (!comment.ok) throw new Error(comment.error);
+            const listedKeys = async (actorAccountId: string) => {
+                const page = await listDiscussions({ actorAccountId, authentication, anchorDocArtifactId: item.id });
+                if (!page.ok) throw new Error(page.error);
+                return page.value.discussions.map(({ keyReadiness, dataEncryptionKey, artifactKey }) => ({ keyReadiness, dataEncryptionKey, artifactKey }));
+            };
+            expect(await listedKeys(reader.id)).toEqual([{ keyReadiness: true, dataEncryptionKey: authorKey.encryptedDataKey, artifactKey: undefined }]);
+            expect(await listedKeys(owner.id)).toEqual([{ keyReadiness: true, dataEncryptionKey: null,
+                artifactKey: { wrappedDiscussionKey: artifactWrappedKey, encryptedArtifactKey: privacyKit.encodeBase64(new Uint8Array(item.dataEncryptionKey)) } }]);
+            expect(await listedKeys(existing.id)).toEqual([{ keyReadiness: false, dataEncryptionKey: null, artifactKey: undefined }]);
 
             await db.teamMembership.create({ data: { teamId: team.id, accountId: later.id, role: 'member' } });
             const owed = await request('GET', '/v1/artifacts/access/recipients/owed');

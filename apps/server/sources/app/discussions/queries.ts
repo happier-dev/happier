@@ -42,12 +42,9 @@ type ArtifactAnchorSelection = Readonly<{ kind: 'doc' | 'canvas'; artifactId: st
 export async function projectDiscussionForViewerInTx(tx: Tx, input: Readonly<{
     context: DiscussionContext; viewerAccountId: string; authentication: SessionAccessAuthentication; discussion: DiscussionRow;
     messageAdmissions?: Map<string, AdmittedDiscussionMessageRow>;
-    recipientKeyPreparationRequired?: boolean;
 }>): Promise<DiscussionResult<DiscussionSummaryV1>> {
     const result = await projectDiscussionsForViewerInTx(tx, { viewerAccountId: input.viewerAccountId, authentication: input.authentication,
-        discussions: [input.discussion], contexts: new Map([[input.discussion.id, input.context]]), messageAdmissions: input.messageAdmissions,
-        ...(input.recipientKeyPreparationRequired === undefined ? {} : { recipientKeyPreparationRequiredByDiscussionId:
-            new Map([[input.discussion.id, input.recipientKeyPreparationRequired]]) }) });
+        discussions: [input.discussion], contexts: new Map([[input.discussion.id, input.context]]), messageAdmissions: input.messageAdmissions });
     if (!result.ok) return result;
     const [summary] = result.value;
     return summary ? discussionSuccess(summary) : discussionFailure('discussion_not_found');
@@ -60,7 +57,6 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     artifactAnchor?: ArtifactAnchorSelection;
     docSourceAdmissions?: DiscussionDocSourceAdmissions;
     messageAdmissions?: Map<string, AdmittedDiscussionMessageRow>;
-    recipientKeyPreparationRequiredByDiscussionId?: ReadonlyMap<string, boolean>;
     messages?: readonly DiscussionMessageRow[];
     messageActors?: Map<string, DiscussionMessageActors>;
     readCursors?: readonly DiscussionCursorRow[];
@@ -164,7 +160,6 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
             latestMessageAccountActor: actors.messages[i]?.accountActor ?? null,
             latestMessageRequesterAccountActor: actors.messages[i]?.requesterAccountActor ?? null,
             participantAccounts: [...(participantActorsByDiscussion.get(discussion.id)?.values() ?? [])],
-            recipientKeyPreparationRequired: input.recipientKeyPreparationRequiredByDiscussionId?.get(discussion.id),
             ...(ownsReview(discussion) ? { publicReviewLink: reviewLinks.get(discussion.id) ?? null } : {}),
             capabilities: projectDiscussionCapabilitiesV1({ access: context.access, keyReadiness: context.keyReadiness,
                 discussionArchived: discussion.archivedAt !== null, inheritedAudience: isManagedTaskDiscussionId(discussion.id),
@@ -267,7 +262,7 @@ async function readExactDiscussionMessageRowsInTx(
 
 function discussionMessageKeyContext(context: DiscussionContext): NonNullable<DiscussionMessagesResponseV1['keyContext']> {
     return { encryptionMode: context.storageMode, keyReadiness: context.keyReadiness, dataEncryptionKey: context.dataEncryptionKey,
-        ...(context.taskKey ? { taskKey: context.taskKey } : {}) };
+        ...(context.taskKey ? { taskKey: context.taskKey } : {}), ...(context.artifactKey ? { artifactKey: context.artifactKey } : {}) };
 }
 
 /** The same exact-row query and disclosure admission serve internal and public reads. */
@@ -619,10 +614,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                 });
                 const selected = admitted.slice(0, take - discussions.length);
                 if (selected.length > 0) {
-                    // An item's readers change without its comments being opened one by one, so the list asks for their keys.
-                    const requiringKeys = artifactAnchor ? await readDiscussionsRequiringRecipientKeyPreparationInTx(tx, contexts) : undefined;
                     const projected = await projectDiscussionsForViewerInTx(tx, { contexts, discussions: selected, docSourceAdmissions,
-                        ...(requiringKeys ? { recipientKeyPreparationRequiredByDiscussionId: new Map([...requiringKeys].map(id => [id, true])) } : {}),
                         viewerAccountId: input.actorAccountId, authentication: input.authentication, artifactAnchor });
                     if (!projected.ok) return projected;
                     discussions.push(...projected.value.map(row => scope?.ok

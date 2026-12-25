@@ -263,6 +263,8 @@ describe("W94-TX1: interactive transaction serialization across discussions, rev
                         keyReadiness: true,
                         dataEncryptionKey: privacyKit.encodeBase64(ownerEnvelope),
                         audienceAccountIds: [owner.id, peer.id],
+                        explicitGrantFacts: { ownerAccountId: owner.id, encryptionMode: "e2ee", teamGrants: [], groupGrants: [],
+                            accountGrants: [{ accountId: peer.id, accessLevel: "edit", account: { status: "active" } }] },
                     }]])),
             ),
         );

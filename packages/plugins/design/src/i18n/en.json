@@ -1097,7 +1097,7 @@
   "plugins.design.ui.loadingDiscussions": "Loading discussions…",
   "plugins.design.ui.retryDiscussions": "Retry discussions",
   "plugins.design.ui.noResolvedDiscussions": "No resolved discussions.",
-  "plugins.design.ui.someEarlierCommentsCantBe": "Some earlier comments can’t be read here yet. They open once someone who can read them opens this design.",
+  "plugins.design.ui.someEarlierCommentsCantBe": "Some earlier comments can’t be read here.",
   "plugins.design.ui.loadMoreComments": "Load more comments",
   "plugins.design.ui.onAnEarlierVersion": "On an earlier version",
   "plugins.design.ui.loadGif": "Load GIF",

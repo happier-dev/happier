@@ -82,15 +82,22 @@ export const DiscussionRoundOutcomeV1Schema = lazyZodSchema(() => z.strictObject
 export type DiscussionRoundOutcomeV1 = z.infer<typeof DiscussionRoundOutcomeV1Schema>;
 export const DiscussionRoundOutcomeV1StoredSchema = createStoredReadSchema(DiscussionRoundOutcomeV1Schema);
 
-export const DiscussionWrappedTaskKeyV1Schema = lazyZodSchema(() => z.string().check(z.refine(
+/** A Discussion's key sealed with the key of the Task or Artifact it belongs to. */
+export const DiscussionWrappedKeyV1Schema = lazyZodSchema(() => z.string().check(z.refine(
   value => (readCanonicalPaddedBase64DecodedLength(value) ?? 0) > ENCRYPTED_DATA_KEY_V1_BYTES,
   { message: 'Expected canonical base64 for a wrapped Discussion data key' },
 )));
 export const DiscussionTaskKeyContextV1Schema = lazyZodSchema(() => z.strictObject({
-  wrappedDiscussionKey: DiscussionWrappedTaskKeyV1Schema,
+  wrappedDiscussionKey: DiscussionWrappedKeyV1Schema,
   encryptedTaskKey: SessionDataKeyEnvelopeBytesV1Schema,
 }));
 export type DiscussionTaskKeyContextV1 = z.infer<typeof DiscussionTaskKeyContextV1Schema>;
+/** For a reader of the commented Artifact without a key envelope of their own: the wrapped key and their copy of the Artifact's key. */
+export const DiscussionArtifactKeyContextV1Schema = lazyZodSchema(() => z.strictObject({
+  wrappedDiscussionKey: DiscussionWrappedKeyV1Schema,
+  encryptedArtifactKey: SessionDataKeyEnvelopeBytesV1Schema,
+}));
+export type DiscussionArtifactKeyContextV1 = z.infer<typeof DiscussionArtifactKeyContextV1Schema>;
 
 /** The live public link a review Discussion belongs to: what its owner needs to answer the link's guests. */
 export const DiscussionPublicReviewLinkV1Schema = lazyZodSchema(() => z.strictObject({
@@ -116,6 +123,7 @@ export const DiscussionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** The caller's recipient envelope; plaintext Discussions have no client key. */
   dataEncryptionKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   taskKey: z.optional(DiscussionTaskKeyContextV1Schema),
+  artifactKey: z.optional(DiscussionArtifactKeyContextV1Schema),
   /** Non-content demand projected only when this caller already holds the Discussion DEK. */
   recipientKeyPreparationRequired: z.optional(z.boolean()),
   /** Projected only to the creating Account; other viewers receive null. */

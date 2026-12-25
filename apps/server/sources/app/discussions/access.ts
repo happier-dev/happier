@@ -3,7 +3,7 @@ import * as privacyKit from "privacy-kit";
 import type { Prisma } from "@prisma/client";
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
-import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudiencesInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, readArtifactCallerKeysInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudiencesInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { resolveDiscussionDocTargetInTx } from './docPassages';
 import type { ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
@@ -30,7 +30,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resourceGrantArmWheres, resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { resourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx, type TeamActorContext } from '@/app/teams/actorContext';
-import { DiscussionWrappedTaskKeyV1Schema, type DiscussionTaskKeyContextV1 } from '@happier-dev/protocol/discussions/models';
+import { DiscussionWrappedKeyV1Schema, type DiscussionArtifactKeyContextV1, type DiscussionTaskKeyContextV1 } from '@happier-dev/protocol/discussions/models';
 import { taskGrantStorageAdapter, resolveTaskAnchorsInTx, resolveTaskGrantAccessForAccountsInTx, type TaskAnchorAdmission } from '@/app/todos/taskGrantStorageAdapter';
 import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from './taskDiscussionIdentity';
@@ -173,6 +173,8 @@ export interface DiscussionContext {
     keyReadiness: boolean;
     dataEncryptionKey: string | null;
     taskKey?: DiscussionTaskKeyContextV1;
+    /** Only for a reader of the commented item who has no key envelope of their own. */
+    artifactKey?: DiscussionArtifactKeyContextV1;
     /** Complete explicit entitlement audience when the response also projects Account actors. */
     audienceAccountIds?: readonly string[];
     /** Complete explicit grants in the read snapshot, with direct grants ordered by Account ID. */
@@ -379,7 +381,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         select: {
             ...(attentionRows || params.includeDiscussionRow ? DISCUSSION_SELECT : {}),
             ...discussionAccessFactsSelect({ actorAccountId: params.accountId, includeActorAudience: params.includeActorAudience }),
-            dataEncryptionKey: true,
+            dataEncryptionKey: true, artifactWrappedKey: true,
             keyEnvelopes: readiness.status === 'available' || account.encryptionMode === 'e2ee'
                 ? { where: { recipientAccountId: params.accountId }, select: {
                     encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
@@ -449,6 +451,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     async function readOtherRecipient() {
         return (await readCurrentAccountResourceRecipientsInTx(tx, [params.accountId])).get(params.accountId) ?? null;
     }
+    const waitingForItemKey: Array<Readonly<{ context: DiscussionContext; artifactId: string; wrappedKey: Uint8Array }>> = [];
     for (const row of rows) {
         if (principal && !row.participants?.length) continue;
         const itemSignInTeamId = row.anchorArtifactId === null ? undefined : itemSignInTeamIds.get(row.anchorArtifactId);
@@ -466,7 +469,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             }
             const { row: taskRow, access, key, audienceAccountIds } = admitted.value;
             if (taskRow.id !== taskId || admitted.value.address.ownerAccountId !== row.ownerAccountId || access.encryptionMode !== row.encryptionMode) continue;
-            const wrapped = access.encryptionMode === 'e2ee' ? DiscussionWrappedTaskKeyV1Schema.safeParse(new TextDecoder().decode(row.dataEncryptionKey)) : undefined;
+            const wrapped = access.encryptionMode === 'e2ee' ? DiscussionWrappedKeyV1Schema.safeParse(new TextDecoder().decode(row.dataEncryptionKey)) : undefined;
             const taskKey = wrapped?.success && key?.kind === 'task' && key.encryptedDataKey ? {
                 wrappedDiscussionKey: wrapped.data, encryptedTaskKey: key.encryptedDataKey,
             } : undefined;
@@ -509,9 +512,21 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         const envelope = isOwner ? ownerFingerprint && { encryptedDataKey: row.dataEncryptionKey,
             recipientContentPublicKeyFingerprint: ownerFingerprint } : row.keyEnvelopes?.[0];
         const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined, params.recipientEnvelopeUse) : null;
-        contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
+        const context: DiscussionContext = { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
             keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, ...throughItem, ...actorAudience,
-            ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
+            ...(params.includeDiscussionRow ? { discussionRow: row } : {}) };
+        contexts.set(row.id, context);
+        if (!key && row.anchorArtifactId !== null && row.artifactWrappedKey && itemAccess?.has(row.anchorArtifactId)) {
+            waitingForItemKey.push({ context, artifactId: row.anchorArtifactId, wrappedKey: row.artifactWrappedKey });
+        }
+    }
+    const itemKeys = waitingForItemKey.length ? await readArtifactCallerKeysInTx(tx, { actorAccountId: params.accountId,
+        access: new Map(waitingForItemKey.map(({ artifactId }) => [artifactId, itemAccess!.get(artifactId)!])) }) : undefined;
+    for (const { context, artifactId, wrappedKey } of waitingForItemKey) {
+        const itemKey = itemKeys?.get(artifactId);
+        if (!itemKey) continue;
+        context.artifactKey = { wrappedDiscussionKey: privacyKit.encodeBase64(new Uint8Array(wrappedKey)), encryptedArtifactKey: privacyKit.encodeBase64(new Uint8Array(itemKey)) };
+        context.keyReadiness = true;
     }
     if (attentionRows) for (const row of rows) {
         if (contexts.get(row.id)?.keyReadiness) attentionRows.set(row.id, row);
@@ -666,7 +681,8 @@ async function hasDiscussionWithUnavailableKeyInTx(tx: Tx, input: DiscussionView
             SELECT 1 FROM ${name('DiscussionKeyEnvelope')} k WHERE k.${name('discussionId')} = d.${name('id')}
             AND k.${name('recipientAccountId')} = ${input.accountId}
             AND k.${name('recipientContentPublicKeyFingerprint')} = ${readiness.binding.contentPublicKeyFingerprint}
-            AND ${envelopeShape(sql.sql`k.${name('encryptedDataKey')}`)})))` : sql.sql`1 = 0`;
+            AND ${envelopeShape(sql.sql`k.${name('encryptedDataKey')}`)}))
+        OR d.${name('artifactWrappedKey')} IS NOT NULL)` : sql.sql`1 = 0`;
     // Ordinary owned Discussions must match the owner's mode. A plain viewer
     // can still hold a direct, Team or Group grant to an encrypted Discussion.
     const sharedOnly = readiness.status === 'unavailable' && readiness.reason === 'plain_account';
@@ -731,20 +747,19 @@ function projectDiscussionAudienceFromFacts(row: DiscussionAccessFacts, itemRead
 }
 
 /**
- * Demand for the existing recipient preparer, on one Discussion or on an item's comments. This is projected
+ * Demand for the existing recipient preparer: the people a Discussion was shared with. Whoever only reads the
+ * commented item opens the comment with the item's key. This is projected
  * only for Discussions whose current key the caller has opened; unavailable
  * Account bindings are not actionable and therefore do not create demand.
  */
 export async function readDiscussionsRequiringRecipientKeyPreparationInTx(tx: Tx,
     contexts: ReadonlyMap<string, DiscussionContext>): Promise<ReadonlySet<string>> {
     const opened = [...contexts.values()].filter(context => taskRowIdForDiscussion(context.discussionId) === null
-        && context.storageMode === 'e2ee' && context.keyReadiness);
+        && context.storageMode === 'e2ee' && context.keyReadiness && context.explicitGrantFacts);
     const required = new Set<string>();
     if (opened.length === 0) return required;
-    const missingAudiences = opened.filter(context => !context.audienceAccountIds).map(context => context.discussionId);
-    const audiences = missingAudiences.length ? await resolveDiscussionAudiencesInTx(tx, missingAudiences) : undefined;
     const recipientsByDiscussion = new Map(opened.map(context => [context.discussionId,
-        (context.audienceAccountIds ?? audiences?.get(context.discussionId) ?? []).filter(accountId => accountId !== context.ownerAccountId)]));
+        resolveResourceGrantAudienceFromFacts(context.explicitGrantFacts!).filter(accountId => accountId !== context.ownerAccountId)]));
     const recipientIds = [...new Set([...recipientsByDiscussion.values()].flat())];
     if (recipientIds.length === 0) return required;
     const accounts = new Map<string, Prisma.AccountGetPayload<{ select: typeof RECIPIENT_READINESS_SELECT }>>();

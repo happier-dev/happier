@@ -174,27 +174,6 @@ export async function admitArtifactRecipientsV1(census: ArtifactAccessRecipientC
     privateDetails: artifactPrivateDetailsNameItemV1(opened.privateDetails, census.artifactId) };
 }
 
-/**
- * The same decision for content that follows the Artifact but has a key of its own, as a comment thread does. Only the
- * sealed header names the Artifact's owner. The owner's record speaks for the owner alone: anybody else knows no
- * further reader and reaches the owner, whose device then passes the key on.
- */
-export async function admitArtifactReadersV1(source: Readonly<{
-  accountId: string;
-  /** Null when the item is Plain, can't be opened or names another item. A failed read rejects. */
-  readOpenedHeader(): Promise<Pick<OpenedArtifactForSealingV1, 'header' | 'sealedFor'> | null>;
-  readRecorded(): Promise<ItemRecipientAdmissionV1>;
-}>): Promise<ItemRecipientAdmissionV1> {
-  const opened = await source.readOpenedHeader();
-  if (!opened?.sealedFor) return NOBODY.admits;
-  const { header, sealedFor } = opened;
-  const { ownerAccountId } = sealedFor;
-  const sealed = admitSealedArtifactRecipientsV1({ header, sealedFor }, source.accountId);
-  if (sealed || !ownerAccountId) return sealed ?? NOBODY.admits;
-  const recorded = ownerAccountId === source.accountId ? await source.readRecorded() : NOBODY.admits;
-  return accountId => accountId === ownerAccountId || recorded(accountId);
-}
-
 /** Process-local census → verified seal → fenced commit, shared by key-holding hosts. */
 export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
   artifactId: string;

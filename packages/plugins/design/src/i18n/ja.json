@@ -1097,7 +1097,7 @@
   "plugins.design.ui.loadingDiscussions": "ディスカッションを読み込み中…",
   "plugins.design.ui.retryDiscussions": "ディスカッションを再読み込み",
   "plugins.design.ui.noResolvedDiscussions": "解決済みのディスカッションはありません。",
-  "plugins.design.ui.someEarlierCommentsCantBe": "以前のコメントの一部はまだここで読めません。読める人がこのデザインを開くと表示されます。",
+  "plugins.design.ui.someEarlierCommentsCantBe": "以前のコメントの一部はここでは読めません。",
   "plugins.design.ui.loadMoreComments": "コメントをさらに読み込む",
   "plugins.design.ui.onAnEarlierVersion": "以前のバージョンへのコメント",
   "plugins.design.ui.loadGif": "GIF を読み込む",

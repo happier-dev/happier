@@ -560,6 +560,26 @@ describe('session discussion API schemas', () => {
     expect(DiscussionCreateRequestV1Schema.safeParse({ ...encrypted, expectedOwnerContentPublicKeyFingerprint: undefined }).success).toBe(false);
     expect(DiscussionCreateRequestV1Schema.safeParse({ ...encrypted, recipientKeyEnvelopes: [...encrypted.recipientKeyEnvelopes, ...encrypted.recipientKeyEnvelopes] }).success).toBe(false);
   });
+  it('accepts a key wrapped with an Artifact key only for an encrypted thread on that Artifact', () => {
+    const evidence = { kind: 'e2eeTag' as const, tag: 'A'.repeat(43) };
+    const passage = { kind: 'doc_passage' as const, doc: { ref: { kind: 'doc' as const, artifactId: 'doc', serverId: 'home' }, revision: { headerVersion: 2, bodyVersion: 3 } } };
+    const request = {
+      creationLocalId: 'encrypted-comment', creationEqualityEvidenceV1: evidence, titleContent: { t: 'encrypted' as const, c: 'opaque-title' },
+      anchor: { kind: 'doc' as const, doc: passage.doc },
+      firstMessage: { ...plainMessage, content: { t: 'encrypted' as const, c: 'opaque-first' }, requestEqualityEvidenceV1: evidence, replyTarget: passage },
+      dataEncryptionKey: Buffer.alloc(SESSION_DATA_KEY_ENVELOPE_BYTES_V1, 7).fill(ENCRYPTED_DATA_KEY_LEGACY_TAG, 0, 1).toString('base64'),
+      expectedOwnerContentPublicKeyFingerprint: `content-public-key-sha256:${'a'.repeat(64)}`,
+      artifactWrappedKey: Buffer.alloc(120, 7).toString('base64'),
+    };
+    expect(buildDiscussionMutationRequestBodyV1({ kind: 'create', ...request,
+      firstMessage: { ...request.firstMessage, authoredContent: DiscussionMessageContentV1Schema.parse(plainMessage.content.v) } })).toEqual(request);
+    const { dataEncryptionKey: _key, expectedOwnerContentPublicKeyFingerprint: _fingerprint, ...withoutOwnCopy } = request;
+    expect(DiscussionCreateRequestV1Schema.safeParse(withoutOwnCopy).success).toBe(false);
+    expect(DiscussionCreateRequestV1Schema.safeParse({ ...request, firstMessage: { ...request.firstMessage, replyTarget: undefined } }).success).toBe(false);
+    // Only a thread anchored to the item its first message is about is a comment on it.
+    expect(DiscussionCreateRequestV1Schema.safeParse({ ...request, anchor: undefined }).success).toBe(false);
+    expect(DiscussionCreateRequestV1Schema.safeParse({ ...request, anchor: { kind: 'session', sessionId: 'session' } }).success).toBe(false);
+  });
   it('accepts encrypted Task keys only as canonical base64 longer than the raw data key', () => {
     const evidence = { kind: 'e2eeTag' as const, tag: 'A'.repeat(43) };
     const request = {

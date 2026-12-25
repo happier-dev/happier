@@ -8,8 +8,6 @@ export const en = {
         errorTitle: 'Couldn’t open this conversation',
         lockedTitle: 'Can’t open this conversation on this device yet',
         lockedReason: 'It’s end-to-end encrypted, and this device can’t open it yet. If it was just shared with you or your Team, you can open it after the person who shared it opens it again.',
-        lockedCommentReason: ({ name }: { name: string }) =>
-            `It’s end-to-end encrypted, and this device can’t open it yet. You can open it after ${name}, who owns the document, opens the comments.`,
         errorReason: 'Check your connection and try again.',
         revokedTitle: 'You no longer have access to this conversation',
         revokedReason: 'This session isn’t shared with you anymore. Messages you wrote stay with the session.',

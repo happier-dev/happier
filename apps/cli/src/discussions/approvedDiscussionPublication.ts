@@ -8,6 +8,7 @@ import { DiscussionDetailsResponseV1Schema, buildDiscussionAttachmentBindingsV1 
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionDetailsResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { readCommittedDiscussionMessage } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
 import { DiscussionMessageContentV1Schema, DiscussionTitleV1Schema, isDiscussionDocEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
+import { withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { bindDiscussionActionHttpRequestV1, matchesDiscussionTaskAnchorV1, projectDiscussionTaskFirstPostV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { SessionInputSourceSessionV1Schema, type SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -302,7 +303,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.firstMessage.content }));
       if ((body.firstMessage.docEditProposal === true) !== isDiscussionDocEditProposalContentV1(content)) return null;
       const expected = serializeDiscussionMutationEqualityIntentV1({ kind: 'create',
-        title: { v: 1, title: input.data.title }, anchor: input.data.anchor,
+        title: { v: 1, title: input.data.title }, anchor: withDiscussionCreationAnchorV1(input.data).anchor,
         participants: input.data.participants === undefined ? undefined : DiscussionInitialParticipantsV1Schema.parse(input.data.participants),
         firstMessage: { ...messageIntent(input.data.firstMessage), localId: body.firstMessage.localId } });
       const actual = serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,

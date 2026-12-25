@@ -6,7 +6,7 @@ import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/tea
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { DiscussionMessageContentV1StoredSchema, DiscussionTitleV1StoredSchema, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
-import { DiscussionWrappedTaskKeyV1Schema } from '@happier-dev/protocol/discussions/models';
+import { DiscussionWrappedKeyV1Schema } from '@happier-dev/protocol/discussions/models';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { AccountEncryptionMigrateDiscussionsDirectiveV1, DiscussionAccountEncryptionInventoryV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -31,7 +31,7 @@ type ReactionChanges = NonNullable<AccountEncryptionMigrateDiscussionsDirectiveV
 
 async function readRows(tx: Tx, accountId: string) {
     const rows = await tx.discussion.findMany({ where: { ownerAccountId: accountId }, orderBy: { id: 'asc' },
-        select: { id: true, encryptionMode: true, dataEncryptionKey: true, titleContent: true, grants: { select: { accountId: true, teamId: true, teamGroupId: true } },
+        select: { id: true, encryptionMode: true, dataEncryptionKey: true, artifactWrappedKey: true, anchorArtifactId: true, titleContent: true, grants: { select: { accountId: true, teamId: true, teamGroupId: true } },
             messages: { orderBy: { id: 'asc' }, select: { id: true, content: true,
                 attachments: { orderBy: { blobId: 'asc' }, select: { blobId: true, messageId: true, storageKey: true, encryptionMode: true,
                     storedSizeBytes: true, removedByAccountId: true } } } },
@@ -82,7 +82,7 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
             const census = await readDiscussionRecipientCensusInTx(tx, { actorAccountId: input.accountId,
                 discussionId: row.id, authentication: input.authentication });
             if (!census.ok) throw new Error(census.error);
-            items.push({ ...common, recipients: census.value,
+            items.push({ ...common, recipients: census.value, ...(row.anchorArtifactId === null ? {} : { commentedArtifactId: row.anchorArtifactId }),
                 // An encrypted Account keeps a record of its own.
                 ...(mode === 'plain' && row.grants.length ? { audience: {
                     accountIds: row.grants.flatMap(grant => grant.accountId ?? []),
@@ -115,7 +115,7 @@ function keyMatchesMode(key: string, mode: 'plain' | 'e2ee', taskOwned: boolean,
             if (admission === 'stored') return tag !== null;
             return tag === ENCRYPTED_DATA_KEY_OTHER_TAG;
         }
-        return DiscussionWrappedTaskKeyV1Schema.safeParse(UTF8_DECODER.decode(bytes)).success;
+        return DiscussionWrappedKeyV1Schema.safeParse(UTF8_DECODER.decode(bytes)).success;
     }
     catch { return false; }
 }
@@ -162,7 +162,8 @@ export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx:
     for (const row of rows) {
         const item = items.get(row.id);
         if (!item || row.encryptionMode !== input.toMode || !isDeepStrictEqual(row.titleContent, item.titleContent)
-            || privacyKit.encodeBase64(row.dataEncryptionKey) !== item.dataEncryptionKey) return { status: 'mismatch' };
+            || privacyKit.encodeBase64(row.dataEncryptionKey) !== item.dataEncryptionKey
+            || (row.artifactWrappedKey ? privacyKit.encodeBase64(row.artifactWrappedKey) : undefined) !== item.artifactWrappedKey) return { status: 'mismatch' };
         const taskRowId = taskRowIdForDiscussion(row.id);
         if (taskRowId !== null && (!input.managedTasks?.has(taskRowId) || row.grants.length !== 0 || row.keyEnvelopes.length !== 0
             || item.recipientKeyEnvelopes.length !== 0 || !keyMatchesMode(item.dataEncryptionKey, input.toMode, true, 'stored'))) return { status: 'mismatch' };
@@ -220,7 +221,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             || privacyKit.encodeBase64(row.dataEncryptionKey) !== item.expectedDataEncryptionKey
             || !keyMatchesMode(item.expectedDataEncryptionKey, input.fromMode, taskOwned, 'stored')
             || !keyMatchesMode(item.dataEncryptionKey, input.toMode, taskOwned, 'write')
-            || !matchesMode(row.titleContent, input.fromMode, true) || !matchesMode(item.titleContent, input.toMode, true)) return { status: 'migration_incomplete' };
+            || !matchesMode(row.titleContent, input.fromMode, true) || !matchesMode(item.titleContent, input.toMode, true)
+            || item.artifactWrappedKey !== undefined && (input.toMode !== 'e2ee' || row.anchorArtifactId === null)) return { status: 'migration_incomplete' };
         if (taskOwned && (!input.managedTasks?.has(taskRowId) || row.grants.length !== 0 || row.keyEnvelopes.length !== 0
             || item.recipientKeyEnvelopes.length !== 0)) return { status: 'migration_incomplete' };
         const messages = new Map(item.messages.map(message => [message.id, message]));
@@ -364,7 +366,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     const targetCustodyToConsume: Array<Readonly<{ path: string; reuseKey: string }>> = [];
     const nonTaskEnvelopeDiscussionIds: string[] = [];
     const replacementKeyEnvelopes: Prisma.DiscussionKeyEnvelopeCreateManyInput[] = [];
-    const discussionUpdates: Array<Readonly<{ id: string; dataEncryptionKey: Uint8Array<ArrayBuffer>; titleContent: Prisma.InputJsonValue }>> = [];
+    const discussionUpdates: Array<Readonly<{ id: string; dataEncryptionKey: Uint8Array<ArrayBuffer>;
+        titleContent: Prisma.InputJsonValue; artifactWrappedKey: Uint8Array<ArrayBuffer> | null }>> = [];
     const messageUpdates: Array<Readonly<{ id: string; content: Prisma.InputJsonValue }>> = [];
     const reactionUpdates: ReactionChanges = [];
     const guestReactionUpdates: ReactionChanges = [];
@@ -382,6 +385,7 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             id: row.id,
             dataEncryptionKey: privacyKit.decodeBase64(item.dataEncryptionKey),
             titleContent: item.titleContent as Prisma.InputJsonValue,
+            artifactWrappedKey: item.artifactWrappedKey ? privacyKit.decodeBase64(item.artifactWrappedKey) : null,
         });
         for (const message of item.messages) {
             messageUpdates.push({ id: message.id, content: message.content as Prisma.InputJsonValue });
@@ -435,16 +439,22 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         const modeCol = identifier('encryptionMode');
         const dekCol = identifier('dataEncryptionKey');
         const titleCol = identifier('titleContent');
+        const wrapCol = identifier('artifactWrappedKey');
         const updatedAtCol = identifier('updatedAt');
-        for (const chunk of portableQueryChunks({ values: discussionUpdates, bindingsPerValue: 5, fixedBindings: 2 })) {
+        for (const chunk of portableQueryChunks({ values: discussionUpdates, bindingsPerValue: 7, fixedBindings: 2 })) {
             const dekCases = sql.join(chunk.map((entry) => sql.sql`WHEN ${entry.id} THEN ${entry.dataEncryptionKey}`), ' ');
             const titleCases = sql.join(chunk.map((entry) => sql.sql`WHEN ${entry.id} THEN ${jsonExpr(entry.titleContent)}`), ' ');
+            // The old value was sealed for the thread's old key, so a thread without a new one keeps none. NULLIF gives the NULL the column's type.
+            const wrapped = chunk.filter((entry) => entry.artifactWrappedKey !== null);
+            const wrapValue = wrapped.length === 0 ? sql.sql`NULL` : sql.sql`CASE ${idCol} ${sql.join(wrapped.map((entry) =>
+                sql.sql`WHEN ${entry.id} THEN ${entry.artifactWrappedKey}`), ' ')} ELSE NULLIF(${wrapCol}, ${wrapCol}) END`;
             const idList = sql.join(chunk.map((entry) => sql.sql`${entry.id}`));
             await rawTx.$executeRaw!(sql.sql`
                 UPDATE ${table}
                 SET ${modeCol} = ${input.toMode},
                     ${dekCol} = CASE ${idCol} ${dekCases} ELSE ${dekCol} END,
                     ${titleCol} = CASE ${idCol} ${titleCases} ELSE ${titleCol} END,
+                    ${wrapCol} = ${wrapValue},
                     ${updatedAtCol} = ${now}
                 WHERE ${idCol} IN (${idList})
             `);
@@ -453,7 +463,7 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         for (const entry of discussionUpdates) {
             await tx.discussion.update({
                 where: { id: entry.id },
-                data: { encryptionMode: input.toMode, dataEncryptionKey: entry.dataEncryptionKey, titleContent: entry.titleContent },
+                data: { encryptionMode: input.toMode, dataEncryptionKey: entry.dataEncryptionKey, titleContent: entry.titleContent, artifactWrappedKey: entry.artifactWrappedKey },
                 select: { id: true },
             });
         }

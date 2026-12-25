@@ -812,11 +812,9 @@ holds the current Discussion DEK. After actually opening that DEK, a client read
 only when the fact is true, and invokes the preparer only when that record has an entry for the
 Discussion, so repeated fully prepared detail refreshes issue no recipient-census request. A
 demanded repair reads the current admitted census and commits only missing or stale tuples of
-people in the record. For a comment thread on a Document or canvas the readers of that Document count too
-([rule](encryption-sharing.md#the-owners-record-of-shared-items-03-development-contract)). The list of one Document's
-threads carries the same demand fact, computed in one set of reads, and the App answers it for that list, which it
-also loads right after the owner shares that Document or Design. Any other
-list projection, rendering and timers never trigger wrapping, and a client that cannot open the DEK performs no
+people in the record. The readers of a commented Document or Design raise no demand: they open its threads
+with the item's key ([rule](encryption-sharing.md#the-owners-record-of-shared-items-03-development-contract)).
+List projection, rendering and timers never trigger wrapping, and a client that cannot open the DEK performs no
 repair read. The server admits only the existing opaque census/commit phases and
 never receives the plaintext DEK. A failed maintenance attempt leaves the holder's
 readable open result intact and is retried on a later demanded open.
@@ -915,9 +913,9 @@ Doc post. Before atomic creation, the initial-grant owner includes the Doc's
 current owner and accessible people, including Team and Group readers, from
 the source audience already resolved by creation admission. These existing
 readers need no new friendship with the commenter. For a new encrypted passage
-or Design comment thread in the signed-in App, the keyholder prepares recipient envelopes for
-those people in the Doc's audience whom the Doc's own encrypted header or the owner's record names. Home validates those envelopes against the initial
-Discussion grants and commits them with the first message. Later grants and
+or Design comment thread, the keyholder seals the thread key with the item's key for its readers, and in the
+signed-in App prepares an envelope for the owner whom the item's encrypted header names. Home validates that envelope against the initial
+Discussion grants and commits both with the first message. Later grants and
 key repair use the Discussion's existing census and envelope owner.
 
 A comment on a Doc or a Design belongs to that item. `Discussion.anchorArtifactId`
@@ -926,9 +924,8 @@ before they had access. `discussions/access.ts` takes these readers from the ite
 present access, not from grants copied when the comment was written. Whoever loses
 the item loses its comments too, including the person who started the thread; when
 the item is deleted, its threads stay with the people who started them. People
-invited to a Discussion by name keep it. On an encrypted Account a new reader may
-see a comment before its key arrives. The App then says that some earlier comments
-can't be read yet. Exact and paged
+invited to a Discussion by name keep it. A thread that a reader can't open, for example
+after the item was converted, shows as an earlier comment that can't be read here. Exact and paged
 message reads recheck source access, including roots outside the requested
 page, so source revocation or unavailable material withholds the quoted
 content. List/get summaries use the same source admission and omit the latest

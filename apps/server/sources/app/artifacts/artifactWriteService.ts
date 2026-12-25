@@ -857,6 +857,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         }
         // A replacement resource key invalidates every previously wrapped key.
         await params.tx.artifactKeyEnvelope.deleteMany({ where: { artifactId: item.artifactId } });
+        await clearCommentKeysOfConvertedArtifactsInTx(params.tx, [item.artifactId]);
         const notifiedRecipients = new Set<string>();
         if (params.toMode === "e2ee") {
             const facts = protectedE2ee && item.recipientKeyEnvelopes.length > 0
@@ -1787,9 +1788,15 @@ export async function convertReleasedArtifactsToPlainInTx(tx: Tx, accountId: str
             ${increment('headerVersion')}, ${increment('bodyVersion')}, ${increment('seq')}
             WHERE (${column('id')}, ${column('accountId')}, ${column('headerVersion')}, ${column('bodyVersion')}) IN (${join(rowKeys)})`);
         if (count !== chunk.length) throw new TransactionReplayRequiredError('artifact-hint-revision-changed');
+        await clearCommentKeysOfConvertedArtifactsInTx(tx, chunk.map(write => write.artifactId));
     }
     await publishArtifactHintBatchInTx(tx, accountId, writes);
     return 'applied';
+}
+
+/** The keys of an Artifact's comments that were sealed with its earlier key open nothing any more. */
+async function clearCommentKeysOfConvertedArtifactsInTx(tx: Tx, artifactIds: readonly string[]): Promise<void> {
+    await tx.discussion.updateMany({ where: { anchorArtifactId: { in: [...artifactIds] }, artifactWrappedKey: { not: null } }, data: { artifactWrappedKey: null } });
 }
 
 async function publishArtifactHintBatchInTx(tx: Tx, actorAccountId: string, writes: readonly AdmittedArtifactHint[]): Promise<void> {

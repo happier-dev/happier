@@ -1,7 +1,7 @@
 import { DiscussionAccountEncryptionInventoryV1Schema, AccountEncryptionMigrateDiscussionsDirectiveV1Schema,
     type DiscussionAccountEncryptionInventoryV1, type AccountEncryptionMigrateDiscussionsDirectiveV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { openDiscussionTaskWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { openDiscussionTaskWrappedKeyV1, sealDiscussionArtifactWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { DiscussionTitleV1Schema } from '@happier-dev/protocol/discussions/content';
 import { readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { emptyItemSharesV1, HOME_READABLE_ITEM_RECIPIENTS_V1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -59,6 +59,8 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
     inventory: DiscussionAccountEncryptionInventoryV1; fromMode: 'plain' | 'e2ee'; toMode: 'plain' | 'e2ee';
     sourceEncryption: Encryption | null; targetEncryption: Encryption | null; scope: AccountEncryptionMigrationScope;
     taskDataKeys?: ReadonlyMap<string, TaskDiscussionMigrationDataKeys>;
+    /** The new keys of the Account's own Artifacts. A comment on somebody else's Artifact has none here. */
+    artifactDataKeys?: ReadonlyMap<string, Uint8Array>;
     reportSharedRecipients?: (recipients: readonly ResourceRecipientCensusRowV1[]) => void;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }> & DiscussionMigrationAttachmentTransport): Promise<AccountEncryptionMigrateDiscussionsDirectiveV1> {
@@ -165,9 +167,12 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
             actor: { accountId: input.scope.scope.accountId },
         }) : [];
         if (targetKey.mode === 'e2ee') input.reportSharedRecipients?.(sharedRecipients);
+        const artifactDataKey = 'commentedArtifactId' in row && row.commentedArtifactId ? input.artifactDataKeys?.get(row.commentedArtifactId) : undefined;
         items.push({ discussionId: row.discussionId, expectedDataEncryptionKey: row.dataEncryptionKey,
             dataEncryptionKey: targetKey.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            expectedTitleContent: row.titleContent, titleContent, messages, recipientKeyEnvelopes });
+            expectedTitleContent: row.titleContent, titleContent, messages, recipientKeyEnvelopes,
+            ...(targetKey.mode === 'e2ee' && artifactDataKey ? { artifactWrappedKey: await sealDiscussionArtifactWrappedKeyV1(
+                row.discussionId, targetKey.dataKey, artifactDataKey, taskCrypto.seal) } : {}) });
     }
     assertAccountEncryptionMigrationScopeCurrent(input.scope);
     return AccountEncryptionMigrateDiscussionsDirectiveV1Schema.parse({ items });

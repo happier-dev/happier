@@ -850,9 +850,38 @@ function artifactReadAdmissionSelect(actorAccountId?: string) {
     return { ...facts, ...artifactRecipientReadSelect(actorAccountId) } as const;
 }
 
-type ArtifactRecipientHeader = StoredArtifactHeader & Prisma.ArtifactGetPayload<{
+type ArtifactRecipientKeys = Prisma.ArtifactGetPayload<{
     select: { accountId: true; keyEnvelopes: ReturnType<typeof artifactRecipientEnvelopesSelect> };
 }>;
+type ArtifactRecipientHeader = StoredArtifactHeader & ArtifactRecipientKeys;
+
+/** The caller's own copy of the Artifact's key, for an access its owner already decided. */
+function projectArtifactCallerKey(row: ArtifactRecipientKeys & Pick<StoredArtifactHeader, 'dataEncryptionKey'>, actorAccountId: string, access: ArtifactAccess,
+    recipientReadiness?: AccountRecipientEnvelopeReadiness, currentRecipient?: CurrentAccountResourceRecipient): Uint8Array<ArrayBuffer> | null {
+    if (access.level === 'owner' || access.encryptionMode === 'plain') return new Uint8Array(row.dataEncryptionKey);
+    const envelope = row.keyEnvelopes.find(envelope => envelope.recipientAccountId === actorAccountId);
+    return envelope ? (access.owner.kind === 'team' ? projectCurrentResourceRecipientEnvelope : projectRecipientEnvelope)(envelope.recipient, envelope,
+        recipientReadiness ?? deriveAccountRecipientEnvelopeReadinessFromRow(envelope.recipient), currentRecipient) : null;
+}
+
+/** The caller's own key copies of encrypted Artifacts they were just admitted to. Content that is sealed with an Artifact's key travels with it. */
+export async function readArtifactCallerKeysInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; access: ReadonlyMap<string, ArtifactAccess>;
+}>): Promise<ReadonlyMap<string, Uint8Array>> {
+    const ids = [...input.access].flatMap(([id, access]) => access.encryptionMode === 'e2ee' ? [id] : []);
+    const keys = new Map<string, Uint8Array>();
+    const readRows = (chunk: readonly string[]) => tx.artifact.findMany({ where: { id: { in: [...chunk] } }, select: {
+        id: true, accountId: true, dataEncryptionKey: true, keyEnvelopes: artifactRecipientEnvelopesSelect(input.actorAccountId) } });
+    const rows: Awaited<ReturnType<typeof readRows>> = [];
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) rows.push(...await readRows(chunk));
+    const recipient = rows.some(row => row.keyEnvelopes.some(artifactEnvelopeUsesAccountRecipient))
+        ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : undefined;
+    for (const row of rows) {
+        const key = projectArtifactCallerKey(row, input.actorAccountId, input.access.get(row.id)!, undefined, recipient);
+        if (key) keys.set(row.id, key);
+    }
+    return keys;
+}
 
 function projectArtifactRecipientHeader(row: ArtifactRecipientHeader, actorAccountId: string, access: ArtifactAccess,
     recipientReadiness?: AccountRecipientEnvelopeReadiness, currentRecipient?: CurrentAccountResourceRecipient): ArtifactHeaderReadResult {
@@ -860,8 +889,7 @@ function projectArtifactRecipientHeader(row: ArtifactRecipientHeader, actorAccou
     const readiness = envelope ? recipientReadiness ?? deriveAccountRecipientEnvelopeReadinessFromRow(envelope.recipient) : undefined;
     const teamOwned = access.owner.kind === 'team';
     const projectEnvelope = teamOwned ? projectCurrentResourceRecipientEnvelope : projectRecipientEnvelope;
-    const key = access.level === 'owner' || access.encryptionMode === 'plain' ? new Uint8Array(row.dataEncryptionKey)
-        : envelope ? projectEnvelope(envelope.recipient, envelope, readiness, currentRecipient) : null;
+    const key = projectArtifactCallerKey(row, actorAccountId, access, readiness, currentRecipient);
     const privateKey = access.encryptionMode === 'plain' || (teamOwned && !access.canManageGrants) ? null
         : access.level === 'owner' ? row.provenanceDataEncryptionKey ? new Uint8Array(row.provenanceDataEncryptionKey) : null
         : envelope?.encryptedProvenanceDataKey ? projectEnvelope(envelope.recipient,

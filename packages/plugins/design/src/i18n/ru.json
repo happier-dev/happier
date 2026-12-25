@@ -1097,7 +1097,7 @@
   "plugins.design.ui.loadingDiscussions": "Загрузка обсуждений…",
   "plugins.design.ui.retryDiscussions": "Загрузить обсуждения ещё раз",
   "plugins.design.ui.noResolvedDiscussions": "Решённых обсуждений нет.",
-  "plugins.design.ui.someEarlierCommentsCantBe": "Некоторые прежние комментарии здесь пока нельзя прочитать. Они откроются, когда этот дизайн откроет тот, кто может их читать.",
+  "plugins.design.ui.someEarlierCommentsCantBe": "Некоторые прежние комментарии здесь нельзя прочитать.",
   "plugins.design.ui.loadMoreComments": "Загрузить ещё комментарии",
   "plugins.design.ui.onAnEarlierVersion": "К предыдущей версии",
   "plugins.design.ui.loadGif": "Загрузить GIF",

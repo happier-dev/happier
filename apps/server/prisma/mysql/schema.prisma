@@ -2630,6 +2630,8 @@ model Discussion {
     ownerAccountId             String
     encryptionMode             String
     dataEncryptionKey          Bytes
+    /// This key sealed with the key of the document or design in `anchorArtifactId`, for whoever can open that item.
+    artifactWrappedKey         Bytes?
     anchorV1                   Json?
     /// Indexed projection of the canonical Session anchor for pre-page queries.
     /// No FK: deleting the source preserves the Discussion and unavailable link.

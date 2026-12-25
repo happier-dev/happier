@@ -5,6 +5,7 @@ import { ResourceRecipientKeyEnvelopesV1Schema } from '../teams/resourceGrantAcc
 import { ItemShareAudienceV1Schema } from '../teams/itemShareRecordV1.js';
 import { DiscussionAccessRecipientCensusResponseV1Schema } from './access.js';
 import { DiscussionIdSchema } from './content.js';
+import { DiscussionWrappedKeyV1Schema } from './models.js';
 import { BinaryBlobAccountEncryptionStageV1Schema } from '../storage/binaryBlobV1.js';
 import { ReactionFactV1Schema } from '../expressions/reactionsV1.js';
 
@@ -27,7 +28,9 @@ export const DiscussionAccountEncryptionInventoryV1Schema = lazyZodSchema(() => 
   return z.strictObject({ items: z.array(z.union([
     z.strictObject({ ...fields, recipients: DiscussionAccessRecipientCensusResponseV1Schema,
       /** Whom a Plain Account shares this Discussion with. `recipients` lists people only and would lose a named Team. */
-      audience: z.optional(ItemShareAudienceV1Schema) }),
+      audience: z.optional(ItemShareAudienceV1Schema),
+      /** The Document or Design this Discussion comments on, the Account's own or somebody else's. */
+      commentedArtifactId: z.optional(z.string().check(z.minLength(1))) }),
     z.strictObject({ ...fields, taskKey: z.string().check(z.minLength(1)) }),
   ])) });
 });
@@ -48,6 +51,8 @@ export const AccountEncryptionMigrateDiscussionsDirectiveV1Schema = lazyZodSchem
         expectedContentSha256: z.string().check(z.regex(/^[a-f0-9]{64}$/)), content: BinaryBlobAccountEncryptionStageV1Schema }))),
     })),
     recipientKeyEnvelopes: ResourceRecipientKeyEnvelopesV1Schema,
+    /** The new Discussion key, sealed with the new key of the Account's own Artifact that it comments on. */
+    artifactWrappedKey: z.optional(DiscussionWrappedKeyV1Schema),
   })),
 }));
 export type AccountEncryptionMigrateDiscussionsDirectiveV1 = z.infer<typeof AccountEncryptionMigrateDiscussionsDirectiveV1Schema>;

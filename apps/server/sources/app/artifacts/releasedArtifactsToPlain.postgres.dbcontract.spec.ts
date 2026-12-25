@@ -35,6 +35,9 @@ async function convertReleasedRows(count: number) {
             dataKey: randomBytes(32), recipientPublicKey: binding.contentPublicKey, randomBytes }),
     }));
     await db.artifact.createMany({ data: rows });
+    await db.discussion.createMany({ data: rows.map(({ id }) => ({ ownerAccountId: owner.id, createdByAccountId: owner.id, encryptionMode: 'e2ee',
+        dataEncryptionKey: Uint8Array.of(1), artifactWrappedKey: Uint8Array.of(2), creationLocalId: randomUUID(), creationEqualityEvidenceV1: {},
+        titleContent: {}, lastMessageAt: writtenAt, anchorArtifactId: id })) });
     const moved = await db.artifact.findUniqueOrThrow({ where: { id: rows[count]!.id } });
     const items = rows.map((row, index) => ({
         artifactId: row.id, expectedHeaderVersion: row.headerVersion, expectedBodyVersion: index === count ? 9 : row.bodyVersion,
@@ -52,6 +55,9 @@ async function convertReleasedRows(count: number) {
             .toEqual([item.header, item.body, ARTIFACT_PLAIN_DATA_KEY_MARKER]);
     }
     expect(await db.artifact.findUniqueOrThrow({ where: { id: moved.id } })).toEqual(moved);
+    // Comments lose the key copy that the converted Artifact's earlier key opened, and only those.
+    expect(await db.discussion.findMany({ where: { ownerAccountId: owner.id, artifactWrappedKey: { not: null } }, select: { anchorArtifactId: true } }))
+        .toEqual([{ anchorArtifactId: moved.id }]);
     return summary?.sqlCount;
 }
 

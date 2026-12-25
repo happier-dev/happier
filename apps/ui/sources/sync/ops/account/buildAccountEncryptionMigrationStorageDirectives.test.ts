@@ -25,6 +25,8 @@ import {
 import {
     createAccountScopedCryptoMaterialSnapshotV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
+import { openDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
 import {
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -1088,6 +1090,34 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(ItemSharesV1Schema.parse(await decodeAccountStoredJsonContent({ encoded: converted.workspace.items[0]!.value, expectedMode: 'e2ee', encryption })))
             .toEqual({ ...emptyItemSharesV1('discussion'), items: [{ id: 'shared', audience: { accountIds: ['peer'], teamIds: ['team'], groupIds: [] } }] });
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [] })).rejects.toThrow('record of shared items');
+    });
+
+    it('seals the key of a comment on an own item with the new key of that item', async () => {
+        const secret = new Uint8Array(32).fill(7);
+        const encryption = await Encryption.create(secret);
+        const homeId = 'srv_comment_conversion';
+        const owner = await makeSignedAccountResourceRecipient({ homeId, accountId: 'account-a', recoverySecret: secret });
+        const serverId = await saveAccountResourceRecipientTestHome(homeId);
+        const thread = (discussionId: string, commentedArtifactId?: string) => ({ discussionId, titleContent: { t: 'plain' as const, v: { v: 1, title: discussionId } },
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, messages: [], ...(commentedArtifactId ? { commentedArtifactId } : {}),
+            recipients: { discussionId, ownerAccountId: 'account-a', encryptionMode: 'plain' as const,
+                access: 'owner' as const, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } });
+        const converted = await buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories, machines: [], sessions: [], todos: [],
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: encryption, targetAccountRecipient: owner.verified,
+            scope: { ...emptyTransitionInventories.scope, scope: { ...emptyTransitionInventories.scope.scope, serverId } },
+            artifacts: ['plan', 'design'].map(id => ({ id, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const,
+                header: encodePlainArtifactStoredContent({ kind: 'example.note.v1', title: id }), headerVersion: 1,
+                body: encodePlainArtifactStoredContent({ body: id }), bodyVersion: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, revisions: [] })),
+            discussionsInventory: { items: [thread('on-plan', 'plan'), thread('on-somebody-elses', 'elsewhere'), thread('talk')] } });
+        if (converted.artifacts.action !== 'migrate') throw new Error('Missing Artifact migration');
+        const threads = new Map(converted.discussions!.items.map(item => [item.discussionId, item]));
+        const planKey = await encryption.decryptEncryptionKey(converted.artifacts.items.find(item => item.artifactId === 'plan')!.dataEncryptionKey, { dataKeyPurpose: 'artifact' });
+        const onPlan = threads.get('on-plan')!;
+        const opened = await openDiscussionArtifactWrappedKeyV1('on-plan', onPlan.artifactWrappedKey!, planKey!, createUiTaskResourceCrypto(null).open);
+        expect(opened).toEqual(await encryption.decryptEncryptionKey(onPlan.dataEncryptionKey, { dataKeyPurpose: 'discussion' }));
+        expect(opened).toHaveLength(32);
+        for (const id of ['on-somebody-elses', 'talk']) expect(threads.get(id)).not.toHaveProperty('artifactWrappedKey');
     });
 
     it('converts an existing personal Deployment Environment to an authenticated owner copy', async () => {

@@ -1097,7 +1097,7 @@
   "plugins.design.ui.loadingDiscussions": "Wczytywanie dyskusji…",
   "plugins.design.ui.retryDiscussions": "Wczytaj dyskusje ponownie",
   "plugins.design.ui.noResolvedDiscussions": "Brak rozwiązanych dyskusji.",
-  "plugins.design.ui.someEarlierCommentsCantBe": "Niektórych wcześniejszych komentarzy nie można tu jeszcze odczytać. Otworzą się, gdy ten projekt otworzy ktoś, kto może je odczytać.",
+  "plugins.design.ui.someEarlierCommentsCantBe": "Niektórych wcześniejszych komentarzy nie można tu odczytać.",
   "plugins.design.ui.loadMoreComments": "Wczytaj więcej komentarzy",
   "plugins.design.ui.onAnEarlierVersion": "We wcześniejszej wersji",
   "plugins.design.ui.loadGif": "Wczytaj GIF",

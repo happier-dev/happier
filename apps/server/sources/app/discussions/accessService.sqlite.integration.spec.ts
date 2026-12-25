@@ -163,6 +163,8 @@ describe("Discussion grant service (SQLite)", () => {
         } });
         if (!created.ok || !created.value.firstMessage) throw new Error('Missing source Discussion');
         const row = created.value.discussion;
+        const itemKeyed = { where: { id: row.id }, select: { artifactWrappedKey: true } };
+        await db.discussion.update({ ...itemKeyed, data: { artifactWrappedKey: Uint8Array.of(1, 2) } });
         await db.discussionGrant.create({ data: { discussionId: row.id, principalKind: 'account', accountId: peer.accountId,
             accessLevel: 'view', createdByAccountId: owner.accountId } });
         const dataKey = tweetnacl.randomBytes(32);
@@ -189,7 +191,10 @@ describe("Discussion grant service (SQLite)", () => {
             recipientContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint }] }] }))
             .toEqual({ status: 'migration_incomplete' });
         expect(await db.discussionKeyEnvelope.count({ where: { discussionId: row.id } })).toBe(0);
+        expect(await db.discussion.findUnique(itemKeyed)).toEqual({ artifactWrappedKey: Uint8Array.of(1, 2) });
         expect(await convert(directive)).toEqual({ status: 'applied' });
+        // The thread has a new key, so the one that was sealed with an item's key opens nothing any more.
+        expect(await db.discussion.findUnique(itemKeyed)).toEqual({ artifactWrappedKey: null });
         expect(await getDiscussion({ actorAccountId: peer.accountId, discussionId: row.id, authentication })).toMatchObject({
             ok: true, value: { discussion: { keyReadiness: true, dataEncryptionKey: peerEnvelope.encryptedDataKey } },
         });

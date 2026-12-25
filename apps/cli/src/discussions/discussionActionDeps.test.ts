@@ -56,10 +56,10 @@ vi.mock('axios', async importOriginal => {
 import { createDiscussionActionDeps, createDiscussionAutonomousCheckInReader } from './discussionActionDeps';
 import { DiscussionAgentPublisherRequestV1Schema } from './discussionAgentPublisher';
 import { createResourceDataKey, openResourceDataKey, openResourceDataKeyEnvelope, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { openDiscussionArtifactWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { sealArtifactHeaderForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
@@ -174,6 +174,7 @@ async function serveCommentedDocument(artifactId: string, ownerAccountId: string
     return artifactReadResponse(body, id => id === artifactId ? { id, header, headerVersion: 1, bodyVersion: 1, dataEncryptionKey: resource.dataEncryptionKey,
       seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId, access: 'view', encryptionMode: 'e2ee', publicAudience: 'none', kind: null, kindHint: null } : null);
   });
+  return resource.dataKey;
 }
 
 /** The Home keeps the opaque record; its seal, version and reader stay real. */
@@ -1802,7 +1803,7 @@ describe('Home Discussion resource transport', () => {
     const { caller, homeId, currentnessResponse } = await discussionCreateFixture('e2ee');
     const recipientCredentials = { ...credentials, encryption: { ...credentials.encryption, secret: new Uint8Array(32).fill(18) } };
     const recipient = await enrolledDiscussionReader(homeId, 'invited', deriveAccountContentRootV2(recipientCredentials.encryption.secret));
-    if ('firstMessage' in shared) await serveCommentedDocument('doc-1', 'invited');
+    const documentKey = 'firstMessage' in shared ? await serveCommentedDocument('doc-1', 'invited') : null;
     let resourceKey: Uint8Array | null = null;
     let ownerEnvelope = '';
     const steps: string[] = [];
@@ -1819,6 +1820,9 @@ describe('Home Discussion resource transport', () => {
         const key = await openResourceDataKey({ credentials: caller, mode: 'e2ee', purpose: 'discussion', dataEncryptionKey: ownerEnvelope });
         if (key.mode !== 'e2ee') throw new Error('Expected encrypted resource');
         resourceKey = key.dataKey;
+        // Every other reader of the Document opens the thread with the Document's key.
+        expect(documentKey && await openDiscussionArtifactWrappedKeyV1(discussionId, body.artifactWrappedKey!, documentKey,
+          async (sealed, dataKey) => decryptWithDataKey(decodeBase64(sealed), dataKey))).toEqual(documentKey && resourceKey);
         const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
         return { status: 200, data: { discussion: wireSummary(crypto, ownerEnvelope), firstMessage: wireMessage(crypto) } };
       }

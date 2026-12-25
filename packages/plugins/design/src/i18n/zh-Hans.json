@@ -1097,7 +1097,7 @@
   "plugins.design.ui.loadingDiscussions": "正在加载讨论…",
   "plugins.design.ui.retryDiscussions": "重新加载讨论",
   "plugins.design.ui.noResolvedDiscussions": "没有已解决的讨论。",
-  "plugins.design.ui.someEarlierCommentsCantBe": "部分早期评论暂时无法在此读取。当有权读取的人打开此设计后，它们就会显示。",
+  "plugins.design.ui.someEarlierCommentsCantBe": "部分早期评论无法在此读取。",
   "plugins.design.ui.loadMoreComments": "加载更多评论",
   "plugins.design.ui.onAnEarlierVersion": "针对早期版本",
   "plugins.design.ui.loadGif": "加载 GIF",

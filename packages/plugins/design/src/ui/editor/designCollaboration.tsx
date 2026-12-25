@@ -260,7 +260,7 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
             {!demand?.loading && !demand?.error && !demand?.locked && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews
                 ? <div className="dce-empty">{resolved ? say('plugins.design.ui.noResolvedDiscussions', 'No resolved discussions.') : say('plugins.design.ui.noCommentsYetPressC', 'No comments yet. Press C and click a layer to leave one.')}</div> : null}
             {open.map((thread) => row(thread, thread.unpinned || resolved ? null : ++pinned))}
-            {demand?.locked && !demand.loading ? <div className="dce-empty">{say('plugins.design.ui.someEarlierCommentsCantBe', 'Some earlier comments can’t be read here yet. They open once someone who can read them opens this design.')}</div> : null}
+            {demand?.locked && !demand.loading ? <div className="dce-empty">{say('plugins.design.ui.someEarlierCommentsCantBe', 'Some earlier comments can’t be read here.')}</div> : null}
             {demand?.loadMore ? <button type="button" className="dce-btn ghost" onClick={demand.loadMore}>{say('plugins.design.ui.loadMoreComments', 'Load more comments')}</button> : null}
             {earlier.length ? <div className="dce-cmh" role="presentation">{say('plugins.design.ui.onAnEarlierVersion', 'On an earlier version')}</div> : null}
             {earlier.map((thread) => row(thread, null))}

@@ -436,6 +436,8 @@ export async function buildArtifactDirective(params: Readonly<{
     targetEncryption: Encryption | null;
     readRecipients?: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>;
     reportSharedRecipients?: (recipients: readonly ResourceRecipientCensusRowV1[], artifactId: string) => void;
+    /** Lends the new key of each Artifact, for content of its own that is sealed with it. */
+    withArtifactDataKey?: (artifactId: string, dataKey: Uint8Array) => void;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     readBlob?: (artifactId: string, blobId: string) => Promise<ArtifactBlobReadResponseV1>;
     stageBlob?: (artifactId: string, blobId: string, content: ArtifactBlobStoredContentV1) => Promise<ArtifactBlobAccountEncryptionStageV1>;
@@ -568,6 +570,7 @@ export async function buildArtifactDirective(params: Readonly<{
             throw new Error('Artifact migration recipient census changed');
         }
         const dataKey = ArtifactEncryption.generateDataEncryptionKey();
+        params.withArtifactDataKey?.(row.id, dataKey);
         const provenanceDataKey = opened.provenance !== undefined || opened.revisions.some(revision => revision.provenance !== undefined)
             ? ArtifactEncryption.generateDataEncryptionKey() : null;
         const recipients = census?.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) ?? [];
@@ -871,6 +874,8 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
     const startsRecords = params.fromMode === 'plain' && params.toMode === 'e2ee';
     let artifactShares = startsRecords ? params.artifactShares : undefined;
     const taskShares = startsRecords ? readTaskSharesOfInventory(params.scope.scope.accountId, params.todos) : undefined;
+    const commentedArtifactIds = new Set(params.discussionsInventory?.items.flatMap(row => 'recipients' in row && row.commentedArtifactId ? [row.commentedArtifactId] : []));
+    const artifactDataKeys = new Map<string, Uint8Array>();
     const artifacts = await buildArtifactDirective({
         fromMode: params.fromMode,
         toMode: params.toMode,
@@ -883,6 +888,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             if (artifactShares) artifactShares = nameShownItemRecipientsV1(artifactShares, artifactId, recipients.map(recipient => recipient.recipientAccountId));
         },
         targetAccountRecipient: params.targetAccountRecipient,
+        withArtifactDataKey: (artifactId, dataKey) => { if (commentedArtifactIds.has(artifactId)) artifactDataKeys.set(artifactId, dataKey.slice()); },
         readBlob: params.readArtifactBlob,
         stageBlob: params.stageArtifactBlob,
         scope: params.scope,
@@ -1008,7 +1014,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         });
         if (params.discussionsInventory) discussions = await buildAccountEncryptionDiscussionsDirective({
             inventory: params.discussionsInventory, fromMode: params.fromMode, toMode: params.toMode,
-            sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption, scope: params.scope, taskDataKeys,
+            sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption, scope: params.scope, taskDataKeys, artifactDataKeys,
             readAttachment: params.readDiscussionAttachment, stageAttachment: params.stageDiscussionAttachment,
             reportSharedRecipients: params.reportSharedRecipients,
             targetAccountRecipient: params.targetAccountRecipient,
@@ -1018,6 +1024,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             keys.source?.fill(0);
             keys.target?.fill(0);
         }
+        for (const dataKey of artifactDataKeys.values()) dataKey.fill(0);
     }
     return {
         ...(automations ? { automations } : {}),

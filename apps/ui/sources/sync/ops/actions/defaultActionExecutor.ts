@@ -2926,16 +2926,7 @@ function deferActionPort<T>(create: () => T): () => T {
       sharedArtifactFolderAction: createUiSharedArtifactFolderAction(accountContext, opts?.sharedFolderKeyPreparation),
       artifactAccessAction: createArtifactAccessActionsV1({
       read: (artifactId, options) => accountContext.readArtifactPublicLinkResource(artifactId, options?.signal),
-      transport: { ...accountContext.artifactAccessGrants,
-        set: async (input, signal, shares) => {
-          const result = await accountContext.artifactAccessGrants.set(input, signal, shares);
-          // Only an encrypted Account has a record, and only its comments have keys.
-          if (result.access !== null && shares) fireAndForget((async () => {
-            const { shareItemCommentKeysInAccountContext } = await import('@/sync/api/discussions/discussionActions');
-            await shareItemCommentKeysInAccountContext(accountContext, input.artifactId, shares);
-          })(), { tag: 'artifact.share.commentKeys' });
-          return result;
-        } },
+      transport: accountContext.artifactAccessGrants,
       prepareSharing: (resource, signal) => prepareWidgetAreaSharingV1(accountContext, resource, signal),
     }) } : {}),
     get workflowAction() { return readWorkflowAction(); },

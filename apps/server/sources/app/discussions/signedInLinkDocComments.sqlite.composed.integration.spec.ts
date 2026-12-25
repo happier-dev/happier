@@ -48,7 +48,7 @@ import {
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 import { createDiscussion, postDiscussionMessage } from './mutations';
-import { listDiscussions, readDiscussionMessages } from './queries';
+import { getDiscussion, listDiscussions, readDiscussionMessages } from './queries';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const text = (value: string) => ({ v: 1, parts: [{ t: 'text', text: value }] });
@@ -279,10 +279,19 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
     });
     expect(recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)).toEqual([owner.accountId]);
     const request = await createRequest(grantee);
+    const wrappedDiscussionKey = privacyKit.encodeBase64(tweetnacl.randomBytes(120));
+    // Only a comment thread takes a key that is sealed with an item's key.
+    const { anchor: _anchor, ...withoutAnchor } = request;
+    const { replyTarget: _replyTarget, ...talk } = request.firstMessage;
+    expect(await createDiscussion({
+      authentication,
+      actorAccountId: grantee.accountId,
+      request: { ...withoutAnchor, firstMessage: talk, artifactWrappedKey: wrappedDiscussionKey },
+    })).toMatchObject({ ok: false, error: 'discussion_invalid_content' });
     const created = await createDiscussion({
       authentication,
       actorAccountId: grantee.accountId,
-      request: { ...request, recipientKeyEnvelopes },
+      request: { ...request, recipientKeyEnvelopes, artifactWrappedKey: wrappedDiscussionKey },
     });
     if (!created.ok) throw new Error(created.error);
     const discussionId = created.value.discussion.id;
@@ -332,6 +341,29 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
         }),
       ),
     ).toEqual(content);
+
+    // An own envelope comes first, so the owner isn't sent the item's way.
+    expect(row).not.toHaveProperty('artifactKey');
+    // Somebody who joins later gets the thread key as the item's key opens it, on every read, with nobody passing it on.
+    const later = await createRotatedE2eeAccount();
+    const viewer = { authentication, actorAccountId: later.accountId };
+    expect(await getDiscussion({ ...viewer, discussionId })).toMatchObject({ ok: false, error: 'discussion_not_found' });
+    expect((await joinAs(later, lookupId, secret)).joined).toMatchObject({ ok: true });
+    const laterList = await listDiscussions({ ...viewer, anchorDocArtifactId: artifactId });
+    const laterGet = await getDiscussion({ ...viewer, discussionId });
+    const laterRead = await readDiscussionMessages({ ...viewer, discussionId, includeKeyContext: true });
+    if (!laterList.ok || !laterGet.ok || !laterRead.ok) throw new Error('Expected the joined reader to read the comments');
+    expect(laterRead.value.messages[0]?.content).toEqual(ownerRead.value.messages[0]!.content);
+    for (const keys of [laterList.value.discussions[0], laterGet.value.discussion, laterRead.value.keyContext]) {
+      expect(keys).toMatchObject({ keyReadiness: true, dataEncryptionKey: null, artifactKey: { wrappedDiscussionKey } });
+      expect(openEncryptedDataKeyEnvelopeV1({
+        envelope: privacyKit.decodeBase64(keys!.artifactKey!.encryptedArtifactKey),
+        recipient: later.currentRecipient,
+        purpose: 'artifact',
+        kem: await loadXWingDraft11(),
+      })).toEqual(docKey);
+    }
+    expect(await db.discussionKeyEnvelope.count({ where: { discussionId } })).toBe(1);
 
     // A view grant comments but does not propose edits.
     const proposal = DiscussionMessageContentV1StoredSchema.parse({

@@ -819,7 +819,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             noComments: 'No comments yet',
             noCommentsHint: 'Select text to comment, or mention an agent to have it answer or propose an edit.',
             commentsUnavailable: 'Comments aren’t available right now.',
-            commentsLocked: 'Some earlier comments can’t be read here yet. They open once the owner of this document opens it.',
+            commentsLocked: 'Some earlier comments can’t be read here.',
             threadsTitle: 'Conversations',
             refineFailed: 'Couldn’t place that selection. Select the words again.',
             threadReplies: ({ n }) => `${n} ${n === 1 ? 'reply' : 'replies'}`,

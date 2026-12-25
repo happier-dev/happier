@@ -9,20 +9,19 @@ import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-
 import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreationLocalIdV1,
     type DocCommentReplyInputV1, type DocEditProposeInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createArtifactAccessApi, fetchArtifactReadBatch } from '@/sync/api/artifacts/apiArtifacts';
-import { admitArtifactReadersV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
-import { admitArtifactCommentRecipientsV1, readCommentTargetArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { readCommentedArtifactIdV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openArtifactForSealing } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindDiscussionActionHttpRequestV1, prepareDiscussionOwnerTransferRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1, projectDiscussionCandidateSessionQueryV1, projectDiscussionTaskFirstPostV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import { openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1, sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
-import { admitItemRecipientsV1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import type { ItemRecipientAdmissionV1, ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { admitCreatedDiscussionRecipientsV1, admitDiscussionRecipientsV1, deriveDiscussionIdV1, readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { runResourceRecipientKeyPreparationV1, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
@@ -125,8 +124,8 @@ type AdapterOptions = Readonly<{
     createTaskOptions?: () => TaskResourceClientOptionsV1;
     /** This person's own record of whom they chose. Read only when somebody still waits for a key. */
     readShares?: () => Promise<ItemSharesV1 | null>;
-    /** Whom this person's device may let into a comment thread on an Artifact, as the Artifact's own decision says. */
-    readArtifactReaders?: (artifactId: string, signal?: AbortSignal) => Promise<ItemRecipientAdmissionV1>;
+    /** The Artifact a comment is written on: the key its content opens with, and whose it is. Null for a Plain one, or one this device can't open. */
+    openCommentedArtifact?: (artifactId: string, signal?: AbortSignal) => Promise<Readonly<{ dataKey: Uint8Array; ownerAccountId?: string }> | null>;
     availability: SessionCollaborationAvailability;
     attachmentSources?: readonly PreparedAttachmentSource[];
     mutationKeyContext?: DiscussionMutationKeyContext;
@@ -248,7 +247,7 @@ async function readMutationKey(options: AdapterOptions, discussionId: string, si
     return resourceKey(options, taskThread ?? (usable ? held : await getRawDiscussion(options, discussionId, signal)));
 }
 
-async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV1, 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey'>,
+async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey' | 'artifactKey'>,
     workClass: CryptoWorkerWorkClass = 'interactive'): Promise<ResourceDataKey | null> {
     if (!row.keyReadiness) return null;
     try {
@@ -262,6 +261,16 @@ async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV
                 const dataKey = await openDiscussionTaskWrappedKeyV1(wrappedDiscussionKey, taskDataKey, createUiTaskResourceCrypto(null).open);
                 return dataKey ? { mode: 'e2ee', dataKey, dataEncryptionKey: wrappedDiscussionKey } : null;
             } finally { taskDataKey.fill(0); }
+        }
+        // The caller's own envelope comes first. Without one, whoever opens the commented Artifact opens its comments with that key.
+        if (row.artifactKey && encryption && row.dataEncryptionKey === null) {
+            const { encryptedArtifactKey, wrappedDiscussionKey } = row.artifactKey;
+            const artifactDataKey = await encryption.decryptEncryptionKey(encryptedArtifactKey, { ...options.scope, workClass, dataKeyPurpose: 'artifact' });
+            if (!artifactDataKey) return null;
+            try {
+                const dataKey = await openDiscussionArtifactWrappedKeyV1(row.id, wrappedDiscussionKey, artifactDataKey, createUiTaskResourceCrypto(null).open);
+                return dataKey ? { mode: 'e2ee', dataKey, dataEncryptionKey: wrappedDiscussionKey } : null;
+            } finally { artifactDataKey.fill(0); }
         }
         return await openResourceDataKey({ mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey,
             ...(encryption ? { decryptDataEncryptionKey: envelope => encryption.decryptEncryptionKey(envelope, { ...options.scope, workClass,
@@ -290,39 +299,12 @@ async function prepareDiscussionRecipients(options: AdapterOptions, row: Discuss
             path(DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes), 'PUT', input, signal, true)),
     });
 }
-/**
- * Hands the key to the people who still wait: those this person chose, as later Team members, and for a comment thread
- * the readers of its Document. Anybody else's own choice stays theirs to deliver.
- */
-async function deliverRecordedShares(options: AdapterOptions, row: DiscussionSummaryV1, key: ResourceDataKey, signal?: AbortSignal,
-    readArtifactReaders = options.readArtifactReaders): Promise<void> {
+/** Hands the key to the people this person chose who still wait, as later Team members. Anybody else's own choice stays theirs to deliver. */
+async function deliverRecordedShares(options: AdapterOptions, row: DiscussionSummaryV1, key: ResourceDataKey, signal?: AbortSignal): Promise<void> {
     const title = await openTitle(key, row.id, row.titleContent);
     if (!title?.discussionId) return;
     const shares = await options.readShares?.();
-    const chosen = shares?.items.some(item => item.id === row.id) ? admitDiscussionRecipientsV1(shares, title) : null;
-    const readers = readArtifactReaders && (row.anchor?.kind === 'doc' || row.anchor?.kind === 'canvas')
-        ? await admitArtifactCommentRecipientsV1({ accountId: options.scope.accountId, title,
-            first: row.firstMessage ?? await readFirstMessage(options, row.id, signal),
-            readArtifactReaders: artifactId => readArtifactReaders(artifactId, signal) }) : null;
-    if (chosen || readers) await prepareDiscussionRecipients(options, row, key,
-        accountId => chosen?.(accountId) === true || readers?.(accountId) === true, signal);
-}
-/** The threads of one Document, whose readers are read once. A failed one waits for the next load, like the rest. */
-async function deliverListedComments(options: AdapterOptions, rows: readonly DiscussionSummaryV1[], signal?: AbortSignal): Promise<void> {
-    const read = new Map<string, Promise<ItemRecipientAdmissionV1>>();
-    const readOnce = options.readArtifactReaders && (async (artifactId: string) => {
-        const readers = read.get(artifactId) ?? options.readArtifactReaders!(artifactId, signal);
-        read.set(artifactId, readers);
-        return await readers;
-    });
-    for (const row of rows) {
-        const key = await resourceKey(options, row, 'bulk');
-        if (key?.mode === 'e2ee') await deliverRecordedShares(options, row, key, signal, readOnce).catch(() => undefined);
-    }
-}
-async function readFirstMessage(options: AdapterOptions, discussionId: string, signal?: AbortSignal): Promise<DiscussionMessageV1 | null> {
-    const page = DiscussionMessagesResponseV1Schema.parse(await readJson(options, 'discussion.read', { discussionId, afterSeq: 0, limit: 1 }, signal));
-    return page.messages.find(message => message.seq === 1 && message.discussionId === discussionId) ?? null;
+    if (shares?.items.some(item => item.id === row.id)) await prepareDiscussionRecipients(options, row, key, admitDiscussionRecipientsV1(shares, title), signal);
 }
 /** A Discussion's title opened with its own key; `null` when this device cannot open or read it. */
 async function openTitle(key: ResourceDataKey | null, discussionId: string, titleContent: DiscussionSummaryV1['titleContent']): Promise<DiscussionTitleV1 | null> {
@@ -349,7 +331,7 @@ async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, se
     workClass: CryptoWorkerWorkClass = 'interactive', openedKey?: ResourceDataKey | null) {
     const key = openedKey === undefined ? await resourceKey(options, row, workClass) : openedKey;
     const storedContext = resourceStoredContentContext(key);
-    const { titleContent: _titleContent, firstMessage, taskKey: _taskKey, ...projection } = row;
+    const { titleContent: _titleContent, firstMessage, taskKey: _taskKey, artifactKey: _artifactKey, ...projection } = row;
     const [title, latestOpened, openedFirstMessage] = await Promise.all([
         openTitle(key, row.id, row.titleContent),
         row.latestMessage.content === undefined || hasProtectedDiscussionActionContextV1(context)
@@ -528,9 +510,9 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             let createdId: string | null = null;
             let shared: Awaited<ReturnType<typeof openForShare>> | undefined;
             let sourceRecipientKeyEnvelopes: DiscussionCreateRequestV1['recipientKeyEnvelopes'];
-            let sourceReaders: ItemRecipientAdmissionV1 | undefined;
+            let artifactOwnerAccountId: string | undefined;
             if (actionId === 'discussion.create') {
-                const args = DiscussionCreateInputV1Schema.parse(input);
+                const args = withDiscussionCreationAnchorV1(DiscussionCreateInputV1Schema.parse(input));
                 const internalTask = args.anchor?.kind === 'task' && isInternalTaskReferenceV1(args.anchor.entry) ? args.anchor.entry : null;
                 const account = internalTask ? null : await options.resolveCreationCrypto?.() ?? options;
                 if (!internalTask && !account?.accountMode) return failure('discussion_encryption_mode_mismatch');
@@ -572,17 +554,20 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     sealSessionStoredContent(sealContext, StrictJsonValueSchema.parse(content)),
                 ]);
                 if (titleContent.status !== 'ready' || messageContent.status !== 'ready') return failure('discussion_encryption_mode_mismatch');
-                const artifactId = readCommentTargetArtifactIdV1(args.firstMessage.replyTarget);
-                if (key.mode === 'e2ee' && !retained && !taskKey && artifactId
+                const artifactId = readCommentedArtifactIdV1(args);
+                const commented = key.mode === 'e2ee' && !taskKey && artifactId ? await options.openCommentedArtifact?.(artifactId, signal) : null;
+                artifactOwnerAccountId = commented?.ownerAccountId;
+                const artifactWrappedKey = commented && createdId && key.mode === 'e2ee' && ownerFingerprint
+                    ? await sealDiscussionArtifactWrappedKeyV1(createdId, key.dataKey, commented.dataKey, createUiTaskResourceCrypto(null).seal) : undefined;
+                if (key.mode === 'e2ee' && !retained && artifactId && artifactOwnerAccountId && artifactOwnerAccountId !== options.scope.accountId
                     && (context.surface === 'ui' || context.surface === 'plugin') && context.actionCaller?.kind !== 'session') {
-                    // Home admits the same source audience at create, and writes these envelopes with the root.
+                    // The Artifact's owner also gets an envelope of their own, which the Home writes with the root.
                     const census = await options.readSourceArtifactRecipients?.(artifactId, signal);
                     if (census?.artifactId !== artifactId) return failure('discussion_content_unavailable');
-                    sourceReaders = await options.readArtifactReaders?.(artifactId, signal) ?? (() => false);
                     sourceRecipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
                         purpose: 'discussion', dataKey: key.dataKey, homeId: options.serverIdentityId, randomBytes: getRandomBytes,
                         recipients: census.recipients.filter(row => row.recipientAccountId !== options.scope.accountId),
-                        replaceExisting: true, admits: sourceReaders, actor: discussionSealActor(options),
+                        replaceExisting: true, admits: accountId => accountId === artifactOwnerAccountId, actor: discussionSealActor(options),
                     });
                     assertCurrent();
                 }
@@ -592,7 +577,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                         firstMessage: { localId: messageLocalId, content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget } })),
                     anchor: args.anchor, participants,
                     ...(taskKey ? { taskKey } : key.mode === 'e2ee' && ownerFingerprint ? { dataEncryptionKey: key.dataEncryptionKey,
-                        expectedOwnerContentPublicKeyFingerprint: ownerFingerprint, recipientKeyEnvelopes: sourceRecipientKeyEnvelopes } : {}),
+                        expectedOwnerContentPublicKeyFingerprint: ownerFingerprint, recipientKeyEnvelopes: sourceRecipientKeyEnvelopes, artifactWrappedKey } : {}),
                     firstMessage: { localId: messageLocalId, content: messageContent.content, authoredContent: content, mentionedAccountIds, mentionedSessionIds,
                         replyTarget: args.firstMessage.replyTarget,
                         requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget })) } });
@@ -693,8 +678,6 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             if (actionId === 'discussion.list') {
                 const value = DiscussionListResponseV1Schema.parse(payload);
                 const discussions = await Promise.all(value.discussions.map(row => openSummary(options, row, serverId, context, 'bulk')));
-                const waiting = value.discussions.filter(row => row.encryptionMode === 'e2ee' && row.recipientKeyPreparationRequired === true);
-                if (waiting.length > 0) fireAndForget(deliverListedComments(options, waiting, signal));
                 return DiscussionListResultV1Schema.parse({ ...envelope, discussions, nextCursor: value.nextCursor,
                     ...(value.hasArchived === undefined ? {} : { hasArchived: value.hasArchived }),
                     incomplete: discussions.some(row => row.title === null || row.latestMessage.content === null) });
@@ -716,7 +699,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const value = DiscussionMessagesResponseV1Schema.parse(payload);
                 if (value.messages.some(row => row.discussionId !== messageRead.discussionId)) throw refusal('outcome_unknown');
                 const key = value.messages.length === 0 ? null : await resourceKey(options,
-                    value.keyContext ?? taskThread ?? await getRawDiscussion(options, messageRead.discussionId, signal));
+                    value.keyContext ? { ...value.keyContext, id: messageRead.discussionId } : taskThread ?? await getRawDiscussion(options, messageRead.discussionId, signal));
                 const messages = await Promise.all(value.messages.map(row => openMessage(serverId, key, row)));
                 return DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: messageRead.discussionId, messages,
                     hasMoreOlder: value.hasMoreOlder, messageSeq: value.messageSeq, incomplete: messages.some(row => row.content === null) });
@@ -726,15 +709,14 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 if (value.firstMessage.discussionId !== value.discussion.id || createdId && value.discussion.id !== createdId) throw refusal('outcome_unknown');
                 const args = DiscussionCreateInputV1Schema.parse(input);
                 if (!value.discussion.taskKey && discussionCreateHasOtherReadersV1({
-                    replyTarget: sourceRecipientKeyEnvelopes?.length ? undefined : args.firstMessage.replyTarget,
+                    creatorAccountId: options.scope.accountId,
+                    artifactOwnerAccountId: sourceRecipientKeyEnvelopes?.length ? undefined : artifactOwnerAccountId,
                     participants: args.participants })) {
                     preparingRecipients = true;
                     const key = await resourceKey(options, value.discussion);
                     const chosen = admitCreatedDiscussionRecipientsV1(await openTitle(key, value.discussion.id, value.discussion.titleContent), args.participants);
-                    const artifactId = readCommentTargetArtifactIdV1(args.firstMessage.replyTarget);
-                    const readers = sourceReaders ?? (artifactId && key?.mode === 'e2ee' ? await options.readArtifactReaders?.(artifactId, signal) : undefined);
                     await prepareDiscussionRecipients(options, value.discussion, key,
-                        accountId => chosen(accountId) || readers?.(accountId) === true, signal);
+                        accountId => chosen(accountId) || accountId === artifactOwnerAccountId, signal);
                     preparingRecipients = false;
                 }
                 const [discussion, firstMessage] = await Promise.all([
@@ -797,20 +779,18 @@ async function resolveAccountContextEncryption(account: LazyActionAccountContext
     return encryption;
 }
 
-/** The Document as its own encrypted header says. Null for a Plain one, or one this device can't open. */
 async function openCommentedArtifact(account: LazyActionAccountContext, artifactId: string, signal?: AbortSignal) {
     const [read] = await fetchArtifactReadBatch(account.credentials, [artifactId], { request: account.request, signal, projection: 'headers' });
     const envelope = read?.ok && !('availability' in read.artifact) ? read.artifact.dataEncryptionKey : undefined;
     if (!read?.ok || !envelope || isPlainArtifactDataKeyMarker(envelope)) return null;
     const dataKey = await (await resolveAccountContextEncryption(account))?.decryptEncryptionKey(envelope,
         { serverId: account.serverId, accountId: account.accountId, workClass: 'interactive', dataKeyPurpose: 'artifact' });
-    return dataKey ? await openArtifactForSealing(dataKey, null, { ...read.artifact, id: artifactId }) : null;
+    const opened = dataKey && await openArtifactForSealing(dataKey, null, { ...read.artifact, id: artifactId });
+    return dataKey && opened ? { dataKey, ownerAccountId: opened.sealedFor?.ownerAccountId } : null;
 }
 
 export async function executeDiscussionActionInAccountContext(account: LazyActionAccountContext, availability: SessionCollaborationAvailability,
-    args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[], mutationKeyContext?: DiscussionMutationKeyContext,
-    /** The `artifact` record as the share in progress leaves it, before it is saved. */
-    artifactShares?: ItemSharesV1) {
+    args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[], mutationKeyContext?: DiscussionMutationKeyContext) {
     account.assertCurrent();
     const scope = { serverId: account.serverId, accountId: account.accountId };
     const request = lendHttpConditionalTransportScope((path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' }), account.request);
@@ -824,36 +804,13 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
             const record = await openItemShareRecord(account, 'discussion', args.signal);
             return record.mode === 'e2ee' ? await record.store.read() : null;
         },
-        readArtifactReaders: (artifactId, signal) => admitArtifactReadersV1({ accountId: account.accountId,
-            readOpenedHeader: () => openCommentedArtifact(account, artifactId, signal),
-            readRecorded: async () => {
-                if (artifactShares) return admitItemRecipientsV1(artifactShares, artifactId);
-                const record = await openItemShareRecord(account, 'artifact', signal);
-                return admitItemRecipientsV1(record.mode === 'e2ee' ? await record.store.read() : null, artifactId);
-            } }),
+        openCommentedArtifact: (artifactId, signal) => openCommentedArtifact(account, artifactId, signal),
         resolveEncryption: () => resolveAccountContextEncryption(account),
         resolveCreationCrypto: async () => {
             const { accountMode, encryption } = await account.resolveAccountEncryption();
             account.assertCurrent();
             return { accountMode, encryption };
         } })(args);
-}
-
-/**
- * After a share, loading the item's comments on this device passes their keys on to the people the share now names,
- * as every later load does for whoever still waits.
- */
-export async function shareItemCommentKeysInAccountContext(account: LazyActionAccountContext, artifactId: string, shares: ItemSharesV1): Promise<void> {
-    const availability = await readHomeCollaborationAvailability(account.serverId);
-    for (const anchor of [{ anchorDocArtifactId: artifactId }, { anchorCanvasArtifactId: artifactId }]) {
-        let cursor: string | undefined;
-        do {
-            const page = DiscussionListResultV1Schema.safeParse(await executeDiscussionActionInAccountContext(account, availability,
-                { actionId: 'discussion.list', input: { ...anchor, ...(cursor ? { cursor } : {}) }, context: { surface: 'ui' } }, undefined, undefined, shares));
-            if (!page.success) break;
-            cursor = page.data.nextCursor ?? undefined;
-        } while (cursor);
-    }
 }
 
 /**
@@ -1018,7 +975,7 @@ export async function readDiscussionExactMessages(options: AdapterOptions, messa
             representation?.includeReactions ? DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 : undefined));
         const discussions = await Promise.all(value.discussions.map(async group => {
             if (group.messages.some(message => message.discussionId !== group.discussionId)) throw refusal('discussion_invalid_content');
-            const key = await resourceKey(options, group.keyContext, 'bulk');
+            const key = await resourceKey(options, { ...group.keyContext, id: group.discussionId }, 'bulk');
             const [title, openedMessages] = await Promise.all([
                 openTitle(key, group.discussionId, group.titleContent),
                 Promise.all(group.messages.map(row => openMessage(options.scope.serverId, key, row))),

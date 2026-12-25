@@ -143,7 +143,7 @@ async function listHomeDiscussions(input: unknown, request: FastifyRequest): Pro
         actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request),
     });
     if (!page.ok) return { ok: false, errorCode: page.error, error: page.error };
-    const discussions = page.value.discussions.map(({ titleContent, firstMessage, taskKey: _taskKey, latestMessage, ...row }) => {
+    const discussions = page.value.discussions.map(({ titleContent, firstMessage, taskKey: _taskKey, artifactKey: _artifactKey, latestMessage, ...row }) => {
         const title = DiscussionTitleV1StoredSchema.safeParse(titleContent.t === "plain" ? titleContent.v : null);
         const readMessage = (content: typeof titleContent | undefined) => {
             const parsed = DiscussionMessageContentV1StoredSchema.safeParse(content?.t === "plain" ? content.v : null);

@@ -10,6 +10,7 @@ import { SessionMessageDiscussionReplyReturnV1Schema } from '../sessions/message
 import { WorkflowDiscussionOriginV1Schema } from '../workflows/workflowDestinationsV1.js';
 import { DiscussionAttachmentBindingsV1Schema, DiscussionAttachmentSourcesV1Schema } from './attachments.js';
 import { readDiscussionAttachmentReferencesV1 } from './content.js';
+import { readCommentedArtifactIdV1 } from './artifactCommentRecipientsV1.js';
 import { DiscussionErrorCodeV1Schema, MESSAGE_REACTION_MUTATION_ERROR_CODES_V1 } from './errors.js';
 import { TaskResourcePromotionV1Schema } from '../todos/taskResourceV1.js';
 export { DISCUSSION_ERROR_CODES_V1, DiscussionErrorCodeV1Schema } from './errors.js';
@@ -43,7 +44,7 @@ import {
   DiscussionMessageV1Schema,
   DiscussionReadCursorV1Schema,
   DiscussionSummaryV1Schema,
-  DiscussionWrappedTaskKeyV1Schema,
+  DiscussionWrappedKeyV1Schema,
 } from './models.js';
 import { DiscussionListQueryV1Schema } from './query.js';
 export {
@@ -166,6 +167,7 @@ const DiscussionMessageKeyContextV1Schema = lazyZodSchema(() => z.strictObject({
   keyReadiness: DiscussionSummaryV1Schema.shape.keyReadiness,
   dataEncryptionKey: DiscussionSummaryV1Schema.shape.dataEncryptionKey,
   taskKey: DiscussionSummaryV1Schema.shape.taskKey,
+  artifactKey: DiscussionSummaryV1Schema.shape.artifactKey,
 }));
 
 export const DiscussionMessagesResponseV1Schema = lazyZodSchema(() => z.strictObject({
@@ -261,7 +263,7 @@ function refineEqualityEvidenceForEnvelope(
 }
 
 const DiscussionTaskKeyWriteV1Schema = lazyZodSchema(() => z.strictObject({
-  wrappedDiscussionKey: DiscussionWrappedTaskKeyV1Schema,
+  wrappedDiscussionKey: DiscussionWrappedKeyV1Schema,
   promotion: z.optional(TaskResourcePromotionV1Schema),
 }));
 
@@ -276,6 +278,8 @@ export const DiscussionCreateRequestV1Schema = lazyZodSchema(() => z.strictObjec
   expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
   recipientKeyEnvelopes: z.optional(ResourceRecipientKeyEnvelopesV1Schema),
   taskKey: z.optional(DiscussionTaskKeyWriteV1Schema),
+  /** The Discussion's key sealed with the key of the Artifact it comments on. */
+  artifactWrappedKey: z.optional(DiscussionWrappedKeyV1Schema),
 }).check(z.superRefine((value, context) => {
   if (value.creationLocalId === value.firstMessage.localId) {
     context.addIssue({
@@ -307,6 +311,10 @@ export const DiscussionCreateRequestV1Schema = lazyZodSchema(() => z.strictObjec
   if (value.taskKey && (value.anchor?.kind !== 'task' || value.titleContent.t !== 'encrypted'
     || value.dataEncryptionKey !== undefined || value.recipientKeyEnvelopes !== undefined)) {
     context.addIssue({ code: 'custom', path: ['taskKey'], message: 'A task key wraps an encrypted Discussion on that Task' });
+  }
+  if (value.artifactWrappedKey !== undefined && (value.dataEncryptionKey === undefined
+    || readCommentedArtifactIdV1(value) === null)) {
+    context.addIssue({ code: 'custom', path: ['artifactWrappedKey'], message: 'An Artifact key wraps an encrypted comment thread on that Artifact' });
   }
 })));
 export type DiscussionCreateRequestV1 = z.infer<typeof DiscussionCreateRequestV1Schema>;
@@ -438,6 +446,7 @@ export type DiscussionCreateMutationRequestBodyInputV1 = Readonly<{
   expectedOwnerContentPublicKeyFingerprint?: string;
   recipientKeyEnvelopes?: readonly ResourceRecipientKeyEnvelopeInputV1[];
   taskKey?: DiscussionCreateRequestV1['taskKey'];
+  artifactWrappedKey?: DiscussionCreateRequestV1['artifactWrappedKey'];
   firstMessage: Readonly<{
     localId: string;
     requestEqualityEvidenceV1?: DiscussionE2eeEqualityEvidenceV1;
@@ -503,6 +512,7 @@ export function buildDiscussionMutationRequestBodyV1(
       ...(input.expectedOwnerContentPublicKeyFingerprint === undefined ? {} : { expectedOwnerContentPublicKeyFingerprint: input.expectedOwnerContentPublicKeyFingerprint }),
       ...(input.recipientKeyEnvelopes === undefined ? {} : { recipientKeyEnvelopes: [...input.recipientKeyEnvelopes] }),
       ...(input.taskKey === undefined ? {} : { taskKey: input.taskKey }),
+      ...(input.artifactWrappedKey === undefined ? {} : { artifactWrappedKey: input.artifactWrappedKey }),
       firstMessage: {
         localId: input.firstMessage.localId,
         ...(input.firstMessage.requestEqualityEvidenceV1
@@ -548,14 +558,15 @@ export function buildDiscussionAttachmentBindingsV1(content: DiscussionMessageCo
 }
 
 /**
- * Whether a just-created Discussion already has readers besides its creator (a Doc's or canvas's
- * audience, or the Accounts it invited), so its creator hands them the Discussion key now.
+ * Whether the creator of a new Discussion hands its key to somebody now: the people it names, and the owner of the
+ * Artifact it comments on. Other readers of that Artifact open the thread with the Artifact's key.
  */
 export function discussionCreateHasOtherReadersV1(created: Readonly<{
-  replyTarget?: Readonly<Pick<DiscussionReplyTargetV1, 'kind'>> | undefined;
+  creatorAccountId: string | null;
+  artifactOwnerAccountId?: string | undefined;
   participants?: readonly Readonly<Pick<DiscussionInitialParticipantV1, 'kind'>>[] | undefined;
 }>): boolean {
-  return created.replyTarget?.kind === 'doc_passage' || created.replyTarget?.kind === 'canvas_node'
+  return created.artifactOwnerAccountId !== undefined && created.artifactOwnerAccountId !== created.creatorAccountId
     || created.participants?.some(participant => participant.kind === 'account') === true;
 }
 

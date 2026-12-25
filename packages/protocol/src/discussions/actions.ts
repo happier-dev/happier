@@ -283,7 +283,7 @@ export type DiscussionAccessGrantRemoveInputV1 = z.infer<typeof DiscussionAccess
  * interpreting ciphertext as plaintext or silently dropping the discussion.
  */
 const createDiscussionOpenedSummaryV1Schema = () => z.strictObject({
-  ...z.omit(DiscussionSummaryV1Schema, { titleContent: true, taskKey: true }).shape,
+  ...z.omit(DiscussionSummaryV1Schema, { titleContent: true, taskKey: true, artifactKey: true }).shape,
   title: z.nullable(z.string()),
   firstMessage: z.optional(z.nullable(DiscussionOpenedMessageV1Schema)),
   latestMessage: z.strictObject({

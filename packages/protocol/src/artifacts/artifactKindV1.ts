@@ -223,7 +223,11 @@ export function artifactKindHasIndexedChildrenV1(kind: string): boolean {
     || deploymentNoticeEnvironmentIndexedKindV1(kind) === kind;
 }
 
-/** The private Account Notice channel uses its own data-key binding. */
+/**
+ * The private Account Notice channel uses its own data-key binding. Every other Artifact kind shares one purpose, and a
+ * copy sealed by an Account to itself names neither kind nor item: for a Workflow, an Environment or a target link it
+ * is the proof that its owner saved it. So Documents and Designs never get such a copy, not even for their comments.
+ */
 export function resolveArtifactDataKeyPurposeV1(kindHint: unknown): 'artifact' | 'account-notice' {
   return typeof kindHint === 'string' && (kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || deploymentNoticeEnvironmentIndexedKindV1(kindHint) !== null)
     ? 'account-notice'

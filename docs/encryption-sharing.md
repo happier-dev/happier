@@ -253,20 +253,26 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   plugin uses again after a delete doesn't bring back the earlier audience. Fields the plugin declares readable for the Home are not
   part of the sealed content. The staged conversion of an Account's Collections has no client yet;
   its first client has to write `$sealedFor` and the entries.
-- **Comments on a Document or canvas** follow the Document's own decision (`admitArtifactReadersV1`),
-  and people named with a comment or invited later follow the Discussion entry above. For a Team's
-  Document that decision is everybody the Home lists; for your own it is you and the people in your
-  `artifact` record; for somebody else's it is only the owner whom the encrypted header names. So
-  the owner can read a comment at once, and the owner's device passes the key on to the other
-  readers when it loads the Document's comments or opens the thread, and in the App right after the
-  owner shares the Document with somebody. It does so only for a thread
-  that was started on that Document by one of its readers: the id sealed in the title has to follow
-  from the first message's author, its local id and the Document
-  ([`artifactCommentRecipientsV1.ts`](../packages/protocol/src/discussions/artifactCommentRecipientsV1.ts)).
-  The Home therefore shows the local id of a comment thread's first message to the thread's readers.
-  A Document without encryption names no readers in anything sealed, so on an encrypted Account only
-  the people named with the comment get the key. The thread of a second opinion on a passage has
-  another id: it reaches the readers its creator's device admits, and the owner can't pass it on.
+- **Comments on a Document or canvas** open with the item's own data key. The commenter's device
+  seals the thread key with it when it creates the thread (`Discussion.artifactWrappedKey`,
+  [`taskKeys.ts`](../packages/protocol/src/discussions/taskKeys.ts), shared with Task threads), and
+  the sealed value names its thread. A reader without an envelope of their own gets that value and
+  their own copy of the item's key, and opens the item's key with the same checks as the item
+  itself. An own envelope always comes first. The commenter, the item's owner when the encrypted
+  header names one, and the people named with a comment or invited later get envelopes; the latter
+  follow the Discussion entry above. Nobody passes a key on later. The Home sends the value only to
+  callers whom it lets open the item now, accepts it only for a comment thread on an Artifact, and
+  clears it when the item is converted between encrypted and unencrypted storage. When an Account
+  turns encryption on, its device seals the new thread keys of its comments on its own items with
+  the new item keys (`artifactWrappedKey` of the conversion), and the Home stores them after that
+  clearing, in the same transaction. Two things stay behind: other people's threads on a converted
+  item, and the converted Account's threads on somebody else's item, open for later readers only
+  with an envelope. A Discussion is a comment when its anchor and its first
+  message name the same Document or canvas (`readCommentedArtifactIdV1`, for clients and Home).
+  When `discussion.create` names no anchor, the client takes it from the first message
+  (`withDiscussionCreationAnchorV1`). A Document
+  without encryption has no key, so on an encrypted Account only the people named with the comment
+  get the thread key.
 - **Artifacts and shared folders** share the `artifact` document. Besides items it lists
   folders: an item entry can name its folder, and a folder entry names its parent and the
   people its owner chose for it. `admitItemRecipientsV1` follows that chain. The Action

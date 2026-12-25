@@ -23,7 +23,8 @@ import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissio
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
-import { admitDiscussionDocSourceInTx, discussionArtifactSource, discussionCommentedArtifactId, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
+import { readCommentedArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
 import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, bindDiscussionExecutableParticipantInTx } from './accessService';
 import { captureDiscussionReaderPublicationInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
@@ -447,7 +448,7 @@ export async function createDiscussionInTx(
         }
     }
     if (task && (request.dataEncryptionKey || request.recipientKeyEnvelopes)) return discussionFailure('discussion_invalid_recipient_envelope');
-    const commentedArtifactId = discussionCommentedArtifactId(anchor, discussionArtifactSource(request.firstMessage.replyTarget));
+    const commentedArtifactId = readCommentedArtifactIdV1(request);
     const initial = task ? discussionSuccess({ storageMode: task.access.encryptionMode,
         dataEncryptionKey: task.access.encryptionMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
             : new TextEncoder().encode(request.taskKey?.wrappedDiscussionKey ?? ''),
@@ -455,6 +456,7 @@ export async function createDiscussionInTx(
     }) : await validateInitialDiscussionGrantsInTx(tx, { actorAccountId: input.actorAccountId,
         authentication: creatorAuthentication, request, sourceAudienceAccountIds: creationAdmission.sourceAudienceAccountIds, commentsOnSource: commentedArtifactId !== null });
     if (!initial.ok) return initial;
+    if (request.artifactWrappedKey && commentedArtifactId === null) return discussionFailure('discussion_invalid_content');
     const mode = initial.value.storageMode;
     const intent = messageIntent(mode, request.firstMessage);
     const evidence = creationEvidence(mode, request);
@@ -521,11 +523,12 @@ export async function createDiscussionInTx(
         id,
         ownerAccountId, createdByAccountId: input.actorAccountId, encryptionMode: mode,
         dataEncryptionKey: initial.value.dataEncryptionKey,
+        ...(request.artifactWrappedKey ? { artifactWrappedKey: privacyKit.decodeBase64(request.artifactWrappedKey) } : {}),
         creationLocalId: request.creationLocalId, creationEqualityEvidenceV1: evidence,
         // Initial Follow attachments must start before the first committed
         // occurrence. The resource and seq1 become visible in one transaction.
         titleContent: request.titleContent, messageSeq: 0, lastMessageAt: now,
-        openCommentCount: request.anchor?.kind === 'doc' && source?.ref.artifactId === request.anchor.doc.ref.artifactId ? 1 : 0,
+        openCommentCount: request.anchor?.kind === 'doc' && commentedArtifactId !== null ? 1 : 0,
         ...(anchor ? { anchorV1: anchor,
             ...(anchor.kind === 'session' ? { anchorSessionId: anchor.sessionId } : {}),
             ...(commentedArtifactId === null ? {} : { anchorArtifactId: commentedArtifactId }) } : {}),

@@ -135,6 +135,10 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
             artifactId: artifact.id, blobId: blob.blobId, content: { t: 'plain', v: Buffer.from(blob.bytes).toString('base64') } })));
         const body = (index: number) => encodePlainArtifactStoredContent({ body: { blobId: blobs[index]!.blobId,
             mime: 'application/octet-stream', sizeBytes: blobs[index]!.bytes.length, sha256: hash(blobs[index]!.bytes) } });
+        const comment = await db.discussion.create({ data: { ownerAccountId: owner.id, createdByAccountId: owner.id, encryptionMode: 'e2ee',
+            dataEncryptionKey: Uint8Array.of(1), artifactWrappedKey: Uint8Array.of(2), creationLocalId: randomUUID(), creationEqualityEvidenceV1: {},
+            titleContent: {}, lastMessageAt: new Date(), anchorArtifactId: artifact.id } });
+        const commentKey = () => db.discussion.findUnique({ where: { id: comment.id }, select: { artifactWrappedKey: true } });
         const item = { artifactId: artifact.id, expectedHeaderVersion: 1, expectedBodyVersion: 2,
             expectedDataEncryptionKey: Buffer.from(artifact.dataEncryptionKey).toString('base64'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             header: encodePlainArtifactStoredContent({ title: 'Binary' }), body: body(0), recipientKeyEnvelopes: [],
@@ -159,10 +163,12 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         await expect(migrate({ action: 'migrate', items: [{ ...item, blobs: item.blobs.slice(0, 1) }] })).resolves.toEqual({ status: 'migration_incomplete' });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).bodyVersion).toBe(2);
         expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(2);
+        expect(await commentKey()).toEqual({ artifactWrappedKey: Uint8Array.of(2) });
         await inTx(async tx => {
             expect(await migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', directive, preparedBlobs })).toEqual({ status: 'applied' });
             await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
         });
+        expect(await commentKey()).toEqual({ artifactWrappedKey: null });
         for (const [index, blob] of blobs.entries()) {
             await expect(readArtifactBlob({ actorAccountId: owner.id, artifactId: artifact.id, blobId: blob.blobId })).resolves.toMatchObject({ ok: true,
                 value: { blobId: blob.blobId, content: { t: 'plain', v: Buffer.from(blob.bytes).toString('base64') } } });

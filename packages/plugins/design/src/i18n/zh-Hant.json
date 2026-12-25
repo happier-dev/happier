@@ -1097,7 +1097,7 @@
   "plugins.design.ui.loadingDiscussions": "正在載入討論…",
   "plugins.design.ui.retryDiscussions": "重新載入討論",
   "plugins.design.ui.noResolvedDiscussions": "沒有已解決的討論。",
-  "plugins.design.ui.someEarlierCommentsCantBe": "部分較早的留言目前無法在此讀取。當有權讀取的人開啟此設計後，它們就會顯示。",
+  "plugins.design.ui.someEarlierCommentsCantBe": "部分較早的留言無法在此讀取。",
   "plugins.design.ui.loadMoreComments": "載入更多留言",
   "plugins.design.ui.onAnEarlierVersion": "針對較早的版本",
   "plugins.design.ui.loadGif": "載入 GIF",

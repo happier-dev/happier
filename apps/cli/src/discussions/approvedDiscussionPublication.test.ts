@@ -75,9 +75,12 @@ it('admits an authenticated Workflow starter for an approved Session Discussion 
 });
 
 it.each([
-  { started: 'a message', input: { sourceInputId: 'original-input' } },
-  { started: 'no message', input: {} },
-])('replays an approved Discussion creation from a turn that $started started, with the current Account recipient key', async ({ input }) => {
+  { of: 'Discussion', started: 'a message', input: { sourceInputId: 'original-input' }, about: {} },
+  { of: 'Discussion', started: 'no message', input: {}, about: {} },
+  // The request names the Design it belongs to; the approved input says so only in its reply target.
+  { of: 'Design comment', started: 'a message', input: { sourceInputId: 'original-input' }, about: { replyTarget: { kind: 'canvas_node' as const,
+    canvas: { ref: { artifactId: 'design', serverId: 'srv_synthetic_discussion' }, revision: { headerVersion: 1, bodyVersion: 1 } } } } },
+])('replays an approved $of creation from a turn that $started started, with the current Account recipient key', async ({ input, about }) => {
   const accountId = 'synthetic-owner';
   const serverId = 'synthetic-profile';
   const serverIdentityId = 'srv_synthetic_discussion';
@@ -88,7 +91,7 @@ it.each([
   const sessionInputSource = { sourceSessionId: sessionId, sourceTurnId: 'original-turn', ...input, via: 'action' as const };
   const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
   const actionArgs = DiscussionCreateInputV1Schema.parse({ title: 'Synthetic Discussion', creationLocalId: 'create',
-    firstMessage: { localId: 'first-message', content: { v: 1, parts: [{ t: 'text', text: 'Approved first message' }] } } });
+    firstMessage: { localId: 'first-message', content: { v: 1, parts: [{ t: 'text', text: 'Approved first message' }] }, ...about } });
   const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
     createdBy: { surface: 'agent', sessionId }, actionId: 'discussion.create', actionArgs, summary: 'Create a synthetic Discussion',
     decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 }, executionOriginV1: {

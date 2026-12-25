@@ -243,7 +243,7 @@ describe('hosted Design editor mounted observation', () => {
             },
         }); });
         await act(async () => [...element.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
-        await vi.waitFor(() => expect(element.textContent).toContain('Some earlier comments can’t be read here yet.'));
+        await vi.waitFor(() => expect(element.textContent).toContain('Some earlier comments can’t be read here.'));
         expect(element.textContent).not.toContain('No comments yet');
     });
 

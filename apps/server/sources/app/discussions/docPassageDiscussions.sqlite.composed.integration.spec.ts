@@ -781,10 +781,11 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         const created = await createDiscussion({ authentication, actorAccountId: owner.id, request });
         if (!created.ok) throw new Error(created.error);
         const discussionId = created.value.discussion.id;
+        // Whoever only reads the Doc waits for nobody: they open its comments with the Doc's key.
         expect(await getDiscussion({ authentication, actorAccountId: owner.id, discussionId }))
-            .toMatchObject({ ok: true, value: { discussion: { recipientKeyPreparationRequired: true } } });
+            .toMatchObject({ ok: true, value: { discussion: { recipientKeyPreparationRequired: false } } });
         const scopedOwner = await listDiscussions({ authentication, actorAccountId: owner.id, anchorDocArtifactId: doc.ref.artifactId });
-        expect(scopedOwner).toMatchObject({ ok: true, value: { discussions: [{ recipientKeyPreparationRequired: true, firstMessage: { id: created.value.firstMessage.id, seq: 1 } }] } });
+        expect(scopedOwner).toMatchObject({ ok: true, value: { discussions: [{ firstMessage: { id: created.value.firstMessage.id, seq: 1 } }] } });
         if (!scopedOwner.ok || !scopedOwner.value.discussions[0]?.firstMessage) throw new Error('Expected the admitted sealed root');
         expect(DiscussionMessageContentV1StoredSchema.parse(openSessionStoredContent({ ...crypto,
             content: scopedOwner.value.discussions[0].firstMessage.content }))).toEqual(content);
@@ -797,8 +798,6 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             recipientContentPublicKeyFingerprint: recipientDiscussionKey.recipientContentPublicKeyFingerprint } });
         expect(await listDiscussions(scopedRecipient)).toMatchObject({ ok: true,
             value: { discussions: [{ keyReadiness: true, firstMessage: { id: created.value.firstMessage.id, seq: 1 } }] } });
-        const prepared = await listDiscussions({ authentication, actorAccountId: owner.id, anchorDocArtifactId: doc.ref.artifactId });
-        expect(prepared.ok && prepared.value.discussions[0]?.recipientKeyPreparationRequired).toBeUndefined();
         const reopened = await readDiscussionMessages({ authentication, actorAccountId: owner.id, discussionId });
         if (!reopened.ok) throw new Error(reopened.error);
         expect(DiscussionMessageContentV1StoredSchema.parse(openSessionStoredContent({ ...crypto, content: reopened.value.messages[0]!.content }))).toEqual(content);

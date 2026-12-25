@@ -1,4 +1,4 @@
-import { DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionCanvasNodeReplyTargetV1, type DiscussionDocPassageReplyTargetV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
+import { DiscussionReplyTargetV1Schema, type DiscussionCanvasNodeReplyTargetV1, type DiscussionDocPassageReplyTargetV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DiscussionMessageContentV1StoredSchema } from '@happier-dev/protocol/discussions/content';
@@ -228,12 +228,6 @@ export function validateDiscussionDocContentSource(input: Readonly<{
     // binds its full source basis; replies inherit the original root identity.
     return !input.root || (passage.revision.headerVersion === input.source.revision.headerVersion
         && passage.revision.bodyVersion === input.source.revision.bodyVersion);
-}
-
-/** A comment's item. An anchor alone is only a link: the first message has to be about that same item. */
-export function discussionCommentedArtifactId(anchor: DiscussionAnchorV1 | undefined, source: DiscussionArtifactSource | null): string | null {
-    const ref = anchor?.kind === 'doc' ? anchor.doc.ref : anchor?.kind === 'canvas' ? anchor.canvas.ref : null;
-    return ref !== null && ref.artifactId === source?.ref.artifactId ? ref.artifactId : null;
 }
 
 /** Quote writes and executable reads both reuse G's current source→destination policy. */
