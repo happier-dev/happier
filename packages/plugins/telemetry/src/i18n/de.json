@@ -225,6 +225,7 @@
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Vorfälle nach einer Bereitstellung abgleichen",
   "plugin.telemetry.name": "Telemetrie",
   "plugin.telemetry.description": "Datenbankbeobachtungen auf dem Rechner und Telemetrie deiner Apps.",
+  "plugin.telemetry.workflows.regressionCheck.diagnosis": "Wer untersucht",
   "plugin.telemetry.workflows.regressionCheck.title": "Deployment auf Verschlechterungen prüfen",
   "plugin.telemetry.workflows.regressionCheck.description": "Vergleicht nach dem Beobachtungszeitraum die gespeicherte Telemetrie, meldet eine Verschlechterung über die Warnungen der Umgebung und startet die eingestellte Diagnose-Session, wenn die Bedingung zutrifft.",
   "plugins.telemetry.text.startEpochMs": "Beginn (Epoch-ms)",

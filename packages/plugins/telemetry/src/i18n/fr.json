@@ -225,6 +225,7 @@
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Clore les incidents après un déploiement",
   "plugin.telemetry.name": "Télémétrie",
   "plugin.telemetry.description": "Observations de bases de données sur la machine et télémétrie de vos apps.",
+  "plugin.telemetry.workflows.regressionCheck.diagnosis": "Qui enquête",
   "plugin.telemetry.workflows.regressionCheck.title": "Vérifier les régressions d’un déploiement",
   "plugin.telemetry.workflows.regressionCheck.description": "Après la période d’observation, compare la télémétrie conservée, signale une régression via les alertes de l’environnement et lance la session de diagnostic prévue quand la condition est remplie.",
   "plugins.telemetry.text.startEpochMs": "Début (epoch, ms)",

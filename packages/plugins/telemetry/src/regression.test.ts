@@ -9,7 +9,7 @@ import { captureMigrations } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 import type { NormalizedMetricPoint } from './otlp/types.js';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
-import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows';
+import { validateWorkflowDefinition, walkWorkflowBlocks, workflowInputToFieldHint } from '@happier-dev/protocol/workflows';
 import type { TelemetryKeyFlowMeasureV1 } from '@happier-dev/database-protocol';
 import { PUBLISH_COMPARISON_LOCAL_ID, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
 import { resolveDeploymentRegression } from './regressionComparison.js';
@@ -23,6 +23,15 @@ describe('retained regression Actions', () => {
     it('can pass the retained comparison to incident settlement in both branches', () => {
         expect(validateWorkflowDefinition(TELEMETRY_REGRESSION_WORKFLOW_V1.definition))
             .toMatchObject({ valid: true, issues: [] });
+    });
+
+    it('lets a person pick who investigates instead of writing it as JSON', () => {
+        const { definition } = TELEMETRY_REGRESSION_WORKFLOW_V1;
+        expect(workflowInputToFieldHint(definition.inputs!.find(input => input.name === 'diagnosis')!))
+            .toMatchObject({ title: 'Who investigates', widget: 'select', inputType: { hostType: 'agentParticipant' }, required: true });
+        // The chosen Agent, Bot or Session runs the step itself, so nothing else may launch it.
+        expect([...walkWorkflowBlocks(definition.blocks)].find(block => block.id === 'diagnose'))
+            .toMatchObject({ execution: { participant: { kind: 'input', name: 'diagnosis' } } });
     });
 
     it('publishes a comparison as the same check after every deployment', async () => {

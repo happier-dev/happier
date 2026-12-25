@@ -225,6 +225,7 @@
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Урегулировать инциденты после развёртывания",
   "plugin.telemetry.name": "Телеметрия",
   "plugin.telemetry.description": "Наблюдения за базами данных на машине и телеметрия ваших приложений.",
+  "plugin.telemetry.workflows.regressionCheck.diagnosis": "Кто расследует",
   "plugin.telemetry.workflows.regressionCheck.title": "Проверить развёртывание на ухудшения",
   "plugin.telemetry.workflows.regressionCheck.description": "После периода наблюдения сравнивает сохранённую телеметрию, сообщает об ухудшении через оповещения окружения и запускает настроенную сессию диагностики, если условие выполнено.",
   "plugins.telemetry.text.startEpochMs": "Начало (мс от эпохи)",

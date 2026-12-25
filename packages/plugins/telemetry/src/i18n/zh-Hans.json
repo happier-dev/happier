@@ -225,6 +225,7 @@
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "结清部署后的故障事件",
   "plugin.telemetry.name": "遥测",
   "plugin.telemetry.description": "机器上的数据库观测和你的应用遥测。",
+  "plugin.telemetry.workflows.regressionCheck.diagnosis": "由谁调查",
   "plugin.telemetry.workflows.regressionCheck.title": "检查部署是否退化",
   "plugin.telemetry.workflows.regressionCheck.description": "观测期结束后，比较保留的遥测数据，通过环境的警报设置报告退化，并在满足条件时启动已配置的诊断会话。",
   "plugins.telemetry.text.startEpochMs": "开始（纪元毫秒）",
