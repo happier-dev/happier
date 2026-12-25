@@ -756,8 +756,8 @@ describe('Session RPC owner Home Settings custody', () => {
       const noRunCreated = { executionRunStart: { runCreation: 'noRunCreated' } };
       // Past the guest decision the owner's start reaches the Account owner, which is unavailable here.
       const decided = session === 'guest'
-        ? { ok: false, errorCode: 'execution_run_not_allowed', details: noRunCreated,
-          error: "Runs aren't available in a shared Session yet; start the Run from a Session on your own Machine." }
+        ? { ok: false, errorCode: 'requester_account_material_unavailable', details: noRunCreated,
+          failureCause: { phase: 'execution_authorization', nativeErrorReason: 'session_runs_without_requester_sign_in' } }
         : { ok: false, errorCode: 'provider_authorization_changed', details: noRunCreated };
       const result = await rpc.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
         params: start, callerAuthority: 'present_user' });

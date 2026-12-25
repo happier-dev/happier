@@ -16,6 +16,8 @@ import { HappyError } from '@/utils/errors/errors';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
@@ -157,6 +159,11 @@ describe('Action failure presentation', () => {
                 .toBe(expected);
             expect(resolveActionExecutionErrorMessage({ code }, '', { closedCodesOnly: true })).toBe(expected);
         });
+
+    it('says that the computer lacks the sign-in when a Run can\'t start in a guest\'s own Session there', () => {
+        const refusal = { ...refuseActionOnSessionWithoutRequesterSignInV1(), details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+        expect(resolveActionExecutionFailureMessage(refusal, 'fallback')).toBe(t('errors.sessionOnOthersMachineUnavailable'));
+    });
 
     it('names a typed Session id that opens no Session, rather than a missing artifact', () => {
         expect(resolveActionExecutionErrorMessage({ errorCode: 'session_not_found' }, '', { closedCodesOnly: true }))

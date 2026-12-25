@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { refuseExecutionRunOutsideCallerLimits, type ExecutionRunCallerLimits } from '@/agent/runtime/bridges/executionRun/callerLimits';
@@ -1651,7 +1651,9 @@ export function createExecutionRunRpcActionExecutor(
     execute: async (actionId, input, callerContext) => {
       // Decided once, before any Account read: a guest's Session has no sign-in here to start Runs with.
       if (params.context.guestSession
-        && (isAgentStartActionV1(actionId) || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1)) return refuseSharedSessionRunStartV1();
+        && (isAgentStartActionV1(actionId) || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1)) {
+        return { ...refuseActionOnSessionWithoutRequesterSignInV1(), details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+      }
       // Qualify a protected runner's signed requester before their settings, Project
       // custody or approvals are read or written. The start consumes this result.
       let requesterQualification: RunRequesterQualification | undefined;
