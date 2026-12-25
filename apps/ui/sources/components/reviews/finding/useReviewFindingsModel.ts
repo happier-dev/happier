@@ -422,7 +422,11 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
 
     const askAboutRow = React.useCallback(async (rowId: string, messageMarkdown: string) => {
         const row = rowById.get(rowId);
-        const sources = record ? nativeSourcesByRowId.get(rowId) ?? openedSourcesRef.current.get(rowId) : row?.sources;
+        const sources = record ? nativeSourcesByRowId.get(rowId) ?? openedSourcesRef.current.get(rowId)
+            : row?.sources.flatMap(({ member: { runId }, finding }) => {
+                const member = memberByRunId.get(runId);
+                return member ? [{ member, finding }] : [];
+            });
         if (!sources) return false;
         // One thread per finding and reviewer: a merged row asks each reviewer in its own thread.
         const sent = await sendToEach(sources.map((source) => {
@@ -443,7 +447,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 if (failure) setError({ ...failure, error: message });
             }), { tag: 'useReviewFindingsModel.keepQuestion' });
         return true;
-    }, [nativeSourcesByRowId, onReplyComment, record, recordFailure, rootById, rowById, sendToEach]);
+    }, [memberByRunId, nativeSourcesByRowId, onReplyComment, record, recordFailure, rootById, rowById, sendToEach]);
 
     const askReviewers = React.useCallback(async (messageMarkdown: string) => {
         const targets = replyToQuestion
@@ -639,7 +643,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     });
     }, [accountLifetime, askContextOf, canAct, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, sealedRows, serverId, threadEntriesByRowId]);
 
-    const previousRows = React.useRef<readonly (typeof baseRowViews)[number][]>([]);
+    const previousRows = React.useRef<readonly (Omit<(typeof baseRowViews)[number], 'fixCommit'> & Readonly<{ fixCommit: ReturnType<typeof readReviewFindingFixCommitV1> }>)[]>([]);
     const rowViews = React.useMemo(() => {
         const next = baseRowViews.map(row => {
             const root = rootById.get(row.rowId);

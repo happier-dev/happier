@@ -57,7 +57,7 @@ function readUnavailableReason(error: unknown): ReviewQuestionRunsUnavailableRea
 const EMPTY_RUNS: readonly ReviewRunReferenceV1[] = Object.freeze([]);
 const EMPTY_READS: readonly Read[] = Object.freeze([]);
 const EMPTY_MEMBERS: readonly ReviewRunMember[] = Object.freeze([]);
-const EMPTY_RUN_READS: ReadonlyMap<string, ReviewRoundRunRead> = new Map();
+const EMPTY_RUN_READS: ReadonlyMap<string, Read> = new Map();
 const EMPTY_COMMENTS: ReviewFindingsMember['commentByFindingId'] = new Map();
 const referenceKey = (reference: Reference) => JSON.stringify([reference.machineId, reference.sessionId ?? null, reference.runId]);
 

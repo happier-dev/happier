@@ -21,7 +21,7 @@ export function projectDirectReviewRoundEnd(
     const { run } = read;
     const finishedAt = run.finishedAtMs ?? null;
     // A Run only succeeds once its findings are stored; its reviewer row reads the Run itself.
-    if (run.status === 'succeeded') return { ...round, state: 'completed', finishedAt, ...(run.summary ? { summary: run.summary } : {}) };
+    if (run.status === 'succeeded') return { ...round, state: 'completed', finishedAt, ...(typeof run.summary === 'string' && run.summary ? { summary: run.summary } : {}) };
     const outcome = run.status === 'cancelled' ? 'cancelled' : 'failed';
     const reviewerId = round.reviewerIds[0]!;
     return { ...round, state: outcome, finishedAt,

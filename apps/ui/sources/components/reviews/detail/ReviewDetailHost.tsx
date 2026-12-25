@@ -51,7 +51,7 @@ import { ReviewFindingPageBody, ReviewFindingRow, ReviewFindingTaskProjectionDem
 import { formatReviewFindingLocation, reviewSeverityLabel } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
-import { useReviewFindingsModel, type ReviewFindingDecisionTarget } from '../finding/useReviewFindingsModel';
+import { useReviewFindingsModel, type ReviewFindingDecisionTarget, type ReviewFindingsMember } from '../finding/useReviewFindingsModel';
 import { ReviewQuestions, ReviewFollowUpDock } from '../finding/ReviewQuestions';
 import { projectDirectReviewRoundEnd, readRunningDirectReviewRun } from './projectDirectReviewRoundEnd';
 import { useFindingReviewers } from './useFindingReviewers';
@@ -773,7 +773,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const failedSignInRoute = round?.state === 'failed'
     ? selectedRoundProjection?.reviewers.map(reviewer => reviewerSignInRoute(reviewer, round.runs, scope?.serverId)).find(Boolean) ?? null : null;
   const changeStoppedEngine = newRound.changeEngine && stoppedEngines.length > 0 ? () => { void newRound.changeEngine?.(stoppedEngines); } : null;
-  const findings = useReviewFindingsModel({ members: questionRuns.members, record: findingRound, openedReviewers,
+  const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
     serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
     onDecideComment: decide, onReplyComment: keepQuestion, onRefreshComments: comments.refresh, onReopenComment: reopen, onBulkDecideComments: comments.decideMany });
@@ -1217,7 +1217,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         ...(submitLeads && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
         disabled: implementAction.disabled, onSelect: implementFindings }] : []),
         ...(answerAction && stopAction ? [{ id: 'stop', testID: stopAction.testID, title: stopAction.title,
-        disabled: stopAction.disabled, loading: stopAction.loading, onSelect: () => stopAction.onPress() }] : []),
+        disabled: stopAction.disabled, loading: stopAction.loading, onSelect: async () => { await stopAction.onPress(); } }] : []),
         ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',
         title: newRoundAction.title, onSelect: newRoundAction.onPress }] : []),
         ...(canEditPeople ? [{ id: 'edit-reviewers', testID: 'review-detail:edit-reviewers', title: t('reviewWalkthrough.detail.people'),

@@ -154,7 +154,7 @@ function ReviewPluginSurfaceBinding(props: Readonly<{
 
 /** What the tool noted for itself: kept for whoever looks for it, never part of the finding a person reads. */
 function ReviewFindingExtensionFallback({ review }: Readonly<{ review: FindingContext }>) {
-  const lines = React.useMemo(() => [{ label: review.namespace, value: JSON.stringify(review.extension, null, 2) }],
+  const lines = React.useMemo(() => [{ key: review.namespace, label: review.namespace, value: JSON.stringify(review.extension, null, 2) }],
     [review.extension, review.namespace]);
   return <TechnicalDetailsDisclosure testID={`review-finding-extension-fallback:${review.namespace}`}
     title={t('approvals.technicalDetails')} lines={lines} />;

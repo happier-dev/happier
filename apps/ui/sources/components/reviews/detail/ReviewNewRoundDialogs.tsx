@@ -148,10 +148,14 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                 // A retry reads and prices only the reviewers it runs again; another reviewer's engine never blocks it.
                 const roster = prepared.reviewReviewers && retried
                     ? prepared.reviewReviewers.filter(row => retried.includes(row.id)) : prepared.reviewReviewers;
-                const inventory = await readNewRoundInventory(props.execute, opened.run.machineId, roster?.map(row => row.reviewer) ?? []);
-                if (!controller.signal.aborted) setPreview(roster?.length ? { kind: 'ready', machineId: opened.run.machineId,
-                    directory: opened.acceptedContext.workspaceTarget?.project.directory ?? null, ...previewWorkflowReviewers(inventory, roster) }
-                    : { kind: 'failed', failure: { message: t('common.unavailable') } });
+                const { machineId } = opened.run;
+                if (!machineId || !roster?.length) {
+                    setPreview({ kind: 'failed', failure: { message: t('common.unavailable') } });
+                    return;
+                }
+                const inventory = await readNewRoundInventory(props.execute, machineId, roster.map(row => row.reviewer));
+                if (!controller.signal.aborted) setPreview({ kind: 'ready', machineId,
+                    directory: opened.acceptedContext.workspaceTarget?.project.directory ?? null, ...previewWorkflowReviewers(inventory, roster) });
             }).catch(error => {
                 if (!controller.signal.aborted) setPreview({ kind: 'failed', failure: previewFailure(error) });
             });
