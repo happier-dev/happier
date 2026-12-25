@@ -1,4 +1,4 @@
-import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
 import { Platform } from 'react-native';
 
 import { resolveHomeCertificateRemedy, type HomeCertificateAvailability, type HomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
@@ -51,7 +51,7 @@ export function forgetSavedHomeCertificateSelection(origin: string): void {
 }
 
 /** The Homes collection outlives its detail pages while a saved candidate is being checked. */
-export function HomeClientCertificateSavedSelectionProvider({ children }: Readonly<{ children: ReactNode }>) {
+export function HomeClientCertificateSavedSelectionProvider({ children }: Readonly<{ children: ReactNode }>): ReactElement {
     const selections = useMemo(() => new Map<string, Selection>(), []);
     useEffect(() => {
         mountedSavedSelections.add(selections);

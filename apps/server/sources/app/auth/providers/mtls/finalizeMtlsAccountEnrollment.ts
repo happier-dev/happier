@@ -105,7 +105,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
         termsAcceptance?: HostedTermsAcceptance;
         credentialKind?: 'terminal';
     }>,
-): Promise<Readonly<{ token: string; teamId?: string | null }>> {
+): Promise<Readonly<{ token: string; teamId?: string | null; teamInvitationContinuation?: undefined }>> {
     const { env, homeGovernancePolicy, identity } = context;
     const invitation = context.team?.invitation;
     const admission = await resolveMtlsAccountEnrollmentInTx(tx, context, 'confirm_new');

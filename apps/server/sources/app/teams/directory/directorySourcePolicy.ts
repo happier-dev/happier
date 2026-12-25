@@ -297,7 +297,7 @@ export async function readDirectorySourceCompletedEvidenceAllowedByIdsInTx(
         ? [[teamIdentityConnectionReferenceKey({ id: row.teamIdentityConnectionId, teamId: row.teamId }), {
             id: row.teamIdentityConnectionId, teamId: row.teamId,
         }] as const] : [])).values()];
-    const connections: Array<{ id: string; teamId: string; providerInstanceId: string }> = [];
+    const connections: Array<{ id: string; teamId: string | null; providerInstanceId: string }> = [];
     for (const chunk of portableQueryChunks({ values: references, bindingsPerValue: 2, fixedBindings: 1 })) {
         const batch = await tx.teamIdentityConnection.findMany({
             where: { OR: chunk.map(reference => ({ id: reference.id, teamId: reference.teamId })) },

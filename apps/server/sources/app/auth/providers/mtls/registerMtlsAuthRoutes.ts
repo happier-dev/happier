@@ -901,7 +901,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     success: true,
                     token: finalized.token,
                     ...(finalized.teamId !== undefined ? { teamId: finalized.teamId } : {}),
-                    ...("teamInvitationContinuation" in finalized && finalized.teamInvitationContinuation
+                    ...(finalized.teamInvitationContinuation
                         ? { teamInvitationContinuation: finalized.teamInvitationContinuation }
                         : {}),
                 });
