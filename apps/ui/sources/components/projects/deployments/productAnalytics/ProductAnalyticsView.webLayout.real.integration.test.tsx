@@ -369,7 +369,7 @@ it('keeps each deploy comparison window label inside its own window on a 390 px 
       ...shot('deploy-compare-phone'),
     });
     await measure();
-    const tag = host.querySelector<HTMLElement>(`[data-testid="${id}.tag.v1.4.2"]`)!;
+    const tag = host.querySelector<HTMLElement>(`[data-testid="${id}.tag.receipt-142"]`)!;
     await act(async () => tag.click());
     const layout = await measure();
     const before = layout.rect(`${id}.impact.window.before`);
@@ -404,7 +404,7 @@ it.each([
       ...shot(`deploy-compare-${name}`),
     });
     await measure();
-    await act(async () => host.querySelector<HTMLElement>(`[data-testid="${id}.trend.tag.v1.4.2"]`)!.click());
+    await act(async () => host.querySelector<HTMLElement>(`[data-testid="${id}.trend.tag.receipt-142"]`)!.click());
     await measure();
     const layout = await measure();
     for (const metric of ['conversionRate', 'visitors', 'bounceRate']) {

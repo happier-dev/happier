@@ -1043,7 +1043,7 @@ describe('ProductAnalyticsView', () => {
       expect(screen.findByTestId(`${TEST_ID}.pages.row./pricing`)).not.toBeNull();
       await layOutTrend(screen);
       await act(async () => {
-        screen.pressByTestId(`${TEST_ID}.trend.tag.${live.version}`);
+        screen.pressByTestId(`${TEST_ID}.trend.tag.${live.id}`);
       });
       expect(readImpact).toHaveBeenCalledWith(expect.objectContaining({ id: live.id, live: true }));
       expect(screen.findByTestId(`${TEST_ID}.impact-line`)).not.toBeNull();
@@ -1133,7 +1133,7 @@ describe('ProductAnalyticsView', () => {
       const screen = await renderScreen(view({ data: { ...data, markers }, readImpact: () => Promise.resolve(impact) }));
       try {
         await layOutTrend(screen);
-        await screen.pressByTestIdAsync(`${TEST_ID}.trend.tag.${live.version}`);
+        await screen.pressByTestIdAsync(`${TEST_ID}.trend.tag.${live.id}`);
         expect(screen.findByTestId(`${TEST_ID}.impact-line`)).not.toBeNull();
         await layOutTrend(screen);
         const date = (at: number) => new Intl.DateTimeFormat(getPreferredLanguage(), {
@@ -1160,7 +1160,7 @@ describe('ProductAnalyticsView', () => {
       screen.findByTestId(`${TEST_ID}.kpi.impact.conversionRate`),
     ).toBeNull();
     await act(async () => {
-      screen.pressByTestId(`${TEST_ID}.trend.tag.v1.4.2`);
+      screen.pressByTestId(`${TEST_ID}.trend.tag.receipt-142`);
     });
     expect(readImpact).toHaveBeenCalledTimes(1);
     expect(readImpact.mock.calls[0]![0]).toMatchObject({
@@ -1211,8 +1211,10 @@ describe('ProductAnalyticsView', () => {
       scope: { serverId: 'server', accountId: 'account' }, collectorMachineId: 'collector',
       environmentId: 'env', serverIdentityId: 'server',
     }, async ({ state }) => ({ ok: true, items: receipts.filter(item => state === undefined || item.state === state), nextCursor: null }));
-    const markers = await readProductMarkers(reads, 'serving', new AbortController().signal);
+    const markers = await readProductMarkers(reads, 'serving', new AbortController().signal, 'en');
     expect(markers.map(({ id }) => id)).toEqual(['serving', 'previous-2', 'previous-1']);
+    // People tell releases apart by when they went out, not by a receipt id.
+    expect(markers[0]!.version).toBe(new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(data.trend.at(-2)!.at));
     const onOpenRelease = vi.fn();
     const readImpact = vi.fn(async () => createProductImpactFixture());
     const screen = await renderScreen(view({ data: { ...data, markers }, onOpenRelease, readImpact }));
@@ -1245,7 +1247,7 @@ describe('ProductAnalyticsView', () => {
     );
     await layOutTrend(screen);
     await act(async () => {
-      screen.pressByTestId(`${TEST_ID}.trend.tag.v1.4.2`);
+      screen.pressByTestId(`${TEST_ID}.trend.tag.receipt-142`);
     });
     expect(screen.findByTestId(`${TEST_ID}.inconclusive`)?.props).toBeDefined();
     expect(

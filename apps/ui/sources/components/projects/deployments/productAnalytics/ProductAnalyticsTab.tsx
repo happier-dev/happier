@@ -10,7 +10,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachineServiceResource, type MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorUiActionExecutor, readActionApprovalRequestCreatedError } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { canDownloadWebFile, downloadWebFile } from '@/sync/runtime/files/downloadWebFile';
 import type { NativeCacheFileShareResult } from '@/sync/runtime/files/nativeCacheFileSink';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -151,6 +151,7 @@ export function ProductAnalyticsTab(
     canDeleteActor?: boolean;
   }>,
 ) {
+  const locale = getPreferredLanguage();
   const { reads, active, refreshKey, collectorReadiness, offlineSince = null } = props;
   const canDeleteActor = props.canDeleteActor ?? props.canEditFunnel;
   const { servingDeploymentId, lifetime, projectSourceId, environmentId } = props;
@@ -232,7 +233,7 @@ export function ProductAnalyticsTab(
   React.useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    readProductMarkers(reads, servingDeploymentId, controller.signal).then(
+    readProductMarkers(reads, servingDeploymentId, controller.signal, locale).then(
       (next) => {
         if (controller.signal.aborted) return;
         setMarkers(next);
@@ -243,7 +244,7 @@ export function ProductAnalyticsTab(
       },
     );
     return () => controller.abort();
-  }, [reads, active, servingDeploymentId, attempt]);
+  }, [reads, active, servingDeploymentId, attempt, locale]);
   useProductAnalyticsRead(presentedRefreshKey, props.refreshRevision, React.useCallback(async (lastEventAt, signal) => {
     const query = { now: Date.now(), windowMs: selection.windowMs, filters: selection.filters };
     try {

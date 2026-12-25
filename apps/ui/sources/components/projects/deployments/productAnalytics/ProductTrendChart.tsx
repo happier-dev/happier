@@ -557,11 +557,11 @@ function TrendOverlay(
               cluster.live ? styles.hairlineLive : null,
               { left: cluster.x, height: plot.height },
             ]}
-            testID={`${props.testID}.marker.${cluster.newest.version}`}
+            testID={`${props.testID}.marker.${cluster.newest.id}`}
           />
           <Pressable
             ref={openClusterId === cluster.id ? releaseAnchor : undefined}
-            testID={`${props.testID}.tag.${cluster.newest.version}`}
+            testID={`${props.testID}.tag.${cluster.newest.id}`}
             accessibilityRole="button"
             accessibilityState={cluster.markers.length > 1 ? { expanded: openClusterId === cluster.id } : undefined}
             accessibilityLabel={
@@ -620,7 +620,6 @@ function TrendOverlay(
                 title: marker.live
                   ? t('deploymentTelemetry.product.impact.compare', { version: marker.version })
                   : marker.version,
-                subtitle: props.formatCoordinate(marker.at),
               }))}
               onSelect={(id) => {
                 const marker = cluster.markers.find((entry) => entry.id === id);

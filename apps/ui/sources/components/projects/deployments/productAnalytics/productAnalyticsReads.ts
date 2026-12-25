@@ -24,6 +24,7 @@ import type {
 } from './productAnalyticsModel';
 import { getProductFunnelStepPath } from './productAnalyticsModel';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { productAnalyticsBreakdownLimit } from '@happier-dev/plugins-telemetry/capture-views';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import { readTelemetryVisitBounceRateV1 } from '@happier-dev/plugin-sdk/database';
@@ -565,15 +566,22 @@ export async function readProductRetention(
   };
 }
 
+/** A receipt header carries no release name, so people tell deploys apart by when they went out. */
+const DEPLOY_NAME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+});
+
 export async function readProductMarkers(
   reads: TelemetryCaptureReads,
   servingDeploymentId: string | null | undefined,
   signal: AbortSignal,
+  locale: string,
 ): Promise<readonly ProductDeployMarker[]> {
   const receipts = await reads.productReceipts(signal);
   const settled = receipts.flatMap((receipt) =>
     receipt.operation !== 'teardown' && receipt.settledAtMs !== undefined
-      ? [{ id: receipt.id, at: receipt.settledAtMs, version: receipt.id, commit: null }]
+      ? [{ id: receipt.id, at: receipt.settledAtMs, version: formatWithCachedDateTimeFormatter(
+          receipt.settledAtMs, locale, DEPLOY_NAME_FORMAT_OPTIONS), commit: null }]
       : [],
   ).sort((a, b) => b.at - a.at);
   const liveId = servingDeploymentId === undefined ? settled[0]?.id : servingDeploymentId;
@@ -624,7 +632,7 @@ export async function readProductImpact(
   const repositoryComparison = productDetails?.repositoryComparison;
   return {
     kind: 'compared',
-    before: { version: previous?.version ?? comparison.previousDeploymentId ?? '—', commit: repositoryComparison?.beforeSha ?? previous?.commit ?? null },
+    before: { version: previous?.version ?? '—', commit: repositoryComparison?.beforeSha ?? previous?.commit ?? null },
     after: { ...marker, commit: repositoryComparison?.afterSha ?? marker.commit },
     windowMs: afterWindow ? afterWindow.until - afterWindow.since : windowMs,
     windows,
