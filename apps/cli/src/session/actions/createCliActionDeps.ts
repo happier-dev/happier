@@ -688,6 +688,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ...(params.actionsSettingsProvider?.getAccountSettings
           ? { resolveAccountSettings: params.actionsSettingsProvider.getAccountSettings }
           : {}),
+        ...(params.savedSecretOperationContext?.settingsWithheld ? { settingsWithheld: true } : {}),
         ...(params.serverId ? { serverId: params.serverId } : {}),
         ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
         ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),

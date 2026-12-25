@@ -173,6 +173,8 @@ export function createSessionListActionDeps(params: Readonly<{
   credentials: StoredCredentials;
   isCredentialCurrent?: () => boolean | Promise<boolean>;
   resolveAccountSettings?: () => AccountSettings | null;
+  /** This computer has no key to the person's Settings: the list uses the ones it already holds. */
+  settingsWithheld?: boolean;
   resolveServerFeaturesSnapshot?: CliActionDepsParams['resolveServerFeaturesSnapshot'];
   serverHttpBaseUrl?: string;
 }> & ExternalActionHomeBinding): Pick<ActionExecutorDeps, 'sessionFollowPreview'> & Required<Pick<ActionExecutorDeps, 'sessionList' | 'sessionRead'>> {
@@ -249,7 +251,7 @@ export function createSessionListActionDeps(params: Readonly<{
     })) {
       return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
     }
-    const externalActionAccountSettings = context?.externalActionExecutionAuthorization
+    const externalActionAccountSettings = (params.settingsWithheld || context?.externalActionExecutionAuthorization)
       && params.resolveAccountSettings
       ? params.resolveAccountSettings()
       : undefined;

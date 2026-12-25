@@ -20,7 +20,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
 
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import type { Credentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, type Credentials } from '@/persistence';
 import {
   deriveSettingsSecretsKeyForCredentials,
   deriveSettingsSecretsReadKeysForCredentials,
@@ -231,5 +231,22 @@ it('opens a secret still kept in Settings with current Settings custody after ro
     expect(getActiveAccountSettingsSnapshot()?.settings.secrets).toEqual([]);
   } finally {
     resetInMemoryAccountSettingsContextForTests();
+  }
+});
+
+it('says on a person\'s own computer that its key is missing', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'settings-without-key-'));
+  const token = `test.${Buffer.from(JSON.stringify({ sub: 'same-account' })).toString('base64url')}.test`;
+  const credentials = bindRequesterSessionCredentialScope({ token, encryption: null }, { serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+    requesterSession: { sessionId: 'session', machineAdmission: { custodianAccountId: 'same-account', role: 'manage' },
+      attribution: { serverId: 'home', accountId: 'same-account', machineId: 'machine', installationId: 'installation' } } });
+  try {
+    await expect(bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', deps: {
+      resolveCachePath: () => join(home, 'settings.json'),
+      fetchFromServer: async () => ({ settingsContent: { t: 'encrypted', c: 'sealed-for-the-person' }, settingsVersion: 1 }),
+    } })).rejects.toMatchObject({ code: 'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE' });
+  } finally {
+    resetInMemoryAccountSettingsContextForTests();
+    await rm(home, { recursive: true, force: true });
   }
 });
