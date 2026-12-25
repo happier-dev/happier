@@ -117,15 +117,18 @@ function refuse(errorCode: string, error: string, details: Readonly<Record<strin
   return { ok: false, errorCode, error, effectAttempted: false, details };
 }
 
-function refuseSavedSecret(name: string, reason: 'not_shareable' | 'unavailable' | 'conflict' | 'missing'): ActionExecuteFailure {
+function refuseSavedSecret(name: string, reason: 'not_shareable' | 'unavailable' | 'linked_to_vault' | 'conflict' | 'missing'): ActionExecuteFailure {
   const errors = {
     not_shareable: `The saved secret for '${name}' can't be sent to another person's Machine. Save it again in Saved Secrets, then select it.`,
     unavailable: `The saved secret for '${name}' is unavailable.`,
+    linked_to_vault: `The saved secret for '${name}' is linked to a vault, which can't be read on that Machine. Save the value itself in Saved Secrets, or start on another Machine of your own.`,
     conflict: `The preset and the Agent select different saved secrets for '${name}'.`,
     missing: `Select a saved secret for '${name}' to start on another person's Machine.`,
   };
   return refuse('saved_secret_unavailable', errors[reason], { name, reason });
 }
+
+export type RestrictedStartSecretRevisionsV1 = ReadonlyMap<string, number | 'linked_to_vault'>;
 
 /** This person's own rules for where a Skill is on, and what this device knows about the start they apply to. */
 export type RestrictedStartSkillRulesV1 = Readonly<{
@@ -214,8 +217,9 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
         & Readonly<{ rows: readonly Pick<DaemonProviderModelProjectionGroupV1['rows'][number], 'ref' | 'descriptor'>[] }>)[] }>>;
   /** Null when the Home never recorded the account's kind, undefined when the requester has no such account. */
   readConnectedAccountKind?(account: QualifiedConnectedAccountRef): Promise<ConnectedServiceCredentialKind | null | undefined>;
-  /** One fresh observation of the selected Profile and Agent defaults. Unavailable resources are absent. */
-  readSavedSecretRevisions(resourceIds: readonly string[]): Promise<ReadonlyMap<string, number>>;
+  /** One fresh observation of the selected Profile and Agent defaults. Unavailable resources are absent. Only a Machine with
+   *  this person's own sign-in to a vault can read a value that stays there. */
+  readSavedSecretRevisions(resourceIds: readonly string[]): Promise<RestrictedStartSecretRevisionsV1>;
   /** The values of saved secrets that the Agent uses inside a longer value. Unavailable ones are absent. */
   readSavedSecretValues(refs: readonly string[]): Promise<ReadonlyMap<string, string>>;
   /** This person's default accounts for the Agent, which that Machine can't read. */
@@ -343,6 +347,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   for (const [name, { ref, resourceId }] of defaults) {
     const revision = reviewedRevisions.get(ref) ?? revisions?.get(resourceId);
     if (revision === undefined) return refuseSavedSecret(name, 'unavailable');
+    if (revision === 'linked_to_vault') return refuseSavedSecret(name, revision);
     bindings[name] = { ref, revision };
   }
   if (refusal) return refusal;

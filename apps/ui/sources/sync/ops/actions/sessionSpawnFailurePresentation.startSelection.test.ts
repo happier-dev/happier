@@ -21,6 +21,16 @@ it.each([
   for (const placement of ['inline', 'details'] as const) expect(resolveSessionSpawnNewActionFailureMessage(failure, placement)).toBe(t(key));
 });
 
+it.each([
+  { reason: 'linked_to_vault', key: 'newSession.startSecretLinkedToVault' },
+  { reason: 'not_shareable', key: 'newSession.startSecretNotShareable' },
+  { reason: 'unavailable', key: 'newSession.startSecretUnavailable' },
+] as const)('names the saved secret a start is refused for: $reason', ({ reason, key }) => {
+  const failure = { ok: false, errorCode: 'saved_secret_unavailable', error: 'saved_secret_unavailable', effectAttempted: false,
+    details: { name: 'DB_PASSWORD', reason } } as const;
+  expect(resolveSessionSpawnNewActionFailureMessage(failure)).toBe(t(key, { name: 'DB_PASSWORD' }));
+});
+
 it('says why the chosen folder did not take the new Session', () => {
   const refusal = (errorCode: string) => ({ type: 'error', code: 'organization_invalid', retryable: false,
     failureCause: { phase: 'session.organization', errorClass: 'Error', errorCode, httpStatus: null } } as const);

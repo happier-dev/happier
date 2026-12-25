@@ -67,6 +67,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   const materialRequests: string[][] = [];
   let removedResourceId: string | null = null;
   let failResourceId: string | null = null;
+  let linkedResourceId: string | null = null;
   vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
     const url = new URL(String(input));
     expect(url.origin).toBe(serverHttpBaseUrl);
@@ -94,7 +95,9 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
       if (`GET ${target.pathname}${target.search} HTTP/1.1`.length > 8190) return { status: 431 };
       if (failResourceId && selected.includes(failResourceId)) return { status: 503 };
       return { status: 200, data: { resources: materials.resources.filter(row => 'resourceId' in row
-        && selected.includes(row.resourceId) && row.resourceId !== removedResourceId) } };
+        && selected.includes(row.resourceId) && row.resourceId !== removedResourceId).map(row => 'resourceId' in row && row.resourceId === linkedResourceId
+        ? { ...row, storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: row.resourceId, mode: 'plain', content: { v: 2, name: row.resourceId, kind: 'token',
+          source: { kind: 'external', contribution: { pluginId: 'example.vault', localId: 'vault' }, account: 'account', reference: 'vault://item/db' } } }) } : row) } };
     }
     throw new Error(`Unexpected requester Home read: ${url.pathname}`);
   });
@@ -122,6 +125,13 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   removedResourceId = last.resourceId;
   await expect(prepare()).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
     effectAttempted: false, details: { name: last.name, reason: 'unavailable' } });
+  // A value that stays in a vault can't go to that Machine, and the start says so.
+  removedResourceId = null;
+  linkedResourceId = last.resourceId;
+  await expect(prepare()).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
+    effectAttempted: false, details: { name: last.name, reason: 'linked_to_vault' } });
+  linkedResourceId = null;
+  materialRequests.splice(readsPerStart);
   const selected = selections.map(({ resourceId }) => resourceId);
   expect(materialRequests).toHaveLength(readsPerStart);
   expect(materialRequests.flat()).toEqual(selected);

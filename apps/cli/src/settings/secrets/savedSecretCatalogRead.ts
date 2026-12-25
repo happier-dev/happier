@@ -15,6 +15,7 @@ import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/proto
 
 import type { SavedSecretResourceContentV1, SavedSecretResourceMaterialV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SAVED_SECRET_VAULT_READ_PHASE_V1 } from '@happier-dev/protocol/plugins/contributions/secretSources';
+import type { RestrictedStartSecretRevisionsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 import { resolveServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
@@ -503,17 +504,19 @@ function createExactSavedSecretOperation(input: ExactSavedSecretOperationV1) {
 /** Pin selected scalar resources together, retaining no plaintext beyond this admission. */
 export async function readExactSavedSecretResourceRevisionsForOperation(input: ExactSavedSecretOperationV1 & Readonly<{
   resourceIds: readonly string[];
-}>): Promise<ReadonlyMap<string, number>> {
+}>): Promise<RestrictedStartSecretRevisionsV1> {
   const admission = createExactSavedSecretOperation(input);
   const references = input.resourceIds.map(resourceId => ({ ref: formatSharedSavedSecretRefV1(resourceId), required: false }));
   try {
     const snapshot = await readSavedSecretCatalogForOperation({ ...admission, references, signal: input.signal });
     const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext: admission.operationContext });
-    const revisions = new Map<string, number>();
+    const revisions = new Map<string, number | 'linked_to_vault'>();
     for (const resource of snapshot.savedSecretResources ?? []) {
       input.signal?.throwIfAborted();
-      const material = materializer.resolve(formatSharedSavedSecretRefV1(resource.resourceId));
-      if (material.status === 'ready' && material.source === 'shared_resource') revisions.set(resource.resourceId, resource.revision);
+      const material = materializer.resolveContent(formatSharedSavedSecretRefV1(resource.resourceId));
+      if (material.status === 'ready' && material.source === 'shared_resource') {
+        revisions.set(resource.resourceId, material.content.v === 1 ? resource.revision : 'linked_to_vault');
+      }
     }
     if (!await input.isCurrent()) throw new Error('saved_secret_account_lifetime_changed');
     input.signal?.throwIfAborted();

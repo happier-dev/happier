@@ -9,6 +9,7 @@ import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATE
     type SharedHostedCredentialListInputV1, type SharedSavedSecretListInputV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
+import type { RestrictedStartSecretRevisionsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requestHomeDomain, type HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
@@ -279,14 +280,14 @@ export async function readSelectedSavedSecretRevisionsInContext(
     context: SavedSecretReferenceAccountContext,
     resourceIds: readonly string[],
     signal?: AbortSignal,
-): Promise<ReadonlyMap<string, number>> {
+): Promise<RestrictedStartSecretRevisionsV1> {
     if (resourceIds.length === 0) return new Map();
     const references = new Map(resourceIds.map(id => [formatSharedSavedSecretRefV1(id), id]));
     const read = await readSavedSecretContents(context, [...references.keys()], signal, { selection: 'readable' });
-    const revisions = new Map<string, number>();
+    const revisions = new Map<string, number | 'linked_to_vault'>();
     if (read.ok) {
         for (const [ref, material] of read.contents) {
-            if (material.content.v === 1) revisions.set(references.get(ref)!, material.revision);
+            revisions.set(references.get(ref)!, material.content.v === 1 ? material.revision : 'linked_to_vault');
         }
     }
     return revisions;

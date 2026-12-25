@@ -258,6 +258,11 @@ function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; 
     if (result.errorCode === 'role_target_unavailable') return t('newSession.startRoleUnavailable');
     if (result.errorCode === 'crew_not_found') return t('crews.sessionStartUnavailable');
     if (result.errorCode === 'connected_account_selection_conflict') return t('newSession.startPresetAccountsConflict');
+    if (result.errorCode === 'saved_secret_unavailable' && isRecord(result.details) && typeof result.details.name === 'string') {
+        const { name, reason } = result.details;
+        return t(reason === 'linked_to_vault' ? 'newSession.startSecretLinkedToVault'
+            : reason === 'not_shareable' ? 'newSession.startSecretNotShareable' : 'newSession.startSecretUnavailable', { name });
+    }
     if (result.errorCode !== 'target_unavailable') return null;
     const crewRow = describeCrewRowStartRefusal(result.errorCode, result.details);
     if (crewRow) return crewRow;
