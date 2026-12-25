@@ -1094,7 +1094,9 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
-  it.each(['launch', 'credential', 'cloud-runs', 'metadata-only'] as const)('authors a complete Agent37 preset launch without executable or native discovery (%s)', async mode => {
+  it.each(['launch', 'credential', 'cloud-runs', 'cloud-runs-off', 'cloud-runs-key-refused', 'cloud-runs-preset-refused', 'metadata-only'] as const)('authors a complete Agent37 preset launch without executable or native discovery (%s)', async mode => {
+    const cloudRuns = mode.startsWith('cloud-runs');
+    let refused = 0;
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://agent37-preset-author.example.test',
@@ -1111,7 +1113,8 @@ describe('mounted managed configurator', () => {
     }] }) });
     const { ManagedMachinePresetCreateInputV1Schema, PresetMutationResultV1Schema } =
       await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
-    harness.answer(serverId, '/v1/machines/presets/create', { select: value => ({
+    harness.answer(serverId, '/v1/machines/presets/create', { select: value => mode === 'cloud-runs-preset-refused' && refused++ === 0
+      ? { status: 503, body: { error: 'unavailable' } } : ({
       body: PresetMutationResultV1Schema.parse({ kind: 'saved', preset: {
         ...ManagedMachinePresetCreateInputV1Schema.parse(value), revision: 1,
       } }),
@@ -1122,13 +1125,14 @@ describe('mounted managed configurator', () => {
     harness.answer(serverId, '/v1/account/saved-secrets/resources', { select: body => {
       const input = body as (typeof secrets)[number] | undefined;
       if (!input?.resourceId) return { body: { resources: [] } };
+      if (mode === 'cloud-runs-key-refused' && refused++ === 0) return { status: 403, body: { error: 'forbidden' } };
       secrets.push(input);
       return { body: { resourceId: input.resourceId, revision: 1 } };
     } });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
       provisioner={buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: 'agent37' })} presetOnly
-      {...(mode === 'credential' || mode === 'cloud-runs' ? { initialOptionsSelectors: { kind: 'default', size: '2-4', region: 'us' } } : {})} />);
+      {...(mode === 'credential' || cloudRuns ? { initialOptionsSelectors: { kind: 'default', size: '2-4', region: 'us' } } : {})} />);
     try {
       if (mode === 'metadata-only') {
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.prepare.switch')).not.toBeNull());
@@ -1147,12 +1151,19 @@ describe('mounted managed configurator', () => {
       // Nothing to allow until an account is chosen.
       expect(screen.findByTestId('managed-config.cloudRuns.switch')).toBeNull();
       await act(async () => picker.props.onPatch({ '0': account }));
-      if (mode === 'cloud-runs') {
+      if (cloudRuns) {
         const toggle = () => screen.tree.findByProps({ testID: 'managed-config.cloudRuns.switch' }).props as
           { value: boolean; disabled?: boolean; onValueChange: (next: boolean) => void };
         await waitForHomeGovernance(() => expect(toggle()).toMatchObject({ value: false, disabled: false }));
         await act(async () => toggle().onValueChange(true));
         await waitForHomeGovernance(() => expect(toggle().value, screen.getTextContent()).toBe(true));
+        if (mode === 'cloud-runs-off') {
+          await act(async () => toggle().onValueChange(false));
+          await waitForHomeGovernance(() => expect(toggle().value).toBe(false));
+        }
+        // The switch only remembers the wish: the Home can read no key before Save.
+        await flushHookEffects();
+        expect(harness.requestsFor('/v1/account/saved-secrets/resources').filter(request => request.input !== undefined)).toHaveLength(0);
       }
       if (mode === 'launch') {
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.field:kind'), screen.getTextContent()).not.toBeNull());
@@ -1163,19 +1174,29 @@ describe('mounted managed configurator', () => {
       }
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
       await screen.pressByTestIdAsync('managed-config.create');
-      await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(1));
+      if (mode === 'cloud-runs-key-refused' || mode === 'cloud-runs-preset-refused') {
+        // Without the key nothing is saved; with it, the next Save uses that same key.
+        await waitForHomeGovernance(() => expect(screen.findByTestId(mode === 'cloud-runs-key-refused'
+          ? 'managed-config.cloudRuns.failed' : 'managed-config.error'), screen.getTextContent()).not.toBeNull());
+        expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(mode === 'cloud-runs-key-refused' ? 0 : 1);
+        expect(secrets).toHaveLength(mode === 'cloud-runs-key-refused' ? 0 : 1);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('managed-config.create');
+      }
+      await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(mode === 'cloud-runs-preset-refused' ? 2 : 1));
       // A preset saved with an image wanted opens its page to build it; any other only opens.
       await waitForHomeGovernance(() => expect(route.replace).toHaveBeenCalledTimes(1));
       expect(String(route.replace.mock.lastCall?.[0]).endsWith('&buildImage=1')).toBe(mode === 'launch');
-      const saved = ManagedMachinePresetCreateInputV1Schema.parse(harness.requestsFor('/v1/machines/presets/create')[0]?.input);
+      const saved = ManagedMachinePresetCreateInputV1Schema.parse(harness.requestsFor('/v1/machines/presets/create').at(-1)?.input);
       if (saved.content.t !== 'plain') throw new Error('Expected plain preset content');
       expect(ManagedMachinePresetContentV1Schema.parse(saved.content.v).launch).toMatchObject({
         provider: { pluginId: manifest.id, localId: 'agent37' }, choices: { kind: 'default', size: '2-4', region: 'us' },
         credentials: [{ purpose: { consumer: { pluginId: manifest.id, localId: 'agent37' }, purpose: 'cloud-api' }, account }],
       });
-      expect(secrets).toHaveLength(mode === 'cloud-runs' ? 1 : 0);
+      const allowed = cloudRuns && mode !== 'cloud-runs-off';
+      expect(secrets).toHaveLength(allowed ? 1 : 0);
       expect(ManagedMachinePresetContentV1Schema.parse(saved.content.v).hostedProviderSecretRef)
-        .toEqual(mode === 'cloud-runs' ? { resourceId: secrets[0]!.resourceId, resourceRevision: 1 } : undefined);
+        .toEqual(allowed ? { resourceId: secrets[0]!.resourceId, resourceRevision: 1 } : undefined);
       expect(harness.requestsFor('/v4/connect/qualified/credential')).toHaveLength(0);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(0);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);
@@ -1464,6 +1485,7 @@ describe('mounted managed configurator', () => {
       if (allow) {
         await act(async () => cloudRuns()!.onValueChange(true));
         await waitForHomeGovernance(() => expect(cloudRuns()!.value).toBe(true));
+        expect(secrets).toHaveLength(0);
         // The Home may now create this computer and start it again.
         const said = screen.getTextContent();
         expect(said.includes(t('managedOneOff.noMachineNeededHome', { home: 'Compute', provider: 'E2B' }))).toBe(!identity);

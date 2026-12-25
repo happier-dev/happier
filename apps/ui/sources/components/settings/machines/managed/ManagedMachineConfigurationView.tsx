@@ -85,7 +85,7 @@ import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plu
 import { readMachineSetupRecipeInputState } from './machineSetupRecipeInputsModel';
 import { isAuthoritativeScopedSnapshotRefusal } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { ManagedScopeRow } from './ManagedScopeRow';
-import { MachinePresetCloudRunsSection, MachinePresetCloudRunsStart } from './MachinePresetCloudRunsSection';
+import { allowMachinePresetCloudRuns, MachinePresetCloudRunsSection, MachinePresetCloudRunsStart } from './MachinePresetCloudRunsSection';
 import { canHomeManageProvider, readHomeRunnableProviderAccount } from './managedProvisionerKind';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { ManagedPresetControllerSection } from './ManagedPresetControllerSection';
@@ -265,7 +265,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A setup-only preset uses this editor for its name and setup, with no provider.
     const setupOnlyEdit = props.presetOnly === true && !props.provisioner && (!!props.presetId || !!props.presetContinuation);
     const createsSetupOnly = setupOnlyEdit && !props.presetId;
-    const [cloudRunsChoice, setCloudRunsChoice] = React.useState<Readonly<{ account: QualifiedConnectedAccountRef; pin: HostedWorkerSecretPinV1 | null }> | null>(null);
+    const [cloudRunsChoice, setCloudRunsChoice] = React.useState<Readonly<{ account: QualifiedConnectedAccountRef; wanted: boolean }> | null>(null);
+    const [cloudRunsFailure, setCloudRunsFailure] = React.useState<string | null>(null);
     const [setupOnlyDraft, setSetupOnlyDraft] = React.useState<MachinePresetEditDraft | null>(null);
     const [preset, setPreset] = React.useState<OpenedManagedMachinePresetV1 | null>(null);
     const creationPreset = hasOpenedManagedMachinePresetCreationV1(preset) ? preset : undefined;
@@ -988,8 +989,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // The permission is about one provider account, so choosing another account leaves the saved one behind.
     const savedCloudRuns = cloudRunsAccount && !(savedCloudRunsAccount && sameQualifiedConnectedAccountRef(cloudRunsAccount, savedCloudRunsAccount))
         ? null : preset?.hostedProviderSecretRef ?? null;
-    const cloudRuns = cloudRunsAccount && cloudRunsChoice && sameQualifiedConnectedAccountRef(cloudRunsChoice.account, cloudRunsAccount)
-        ? cloudRunsChoice.pin : savedCloudRuns;
+    // The switch only remembers what the person wants; `save` gives the permission just before the preset that names it.
+    const cloudRunsAsked = cloudRunsAccount && cloudRunsChoice && sameQualifiedConnectedAccountRef(cloudRunsChoice.account, cloudRunsAccount)
+        ? cloudRunsChoice.wanted : null;
+    const cloudRuns = cloudRunsAsked ?? savedCloudRuns !== null;
     const presetRetention = draft?.override?.retention ?? draft?.preset?.retention;
     // A preset is reusable; this creation's absolute deadline remains only in its one-off draft.
     const reusablePresetRetention = presetRetention?.kind === 'deadline' ? undefined : presetRetention;
@@ -997,7 +1000,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const beyondPreset = presetRetention?.kind === 'deadline' || draft?.enrollmentIdentity?.kind === 'dedicatedDaemonUser'
         && draft.enrollmentIdentity.adminAccessAtCreation !== MANAGED_SERVER_ENROLLMENT_IDENTITY_V1.adminAccessAtCreation;
     // Saved with that permission, the Home creates this computer from the preset and starts it again by itself.
-    const mayCreateFromSavedPreset = !props.presetOnly && !!cloudRunsAccount && !!cloudRuns && hostedMode === 'plain';
+    const mayCreateFromSavedPreset = !props.presetOnly && !!cloudRunsAccount && cloudRuns && hostedMode === 'plain';
     const createsFromSavedPreset = mayCreateFromSavedPreset && !beyondPreset;
     // Turning Keep an image ready on is asking for one: the saved preset's own page starts and shows that build.
     const wantsImage = draft?.preparation?.enabled === true && preset?.preparation?.enabled !== true;
@@ -1034,6 +1037,17 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     };
     const save = async (then?: (saved: OpenedManagedMachinePresetV1) => void) => {
         if (!saveLaunch || !catalog.homeId || !activeBinding?.isCurrent() || !presetClient || !maySave) return;
+        let cloudRunsPin = cloudRuns ? savedCloudRuns : null;
+        if (cloudRunsAsked && cloudRunsAccount) {
+            setBusy(true); setError(null); setCloudRunsFailure(null);
+            const abort = new AbortController(); mutationAbort.current = abort;
+            // A Save tried again finds the key the last one made, so there is never a second.
+            const allowed = await allowMachinePresetCloudRuns({ lifetime: activeBinding, account: cloudRunsAccount, accountName: cloudRunsAccountName,
+                keep: savedCloudRuns, shouldContinue: () => !abort.signal.aborted });
+            if (abort.signal.aborted || !activeBinding.isCurrent()) return;
+            if (!allowed.pin) { setBusy(false); setCloudRunsFailure(allowed.failure); return; }
+            cloudRunsPin = allowed.pin;
+        }
         // Editing this preset's choices keeps the private content this editor doesn't show (Project files, Credential broker):
         // the update replaces the whole private body.
         const kept = draft?.preset && preset?.id === draft.preset.id ? preset : null;
@@ -1042,7 +1056,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const saveDraft: MachinePresetEditDraft = { name: saveLaunch.name, setup: draft?.setup, preparation: draft?.preparation,
             ...(kept?.projectFiles ? { projectFiles: kept.projectFiles } : {}),
             ...(kept?.credentialBroker === true ? { credentialBroker: true } : {}),
-            ...((props.presetOnly || cloudRunsAccount) && cloudRuns ? { hostedProviderSecretRef: cloudRuns } : {}),
+            ...((props.presetOnly || cloudRunsAccount) && cloudRunsPin ? { hostedProviderSecretRef: cloudRunsPin } : {}),
             creation: { launch: existingLaunchName === undefined ? saveLaunch : { ...saveLaunch, name: existingLaunchName },
                 ...(draft?.controllerPoolId ? { controllerPoolId: draft.controllerPoolId }
                 : { controller: props.presetOnly ? draft?.controller : facts?.controller }),
@@ -1205,6 +1219,13 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     };
     const billedAccountPresentation = credentialPresentations['credential:0'];
     const billedAccount = billedAccountPresentation?.serviceFallback ? undefined : billedAccountPresentation?.primaryLabel;
+    // What the person calls the account the Home would use.
+    const cloudRunsAccountName = (props.presetOnly && cloudRunsAccount
+        ? credentialPresentations[`credential-choice:${actionInputOptionValueKey(cloudRunsAccount)}`]?.primaryLabel : billedAccount) ?? title;
+    const cloudRunsAtSave = { wanted: cloudRuns, failed: cloudRunsFailure, onChange: (wanted: boolean) => {
+        setCloudRunsFailure(null);
+        if (cloudRunsAccount) setCloudRunsChoice({ account: cloudRunsAccount, wanted });
+    } };
     // A local machine's receipt already says where it runs and that nobody bills it.
     // A flow step's footer note is one quiet line (lab o-2 "Vercel bills fathom directly"); the receipt keeps the sentence.
     const billingFootnote = billing?.location === 'cloud' && billedAccountPresentation
@@ -1852,8 +1873,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 hint={flowSavesPreset && draft.name.trim() ? t('managedOneOff.savePresetHintChecked', { name: draft.name.trim() }) : t('managedOneOff.savePresetHint')}
                 checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={busy} />}
             {cloudRunsAccount && activeBinding ? <MachinePresetCloudRunsSection testID="managed-config.cloudRuns" presentation="flow" lifetime={activeBinding}
-                account={cloudRunsAccount} value={cloudRuns} disabled={busy} accountName={billedAccount ?? title}
-                onChange={pin => setCloudRunsChoice({ account: cloudRunsAccount, pin })} /> : null}
+                account={cloudRunsAccount} value={cloudRunsAsked === null ? savedCloudRuns : null} disabled={busy} accountName={cloudRunsAccountName} atSave={cloudRunsAtSave} /> : null}
             {mayCreateFromSavedPreset && beyondPreset ? <ManagedFlowFactLine testID="managed-config.flow.without-preset"
                 text={t('managedOneOff.createdWithoutPreset')} /> : null}
             </>}
@@ -1977,9 +1997,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     onValueChange={enabled => setDraft(current => current ? { ...current, preparation: { ...current.preparation, enabled } } : current)} />} />
         </ItemGroup> : null}
         {cloudRunsAccount && activeBinding ? <MachinePresetCloudRunsSection testID="managed-config.cloudRuns" lifetime={activeBinding}
-            account={cloudRunsAccount} value={cloudRuns} disabled={busy}
-            accountName={credentialPresentations[`credential-choice:${actionInputOptionValueKey(cloudRunsAccount)}`]?.primaryLabel ?? title}
-            onChange={pin => setCloudRunsChoice({ account: cloudRunsAccount, pin })} /> : null}
+            account={cloudRunsAccount} value={cloudRunsAsked === null ? savedCloudRuns : null} disabled={busy} accountName={cloudRunsAccountName} atSave={cloudRunsAtSave} /> : null}
         {draft && props.presetOnly && props.presetFor !== 'isolation' ? <ItemGroup title={t('machinePresets.runningAtOnce')} description={receipt.cost?.kind === 'local' ? undefined : t('machinePresets.limitHelp')}>
             <ManagedFieldRow testID="managed-config.limit" row={managedPresetLimitRow({ limit, disabled: busy,
                 onChange: next => { if (activeBinding?.isCurrent()) setLimit(next); } })} />

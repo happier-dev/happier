@@ -3,7 +3,7 @@ import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/sett
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 import { readHomeSentenceName } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
-import { useHostedWorkerSecretChoice } from '@/components/secrets/useHostedWorkerSecretChoice';
+import { allowHostedWorkerAccount, useHostedWorkerSecretChoice, type HostedWorkerSecretGrant } from '@/components/secrets/useHostedWorkerSecretChoice';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -14,6 +14,19 @@ import { t } from '@/text';
 import { ManagedFlowSwitchLine } from './ManagedFlowSwitchLine';
 
 const CLOUD_RUNS_CONSENT = { service: 'always_on', purpose: 'cloud_machine_wake' } as const;
+const NOTHING_CHOSEN = () => undefined;
+
+/** The permission a form's switch asked for, made when that form is saved. `keep` is the one its preset already names. */
+export function allowMachinePresetCloudRuns(input: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    account: QualifiedConnectedAccountRef;
+    accountName: string;
+    keep: HostedWorkerSecretPinV1 | null;
+    shouldContinue: () => boolean;
+}>): Promise<HostedWorkerSecretGrant> {
+    const { accountName, ...request } = input;
+    return allowHostedWorkerAccount({ ...request, consent: CLOUD_RUNS_CONSENT, name: t('machinePresets.cloudRunsSecretName', { account: accountName }) });
+}
 
 /**
  * "Allow cloud runs": whether the person's Home may use the provider account this preset names to create and start its
@@ -27,28 +40,36 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
     accountName: string;
     value: HostedWorkerSecretPinV1 | null;
     disabled?: boolean;
-    onChange: (next: HostedWorkerSecretPinV1 | null) => void;
     /** On a creation step it is one switch line under "Also save as a preset"; the preset's own page gives it a section. */
     presentation?: 'flow';
-}>) {
-    const { value } = props;
+}> & (Readonly<{
+    /** The press itself gives the permission. */
+    onChange: (next: HostedWorkerSecretPinV1 | null) => void;
+    atSave?: never;
+}> | Readonly<{
+    onChange?: never;
+    /** In a form the switch only remembers the wish; its Save gives the permission (`allowMachinePresetCloudRuns`). */
+    atSave: Readonly<{ wanted: boolean; failed: string | null; onChange: (wanted: boolean) => void }>;
+}>)) {
+    const { value, atSave } = props;
     const { read, retry, allow, saving, saveFailed } = useHostedWorkerSecretChoice({
-        lifetime: props.lifetime, consent: CLOUD_RUNS_CONSENT, account: props.account, value, onChange: props.onChange,
+        lifetime: props.lifetime, consent: CLOUD_RUNS_CONSENT, account: props.account, value, onChange: props.onChange ?? NOTHING_CHOSEN,
     });
     // The Home uses that key as it is saved now, also under a new name or value; only one its own list no longer has is lost.
     const lost = value !== null && read.status === 'ready' && !read.choices.some(choice => choice.resourceId === value.resourceId);
-    const allowed = value !== null && !lost;
+    const allowed = (atSave ? atSave.wanted : value !== null) && !lost;
     const title = t('machinePresets.cloudRuns');
     const help = t('machinePresets.cloudRunsHelp', { home: readHomeSentenceName(props.lifetime.scope.serverId), account: props.accountName });
     const disabled = props.disabled === true || saving || !allowed && read.status !== 'ready';
     const change = (next: boolean) => {
-        if (next) void allow(t('machinePresets.cloudRunsSecretName', { account: props.accountName }));
-        else props.onChange(null);
+        if (atSave) atSave.onChange(next);
+        else if (next) void allow(t('machinePresets.cloudRunsSecretName', { account: props.accountName }));
+        else props.onChange?.(null);
     };
     const failure = <>
         {lost && !saving ? <SurfaceStateCard testID={`${props.testID}.lost`} size="line" kind="unavailable"
             title={t('session.startFailure.cause.credential_unavailable')} diagnosticCode="credential_unavailable" /> : null}
-        <CloudRunsFailure testID={props.testID} unavailable={read.status === 'failed' ? read.code : null} failed={saveFailed} retry={retry} />
+        <CloudRunsFailure testID={props.testID} unavailable={read.status === 'failed' ? read.code : null} failed={atSave ? atSave.failed : saveFailed} retry={retry} />
     </>;
     if (props.presentation === 'flow') return <>
         <ManagedFlowSwitchLine testID={`${props.testID}.switch`} label={title} description={help} value={allowed || saving} disabled={disabled} onChange={change} />

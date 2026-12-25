@@ -34,6 +34,87 @@ function readErrorCode(error: unknown): string {
   return typeof code === 'string' && code ? code : 'unknown_error';
 }
 
+type ConsentedMaterial = Pick<Parameters<typeof createSavedSecretResource>[0], 'value' | 'source'>;
+
+/** The key the Home may now use, or why there is none; `failure: null` is the person declining the terms. */
+export type HostedWorkerSecretGrant = Readonly<{ pin: HostedWorkerSecretPinV1 }> | Readonly<{ pin: null; failure: string | null }>;
+
+type ConsentedSecretInput = Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  consent: HostedWorkerSecretConsentV1;
+  /** What the person knows it by. */
+  name: string;
+  /** False once whoever asked is gone: no further request is sent. */
+  shouldContinue: () => boolean;
+}>;
+
+async function createConsentedSecret(input: ConsentedSecretInput & Readonly<{ material: ConsentedMaterial }>): Promise<HostedWorkerSecretGrant> {
+  const { lifetime } = input;
+  try {
+    const create = (termsAcceptance?: {
+      version: typeof HAPPIER_CLOUD_TERMS_VERSION;
+    }) =>
+      createSavedSecretResource({
+        scope: lifetime.scope,
+        name: input.name,
+        kind: 'token',
+        ...input.material,
+        accountGrants: [],
+        teamGrants: [],
+        groupGrants: [],
+        hostedWorkerConsents: [input.consent],
+        ...(termsAcceptance ? { termsAcceptance } : {}),
+      });
+    let result = await create();
+    if (
+      !result.ok &&
+      ('failure' in result ? result.failure?.code : result.reason) ===
+        'terms_acceptance_required'
+    ) {
+      const accepted = await requestHostedTermsAcceptance(
+        undefined,
+        tLoose(
+          'settingsAccount.nativePassword.cloudHostedSecretTermsConsent',
+        ),
+      );
+      if (accepted && input.shouldContinue() && lifetime.isCurrent())
+        result = await create({ version: HAPPIER_CLOUD_TERMS_VERSION });
+    }
+    const ref = result.ok ? parseSavedSecretRefV1(result.resourceRef) : null;
+    if (result.ok && ref?.kind === 'shared_resource')
+      return { pin: { resourceId: ref.resourceId, resourceRevision: result.revision } };
+    const failure = result.ok
+      ? 'invalid_action_output'
+      : (('failure' in result ? result.failure?.code : undefined) ?? result.reason);
+    // Declining the terms is the person's answer, not a failure.
+    return { pin: null, failure: failure === 'terms_acceptance_required' ? null : failure };
+  } catch (error) {
+    return { pin: null, failure: readErrorCode(error) };
+  }
+}
+
+/**
+ * Lets the Home use a connected account, for a form whose own Save decides it. It reads the Home's list first, so a Save
+ * tried again uses the key the last try made: `keep` while the Home still has it, else the account's link, else a new one.
+ */
+export async function allowHostedWorkerAccount(input: ConsentedSecretInput & Readonly<{
+  account: QualifiedConnectedAccountRef;
+  keep: HostedWorkerSecretPinV1 | null;
+}>): Promise<HostedWorkerSecretGrant> {
+  const { account, keep, lifetime } = input;
+  try {
+    const read = await readHostedWorkerAccountSecretChoices(lifetime.scope, input.consent.purpose, account);
+    if (!read.ok) return { pin: null, failure: homeDomainFailureCode(read.failure) };
+    if (keep && read.choices.some(choice => choice.resourceId === keep.resourceId)) return { pin: keep };
+    const linked = read.choices.find(choice => choice.linked);
+    if (linked) return { pin: { resourceId: linked.resourceId, resourceRevision: linked.revision } };
+  } catch (error) {
+    return { pin: null, failure: readErrorCode(error) };
+  }
+  if (!input.shouldContinue() || !lifetime.isCurrent()) return { pin: null, failure: null };
+  return createConsentedSecret({ ...input, material: { source: { kind: 'qualified-connected-account', ref: account } } });
+}
+
 /**
  * The one owner of choosing a saved secret the Home may read for one consented purpose: it lists only the person's
  * own tokens carrying exactly that consent, picks the only one, and saves a new token with that consent after the
@@ -135,67 +216,18 @@ export function useHostedWorkerSecretChoice(
   );
 
   /** Saves the token, or the link to a connected account, with this one consent and chooses it; true once chosen. */
-  const saveConsented = async (
-    material: Pick<Parameters<typeof createSavedSecretResource>[0], 'value' | 'source'>,
-    name: string,
-  ): Promise<boolean> => {
+  const saveConsented = async (material: ConsentedMaterial, name: string): Promise<boolean> => {
     if (saving) return false;
     setSaving(true);
     setSaveFailed(null);
-    let failure: string | null = null;
-    let saved: HostedWorkerSecretPinV1 | null = null;
-    try {
-      const create = (termsAcceptance?: {
-        version: typeof HAPPIER_CLOUD_TERMS_VERSION;
-      }) =>
-        createSavedSecretResource({
-          scope: lifetime.scope,
-          name,
-          kind: 'token',
-          ...material,
-          accountGrants: [],
-          teamGrants: [],
-          groupGrants: [],
-          hostedWorkerConsents: [{ service, purpose }],
-          ...(termsAcceptance ? { termsAcceptance } : {}),
-        });
-      let result = await create();
-      if (
-        !result.ok &&
-        ('failure' in result ? result.failure?.code : result.reason) ===
-          'terms_acceptance_required'
-      ) {
-        const accepted = await requestHostedTermsAcceptance(
-          undefined,
-          tLoose(
-            'settingsAccount.nativePassword.cloudHostedSecretTermsConsent',
-          ),
-        );
-        if (accepted && shouldContinue() && lifetime.isCurrent())
-          result = await create({ version: HAPPIER_CLOUD_TERMS_VERSION });
-      }
-      const ref = result.ok ? parseSavedSecretRefV1(result.resourceRef) : null;
-      if (result.ok && ref?.kind === 'shared_resource')
-        saved = {
-          resourceId: ref.resourceId,
-          resourceRevision: result.revision,
-        };
-      else
-        failure = result.ok
-          ? 'invalid_action_output'
-          : (('failure' in result ? result.failure?.code : undefined) ??
-            result.reason);
-    } catch (error) {
-      failure = readErrorCode(error);
-    }
+    const saved = await createConsentedSecret({ lifetime, consent: { service, purpose }, material, name, shouldContinue });
     if (!shouldContinue() || !lifetime.isCurrent()) return false;
     setSaving(false);
-    if (!saved) {
-      // Declining the terms is the person's answer, not a failure.
-      setSaveFailed(failure === 'terms_acceptance_required' ? null : failure);
+    if (!saved.pin) {
+      setSaveFailed(saved.failure);
       return false;
     }
-    onChange(saved);
+    onChange(saved.pin);
     retry();
     return true;
   };
