@@ -445,7 +445,8 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         } else if (sql.startsWith('SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension')) {
             process.stdout.write(state.mode === 'amcheckMissing' ? 'f\n' : 't\n');
         } else if (sql.startsWith('SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class')) {
-            if (selectedDatabase !== state.names[0]) throw new Error('unexpected_restore_database');
+            // A restore keeps the database it replaced, so a later one finds that beside the one it asks about.
+            if (!state.names.includes(selectedDatabase)) throw new Error('unexpected_restore_database');
             process.stdout.write(state.mode === 'emptyDatabase' ? 'f\n' : 't\n');
         } else if (sql === 'CREATE EXTENSION IF NOT EXISTS amcheck') {
             if (argv.includes('--username=restore-stage')) throw new Error('restricted_stage_installation');
