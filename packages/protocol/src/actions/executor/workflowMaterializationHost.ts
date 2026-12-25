@@ -48,7 +48,7 @@ function object(value: unknown): Readonly<Record<string, unknown>> | null {
 
 /** Captures one exact-machine catalog observation for one admission. */
 export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializationHostDepsV1) {
-  return async (target: MachineTarget): Promise<Materialization> => {
+  return async (target: MachineTarget): Promise<Materialization & Readonly<{ readUnpreparedAgent: (checked: object) => string | undefined }>> => {
     const call = (method: string, request: unknown) => deps.callMachineAction({
       machineId: target.machineId, method, request, ...(target.signal ? { signal: target.signal } : {}),
     });
