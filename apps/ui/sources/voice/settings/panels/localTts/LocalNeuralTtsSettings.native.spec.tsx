@@ -445,6 +445,18 @@ describe('LocalNeuralTtsSettings (native)', () => {
     expect(setKokoro).not.toHaveBeenCalled();
   });
 
+  it('shows the pack default as selected when the installed pack does not have the stored voice', async () => {
+    const { tree } = await renderScreen(<LocalNeuralTtsSettings
+      cfgKokoro={{ ...previewConfig, voiceId: 'retired' }}
+      setKokoro={vi.fn()}
+      networkTimeoutMs={1000}
+    />);
+    const voiceMenu = () => tree.root.findAllByType(DropdownMenu)
+      .find((node) => node.props.itemTrigger?.title === t('settingsVoice.local.kokoro.voice.title'));
+    await waitForTestEvent(tree.subscribe, () => voiceMenu()?.props.items, items => items?.length === 1);
+    expect(voiceMenu()?.props.selectedId).toBe('af_heart');
+  });
+
   it('keeps voice preview outside the selectable row with named button semantics', async () => {
     const { LocalNeuralTtsSettings } = await import('./LocalNeuralTtsSettings.native');
     const setKokoro = vi.fn();

@@ -42,14 +42,14 @@ describe('resolveDaemonTtsVoiceSelection', () => {
     });
   });
 
-  it('fails closed when the stored voice disappeared instead of falling back to the declared default', () => {
+  it('selects the declared default, which the pack speaks with, when it does not have the stored voice', () => {
     expect(resolveDaemonTtsVoiceSelection({
       packId: 'acme.voice/tts-pack',
       configuredVoiceId: 'retired',
       statuses: [status()],
     })).toEqual({
       voices: status().voices,
-      selectedVoiceId: null,
+      selectedVoiceId: 'bright',
     });
   });
 

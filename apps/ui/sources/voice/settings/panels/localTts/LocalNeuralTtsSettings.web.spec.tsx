@@ -142,7 +142,7 @@ describe('LocalNeuralTtsSettings (web)', () => {
         expect(setKokoro).toHaveBeenCalledWith({ ...cfgKokoro, voiceId: 'calm' });
     });
 
-    it('renders the exact selected daemon pack catalog and fails closed for a retired stored voice', async () => {
+    it('renders the exact selected daemon pack catalog and shows its default as selected for a retired stored voice', async () => {
         function DaemonSettings({ voiceId }: { voiceId: string | null }) {
             const controller = useDaemonVoiceModelCatalogState({ refreshKey: 'tts-machine' });
             return <DaemonVoiceModelCatalogProvider value={controller}>
@@ -170,10 +170,10 @@ describe('LocalNeuralTtsSettings (web)', () => {
 
         const retired = await render('retired');
         expect(retired.props.items.map((item: { id: string }) => item.id)).toEqual(['calm', 'bright']);
-        expect(retired.props.selectedId).toBe('');
+        expect(retired.props.selectedId).toBe('bright');
         const firstItem = retired.props.items[0];
         const detailFormatter = retired.props.itemTrigger?.detailFormatter;
         if (!firstItem || !detailFormatter) throw new Error('Voice selection detail missing');
-        expect(detailFormatter(firstItem)).toBe(t('common.unavailable'));
+        expect(detailFormatter(firstItem)).toBe('Bright');
     });
 });

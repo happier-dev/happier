@@ -27,23 +27,31 @@ export function getKokoroVoiceCatalog(
   }));
 }
 
+/** The voice a pack speaks with: the stored one while the pack has it, otherwise the pack's default. */
+export function resolveKokoroVoice(
+  manifest: Pick<ModelPackManifest, 'voices' | 'defaultVoiceId'>,
+  voiceId: string | null | undefined,
+  speakerCount?: number | null,
+): ModelPackVoiceCatalogEntry | null {
+  const catalog = getKokoroVoiceCatalog(manifest, speakerCount);
+  const stored = voiceId?.trim();
+  const defaultId = manifest.defaultVoiceId || catalog[0]?.id;
+  return catalog.find((voice) => voice.id === stored)
+    ?? catalog.find((voice) => `sid:${voice.sid}` === stored)
+    ?? catalog.find((voice) => voice.id === defaultId)
+    ?? null;
+}
+
 /** One speaker-identity decision for daemon and both native platforms. */
 export function resolveKokoroVoiceSid(
   manifest: Pick<ModelPackManifest, 'voices' | 'defaultVoiceId'>,
   voiceId: string | null | undefined,
   speakerCount?: number | null,
 ): number {
-  const catalog = getKokoroVoiceCatalog(manifest, speakerCount);
-  const requested = voiceId?.trim() || manifest.defaultVoiceId || catalog[0]?.id;
-  const declared = catalog.find((voice) => voice.id === requested);
-  let sid = declared?.sid;
-  if (!manifest.voices?.length && requested && /^sid:(0|[1-9]\d*)$/.test(requested)) {
-    sid = Number(requested.slice(4));
-  }
+  const sid = resolveKokoroVoice(manifest, voiceId, speakerCount)?.sid;
   if (
     sid === undefined || !Number.isSafeInteger(sid) || sid < 0
     || (speakerCount != null && (!Number.isInteger(speakerCount) || sid >= speakerCount))
-    || (!manifest.voices?.length && speakerCount == null)
   ) throw new Error('kokoro_voice_unavailable');
   return sid;
 }

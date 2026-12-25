@@ -24,6 +24,7 @@ import { resolveKokoroDaemonTtsPackId } from '@/voice/kokoro/assets/resolveKokor
 import { resolveModelPackManifestUrl } from '@/voice/modelPacks/manifests';
 import { isKokoroRuntimeSupported } from '@/voice/kokoro/runtime/kokoroSupport';
 import { BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
+import { resolveKokoroVoice } from '@happier-dev/protocol/modelPacks/kokoro';
 import { useRealtimeCatalogPreview } from '../realtime/realtimeVoiceCatalogMenu';
 import { formatModelPackBuildLabel } from '@/voice/modelPacks/formatBuildLabel';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -87,7 +88,9 @@ export function LocalNeuralTtsSettings(props: {
   const voices = usesDaemonExecution ? daemonVoiceSelection.voices : deviceVoices;
   const effectiveVoiceId = usesDaemonExecution
     ? daemonVoiceSelection.selectedVoiceId
-    : props.cfgKokoro.voiceId ?? installSummary?.manifest?.defaultVoiceId ?? deviceVoices[0]?.id ?? null;
+    : resolveKokoroVoice({
+      voices: [...deviceVoices], defaultVoiceId: installSummary?.manifest?.defaultVoiceId,
+    }, props.cfgKokoro.voiceId)?.id ?? props.cfgKokoro.voiceId ?? null;
 
   const { previewingId: previewingVoiceId, playPreview, retirePreview } = useRealtimeCatalogPreview(
     BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID,

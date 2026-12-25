@@ -457,7 +457,7 @@ describe('packagedVoiceInferenceRuntime', () => {
         })).rejects.toMatchObject({ code: 'voice_inference_missing_tts_lexicon' });
     });
 
-    it('rejects unknown Kokoro voices and only accepts generic speakers within the loaded model count', async () => {
+    it('speaks with the default Kokoro voice when the loaded model does not have the stored one', async () => {
         const input = await createKokoroFixture();
         const generatedSids: number[] = [];
         vi.doMock('sherpa-onnx-node', () => ({
@@ -470,14 +470,10 @@ describe('packagedVoiceInferenceRuntime', () => {
             },
         }));
         const { voiceInferenceRuntimeEngine } = await import('./packagedVoiceInferenceRuntime');
-        await expect(voiceInferenceRuntimeEngine.synthesizeTts({ ...input, voiceId: 'unknown-voice' })).rejects.toMatchObject({
-            code: 'invalid_audio_input', message: 'voice_inference_tts_voice_unavailable',
-        });
+        await voiceInferenceRuntimeEngine.synthesizeTts({ ...input, voiceId: 'unknown-voice' });
         await voiceInferenceRuntimeEngine.synthesizeTts({ ...input, voiceId: 'sid:2' });
-        await expect(voiceInferenceRuntimeEngine.synthesizeTts({ ...input, voiceId: 'sid:3' })).rejects.toMatchObject({
-            code: 'invalid_audio_input', message: 'voice_inference_tts_voice_unavailable',
-        });
-        expect(generatedSids).toEqual([2]);
+        await voiceInferenceRuntimeEngine.synthesizeTts({ ...input, voiceId: 'sid:3' });
+        expect(generatedSids).toEqual([0, 2, 0]);
     });
 
     it('does not cache a Kokoro runtime when native construction finishes after cancellation', async () => {

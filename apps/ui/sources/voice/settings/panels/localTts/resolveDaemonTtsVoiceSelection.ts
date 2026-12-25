@@ -4,6 +4,7 @@ import type {
   ModelPackVoiceCatalogEntry,
 } from '@happier-dev/protocol/modelPacks/manifest';
 import { resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import { resolveKokoroVoice } from '@happier-dev/protocol/modelPacks/kokoro';
 
 export type DaemonTtsVoiceSelection = Readonly<{
   voices: readonly ModelPackVoiceCatalogEntry[];
@@ -12,9 +13,8 @@ export type DaemonTtsVoiceSelection = Readonly<{
 
 /**
  * Resolves the voice picker from the selected daemon pack's projected status.
- * A stored selection that disappeared is deliberately not replaced by the
- * default: the user must choose a currently declared voice before another
- * request can be admitted with that stale intent.
+ * A stored voice the pack does not have shows the pack's default as selected,
+ * because that is the voice the pack then speaks with.
  */
 export function resolveDaemonTtsVoiceSelection(input: Readonly<{
   packId: string;
@@ -27,26 +27,9 @@ export function resolveDaemonTtsVoiceSelection(input: Readonly<{
     && resolveCanonicalModelPackId(candidate.packId) === canonicalPackId
   ));
   const voices = status?.voices ?? [];
-  const configuredVoiceId = typeof input.configuredVoiceId === 'string'
-    && input.configuredVoiceId.trim().length > 0
-    ? input.configuredVoiceId.trim()
-    : null;
-
-  if (configuredVoiceId !== null) {
-    return {
-      voices,
-      selectedVoiceId: voices.some((voice) => voice.id === configuredVoiceId)
-        ? configuredVoiceId
-        : null,
-    };
-  }
-
-  const declaredDefault = status?.defaultVoiceId ?? null;
-  return {
-    voices,
-    selectedVoiceId: declaredDefault !== null
-      && voices.some((voice) => voice.id === declaredDefault)
-      ? declaredDefault
-      : null,
-  };
+  const selected = resolveKokoroVoice(
+    { voices: [...voices], defaultVoiceId: status?.defaultVoiceId ?? undefined },
+    input.configuredVoiceId,
+  );
+  return { voices, selectedVoiceId: selected?.id ?? null };
 }
