@@ -179,6 +179,8 @@ export function AgentInputChipPickerPanel(
                     testID={`agent-input-chip-picker.option:${option.id}`}
                     title={option.label}
                     subtitle={option.subtitle}
+                    // The choice's description is the only place its consequence is said.
+                    subtitleLines={0}
                     icon={option.icon}
                     selected={props.selectedOptionId === option.id}
                     disabled={option.disabled}

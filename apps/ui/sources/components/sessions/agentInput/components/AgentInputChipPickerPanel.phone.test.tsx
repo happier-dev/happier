@@ -54,6 +54,25 @@ const panelStyle = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
 // blocked says why under the strip (the desktop rail's heading, from the same section), and the sheet hugs its
 // content instead of holding a fixed 640 px with the rest blank.
 describe('Agent picker at phone width', () => {
+  it('shows the whole description of a plain choice', async () => {
+    const subtitle = 'Refuses tools that aren’t listed without asking. Some Agents still read files.';
+    const screen = await renderScreen(
+      <AgentInputChipPickerPanel
+        title="Other tools"
+        maxHeight={460}
+        selectedOptionId="ask"
+        onSelect={() => {}}
+        onRequestClose={() => {}}
+        options={[{ id: 'ask', label: 'Ask first' }, { id: 'deny', label: 'Deny', subtitle }]}
+      />,
+    );
+    const drawn = screen
+      .findAllByType('Text' as never)
+      .filter((node) => [node.props.children].flat().join('') === subtitle);
+    expect(drawn).not.toHaveLength(0);
+    expect(drawn.map((node) => node.props.numberOfLines)).toEqual(drawn.map(() => undefined));
+  });
+
   it('says once why the dimmed Agents cannot be chosen and hugs its content', async () => {
     const screen = await renderScreen(
       <AgentInputChipPickerPanel
