@@ -9,7 +9,7 @@ test('protocol-backed website source commands prepare their canonical workspace 
   // without invoking preparation, which publishes shared workspace outputs.
   assert.equal(
     scripts['prepare:workspace-deps'],
-    'node ../../scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --for-component=apps/website',
+    'node ../../scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --for-component=apps/website --skip-plugin-publication',
   );
   for (const command of ['generate:plugin-manifest-schema', 'generate:marketplace-catalog', 'test:local', 'typecheck:local']) {
     assert.equal(scripts[`pre${command}`], 'pnpm --silent run prepare:workspace-deps', command);

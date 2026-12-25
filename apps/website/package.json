@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "tsc": "node ../../scripts/workspaces/runTypeScriptCli.mjs",
-    "prepare:workspace-deps": "node ../../scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --for-component=apps/website",
+    "prepare:workspace-deps": "node ../../scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --for-component=apps/website --skip-plugin-publication",
     "pregenerate:plugin-manifest-schema": "pnpm --silent run prepare:workspace-deps",
     "generate:plugin-manifest-schema": "node scripts/generate-plugin-manifest-schema.mjs",
     "pregenerate:marketplace-catalog": "pnpm --silent run prepare:workspace-deps",

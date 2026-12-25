@@ -519,6 +519,23 @@ test('the root package-build adapter prepares component dependency closures thro
   assert.deepEqual(result, { ok: true, built: ['cli', 'server'], skipped: [] });
 });
 
+// The website reads the Design plugin's sources. Publishing that plugin for the app builds every package
+// around it, so an error in one of those stopped website deploys (2026-12-25).
+test('a component that only reads plugin sources is prepared without publishing the plugins', async () => {
+  const selection = parseWorkspaceBuildArgs(['--for-component=apps/website', '--skip-plugin-publication']);
+  let published = false;
+  const result = await runWorkspacePackageBuild({
+    ...selection,
+    repoRoot: '/repo',
+    ensureWorkspacePackagesBuiltForComponentImpl: async () => ({
+      ok: true, built: ['@happier-dev/plugins-design'], skipped: [],
+    }),
+    publishBundledPluginArtifactsAfterWorkspaceBuildImpl: async () => { published = true; return false; },
+  });
+  assert.equal(published, false);
+  assert.deepEqual(result, { ok: true, built: ['@happier-dev/plugins-design'], skipped: [] });
+});
+
 test('the root package-build adapter publishes the deduplicated rebuilt union once after every build', async () => {
   const events = [];
   const env = { HAPPIER_DEV_TARGET_EXECUTION: '1' };

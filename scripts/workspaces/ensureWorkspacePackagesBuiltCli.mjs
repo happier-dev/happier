@@ -29,6 +29,8 @@ export async function runWorkspacePackageBuild({
   env = process.env,
   packageNames = [],
   componentDirs = [],
+  // A component that only reads plugin sources (the website) needs no plugin artifacts for the app.
+  skipPluginPublication = false,
   ensureWorkspacePackagesBuiltByNameImpl = ensureWorkspacePackagesBuiltByName,
   ensureWorkspacePackagesBuiltForComponentImpl = ensureWorkspacePackagesBuiltForComponent,
   publishBundledPluginArtifactsAfterWorkspaceBuildImpl = publishBundledPluginArtifactsAfterWorkspaceBuildDefault,
@@ -90,7 +92,7 @@ export async function runWorkspacePackageBuild({
   if (refreshed.length > 0) result.refreshed = refreshed;
   if (result.ok) {
     const workspaceNames = [...new Set([...preparedPackageNames, ...result.built, ...refreshed])];
-    const published = await publishBundledPluginArtifactsAfterWorkspaceBuildImpl({
+    const published = !skipPluginPublication && await publishBundledPluginArtifactsAfterWorkspaceBuildImpl({
       repoRoot,
       // Successful admission includes current dist trees whose separately-owned
       // plugin artifacts are absent. Compilation alone is not publication readiness.
@@ -133,18 +135,21 @@ export async function runWorkspacePackageBuild({
 export function parseWorkspaceBuildArgs(argv) {
   const packageNames = [];
   const componentDirs = [];
+  let skipPluginPublication = false;
   for (const argument of argv) {
     if (argument.startsWith('--for-component=')) {
       const componentDir = argument.slice('--for-component='.length).trim();
       if (!componentDir) throw new Error('--for-component requires a repository-relative path.');
       componentDirs.push(componentDir);
+    } else if (argument === '--skip-plugin-publication') {
+      skipPluginPublication = true;
     } else if (argument.startsWith('-')) {
       throw new Error(`Unknown workspace build option: ${argument}`);
     } else {
       packageNames.push(argument);
     }
   }
-  return { packageNames, componentDirs };
+  return { packageNames, componentDirs, ...(skipPluginPublication ? { skipPluginPublication } : {}) };
 }
 
 export async function main(argv = process.argv.slice(2)) {
