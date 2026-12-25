@@ -210,18 +210,18 @@ run_here() {
   said=-120
   while
     idle=$(idle_ticks); sleep 1; idle=$(($(idle_ticks) - idle))
-    free=$(awk '/^MemAvailable:/ { print int($2 / 1048576) }' /proc/meminfo)
-    [ "$free" -lt $((keep + need)) ] || [ "$idle" -lt "$(getconf CLK_TCK)" ]
+    free_memory
+    [ "$memory" -lt $((keep + need)) ] || [ "$idle" -lt "$(getconf CLK_TCK)" ]
   do
     if [ $((SECONDS - said)) -ge 120 ]; then
-      say "you are next; waiting for $need GB of memory and a CPU core ($free GB free, $keep GB stay reserved; $idle% of a core idle)"
+      say "you are next; waiting for $need GB of memory and a CPU core ($memory GB $what, $keep GB stay reserved; $idle% of a core idle)"
       said=$SECONDS
     fi
     # A large run waits outside the turn, so the small ones behind it go on.
     [ -z "$large" ] || { flock -u 8; sleep 5; flock 8; }
   done
   # A test takes a few seconds to reach its size. When memory is short, the next one waits for that.
-  if [ "$free" -lt $((keep + 30)) ]; then (sleep 4) >/dev/null 2>&1 & fi
+  if [ "$memory" -lt $((keep + 30)) ]; then (sleep 4) >/dev/null 2>&1 & fi
   exec 8>&-
   # Vitest starts several thread pools of one thread per CPU core, and pnpm asks for huge pages.
   # On a large host both cost more system time than the test itself.
@@ -279,6 +279,19 @@ disk_left_mb() {
 
 memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null; }
 
+# Sets memory to the GB a run can get now, and what to the words for it. All runs share a slice. Where that has a limit
+# of its own, it can be full while the host has memory left, and the system then kills a process of any run in it.
+free_memory() {
+  local slice left
+  slice=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/happier.slice/happier-jobs.slice
+  memory=$(memory_gb MemAvailable) what='of memory free'
+  # The limit less what is used, but files and lists that the system gives up when memory gets short count as free.
+  left=$(awk '$1 == "max" { exit } NF == 1 { left += seen++ ? -$1 : $1 }
+    $1 == "inactive_file" || $1 == "slab_reclaimable" { left += $2 }
+    END { if (seen > 1) print int(left / 1073741824) }' "$slice/memory.max" "$slice/memory.current" "$slice/memory.stat" 2>/dev/null)
+  if [ -n "$left" ] && [ "$left" -lt "${memory:-0}" ]; then memory=$left what='left for jobs'; fi
+}
+
 # How many runs a worker takes: one large one per 32 GB, which may use 16 GB, and one small one per 16 GB, which may
 # use 8 GB. Small are runs that name their test files and runs of a patch.
 default_places() { # size
@@ -305,7 +318,7 @@ probe_worker() { # caller size needs(docker, a type of computer, or both) places
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null && command -v rsync >/dev/null || { echo 'pnpm or rsync is missing'; return; }
   disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk left ($(($(free_disk_mb "$HOME") / 1000)) free, less what runs that just started will write), needs 20"; return; }
-  memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB of memory free, needs $(needed_memory "$2")"; return; }
+  free_memory; [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB $what, needs $(needed_memory "$2")"; return; }
   case "$3" in -|docker|*",$(uname -m)") ;; *) echo "its type is $(uname -m), needs ${3##*,}"; return ;; esac
   case "$3" in *docker*) docker info >/dev/null 2>&1 ;; esac || { echo 'Docker does not answer, a journey test needs it'; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
@@ -347,7 +360,7 @@ serve() { # checkout-id folder wait size places command...
   places=${places:-$(default_places "$size")} needed=$(needed_memory "$size")
   said=''
   while :; do
-    memory=$(memory_gb MemAvailable)
+    free_memory
     if ! gives_way "$size" && [ "${memory:-$needed}" -ge "$needed" ]; then
       for place in $(seq "$places"); do
         place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
@@ -519,7 +532,7 @@ run_there() {
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs link_modules lock free_disk_mb disk_left_mb memory_gb default_places needed_memory gives_way probe_worker list_files list_mirror names run_scoped build_native serve)
+  functions=$(declare -f say discard end_programs link_modules lock free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory gives_way probe_worker list_files list_mirror names run_scoped build_native serve)
   while :; do
     # name, ssh host, ssh config, places for large and for small runs, PATH, and whether it takes part in the automatic choice. Read again at each
     # try: a worker may be taken off the list while a run waits.

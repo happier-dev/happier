@@ -438,6 +438,41 @@ case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${ba
   assert.doesNotMatch(stderr, /waiting/);
 });
 
+test('a run waits while the slice of all runs is full, also when the host has memory left', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher: command } = checkout(t);
+  const awk = execFileSync('sh', ['-c', 'command -v awk'], { encoding: 'utf8' }).trim();
+  mkdirSync(join(base, 'slice'));
+  const slice = (limit, used) => {
+    for (const [name, text] of [['max', limit], ['current', used * 2 ** 30],
+      ['stat', `active_file ${9 * 2 ** 30}\ninactive_file ${2 ** 31}\nslab_reclaimable ${2 ** 30}`]]) {
+      writeFileSync(join(base, 'slice/memory.' + name), `${text}\n`);
+    }
+  };
+  // The host has 64 GB of free memory.
+  for (const bin of ['bin', 'worker-bin']) writeFileSync(join(base, bin, 'awk'), `#!/bin/bash
+case "$*" in *MemAvailable*/proc/meminfo) echo 64 ;; *) exec ${awk} "\${@/#*happier-jobs.slice/${base}/slice}" ;; esac
+`, { mode: 0o755 });
+  for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
+    execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
+  }
+  for (const [where, ...said] of [['--worker', 'w: 4 GB left for jobs, needs 20'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
+    slice(48 * 2 ** 30, 47);
+    const waiting = spawn(command, [where, '--large', '--', 'echo', 'ran'], { cwd: repo, env });
+    t.after(() => waiting.kill());
+    let stderr = '', stdout = '';
+    waiting.stdout.on('data', data => { stdout += data; });
+    waiting.stderr.on('data', data => { stderr += data; });
+    const ended = once(waiting, 'close');
+    while (!said.every(text => stderr.includes(text))) {
+      assert.equal(stdout, '', `${where} started: ${stderr}`);
+      await sleep(50, null, { signal: t.signal });
+    }
+    slice(...(where === '--worker' ? [48 * 2 ** 30, 20] : ['max', 47]));
+    assert.deepEqual(await ended, [0, null], stderr);
+    assert.equal(stdout, 'ran\n');
+  }
+});
+
 test('a worker takes as many small runs at once as its list entry says', { skip }, async t => {
   const { base, start, run } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
