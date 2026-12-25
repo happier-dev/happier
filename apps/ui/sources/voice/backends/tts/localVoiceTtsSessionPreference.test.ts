@@ -141,7 +141,7 @@ describe('local model Session voice consumption', () => {
       } });
       if (mode === 'shared') storage.setState({ sessions: { ...storage.getState().sessions,
         [target.id]: createSessionFixture({ id: target.id, serverId: homeId, accessLevel: 'view', canApprovePermissions: false,
-          metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null }),
+          metadataLayoutVersion: 1, metadata: { path: '', host: '' }, ownerMetadataView: null }),
       } });
       const cfg = readLocalConversationVoiceSettings(voiceSettingsParse({ providerId: 'local_conversation' }));
       const failed = vi.fn();

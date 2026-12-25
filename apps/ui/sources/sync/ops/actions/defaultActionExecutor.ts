@@ -7525,7 +7525,7 @@ function readActionInvocationSessionId(actionId: ActionId, input: unknown, conte
     const record = readRecord(input);
     const operand = readActionSessionTargetField(record, field);
     return readNonEmptyString(operand === undefined && field === 'sessionId' && defaultsToSession && !readNonEmptyString(record.sessionTitle)
-        ? context?.defaultSessionId : operand);
+        ? context?.defaultSessionId : operand) ?? null;
 }
 
 /** A Session known on several Homes says so, because the caller can choose one; any other unknown Home is unavailable. */

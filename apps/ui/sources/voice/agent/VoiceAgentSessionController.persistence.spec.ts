@@ -1989,7 +1989,8 @@ describe('retained global Voice Run authority', () => {
         throw new Error(`Unexpected retained Run RPC: ${method}`);
       });
       const settings = normalizeVoiceSettingsLocalDelta({
-        voice: { providers: { local_conversation: { schemaVersion: 1, config: { agent: { rootSessionPolicy: 'continue' } } } } },
+        voice: { ...storage.getState().settings.voice,
+          providers: { local_conversation: { schemaVersion: 1, config: { agent: { rootSessionPolicy: 'continue' } } } } },
       }, storage.getState().settings);
       if (!('voiceSettingsV1' in settings)) throw new Error('Expected the canonical Voice settings projection');
       harness = await createStandaloneVoicePolicyHarness({ mode: 'off', dispatch, initializeSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,

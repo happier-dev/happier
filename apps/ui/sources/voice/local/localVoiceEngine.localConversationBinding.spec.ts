@@ -6,6 +6,7 @@ import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -362,7 +363,7 @@ describe('local voice engine local conversation binding', () => {
     });
 
     async function startOnUnseededSession(input: Readonly<{ access?: Parameters<typeof createSessionFixture>[0];
-        ownerPart?: Parameters<typeof createSessionFixture>[0]['ownerMetadataView']; agent?: Readonly<Record<string, unknown>>;
+        ownerPart?: ReturnType<typeof createSessionFixture>['ownerMetadataView']; agent?: Readonly<Record<string, unknown>>;
         machines?: Record<string, ReturnType<typeof createAnsweredMachineFixture>> }>) {
         await configureAgentMode();
         const storage = await getStorage();
@@ -376,10 +377,10 @@ describe('local voice engine local conversation binding', () => {
                     agent: { ...config.agent, ...input.agent } } } } } },
         });
         const listed = createSessionFixture({ id: 'session-new', serverId: localVoiceHomeId, active: true, presence: 'online',
-            metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null, ...input.access });
+            metadataLayoutVersion: 1, metadata: { path: '', host: '' }, ownerMetadataView: null, ...input.access });
         storage.getState().applySessions([listed]);
-        replaceLocalVoiceSessionHttpSeed('session-new',
-            createPlainSessionByIdResponseFixture({ ...listed, ownerMetadataView: input.ownerPart ?? null }).session);
+        replaceLocalVoiceSessionHttpSeed('session-new', SessionCurrentProjectionRecordV1Schema.parse(
+            createPlainSessionByIdResponseFixture({ ...listed, ownerMetadataView: input.ownerPart ?? null }).session));
         const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
         const lifecycle = createVoiceSessionLifecycleController();
         lifecycle.setConfiguredProviderId('local_conversation');

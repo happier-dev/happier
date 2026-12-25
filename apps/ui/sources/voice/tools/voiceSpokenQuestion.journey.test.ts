@@ -86,7 +86,11 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         approvalsCreate: ({ request }) => createApprovalArtifact({ request, accountId, read, create: async (artifactId, header, body, idScope) =>
             (await account.createArtifactDocument({ artifactId, header, body, idScope })).artifact }),
         isApprovalExecutionOriginCurrent: async () => true,
-        approvalsGet: async ({ artifactId }) => ApprovalRequestSchema.parse(JSON.parse((await read(artifactId))!.body!)),
+        approvalsGet: async ({ artifactId }) => {
+            const body = (await read(artifactId))?.body;
+            if (typeof body !== 'string') throw new Error('Expected the saved request');
+            return ApprovalRequestSchema.parse(JSON.parse(body));
+        },
         approvalsUpdate: ({ artifactId, request, expectedStatus }) => writeApprovalRequestArtifact({ artifactId, request, expectedStatus, read,
             write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis, undefined, { savedBy: null }) }),
         // The Machine took the start and nothing says yet whether the Session is there.
@@ -250,7 +254,9 @@ describe('What Voice asks aloud before it does something', () => {
             executionTarget: { serverId: 'srv_voice_asks', machineId: MACHINE }, directory: { kind: 'managed' } });
         expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
         expect(asked.summary).toContain('OpenCode');
-        const [{ actionArgs }] = call.requests() as [{ actionArgs: Record<string, unknown> }];
+        const [request] = call.requests();
+        if (!request || !('actionArgs' in request)) throw new Error('Expected the Action request');
+        const { actionArgs } = request;
         expect(actionArgs).toMatchObject({ agentTarget: { kind: 'agent', identity: { localId: 'opencode' } } });
         expect(actionArgs).not.toHaveProperty('spokenAgentName');
     });

@@ -124,7 +124,7 @@ export function resolvePluginSettingsTitle(pluginId: string, declaredDisplayName
 
 export function readAccountInstalledPluginDeclaration(
     plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number] | undefined,
-) {
+): PluginAccountInstalledPluginInstallation['declaration'] {
     return plugin?.installations.find(installation => installation.declaration)?.declaration ?? null;
 }
 

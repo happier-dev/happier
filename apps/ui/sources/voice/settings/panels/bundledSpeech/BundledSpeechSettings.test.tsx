@@ -442,6 +442,7 @@ describe('BundledSpeechSettings', () => {
     const { createBundledLocalTtsProviderSpec } = await import('./BundledSpeechSettings');
     const entry = createDefaultVoiceProviderRegistry().get(OPENAI_COMPAT_TTS_ID);
     if (!entry?.providerSettings) throw new Error('missing canonical speech entry');
+    const { providerSettings } = entry;
     const registrationToken = {};
     commitExternalVoiceProviderRegistration({
       token: registrationToken, pluginId: entry.pluginId, localId: 'tts', providerId: entry.providerId,
@@ -490,7 +491,7 @@ describe('BundledSpeechSettings', () => {
         replaceExternalVoiceProviderProjectionAuthority(null, registrationToken, new Map());
       } else {
         settingsActionState.voice = writeVoiceProviderSettingsConfig(voice, OPENAI_COMPAT_TTS_ID, {
-          ...entry.providerSettings.defaultConfig, baseUrl: 'https://speech.example/v1', model: 'new-model',
+          ...providerSettings.defaultConfig, baseUrl: 'https://speech.example/v1', model: 'new-model',
         });
       }
     });

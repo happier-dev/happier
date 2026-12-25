@@ -443,7 +443,8 @@ describe('createBundledRealtimeProviderRuntime', () => {
       const nativeCallsBeforeStalePrepare = configureNativeAudio.mock.calls.length;
       // Replay a genuinely produced retired id with a fresh operation signal;
       // stale ownership must refuse before another native lease is acquired.
-      await expect(deps.resources.prepare({ ...stalePreparation, signal: new AbortController().signal }))
+      await expect(deps.resources.prepare({ ...stalePreparation, session: { config: {}, safeMetadata: null },
+        signal: new AbortController().signal }))
         .rejects.toThrow('voice_transcript_attempt_ownership_mismatch');
       expect(configureNativeAudio).toHaveBeenCalledTimes(nativeCallsBeforeStalePrepare);
       pendingSdkClose = releaseClose;
@@ -679,8 +680,9 @@ describe('createBundledRealtimeProviderRuntime', () => {
     await resources.preflight!({
       controlSessionId: 'voice-global', attemptId: 1, request: {}, signal: new AbortController().signal,
     });
+    const session = { config: {}, safeMetadata: null };
     await resources.prepare({
-      controlSessionId: 'voice-global', attemptId: 1, request: {}, signal: new AbortController().signal,
+      controlSessionId: 'voice-global', attemptId: 1, request: {}, session, signal: new AbortController().signal,
     });
     await resources.release({ controlSessionId: 'voice-global', attemptId: 1, reason: { code: 'user_stop' } });
     await runtime.adapter.stop({ sessionId: 'voice-global' });
@@ -712,6 +714,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       controlSessionId: 'voice-global',
       attemptId: 2,
       request: {},
+      session,
       signal: new AbortController().signal,
     });
     await vi.waitFor(() => {
@@ -738,6 +741,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       controlSessionId: 'voice-global',
       attemptId: 3,
       request: {},
+      session,
       signal: new AbortController().signal,
     });
     await prepareAttemptB;
@@ -756,6 +760,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       controlSessionId: 'voice-global',
       attemptId: 2,
       request: {},
+      session,
       signal: new AbortController().signal,
     })).rejects.toThrow('voice_transcript_attempt_ownership_mismatch');
     expect(host.acquireDirectMediaConversation).toHaveBeenCalledTimes(acquisitionCountBeforeStaleAttempt);

@@ -15,9 +15,9 @@ describe('the computer a call names', () => {
     storage.setState({
       profileScope: { serverId, accountId: 'me' },
       machines: { [own.id]: own },
-      settings: { ...initial.settings, voice: { ...initial.settings.voice, executionMachine: { mode: 'fixed', machineId: own.id, autoMachineId: null } } },
+      settings: { ...initial.settings, voice: { ...initial.settings.voice, executionMachine: { mode: 'fixed', machineId: own.id } } },
       sessions: { shared: createSessionFixture({ id: 'shared', serverId, accessLevel: 'edit', canApprovePermissions: false,
-        metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null }) },
+        metadataLayoutVersion: 1, metadata: { path: '', host: '' }, ownerMetadataView: null }) },
     });
     expect(captureVoiceAttemptRecoveryTarget(null, { serverId, sessionId: 'shared' })).toMatchObject({ serverId, machineId: 'own-machine' });
   });

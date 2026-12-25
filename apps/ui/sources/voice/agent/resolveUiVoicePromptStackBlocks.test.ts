@@ -94,11 +94,11 @@ describe('qualified UI Voice prompt preparation', () => {
                 header: { v: 1, kind: 'prompt_doc.v2', title: id }, body: JSON.stringify({ v: 1, markdown: id, createdAtMs: 1, updatedAtMs: 1 }) });
             const shared = { serverId: account.serverId, accessLevel: 'edit' as const, canApprovePermissions: false };
             storage.setState({ sessions: { ...previousSessions,
-                current: createSessionFixture({ ...shared, id: 'current', metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null }),
+                current: createSessionFixture({ ...shared, id: 'current', metadataLayoutVersion: 1, metadata: { path: '', host: '' }, ownerMetadataView: null }),
                 // An older shared Session still shows a guest everything its owner chose.
                 older: createSessionFixture({ ...shared, id: 'older', metadata: { ...fixtureSessionMetadata, work: { promptStack: [entry('colleagues')] },
                     sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: 'The colleague’s notes.' } } }),
-                mine: createSessionFixture({ id: 'mine', serverId: account.serverId, metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null }) } });
+                mine: createSessionFixture({ id: 'mine', serverId: account.serverId, metadataLayoutVersion: 1, metadata: { path: '', host: '' }, ownerMetadataView: null }) } });
             const prepare = (sessionId: string) => resolveUiVoicePromptStackBlocks({ accountContext: account,
                 targetSessionAddress: { serverId: account.serverId, sessionId } });
             expect(await prepare('current')).toEqual(['my-voice']);

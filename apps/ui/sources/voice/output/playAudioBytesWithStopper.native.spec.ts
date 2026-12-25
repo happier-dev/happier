@@ -7,7 +7,9 @@ import { createDeferred, type Deferred } from '@/dev/testkit';
 const fileDelete = vi.fn<() => Promise<void>>(async () => {});
 const audioSession = createNativeVoicePcmCaptureHarness();
 const native = createVoiceEncodedAudioNativeBoundary();
-const nativeSdk = native.nativeModule(audioSession.nativeModule);
+type NativeSdk = ReturnType<typeof native.nativeModule>;
+/** One case takes a function away, like an older installed app. */
+const nativeSdk: { -readonly [Name in keyof NativeSdk]: NativeSdk[Name] } = native.nativeModule(audioSession.nativeModule);
 let nativeStarting: Deferred<void>;
 vi.mock('expo-modules-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('expo-modules-core')>();

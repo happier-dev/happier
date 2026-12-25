@@ -432,7 +432,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     const address = { serverId, sessionId: 'colleague-session' };
     // The Home gives the owner part, with computer, folder and choices, to the Session's owner only.
     const listed = createSessionFixture({ id: address.sessionId, serverId, active: true, presence: 'online', encryptionMode: 'plain',
-      metadataLayoutVersion: 1, metadata: { summary: { text: 'Fix the login page', updatedAt: 1 } }, ownerMetadataView: null,
+      metadataLayoutVersion: 1, metadata: { path: '', host: '', summary: { text: 'Fix the login page', updatedAt: 1 } }, ownerMetadataView: null,
       ...(owned ? {} : { accessLevel: 'edit' as const, canApprovePermissions: false }) });
     storage.getState().applySessions([...Object.values(storage.getState().sessions), listed]);
     const messages: Array<{ path: string; body: string }> = [];

@@ -112,6 +112,7 @@ const hostedVadBoundary = vi.hoisted(() => ({
   start: vi.fn(),
   options: null as HostedVadBoundaryOptions | null,
 }));
+const readAttachedVad = () => hostedVadBoundary.options;
 vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
   loadWebVad: async () => ({
     assetBaseUrl: 'https://app.example/assets/voice-vad/',
@@ -499,7 +500,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const [{ once }, { WebSocket, WebSocketServer },
       { createAccountProviderActionExecuteV1 }, { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 },
       { createPlainAccountEncryptionCurrentnessFixture }, { formatSharedSavedSecretRefV1 },
-      { normalizeCustomProviderTemplateV1 }, { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 }] = await Promise.all([
+      { normalizeCustomProviderTemplateV1 }, { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 }, { ProviderConnectionIdSchema }] = await Promise.all([
       import('node:events'), import('ws'),
       import('@happier-dev/protocol/providers/connections/accountProviderActionV1'),
       import('@happier-dev/protocol/providers/connections/connectionRowsV1'),
@@ -507,17 +508,18 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       import('@happier-dev/protocol/account/settings/savedSecretReferenceV1'),
       import('@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1'),
       import('@happier-dev/protocol/providers/capabilities/v1'),
+      import('@happier-dev/protocol/providers/ids'),
     ]);
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(server, 'listening');
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
-    const connectionId = 'pc_voice_loopback';
+    const connectionId = ProviderConnectionIdSchema.parse('pc_voice_loopback');
     const secretId = 'voice-loopback-key';
     const secretRef = formatSharedSavedSecretRefV1(secretId);
     const bearer = 'loopback-test-bearer';
     const handshakes: Readonly<{ url: string | undefined; protocol: string | undefined }>[] = [];
-    const connected = createDeferred<WebSocket>();
+    const connected = createDeferred<InstanceType<typeof WebSocket>>();
     const wire: string[] = [];
     server.on('connection', (socket, request) => {
       connected.resolve(socket);
@@ -834,7 +836,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         await vi.waitFor(() => expect(readReply()).toEqual([
           expect.objectContaining({ role: 'assistant', text: assistantReply }),
         ]));
-        const vad = hostedVadBoundary.options;
+        const vad = readAttachedVad();
         if (!vad) throw new Error('Hosted Voice did not attach the browser VAD');
         expect(vad.audioContext).toBe(context);
         expect(await vad.getStream()).toBe(browser.micStream);

@@ -1974,7 +1974,7 @@ describe('external Voice provider host composition', () => {
     ['of the person’s own whose owner part is not loaded yet', false, {}],
   ] as const)('asks a plugin provider to start in a Session %s: %s', async (_whose, starts, access) => {
     const session = createSessionFixture({ id: 'listed-only', serverId: preparationHome.home.id, active: true,
-      metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null, ...access });
+      metadataLayoutVersion: 1, metadata: { path: '', host: '' }, ownerMetadataView: null, ...access });
     const previousSessions = storage.getState().sessions;
     onTestFinished(() => storage.setState({ sessions: previousSessions }));
     storage.setState({ sessions: { ...previousSessions, [session.id]: session } });

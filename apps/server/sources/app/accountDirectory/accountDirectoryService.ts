@@ -54,6 +54,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { getHomeEnrollmentTokenRecipientProfile, readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { admitAccountPrivateLabelWriteInTx, projectAccountPrivateLabelForRecipientV1 } from '@/app/encryption/accountPrivateLabelContent';
 
 const UTF8_ENCODER = new TextEncoder();
@@ -135,16 +136,24 @@ function requireAdmittedHomeLabel(
     throw new AccountDirectoryError("invalid_request", "Invalid Home label");
 }
 
+function requireHomeLabelMode(account: Readonly<{ encryptionMode: string }>) {
+    const resolved = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
+    if (resolved.status !== "ready") {
+        throw new AccountDirectoryError("label_mode_mismatch", "Home label needs an Account with a known encryption mode");
+    }
+    return resolved.mode;
+}
+
 function mapHomeRow(
     row: HomeDirectoryEntryRow,
     preferredHomeServerIdentityId: string | null,
-    account: Readonly<{ id: string; encryptionMode: "plain" | "e2ee" }>,
+    account: Readonly<{ id: string; encryptionMode: string }>,
 ) {
     const descriptor = mapDescriptor(row.connectionDescriptor);
     const label = row.label === "" ? null : (() => {
         const projected = projectAccountPrivateLabelForRecipientV1({
             serialized: row.label,
-            mode: account.encryptionMode,
+            mode: requireHomeLabelMode(account),
             recipientAccountId: account.id,
         });
         if (projected.kind === "available") return projected.label;
@@ -266,7 +275,7 @@ async function upsertAccountHomeDirectoryEntryInTx(
             : serializePrivateLabelStoredV1(requireAdmittedHomeLabel(
                 await admitAccountPrivateLabelWriteInTx(tx, {
                     accountId: params.accountId,
-                    mode: account.encryptionMode,
+                    mode: requireHomeLabelMode(account),
                     stored: params.label,
                 }),
             ));
