@@ -65,8 +65,8 @@ console.log(readFileSync(process.argv.at(-1), 'utf8'));
       ...Object.fromEntries(DEEPSEC_CLAUDE_ROUTE_ENV_KEYS.map(key => [key, ''])), ...route } });
     const settings = JSON.parse(stdout);
     expect(settings.apiKeyHelper).toBe(helper);
-    expect(['BEDROCK', 'VERTEX', 'FOUNDRY', 'MANTLE', 'ANTHROPIC_AWS', 'ANTHROPIC_GOOGLE_CLOUD', 'GATEWAY']
-      .map(name => settings.env[`CLAUDE_CODE_USE_${name}`])).toEqual(Array(7).fill(cloud));
+    expect(['BEDROCK', 'VERTEX', 'FOUNDRY', 'MANTLE', 'ANTHROPIC_AWS', 'ANTHROPIC_GOOGLE_CLOUD', 'GATEWAY', 'GATEWAY_AUTH']
+      .map(name => settings.env[`CLAUDE_CODE_USE_${name}`])).toEqual(Array(8).fill(cloud));
   });
 
   it.each([

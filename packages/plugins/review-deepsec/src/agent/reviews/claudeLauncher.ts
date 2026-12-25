@@ -19,6 +19,7 @@ export const DEEPSEC_CLAUDE_ROUTE_ENV_KEYS = Object.freeze([
 const CLAUDE_CLOUD_ENV_KEYS = [
   'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE',
   'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_GATEWAY',
+  'CLAUDE_CODE_USE_GATEWAY_AUTH',
 ] as const;
 
 /** Source of the launcher file; `executable` is the absolute Claude binary DeepSec bundles. */
