@@ -28,14 +28,14 @@ function openShell({
   const { window } = new JSDOM(html, {
     url: 'http://localhost/',
     runScripts: 'dangerously',
-    beforeParse(win) {
+    beforeParse(win: Pick<Window, 'localStorage' | 'matchMedia'>) {
       if (stored !== undefined) {
         win.localStorage.setItem(
           getPersistenceStorageWebKey(LOCAL_SETTINGS_STORAGE_KEY),
           JSON.stringify(stored),
         );
       }
-      win.matchMedia = ((query: string) => ({
+      win.matchMedia = (query) => ({
         matches: query.includes('prefers-color-scheme: dark')
           ? systemDark
           : query.includes('prefers-color-scheme: light')
@@ -44,9 +44,13 @@ function openShell({
               ? reducedMotion
               : query === 'all',
         media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
         addEventListener() {},
         removeEventListener() {},
-      })) as unknown as typeof win.matchMedia;
+        dispatchEvent: () => true,
+      });
     },
   });
   const applies = (element: Element) => {

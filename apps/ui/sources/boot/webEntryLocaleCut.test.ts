@@ -27,12 +27,13 @@ function transformIndexForPlatform(platform: 'web' | 'ios' | 'android', envOverr
             cache: { using: () => undefined },
             caller: (cb?: (caller: { platform: string }) => unknown) => cb?.({ platform }),
         });
+        const caller = { name: 'metro', platform, isDev: false };
         const step1 = babel.transformSync(source, {
             filename: indexPath,
             babelrc: false,
             configFile: false,
             ...cfg,
-            caller: { name: 'metro', platform, isDev: false },
+            caller,
         });
         expect(step1?.code).toBeTruthy();
         const step2 = babel.transformSync(step1!.code!, {

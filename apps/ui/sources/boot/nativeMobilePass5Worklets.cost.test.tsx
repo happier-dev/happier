@@ -228,6 +228,7 @@ describe('W31-Q Native Mobile Pass 5 — Reanimated Worklet Deps, Per-Frame Meas
         const line = {
             id: 'line-1',
             sourceIndex: 0,
+            hunkIndex: 0,
             kind: 'add' as const,
             oldLine: null,
             newLine: 1,
@@ -239,7 +240,6 @@ describe('W31-Q Native Mobile Pass 5 — Reanimated Worklet Deps, Per-Frame Meas
         const screen = await renderScreen(
             <CodeLineRow
                 line={line}
-                advancedTokens={null}
                 selected={false}
                 liveTintOpacity={liveTintOpacity}
             />,

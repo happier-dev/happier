@@ -58,9 +58,9 @@ describe('session navigation while typing', () => {
 
     it.each(['browser', 'desktop'] as const)('reports no Mac alternative conflicts on the %s host', webHost => {
         const overrides = {
-            'session.visible.next': [{ binding: 'Ctrl+Alt+PageDown', platforms: ['macos'] as const, allowInEditable: true }],
-            'session.visible.previous': [{ binding: 'Ctrl+Alt+PageUp', platforms: ['macos'] as const, allowInEditable: true }],
-        };
+            'session.visible.next': [{ binding: 'Ctrl+Alt+PageDown', platforms: ['macos'], allowInEditable: true }],
+            'session.visible.previous': [{ binding: 'Ctrl+Alt+PageUp', platforms: ['macos'], allowInEditable: true }],
+        } satisfies Parameters<typeof buildKeyboardShortcutSettingsModel>[0]['settings']['keyboardShortcutOverridesV1'];
         const model = buildKeyboardShortcutSettingsModel({
             settings: { ...settings, keyboardShortcutOverridesV1: overrides },
             platform: 'macos', surface: 'web', webHost,

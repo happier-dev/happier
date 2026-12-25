@@ -61,7 +61,7 @@ function resolveDependency(originModulePath: string, specifier: string, platform
     resolveAsset: () => null,
     resolveHasteModule: () => null,
     resolveHastePackage: () => null,
-    redirectModulePath: (modulePath) => modulePath,
+    redirectModulePath: (modulePath: string) => modulePath,
     unstable_logWarning: (message) => { throw new Error(message); },
   };
   // Babel's module-resolver rewrites the app alias before Metro resolves it.

@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createKeyboardShortcutDispatcher } from './runtime';
-import type { KeyboardCommandId, KeyboardPlatform, KeyboardWebHost, KeybindingRule, NormalizedKeyboardEvent } from './types';
+import type { KeyboardPlatform, KeyboardWebHost, NormalizedKeyboardEvent } from './types';
 
 function chord(key: string, modifier: 'ctrl' | 'alt' | 'meta'): NormalizedKeyboardEvent {
     return { key, code: /^\d$/.test(key) ? `Digit${key}` : `Key${key.toUpperCase()}`, ctrlKey: modifier === 'ctrl', altKey: modifier === 'alt', metaKey: modifier === 'meta', shiftKey: false, repeat: false, isComposing: false };
 }
 
-function harness(platform: KeyboardPlatform, webHost: KeyboardWebHost, editable = false, overrides: Partial<Record<KeyboardCommandId, readonly KeybindingRule[]>> = {}) {
+function harness(platform: KeyboardPlatform, webHost: KeyboardWebHost, editable = false, overrides: Parameters<typeof createKeyboardShortcutDispatcher>[0]['overrides'] = {}) {
     const select = vi.fn();
     const open = vi.fn();
     const tab = vi.fn();

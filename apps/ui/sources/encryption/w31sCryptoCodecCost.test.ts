@@ -46,7 +46,7 @@ describe('W31-S UI crypto/digest/codec cost contracts & byte-equality', () => {
             const importKeySpy = vi.spyOn(webcrypto.subtle, 'importKey');
             const signSpy = vi.spyOn(webcrypto.subtle, 'sign');
             const expoDigestSpy = vi.fn(async (_algo: string, data: Uint8Array) => {
-                const out = await webcrypto.subtle.digest('SHA-512', data);
+                const out = await webcrypto.subtle.digest('SHA-512', new Uint8Array(data));
                 return out;
             });
 
@@ -99,7 +99,7 @@ describe('W31-S UI crypto/digest/codec cost contracts & byte-equality', () => {
 
         it('matches Node HMAC-SHA512 byte-for-byte on the native/digest fallback path', async () => {
             const expoDigestSpy = vi.fn(async (_algo: string, data: Uint8Array) => {
-                const out = await webcrypto.subtle.digest('SHA-512', data);
+                const out = await webcrypto.subtle.digest('SHA-512', new Uint8Array(data));
                 return out;
             });
 
