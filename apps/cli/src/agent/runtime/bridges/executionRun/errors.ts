@@ -39,7 +39,9 @@ export function markExecutionRunStartPreparationFailure(
   const code = readRpcErrorCode(error) ?? readExecutionRunErrorCode(error) ?? fallbackCode;
   const phase = 'execution.run.start';
   const cause = projectActionFailureCauseV1(failure, phase);
-  logger.warn('[EXECUTION RUN] Start preparation failed', { code });
+  // Happier's own refusal says why. Any other error may quote private content, so only its kind is logged.
+  logger.warn('[EXECUTION RUN] Start preparation failed', { code,
+    reason: 'executionRunErrorCode' in failure ? readExecutionRunErrorMessage(failure) : cause.errorClass });
   return withActionFailureCauseDiagnostic(Object.assign(failure, {
     rpcErrorCode: code,
     details: withExecutionRunStartFailureDetails(details, 'noRunCreated'),

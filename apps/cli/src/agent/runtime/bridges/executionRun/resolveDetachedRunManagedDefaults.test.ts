@@ -13,6 +13,9 @@ import { configuration } from '@/configuration';
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createCustomAcpAdmittedRuntimeFixture } from '@/plugins/testkit/customAcp';
+import type { ExecutionRunManagerStartParams } from './executionRunTypes';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import * as persistence from '@/persistence';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
@@ -225,8 +228,11 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
   }
 });
 
-it('takes only the account an encrypted guest named, without asking for their accounts here', async () => {
-  onTestFinished(() => { vi.restoreAllMocks(); });
+/** A background Run of an encrypted guest without a Session, on somebody else's computer. */
+async function createGuestRun() {
+  const runtime = await createCustomAcpAdmittedRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.opencode'] } });
+  onTestFinished(async () => { vi.restoreAllMocks(); await runtime.dispose(); });
   const catalogReads: string[] = [];
   const key = tweetnacl.box.keyPair();
   const f = await createProjectSessionRuntimeFixture({ serverId: 'guest-home', serverUrl: 'https://guest-home.test',
@@ -242,15 +248,21 @@ it('takes only the account an encrypted guest named, without asking for their ac
       return undefined;
     } });
   expect(f.bootstrap.settingsWithheld).toBe(true);
-  const start = (connectedServices: ConnectedServiceBindingsV2) => resolveDetachedRunManagedDefaults({
-    sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, connectedServices,
+  const start = (connectedServices: ConnectedServiceBindingsV2 | undefined, backendTarget: ExecutionRunManagerStartParams['backendTarget'] = { kind: 'builtInAgent', agentId: 'claude' }) =>
+    resolveDetachedRunManagedDefaults({ sessionId: null, intent: 'agent', backendTarget, connectedServices,
     // What this computer can read belongs to its owner and never stands in for the guest.
     accountSettings: { sessionDefaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'yolo' } },
     permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', signal: f.signal,
     projectLaunchContext: { requester: { bootstrap: f.bootstrap, isCurrent: f.bootstrap.isCurrent },
       isCurrent: async () => true, resolveRuntime: async () => { throw new Error('No Project runtime expected'); } },
   }, { machineId: 'machine', agentSandbox: { machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false },
+    // What a daemon lists: the Agents' declarations, without what their plugins answer only once they run.
     engineRegistry: { contributions: getResolvedContributionRegistry() } });
+  return { start, catalogReads };
+}
+
+it('takes only the account an encrypted guest named, without asking for their accounts here', async () => {
+  const { start, catalogReads } = await createGuestRun();
   const named = { v: 2 as const, bindingsByServiceId: { 'happier.agent.claude/anthropic': {
     source: 'connected' as const, selection: 'profile' as const, profileId: 'guest-key' } } };
   expect((await start(named))?.connectedServices).toEqual(named);
@@ -259,6 +271,12 @@ it('takes only the account an encrypted guest named, without asking for their ac
     message: 'Choose a credential you can use for this Agent.' });
   expect(catalogReads).toEqual([]);
 });
+
+it.each([['their own Agent', 'happier.agent.custom-acp', 'custom-acp', 'mine'], ['an Agent that can run without a sign-in', 'happier.agent.opencode', 'opencode', undefined]] as const)(
+  'lets an encrypted guest start %s in the background without naming an account', async (_name, pluginId, localId, definitionId) => {
+    const { start } = await createGuestRun();
+    await expect(start(undefined, { kind: 'agent', identity: { pluginId, localId }, ...(definitionId ? { definitionId } : {}) })).resolves.toBeTruthy();
+  });
 
 it('launches the locked organization model instead of the requester’s exact Team model', async () => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';

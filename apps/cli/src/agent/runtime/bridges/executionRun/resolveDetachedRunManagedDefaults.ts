@@ -15,6 +15,7 @@ import { createSpawnConnectedServicesTeamResourceCatalogResolver,
   requireSessionSpawnConnectedServicesPurposeCatalog, withSessionSpawnConnectedServicesDefaultContext } from '@/session/services/spawnConnectedServicesDefaults';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
+import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { ExecutionRunManagerStartParams } from './executionRunTypes';
 import { createExecutionRunCodedError } from './errors';
 import { resolveScopedSessionCredentialRefusal } from '@/daemon/spawn/scopedSessionLaunch';
@@ -114,10 +115,12 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       // An Agent the person set up themselves is addressed by its own id; its declaration is the shared one.
       const declaredAgentId = readAgentRoutingIdForContributionIdentity(
         indexAgentRoutingIdsByContributionIdentity([...contributions.agentDefinitionsById.values()]), agentTarget.identity) ?? agentId;
-      const refusal = await resolveScopedSessionCredentialRefusal({ agentId: declaredAgentId,
-        registry: { contributes: contributions, acquireAgentCatalogEntry: async id => contributions.agentDefinitionsById.get(id)?.catalogEntry ?? null },
+      // Whether an Agent signs in by itself or has a home of its own, only its running plugin says.
+      const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+      const refusal = await resolveScopedSessionCredentialRefusal({ agentId: declaredAgentId, registry: lease.registry,
         connectedServices: undefined, teamCredentialBindings: undefined, environmentVariables: {},
-        suppliedProvider: model?.teamCredentialModel !== undefined, grantedSecrets: params.secretReferenceOverlay, startsSession: true });
+        suppliedProvider: model?.teamCredentialModel !== undefined, grantedSecrets: params.secretReferenceOverlay, startsSession: true })
+        .finally(() => lease.release());
       if (refusal) throw createExecutionRunCodedError(refusal.errorCode, refusal.errorMessage);
     }
     return { ...resolved, childSelection: undefined, modelSelection: model?.modelSelection,

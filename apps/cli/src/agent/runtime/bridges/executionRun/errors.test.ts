@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { markExecutionRunStartPreparationFailure, projectExecutionRunError, sanitizeExecutionRunError } from './errors';
+import { createExecutionRunCodedError, markExecutionRunStartPreparationFailure, projectExecutionRunError, sanitizeExecutionRunError } from './errors';
+import { logger } from '@/ui/logger';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { createCodexAppServerTurnFailure } from '@happier-dev/plugins-codex/agent/runtime/appServer/turns/failure';
@@ -12,6 +13,18 @@ import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/re
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 
 describe('Run startup failure redaction', () => {
+    it('logs why a start was refused, and of an unknown error only its kind', () => {
+        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+        try {
+            markExecutionRunStartPreparationFailure(createExecutionRunCodedError('SPAWN_VALIDATION_FAILED', 'This Agent has no home of its own here.'),
+                'execution_run_profile_preparation_failed');
+            markExecutionRunStartPreparationFailure(new TypeError('private words'), 'execution_run_profile_preparation_failed');
+            expect(warn.mock.calls.map(([, facts]) => facts)).toEqual([
+                { code: 'SPAWN_VALIDATION_FAILED', reason: 'This Agent has no home of its own here.' },
+                { code: 'execution_run_profile_preparation_failed', reason: 'TypeError' }]);
+        } finally { warn.mockRestore(); }
+    });
+
     it.each(['seed_budget_too_small', 'summary_refused', 'unavailable'])('keeps the Replay refusal %s through public projection', reason => {
         const failure = Object.assign(new Error('Side question context unavailable'), {
             code: 'execution_run_context_unavailable', details: { reason, privateSourceText: 'hidden' },
