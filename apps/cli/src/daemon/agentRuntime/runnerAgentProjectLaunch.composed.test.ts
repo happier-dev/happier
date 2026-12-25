@@ -433,7 +433,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       await expect.poll(() => states().at(-1)).toBe('running');
       run.status = 'succeeded';
       await ending.disposeProjectAgentLaunch();
-      return states;
+      return { states, read: () => operationRuntime.handlers.getV2({ operationId: run.runId }) };
     },
     async launchRun(isForAnotherPerson: boolean) {
       const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', isCurrent: () => true,
@@ -1220,8 +1220,11 @@ it("asks a Session's Run about setup only when its person hasn't answered for th
 
 it('tells the App when a Run that ran the setup has ended', async () => {
   const h = await harness({ setup: true });
-  const states = await h.endBackgroundRun();
+  const { states, read } = await h.endBackgroundRun();
   await expect.poll(() => states().at(-1)).toBe('succeeded');
+  // Told that something changed, the App reads the Run's state here; the launch has let go of it by then.
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(await read()).toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
 }, 15_000);
 
 it("brings another person's Session back after a crash, and starts its Runs, without the setup steps they skipped", async () => {

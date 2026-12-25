@@ -185,6 +185,8 @@ export function createActionOperationStore(options?: Readonly<{
     setupRestartRuntimeId?: string;
     setupRestartJournalAccess?: RetainedProjectOpenReceipt['setupRestartJournalAccess']; setupRunId?: string }>>();
   const recoveredSetupRestarts = new Set<string>();
+  /** Settled operations whose domain owner has left: no owner knows them any more, so they stay under this store's own retention. */
+  const releasedByOwner = new Set<string>();
   // Derived from this owner's authored invocation input; imported history cannot
   // manufacture backup or restore evidence. No separate persisted receipt ledger.
   const backupOperationIds = new Map<string, Set<string>>();
@@ -199,6 +201,7 @@ export function createActionOperationStore(options?: Readonly<{
     const kind = resolveActionOperationReceiptKind(snapshots.get(operationId)?.actionId, invocationMetadata.get(operationId));
     if (kind) projectOpenReceiptPersistence?.remove(operationId, kind);
     recoveredSetupRestarts.delete(operationId);
+    releasedByOwner.delete(operationId);
     unindexBackup(operationId);
     snapshots.delete(operationId);
     invocationMetadata.delete(operationId);
@@ -644,11 +647,19 @@ export function createActionOperationStore(options?: Readonly<{
       if (snapshots.get(snapshot.operationId) === snapshot) notify(snapshot, current);
     },
 
+    /** An owner leaves: how its operations ended stays readable, and nothing live is held. */
+    releaseSettledOwnerProjections(operationIds: Iterable<string>): void {
+      for (const id of operationIds) {
+        const snapshot = snapshots.get(id);
+        if (snapshot && isTerminal(snapshot)) releasedByOwner.add(id);
+      }
+    },
+
     removeOwnerProjections(actionIds: readonly string[], scope?: ActionOperationQueryScope, operationId?: string): void {
       let removed = false;
       let removedWork = false;
       for (const snapshot of snapshots.values()) {
-        if (actionIds.includes(snapshot.actionId) && (!scope || inScope(snapshot, scope))
+        if (actionIds.includes(snapshot.actionId) && !releasedByOwner.has(snapshot.operationId) && (!scope || inScope(snapshot, scope))
           && (operationId === undefined || snapshot.operationId === operationId)) {
           const work = projectLiveWork(snapshot);
           removedWork ||= work !== null && work.state !== 'settled';
@@ -664,7 +675,8 @@ export function createActionOperationStore(options?: Readonly<{
       let removedWork = false;
       const retainedIds = new Set(incoming.map((snapshot) => snapshot.operationId));
       for (const snapshot of snapshots.values()) {
-        if (inScope(snapshot, scope) && actionIds.includes(snapshot.actionId) && !retainedIds.has(snapshot.operationId)) {
+        if (inScope(snapshot, scope) && actionIds.includes(snapshot.actionId) && !retainedIds.has(snapshot.operationId)
+          && !releasedByOwner.has(snapshot.operationId)) {
           const work = projectLiveWork(snapshot);
           removedWork ||= work !== null && work.state !== 'settled';
           removeSnapshot(snapshot.operationId);

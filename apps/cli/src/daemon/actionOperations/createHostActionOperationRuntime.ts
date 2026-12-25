@@ -653,17 +653,24 @@ export function createHostActionOperationRuntime(deps: Readonly<{
     if (attachedOwners.has(next)) throw new Error('action_operation_domain_owner_already_attached');
     attachedOwners.add(next);
     rebuildOwner();
+    const published = new Set<string>();
     const unsubscribe = next.subscribe({
       resolveScope: async () => {
         const accountId = await deps.resolveAccountId();
         return accountId ? { accountId, machineId: deps.machineId } : null;
       },
-      publishSnapshot: snapshot => { if (attachedOwners.has(next)) store.project(snapshot); },
+      publishSnapshot: snapshot => {
+        if (!attachedOwners.has(next)) return;
+        published.add(snapshot.operationId);
+        store.project(snapshot);
+      },
     });
     return () => {
       unsubscribe();
       if (attachedOwners.delete(next)) {
         rebuildOwner();
+        // The App hears that an operation ended and then reads how; the owner may have left by then.
+        store.releaseSettledOwnerProjections(published);
         store.removeOwnerProjections(next.actionIds.filter(id => !owner?.actionIds.includes(id)));
       }
     };

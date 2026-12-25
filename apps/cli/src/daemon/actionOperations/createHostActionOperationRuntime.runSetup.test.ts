@@ -73,6 +73,25 @@ it.each(['answered', 'stopped'] as const)("publishes a guest's Run when its setu
   } finally { f.controller.abort(); detach(); await waiting.catch(() => undefined); }
 });
 
+// The App is only woken by the last state; it then asks this computer how the Run ended.
+it.each([false, true])('still answers how a Run ended after its owner has left (another Run there: %s)', async anotherRun => {
+  const f = fixture('ended-run');
+  const other = fixture('other-run');
+  const runtime = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'requester' });
+  const detachOther = anotherRun ? runtime.attachOwner(other.owner) : undefined;
+  const detach = runtime.attachOwner(f.owner);
+  try {
+    await f.owner.cancel(scope, 'ended-run');
+    await expect.poll(() => runtime.store.get(scope, 'ended-run')?.state).toBe('cancelled');
+    detach();
+    for (const wait of [{}, { waitForTerminal: true }] as const) expect(await runtime.handlers.getV2({ operationId: 'ended-run', ...wait }))
+      .toMatchObject({ kind: 'found', operation: { operationId: 'ended-run', state: 'cancelled' } });
+    expect((await runtime.handlers.listV2({})).items.map(item => [item.operationId, item.state]).sort())
+      .toEqual([['ended-run', 'cancelled'], ...(anotherRun ? [['other-run', 'running']] : [])]);
+    expect(await runtime.handlers.getV2({ operationId: 'ended-run' })).toMatchObject({ kind: 'found' });
+  } finally { detachOther?.(); f.controller.abort(); other.controller.abort(); }
+});
+
 it('keeps two real Run owner projections attached and detaches only the requested owner', async () => {
   const first = fixture('first-run');
   const second = fixture('second-run');
