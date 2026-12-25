@@ -754,7 +754,8 @@ async function probeAgentModels(params: {
           }
           const res: ProbedAgentModelsResult = {
             ...fallback, availableModels: models, source: 'dynamic',
-            ...(provenance.source !== 'static' ? { observedAt: Date.now() } : {}),
+            // A static list came from the Agent all the same; only the account behind it is unchecked.
+            ...(provenance.source !== 'static' ? { observedAt: Date.now() } : { refreshError: false }),
             ...provenance,
           };
           if (runtimeContext.canWriteCache()) {

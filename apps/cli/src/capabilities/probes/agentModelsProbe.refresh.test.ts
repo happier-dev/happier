@@ -140,6 +140,19 @@ it('reads the configured default while an ordinary catalog refresh is in flight'
   expect(await configured).toMatchObject({ configuredDefaultModel: { cwd, modelId: 'configured' } });
 });
 
+it('says that a list an Agent read without checking the account was read without a failure', async () => {
+  // Pi and Oh My Pi list their configured models this way. Without the answer the App shows the list and a failure beside it.
+  const catalogEntry = {
+    id: 'example.unverified/agent', cliSubcommand: 'example.unverified/agent', vendorResumeSupport: 'unsupported',
+    getPreflightSessionControlsProbeAdapter: async () => ({
+      probeModelsRaw: async () => ({ availableModels: [{ id: 'local', name: 'Local model' }], source: 'static' }) }),
+  } satisfies AgentCatalogEntry;
+  const observation = await probeAgentModelsBestEffort({ agentId: catalogEntry.id, catalogEntry, cwd: process.cwd(), bypassCache: true });
+  expect(observation).toMatchObject({ source: 'static', refreshError: false,
+    availableModels: expect.arrayContaining([{ id: 'local', name: 'Local model' }]) });
+  expect(observation.observedAt).toBeUndefined();
+});
+
 it('preserves observation provenance and keeps last good dynamic rows over a degraded local catalog', async () => {
   let observation: unknown = { availableModels: [{ id: 'local', name: 'Local model' }], source: 'static', refreshError: true };
   const catalogEntry = {
