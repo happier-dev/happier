@@ -509,6 +509,9 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   signIns: z.optional(WorkflowRunSignInsV1Schema),
   /** The guest's own rules before and after a Session starts. Their conditions are sealed for the guest's devices only. */
   sessionStartRules: z.optional(z.array(OpenedActionTriggerV1Schema)),
+  /** Keys of the guest's own Sessions that this start names and that run on this same computer. */
+  namedSessions: z.optional(z.array(z.strictObject({ sessionId: z.string().check(z.minLength(1)),
+    dataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)) }))),
   /** What this Run's questions to the guest are sealed with. The Run's Team never gets it, and it opens no other Run's questions. */
   questionKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
 }));

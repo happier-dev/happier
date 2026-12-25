@@ -94,6 +94,32 @@ function readOwnSessionMachineId(
     }
 }
 
+/** The keys of those Sessions this Account owns and that run on this Machine, read from what this device itself opens. */
+export async function readOwnSessionKeysOnMachine({ authority, sessionIds, machineId, signal, assertCurrent }: Readonly<{
+    authority: BoundEnvelopeAuthority['authority']; sessionIds: readonly string[]; machineId: string; signal?: AbortSignal; assertCurrent: () => void;
+}>): Promise<Array<Readonly<{ sessionId: string; dataKey: Uint8Array }>>> {
+    const { encryption, credentials } = authority.context;
+    if (!encryption || sessionIds.length === 0) return [];
+    const rows = await readSessionBatchForAuthority({ authority, sessionIds, ownerMetadataOnly: true,
+        includeSnapshot: true, includeTurns: false, includeMessages: false, signal,
+        accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId), assertCurrent });
+    const contentRoot = await encryption.copyCurrentAccountContentRoot();
+    const keys: Array<Readonly<{ sessionId: string; dataKey: Uint8Array }>> = [];
+    try {
+        for (const [sessionId, { detail }] of rows) {
+            if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') continue;
+            const { session } = detail.body;
+            if (readOwnSessionMachineId(sessionId, session.ownerMetadata, credentials, contentRoot) !== machineId) continue;
+            const opened = await readTransferableSessionKey({ session, encryption });
+            if (opened) keys.push({ sessionId, dataKey: opened.dataKey });
+        }
+    } finally {
+        contentRoot?.fill(0);
+    }
+    assertCurrent();
+    return keys;
+}
+
 type StoredEmbed = SessionDataKeyEnvelopeDuePageV1['embeds'][number];
 type ProvenEmbed = Readonly<{ recipientPublicKey: string; targets: EmbedSessionTargetsV1 }>;
 

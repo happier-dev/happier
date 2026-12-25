@@ -56,10 +56,12 @@ export function readProtectedSessionDataKeyScope(credential: StoredCredentials |
 
 export type SessionKeyCustody = 'current' | 'predecessor';
 
-/** A step Session of the encrypted Run this computer holds the key of. The guest's Account keys never come here. */
+/** A step Session of the encrypted Run this computer holds the key of, or a Session its start named. The guest's Account keys never come here. */
 export function openHeldWorkflowStepSessionKey(credential: StoredCredentials, session: ServedSessionKeyRow | undefined): Uint8Array | null {
   const heldRun = credential.heldWorkflowRun;
   if (!heldRun || typeof session?.id !== 'string') return null;
+  const named = heldRun.birth.namedSessions?.find(({ sessionId }) => sessionId === session.id);
+  if (named) return proveServedSessionDataKey(session, decodeBase64(named.dataKey))?.dataKey ?? null;
   const runDataKey = decodeBase64(heldRun.birth.runDataKey);
   try {
     return proveServedSessionDataKey(session, deriveChildSessionDataKeyV1(runDataKey, session.id))?.dataKey ?? null;

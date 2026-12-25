@@ -54,7 +54,7 @@ import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/
 import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2,
     type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2, type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
+import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1212,9 +1212,18 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     // Their conditions are sealed for this person's devices, and the rules run before every step's Session.
                     const { readOwnSessionStartRulesInContext } = await import('@/sync/ops/actions/actionAutomations');
                     const sessionStartRules = await readOwnSessionStartRulesInContext(account, params.signal);
+                    // That computer already holds these Sessions; without their key this Run could not write to them.
+                    const namedSessionIds = readWorkflowRunNamedSessionIdsV1({ request: confirmedRun.data, savedSources: workflowRunSources });
+                    const { readOwnSessionKeysOnMachine } = await import('./session/sessionDataKeyEnvelopesApi');
+                    const namedSessions = namedSessionIds.length === 0 ? [] : await runWithServerRequestAuthorityForServerAccountScope({
+                        scope: account.accountLifetime.scope, activeRequest: account.request,
+                    }, authority => readOwnSessionKeysOnMachine({ authority, sessionIds: namedSessionIds, machineId: root.machineId,
+                        signal: params.signal, assertCurrent: account.assertCurrent }));
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,
                         launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings), ...(signIns ? { signIns } : {}),
                         ...(sessionStartRules.length > 0 ? { sessionStartRules } : {}),
+                        ...(namedSessions.length > 0 ? { namedSessions: namedSessions.map(named => ({ sessionId: named.sessionId,
+                            dataKey: encodeBase64(named.dataKey) })) } : {}),
                         // Its steps ask this person under a key that only their own devices derive again.
                         questionKey: encodeBase64(deriveWorkflowRunQuestionKeyV1(ownerMaterial.contentRoot,
                             { homeId: root.serverIdentityId, runId: confirmedRun.data.runId })) };

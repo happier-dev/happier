@@ -1786,7 +1786,7 @@ describe('admitted requester Action projection', () => {
         requesterDisclosure: { custodianAccountId: 'alice', effectiveAccessClass: 'full' } },
     } });
     const runDataKey = new Uint8Array(32).fill(46);
-    const workflowRunBirth = { questionKey: encodeBase64(new Uint8Array(32).fill(49)), launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 }, runDataKey: encodeBase64(runDataKey), dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    const workflowRunBirth = { namedSessions: [{ sessionId: 'named-session', dataKey: encodeBase64(new Uint8Array(32).fill(50)) }], questionKey: encodeBase64(new Uint8Array(32).fill(49)), launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 }, runDataKey: encodeBase64(runDataKey), dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       suite: 'self', purpose: 'workflow-run', contentRoot: accountSecrets.guest, dataKey: runDataKey, randomBytes: nacl.randomBytes })) };
     const purpose = { kind: 'external_action' } as const;
     const token = fixtureAccountToken('bob', 'bob-guest');
@@ -1825,7 +1825,7 @@ describe('admitted requester Action projection', () => {
       expect((await acquire('saved-trigger'))?.credentials.token).toBe(token);
       expect((await acquire('saved-trigger'))?.credentials.heldWorkflowRun).toBeUndefined();
       // Whatever prints or forwards the sign-in never carries the Run's keys.
-      for (const key of [workflowRunBirth.runDataKey, workflowRunBirth.questionKey]) {
+      for (const key of [workflowRunBirth.runDataKey, workflowRunBirth.questionKey, workflowRunBirth.namedSessions[0]!.dataKey]) {
         expect(JSON.stringify(admitted.credentials)).not.toContain(key);
         expect(inspect(admitted.credentials, { depth: null })).not.toContain(key);
       }

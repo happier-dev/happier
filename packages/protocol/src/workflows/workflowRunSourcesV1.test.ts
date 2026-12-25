@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
-import { readWorkflowRunSavedSourcesV1 } from './workflowRunSourcesV1.js';
+import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from './workflowRunSourcesV1.js';
 
 const id = (digit: number) => `0000000${digit}-0000-4000-8000-000000000000`;
 const definition = (...refs: string[]) => ({ version: 1, inputs: [], defaults: {}, blocks: refs.length
@@ -22,4 +22,19 @@ it('brings the started Workflow and each saved Workflow inside it once, and leav
   expect(reads).toEqual([id(1), id(2), id(3), id(4)]);
   const inline = await readWorkflowRunSavedSourcesV1({ kind: 'inline', definition: WorkflowDefinitionV1Schema.parse(definition(id(3))) }, read);
   expect(inline.map(source => source.artifactId)).toEqual([id(3)]);
+});
+
+it('finds each Session a start names, and takes no other text for one', () => {
+  const send = (blockId: string, sessionId: unknown) => ({ kind: 'action', id: blockId, actionId: 'session.message.send',
+    input: { sessionId, message: { kind: 'input', name: 'note' } } });
+  const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [
+    { name: 'chat', valueType: 'string', required: true }, { name: 'note', valueType: 'string', required: true }],
+    blocks: [send('fixed', { kind: 'literal', value: 'fixed-session' }), send('chosen', { kind: 'input', name: 'chat' }),
+      { kind: 'step', id: 'continue', document: { text: 'Go' }, input: [],
+        execution: { conversation: { kind: 'existing_session', sessionId: 'continued-session', machineId: 'machine' } } }] });
+  const saved = { artifactId: id(1), revision: { headerVersion: 1, bodyVersion: 1 }, header: {}, access: 'owner' as const,
+    body: JSON.stringify({ definition: { blocks: [send('saved', { kind: 'literal', value: 'saved-session' })] } }) };
+  expect(readWorkflowRunNamedSessionIdsV1({ request: { source: { kind: 'inline', definition: authored }, inputs: {
+    chat: 'chosen-session', note: 'private text', target: { serverId: 'home', sessionId: 'target-session' } } }, savedSources: [saved] }).sort())
+    .toEqual(['chosen-session', 'continued-session', 'fixed-session', 'saved-session', 'target-session']);
 });

@@ -1845,8 +1845,38 @@ describe('captured Account Action response decoding', () => {
         const input = { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d', source: { kind: 'inline', definition: {
             version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
                 { kind: 'step', id: 'ask', document: { text: 'Go' }, input: [], execution: { agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } }, connectedServices: ownCodex.selection } },
-                ...['pool', 'deleted'].map(groupId => ({ kind: 'step', id: groupId, document: { text: 'Go' }, input: [], execution: { connectedServices: ownCodexPool(groupId) } }))],
+                ...['pool', 'deleted'].map(groupId => ({ kind: 'step', id: groupId, document: { text: 'Go' }, input: [], execution: { connectedServices: ownCodexPool(groupId) } })),
+                ...['own-here', 'own-elsewhere', 'shared-by-carol'].map(sessionId => ({ kind: 'action', id: sessionId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                    input: { sessionId: { kind: 'literal', value: sessionId }, message: { kind: 'literal', value: 'Go' } } }))],
         } } };
+        // Four Sessions on the Home. This person owns three of them; Carol owns the fourth and shared it.
+        const sessionKeys = new Map(['own-here', 'own-elsewhere', 'shared-by-carol', 'own-not-named'].map(id => [id, getRandomBytes(32)] as const));
+        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { projectSessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
+        const servedSession = async (id: string) => {
+            const dataKey = sessionKeys.get(id)!;
+            const owner = createSessionOwnerMetadataV1({ metadata: { path: '/repo', host: 'fixture', machineId: id === 'own-elsewhere' ? 'own-laptop' : machineId } });
+            if (!owner.ok) throw new Error('Expected owner metadata');
+            const { ownerMetadata: _plain, ...row } = createPlainSessionCurrentProjectionRecordFixture({ id });
+            return { ...row, encryptionMode: 'e2ee', metadataLayoutVersion: 1, agentState: null,
+                metadata: await createSessionDataKeyCipher(dataKey).seal({ v: 1, summary: { text: id, updatedAt: 1 } }),
+                dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session',
+                    contentRoot: deriveAccountContentRootV2(secret), dataKey, randomBytes: getRandomBytes })),
+                ...(id === 'shared-by-carol' ? { share: { accessLevel: 'edit', canApprovePermissions: false },
+                    effectiveAccess: { v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'carols-share' }],
+                        capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }) } } : { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                    material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                    ownerMetadata: { ...owner.ownerMetadata, sessionId: id }, randomBytes: getRandomBytes }) }) };
+        };
+        const askedSessions = vi.fn();
+        const servedSessions = new Map(await Promise.all([...sessionKeys.keys()].map(async id => [id, await servedSession(id)] as const)));
+        homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: body => {
+            const { sessionIds } = body as { sessionIds: string[] };
+            askedSessions([...sessionIds].sort());
+            return { body: { results: sessionIds.map(sessionId => ({ sessionId, detail: { status: 200, body: { session: servedSessions.get(sessionId) } } })) } };
+        } });
         await installOwnCodexAccount(captured);
         homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: ownCodexPoolAnswer });
         // This person has not saved a default account for any Agent yet.
@@ -1930,6 +1960,13 @@ describe('captured Account Action response decoding', () => {
         expect(opened.workflowRunBirth.sessionStartRules).toEqual([{ automationId: 'own-rules', triggerId: 'before-session', triggerRevision: 4,
             trigger: rule('before-session', 'session.spawn_new') }]);
         expect(JSON.stringify(opened)).not.toContain('private before-archive');
+        // Only the Session this person owns on that same computer brings its key, and the Home never sees that key.
+        expect(askedSessions).toHaveBeenCalledExactlyOnceWith(['own-elsewhere', 'own-here', 'shared-by-carol']);
+        expect(opened.workflowRunBirth).toMatchObject({ namedSessions: [{ sessionId: 'own-here', dataKey: encodeBase64(sessionKeys.get('own-here')!) }] });
+        for (const [id, key] of sessionKeys) {
+            expect(JSON.stringify(opened).includes(encodeBase64(key)), id).toBe(id === 'own-here');
+            expect(JSON.stringify(authorization).includes(encodeBase64(key)), id).toBe(false);
+        }
         // It can ask this person under a key only their own devices derive again: the value of this Run alone.
         const { questionKey } = opened.workflowRunBirth;
         const { deriveWorkflowRunQuestionKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');

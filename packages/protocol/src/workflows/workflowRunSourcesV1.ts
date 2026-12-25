@@ -1,6 +1,7 @@
 import { ArtifactCallerAccessV1Schema } from '../artifacts/artifactAccessV1.js';
 import { ArtifactRevisionProvenanceV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { WorkflowRunStartRequestV1 } from './actionsV1.js';
@@ -60,4 +61,32 @@ export async function readWorkflowRunSavedSourcesV1(
     if (opened.success) addChildren(opened.data.definition);
   }
   return [...sources.values()];
+}
+
+/** Every Session named in the Workflows this start uses and in its input values. */
+export function readWorkflowRunNamedSessionIdsV1(input: Readonly<{
+  request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs'>;
+  savedSources: readonly WorkflowRunSavedSourceV1[];
+}>): string[] {
+  const sessionIds = new Set<string>();
+  const inputs = readRecord(input.request.inputs);
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    if (Array.isArray(value)) { value.forEach(visit); return; }
+    for (const [key, child] of Object.entries(value)) {
+      if (key === 'sessionId') {
+        // A step names it directly, as a fixed value, or through an input of this start.
+        const { kind, value: fixed, name } = readRecord(child);
+        const named = kind === 'literal' ? fixed : kind === 'input' && typeof name === 'string' ? inputs[name] : child;
+        if (typeof named === 'string' && named) sessionIds.add(named);
+      }
+      visit(child);
+    }
+  };
+  visit(input.request.source);
+  visit(inputs);
+  for (const { body } of input.savedSources) {
+    try { visit(JSON.parse(body)); } catch { /* The materializer refuses a saved Workflow it cannot read. */ }
+  }
+  return [...sessionIds];
 }

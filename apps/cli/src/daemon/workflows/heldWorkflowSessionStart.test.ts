@@ -435,7 +435,14 @@ describe('prepareHeldWorkflowSessionStart', () => {
       f.rows.set('guest-own-session', other);
       f.home.servesKeyCopy = true;
       const received: string[] = [];
-      const executor = createCliActionExecutorFromCredentials({ credentials: f.held, serverId: configuration.activeServerId,
+      // The start named only this one of the guest's Sessions here. Another entry holds a key that isn't that Session's.
+      const namedKey = randomBytes(32);
+      for (const id of ['guest-named-session', 'guest-wrong-key-session']) f.rows.set(id, createSessionRecordFixture({ ...other, id,
+        metadata: await createSessionDataKeyCipher(namedKey).seal({ v: 1, summary: { text: id, updatedAt: 1 } }) }));
+      const credentials = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth, namedSessions: [
+        { sessionId: 'guest-named-session', dataKey: encodeBase64(namedKey) },
+        { sessionId: 'guest-wrong-key-session', dataKey: encodeBase64(otherKey) }] } });
+      const executor = createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId,
         serverApiUrl: 'http://home.test', serverIdentityId: homeId, machineId,
         machineAdmissionTransport: async request => { received.push(request.sessionId); return { status: 'accepted', localId: request.localId }; } });
       const send = (sessionId: string) => runWithServerHttpBaseUrl('http://home.test', () => executor.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1,
@@ -447,6 +454,10 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(reused, JSON.stringify(reused)).toMatchObject({ ok: true, result: { status: 'accepted' } });
       expect(await send('guest-own-session')).toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable' });
       expect(received).toEqual([stepSession.id]);
+      const toNamed = await send('guest-named-session');
+      expect.soft(toNamed, JSON.stringify(toNamed)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expect(await send('guest-wrong-key-session')).toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable' });
+      expect.soft(received.splice(1)).toEqual(['guest-named-session']);
       // Its process has ended since, and with it this computer's note of where it ran.
       await removeSessionMarker(trackingKey);
       Object.assign(stepSession, { active: false });
