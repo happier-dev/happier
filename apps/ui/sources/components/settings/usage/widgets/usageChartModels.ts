@@ -310,14 +310,15 @@ export function projectUsageDayModel(slice: UsageQueryResultSlice, bucket: Calen
   const dayStartMs = resolveUsageCalendarInstant(bucket.startMs, slice.shownQuery.timeZoneOffsetMinutes).bucketStartMs;
   const hourOf = (ms: number) => Math.max(0, Math.min(24, (ms - dayStartMs) / HOUR_MS));
   const byAgent = new Map<string | null, { spans: { fromHour: number; toHour: number; waits: [number, number][] }[] }>();
-  const working: { agentId: string | null; from: number; to: number; waits: readonly (readonly [number, number])[] }[] = [];
+  // The canonical interval owner already took the waits out of these spans.
+  const working: { agentId: string | null; startMs: number; endMs: number }[] = [];
   for (const lane of lanes) {
     for (const span of lane.busy) {
       if (span.endMs <= bucket.startMs || span.startMs >= bucket.endMs) continue;
       const entry = byAgent.get(lane.agentId) ?? { spans: [] };
       entry.spans.push({ fromHour: hourOf(span.startMs), toHour: hourOf(span.endMs), waits: [] });
       byAgent.set(lane.agentId, entry);
-      working.push({ agentId: lane.agentId, from: hourOf(span.startMs), to: hourOf(span.endMs), waits: [] });
+      working.push({ agentId: lane.agentId, startMs: Math.max(span.startMs, bucket.startMs), endMs: Math.min(span.endMs, bucket.endMs) });
     }
     // The canonical interval owner subtracts waits from busy time. Retain those witnessed spans
     // separately for the hatch, without putting them back in concurrency or Agent-time totals.
@@ -329,26 +330,27 @@ export function projectUsageDayModel(slice: UsageQueryResultSlice, bucket: Calen
       byAgent.set(lane.agentId, entry);
     }
   }
-  // Display bins sample the witnessed spans at each bin's middle; the peak figure is the owner's own.
-  const atOnce = Array.from({ length: DAY_BINS }, (_, bin) => {
-    const at = ((bin + 0.5) / DAY_BINS) * 24;
-    return working.filter((span) => at >= span.from && at < span.to && !span.waits.some(([from, to]) => at >= from && at < to)).length;
-  });
-  const concurrency = summarizeUsageConcurrency(lanes.flatMap(lane => lane.busy.flatMap(span => {
-    const startMs = Math.max(span.startMs, bucket.startMs), endMs = Math.min(span.endMs, bucket.endMs);
-    return endMs > startMs ? [{ startMs, endMs }] : [];
-  })));
+  // The line's quarter-hours and the peak come from the one concurrency owner: each quarter shows its highest count, so
+  // a short overlap raises the line to the peak's own figure.
+  const concurrencyWithin = (startMs: number, endMs: number) => summarizeUsageConcurrency(working.flatMap(span => {
+    const from = Math.max(span.startMs, startMs), to = Math.min(span.endMs, endMs);
+    return to > from ? [{ startMs: from, endMs: to }] : [];
+  }));
+  const binMs = DAY_MS / DAY_BINS;
+  const atOnce = Array.from({ length: DAY_BINS }, (_, bin) =>
+    concurrencyWithin(dayStartMs + bin * binMs, dayStartMs + (bin + 1) * binMs).maxParallel);
+  const concurrency = concurrencyWithin(bucket.startMs, bucket.endMs);
   const peakCount = concurrency.maxParallel;
-  const at = hourOf(concurrency.peakAtMs ?? bucket.startMs);
+  const peakAtMs = concurrency.peakAtMs ?? bucket.startMs;
   const peakBy = new Map<string | null, number>();
-  for (const span of working) if (at >= span.from && at < span.to && !span.waits.some(([from, to]) => at >= from && at < to)) peakBy.set(span.agentId, (peakBy.get(span.agentId) ?? 0) + 1);
+  for (const span of working) if (peakAtMs >= span.startMs && peakAtMs < span.endMs) peakBy.set(span.agentId, (peakBy.get(span.agentId) ?? 0) + 1);
   const agentTime = new Map(bucket.agents.map(entry => [entry.agentId, entry.metrics.busyMs ?? 0] as const));
   return {
     date: bucket.date,
     lanes: [...byAgent.entries()].map(([agentId, entry]) => ({ agentId, spans: entry.spans, agentTimeMs: agentTime.get(agentId) ?? 0 }))
       .sort((a, b) => b.agentTimeMs - a.agentTimeMs),
     atOnce,
-    peak: { count: peakCount, atHour: at, byAgent: [...peakBy.entries()].map(([agentId, count]) => ({ agentId, count })).sort((a, b) => b.count - a.count) },
+    peak: { count: peakCount, atHour: hourOf(peakAtMs), byAgent: [...peakBy.entries()].map(([agentId, count]) => ({ agentId, count })).sort((a, b) => b.count - a.count) },
     waitCount: [...byAgent.values()].reduce((sum, entry) => sum + entry.spans.reduce((inner, span) => inner + span.waits.length, 0), 0),
   };
 }

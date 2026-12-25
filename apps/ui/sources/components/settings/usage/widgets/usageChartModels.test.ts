@@ -567,6 +567,10 @@ describe('Usage chart models', () => {
         { agentId: 'codex', count: 1 },
       ],
     });
+    // The line rises to the same overlap, though it is over within a minute of its quarter-hour.
+    expect(model.atOnce[0]).toBe(2);
+    expect(Math.max(...model.atOnce)).toBe(model.peak.count);
+    expect(model.atOnce[1]).toBe(0);
     expect(model.waitCount).toBe(1);
     expect(
       model.lanes

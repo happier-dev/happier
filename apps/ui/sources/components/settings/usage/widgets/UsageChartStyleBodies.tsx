@@ -185,7 +185,11 @@ export function UsageDayStyleBody(props: UsageChartStyleBodyProps & Readonly<{ s
   const model = React.useMemo(() => bucket ? projectUsageDayModel(props.slice, bucket) : null, [bucket, props.slice]);
   const agents = React.useMemo(() => (model?.lanes ?? []).flatMap(lane => lane.agentId === null ? [] : [host.agent(lane.agentId)]), [model, host.agent]);
   const ghost = useChartGhost(props.serverId);
-  useStyleCaption(t('usage.board.charts.dayTitle'), model ? usageChartDateLabels(props.query).day(model.date) : null);
+  // The card is called Today; showing an older day it takes the day view's own name instead, and the caption keeps the date.
+  const olderDay = model !== null && model.date !== props.slice.howYouWork?.todayInParallel?.date;
+  const dayTitle = t('usage.board.charts.dayTitle'), dayLabel = model ? usageChartDateLabels(props.query).day(model.date) : null;
+  useWidgetFrameBodyIdentity(React.useMemo(() => olderDay ? { title: dayTitle } : null, [dayTitle, olderDay]));
+  useWidgetFrameBodyCaption(olderDay ? dayLabel : joinUsageCaption(dayTitle, dayLabel));
   if (!model || model.lanes.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.dayEmptyTitle')} reason={t('usage.board.charts.dayEmptyReason')}
     ghost={calendar ? ghost('lanes', props.testID) : undefined} />;
   const dates = usageChartDateLabels(props.query);

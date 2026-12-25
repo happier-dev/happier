@@ -5,13 +5,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { ChartInteractionProvider, UsageCrew } from '@happier-dev/plugin-ui/presentation';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { resolveUsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import {
   resolveUsagePageAggregation,
   type UsageQueryResultSlice,
 } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen } from '@/dev/testkit';
 import { createNativePressEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
-import { UsageChartPending, UsageCrewBody, UsageDaylightStyleBody, UsagePlanetBody, UsageScoreBody, UsageSkyStyleBody, UsageWeekTideStyleBody } from './UsageChartStyleBodies';
+import { UsageChartPending, UsageCrewBody, UsageDaylightStyleBody, UsageDayStyleBody, UsagePlanetBody, UsageScoreBody, UsageSkyStyleBody, UsageWeekTideStyleBody } from './UsageChartStyleBodies';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -285,5 +286,39 @@ describe('Rhythm card name while its first read is in flight', () => {
       <UsageWidgetBody id="usage_rhythm" input={{ style: 'sky' }} serverId="home" testID="sky" facts={facts} />
     </WidgetFrameBodyIdentityContext.Provider>);
     expect(lent.at(-1)?.title).toBe(t('usage.board.charts.inputSky'));
+  });
+});
+
+describe('A day in agents card name', () => {
+  const HOUR = 3_600_000, DAY = 24 * HOUR, START = Date.UTC(2026, 10, 27);
+  const busy = (workId: string, startMs: number) => ({ workId, evidenceId: workId, agentId: 'claude', machineId: null,
+    kind: 'busy' as const, startMs, endMs: startMs + HOUR });
+  async function drawDay(facts: ReturnType<typeof busy>[]) {
+    const period = { startMs: START, endMs: START + 3 * DAY };
+    const query = normalizeUsageQuery({ period, timeZoneOffsetMinutes: 0, includeActivity: true });
+    const howYouWork = resolveUsageHowYouWork({ period, timeZoneOffsetMinutes: 0, nowMs: START + 2 * DAY + 20 * HOUR, includeAgentCalendar: true,
+      detail: { status: 'available', facts, closedTurns: [], permissions: [], acceptedInputs: [], activityAtMs: [], collaboration: [] } });
+    const slice = { ...resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!, howYouWork };
+    const names: (WidgetFrameBodyIdentity | null)[] = [], captions: (string | null)[] = [];
+    await renderScreen(<WidgetFrameBodyIdentityContext.Provider value={identity => { names.push(identity); }}>
+      <WidgetFrameBodyCaptionContext.Provider value={caption => { captions.push(caption as string | null); }}>
+        <UsageDayStyleBody id="usage_parallel" query={query} slice={slice} serverId="home" testID="day" model={{ refresh: async () => {} }} style="lanes" />
+      </WidgetFrameBodyCaptionContext.Provider>
+    </WidgetFrameBodyIdentityContext.Provider>);
+    return { name: names.at(-1) ?? null, caption: captions.at(-1) };
+  }
+  const today = START + 2 * DAY + 10 * HOUR;
+
+  it('is not called Today while it shows an older day', async () => {
+    const shown = await drawDay([busy('a', START + 10 * HOUR), busy('b', START + 10 * HOUR), busy('c', today)]);
+    expect(shown.name?.title).toBe(t('usage.board.charts.dayTitle'));
+    expect(shown.caption).toContain('27');
+    expect(shown.caption).not.toContain(t('usage.board.charts.dayTitle'));
+  });
+
+  it('keeps its own name on the day itself', async () => {
+    const shown = await drawDay([busy('a', START + 10 * HOUR), busy('b', today), busy('c', today)]);
+    expect(shown.name).toBeNull();
+    expect(shown.caption).toContain(t('usage.board.charts.dayTitle'));
   });
 });
