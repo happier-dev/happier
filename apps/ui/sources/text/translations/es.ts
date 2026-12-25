@@ -22516,7 +22516,7 @@ settingsSession: {
         headlineUnknown: ({ sha }: { sha: string }) => `No se pudo confirmar ${sha}`,
         waitingBody: "Nada se ejecuta hasta que alguien lo apruebe en la bandeja de entrada.",
         unknownBody: "Es posible que la operación aún termine. Revisa el historial de despliegues y la aplicación en ejecución antes de volver a intentarlo.",
-        unverifiedBody: "No hay comprobación de salud, así que Happier no puede saber si funciona. Añade un healthcheck en el archivo Compose y vuelve a desplegar.",
+        unverifiedBody: "No hay comprobación de salud, así que Happier no puede saber si funciona. Añade una comprobación; no hace falta volver a desplegar.",
         openComposeFile: "Abrir archivo Compose",
         healthHealthy: "Sano",
         healthUnhealthy: "Con fallos",

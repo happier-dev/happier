@@ -783,18 +783,19 @@ describe('Receipt → upload provenance', () => {
 
 describe('Receipt → running, not verified', () => {
   it.each([
-    { definition: 'stored', opens: true, verified: false, historical: false },
-    { definition: 'repository', opens: false, verified: false, historical: false },
-    { definition: 'stored', opens: false, verified: true, historical: false },
-    { definition: 'stored', opens: false, verified: true, historical: true },
-  ] as const)('a $definition definition offers its Compose file as the next action: $opens (live checked: $verified, historical: $historical)', async ({ definition, opens, verified, historical }) => {
+    { manage: true, verified: false, historical: false },
+    { manage: false, verified: false, historical: false },
+    { manage: true, verified: true, historical: false },
+    { manage: true, verified: true, historical: true },
+  ] as const)('leads whoever manages the Environment ($manage) to its health check (live checked: $verified, historical: $historical)', async ({ manage, verified, historical }) => {
     const serving = createOpenedReceiptHeaderV1({ state: 'running_unverified' });
     const initial = createDeploymentEnvironmentDetailV1();
     const base = {
       ...initial,
       targetLinks: initial.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink,
         id: serving.targetLinkId, activeDeploymentId: serving.id } })),
-      environment: { ...initial.environment, runtimeTargetLinkId: serving.targetLinkId },
+      environment: { ...initial.environment, runtimeTargetLinkId: serving.targetLinkId,
+        capabilities: { ...initial.environment.capabilities, manage } },
       healthAggregate: { v: 1 as const, environmentId: initial.environment.id, targetLinkId: serving.targetLinkId,
         protection: initial.environment.protection, status: verified ? 'up' as const : 'unknown' as const,
         n: 1, down: 0, degraded: 0, unknown: verified ? 0 : 1, affectedMachineIds: [], edgeUnreachable: false,
@@ -802,10 +803,7 @@ describe('Receipt → running, not verified', () => {
           evidence: [{ role: 'runtime' as const, source: 'native' as const, status: 'unknown' as const, reason: 'running_unverified' }] }],
         authoritativeRecovery: verified },
     };
-    // A stored Compose file is edited in the Environment's Settings; a repository's lives in its repository.
-    const detail = definition === 'stored' ? { ...base, content: { ...base.content, definition: {
-      kind: 'stored' as const, document: 'services: {app: {image: app:1}}', profiles: [], services: ['app'],
-      contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` as const } } } : base;
+    const detail = base;
     const receipt = createDeploymentReceiptDetailV1({ deployment: historical
       ? { ...serving, id: 'older-deployment' } : serving });
     const controller = createDeploymentReadControllerV1({ scope, transport: {
@@ -834,13 +832,13 @@ describe('Receipt → running, not verified', () => {
         return;
       }
       await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(notice), node => node !== null); });
-      // The Environment read settles after the receipt; wait for the definition it names before judging the action.
+      // The Environment read settles after the receipt; wait for the access it names before judging the action.
       await act(async () => { await controller.refreshDemanded(); });
       const action = screen.findByTestId(`${notice}.action`);
-      if (!opens) { expect(action).toBeNull(); return; }
+      if (!manage) { expect(action).toBeNull(); return; }
       expect(action).not.toBeNull();
       await screen.pressByTestIdAsync(`${notice}.action`);
-      expect(opened).toEqual([{ tab: 'settings', section: null }]);
+      expect(opened).toEqual([{ tab: 'settings', section: 'checks-alerts' }]);
     } finally { await screen.unmount(); controller.retire(); }
   });
 });

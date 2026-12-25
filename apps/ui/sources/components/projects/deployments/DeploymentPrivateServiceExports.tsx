@@ -65,8 +65,9 @@ export function DeploymentPrivateServiceExports(props: Readonly<{
   const authoring = privateServiceExportAuthoring(props.detail, editing !== null);
   if (authoring.kind === 'unavailable' && authoring.reason === 'platformTarget') return null;
   const storedReady = authoring.kind === 'ready' && authoring.source === 'stored';
-  const repositoryManaged = (authoring.kind === 'ready' && authoring.source === 'repository')
-    || (authoring.kind === 'unavailable' && authoring.reason === 'repository');
+  const repositoryReason = authoring.kind === 'unavailable' && authoring.reason === 'railpack' ? 'railpack'
+    : (authoring.kind === 'ready' && authoring.source === 'repository')
+      || (authoring.kind === 'unavailable' && authoring.reason === 'repository') ? 'repository' : null;
   const open = () => {
     if (!editing || !storedReady || !content) return;
     showDeploymentSheet({ component: PrivateServiceExportSheet,
@@ -92,10 +93,10 @@ export function DeploymentPrivateServiceExports(props: Readonly<{
       subtitle={privateServiceExportReachLabel(entry)}
       {...(editing && storedReady ? { onPress: () => openShare(entry) } : { mode: 'info' as const })} />)}
     {/* A repository-defined Environment shares a service from its Compose file: the row leads to the agent that edits
-        that file (the Environment's own Prepare with an agent), so sharing never ends at a sentence (PAGE-ACCEPT-176 R9-D2). */}
-    {repositoryManaged && props.lifetime
+        that file, or writes one for a Railpack build (the Environment's own Prepare with an agent), so sharing never ends at a sentence (PAGE-ACCEPT-176 R9-D2). */}
+    {repositoryReason && props.lifetime
       ? <Item testID={`${id}.repository`} title={t('projects.deployments.settingsSections.privateSharingAdd')}
-        subtitle={privateServiceExportUnavailableReason('repository')!} subtitleLines={0}
+        subtitle={privateServiceExportUnavailableReason(repositoryReason)!} subtitleLines={0}
         showChevron={false} rightElement={<DeploymentPreparationEntry lifetime={props.lifetime}
           projectSourceId={props.detail.environment.projectSourceId} environmentId={props.detail.environment.id}
           mode="prepare" emphasis="secondary" />} />
@@ -114,6 +115,7 @@ export function privateServiceExportUnavailableReason(
 ): string | null {
   switch (reason) {
     case 'repository': return t('projects.deployments.settingsSections.privateSharingRepository');
+    case 'railpack': return t('projects.deployments.settingsSections.privateSharingRailpack');
     case 'unsupported': return t('projects.deployments.settingsSections.privateSharingUnsupported');
     case 'machineMissing': return t('projects.deployments.settingsSections.privateSharingMachineMissing');
     case 'multipleMachines': return t('projects.deployments.settingsSections.privateSharingMultipleMachines');

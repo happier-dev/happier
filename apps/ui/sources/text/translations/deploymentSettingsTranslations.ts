@@ -185,6 +185,7 @@ export type DeploymentSettingsTranslations = Readonly<{
   privateSharingBody: string;
   privateSharingAdd: string;
   privateSharingRepository: string;
+  privateSharingRailpack: string;
   privateSharingUnsupported: string;
   privateSharingMultipleMachines: string;
   privateSharingMachineMissing: string;
@@ -369,6 +370,7 @@ export const deploymentSettingsTranslations = {
     privateSharingBody: "Share a service privately. Saved changes apply on the next deploy.",
     privateSharingAdd: "Share a service",
     privateSharingRepository: "This Environment runs its repository’s Compose file, so a service is shared from that file. Prepare with an agent opens a Session on the repository; tell it which service to share privately.",
+    privateSharingRailpack: "Railpack builds this Environment from its code, so there’s no Compose file to share a service from. Prepare with an agent opens a Session on the repository; ask it to write one that shares the service privately.",
     privateSharingUnsupported: "These exports need an agent to edit them without replacing existing access.",
     privateSharingMultipleMachines: "This editor can configure private sharing only for an Environment running on one Machine.",
     privateSharingMachineMissing: "Link a Machine in Settings to share this service.",

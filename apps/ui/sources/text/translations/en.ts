@@ -24935,7 +24935,7 @@ const enProjects = {
       headlineUnknown: DEPLOYMENT_RECEIPT_HEADLINE_COPY_EN['projects.deployments.headlineUnknown'],
       waitingBody: "Nothing runs until someone approves it in the Inbox.",
       unknownBody: "This may still finish. Check deployment history and the running app before trying again.",
-      unverifiedBody: "There’s no health check, so Happier can’t tell whether it works. Add a healthcheck in the Compose file, then deploy again.",
+      unverifiedBody: "There’s no health check, so Happier can’t tell whether it works. Add a check, no new deploy needed.",
       openComposeFile: "Open Compose file",
       healthHealthy: "Healthy",
       healthUnhealthy: "Unhealthy",

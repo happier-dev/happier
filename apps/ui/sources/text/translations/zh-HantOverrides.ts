@@ -16397,7 +16397,7 @@ settingsSession: {
             restoreNotActivated: "還原失敗。你的資料未變更。",
             restoreCheckWriters: "請確認寫入資料的服務正在執行。",
             checksBackingUp: "正在備份",
-            unverifiedBody: "沒有健康檢查，Happier 無法判斷它是否正常運作。請在 Compose 檔案中加入 healthcheck，然後重新部署。",
+            unverifiedBody: "沒有健康檢查，Happier 無法判斷它是否正常運作。請新增檢查，無需重新部署。",
             providerDomainPending: "供應商指派的位址",
             domainAddressKind: "位址類型",
             domainFieldHost: "網域",

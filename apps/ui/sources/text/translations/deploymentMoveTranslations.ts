@@ -22,7 +22,7 @@ export const deploymentMoveTranslations = {
     writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} mounts ${mount} from the Machine. If it holds no data, mark it read-only (:ro), deploy, then try again.`,
     anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} uses an anonymous volume at ${mount}. Move is only for apps without local data.`,
     unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `Happier couldn’t tell what ${service} mounts at ${mount}. Check the Compose definition before moving.`,
-    "restriction": "Move a repository or stored Compose app without Domains or local data. Deploy any saved Compose changes before moving.",
+    "restriction": "Move a repository or stored Compose app without Domains or local data. Deploy any saved changes before moving.",
     "localData": "This app keeps data on its current Machine. Review database options.",
     "stateless": "This app has no local data to move",
     "source": "From",

@@ -16,7 +16,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_build_dependencies_incompatible: "建置無法為目前執行階段解析相依套件。請檢查套件要求、鎖定檔和 Dockerfile 中的執行階段，然後重新部署。",
   restore_snapshot_not_confirmed: "機器快照未得到確認。資料沒有被替換。你可以就此停止，或重新開啟恢復，考慮是否在沒有已確認快照的情況下繼續。代理程式可以在關閉快照後檢查原始請求。",
   stateful_service_multi_machine: "有服務將資料儲存在伺服器上，因此此環境只能使用一台伺服器。要在多台伺服器上執行應用程式，請將資料庫移到單獨的環境，或考慮建立或關聯託管資料庫。現有資料不會被匯入。",
-  deployment_start_first_unavailable: "「先啟動新副本」會讓新版本與目前版本同時執行，因此每個服務都需要健康狀態檢查，並且不能在伺服器上儲存資料、發布固定的主機連接埠，或設定容器名稱和固定位址。請在環境設定中將發布方式改為「原地重新啟動」，或修改 Compose 檔案。",
+  deployment_start_first_unavailable: "「先啟動新副本」會讓新版本與目前版本同時執行，因此每個服務都需要健康狀態檢查，並且不能在伺服器上儲存資料、發布固定的主機連接埠，或設定容器名稱和固定位址。請在環境設定中將發布方式改為「原地重新啟動」，或修改該服務。",
   build_platform_unsupported: "建置機器無法執行此建置所需的平台。請開啟機器設定檢查建置模擬，或在環境設定中選擇合適的建置機器。模擬建置速度較慢。",
   deployment_out_of_memory: "處理程序記憶體不足。請檢查執行機器的記憶體使用情況，減少建置或應用程式的記憶體需求，或選擇記憶體更大的機器，然後重試。",
   deployment_disk_full: "執行機器的磁碟空間不足。請檢查儲存空間並安全地釋放空間，然後重新部署。",

@@ -25,7 +25,7 @@ type ServiceExport = NonNullable<NonNullable<DeploymentEnvironmentContentV1['own
 export type PrivateServiceExportAuthoring =
   | Readonly<{ kind: 'ready'; source: 'stored'; machineIds: readonly string[] }>
   | Readonly<{ kind: 'ready'; source: 'repository'; machineIds: readonly string[]; ref: string; composePath: string }>
-  | Readonly<{ kind: 'unavailable'; reason: 'platformTarget' | 'readOnly' | 'repository' | 'unsupported' | 'machineMissing' | 'multipleMachines' }>;
+  | Readonly<{ kind: 'unavailable'; reason: 'platformTarget' | 'readOnly' | 'repository' | 'railpack' | 'unsupported' | 'machineMissing' | 'multipleMachines' }>;
 
 export type PrivateServiceExportRepositoryUpdate = Readonly<{
   ref: string;
@@ -54,6 +54,8 @@ export function privateServiceExportAuthoring(
   }
   const runtime = detail.runtimeTargetLink;
   if (detail.content.definition.kind === 'repository') {
+    // Railpack builds the app from its code: there is no Compose file to publish a service in.
+    if (detail.content.definition.railpack) return { kind: 'unavailable', reason: 'railpack' };
     if (runtime === undefined && detail.environment.runtimeTargetLinkId !== undefined) {
       return { kind: 'unavailable', reason: 'repository' };
     }

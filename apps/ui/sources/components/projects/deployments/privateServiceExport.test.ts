@@ -31,6 +31,9 @@ describe('private service export authoring availability', () => {
     expect(privateServiceExportAuthoring({ ...detail,
       content: { ...detail.content, definition: { kind: 'repository', ref: 'main', compose: { path: 'deploy/compose.yaml', profiles: [], services: [] } } } }, true))
       .toEqual({ kind: 'ready', source: 'repository', machineIds: ['machine-a'], ref: 'main', composePath: 'deploy/compose.yaml' });
+    expect(privateServiceExportAuthoring({ ...detail,
+      content: { ...detail.content, definition: { kind: 'repository', ref: 'main', railpack: {} } } }, true))
+      .toEqual({ kind: 'unavailable', reason: 'railpack' });
     expect(privateServiceExportAuthoring({ ...detail, content: { ...detail.content,
       ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, serviceExports: [{ key: 'postgres', service: 'postgres',
         containerPort: 5432, scheme: 'postgres', exposure: 'public' }] } } }, true))

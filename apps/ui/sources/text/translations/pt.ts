@@ -22617,7 +22617,7 @@ settingsSession: {
         headlineUnknown: ({ sha }: { sha: string }) => `Não foi possível confirmar ${sha}`,
         waitingBody: "Nada roda até que alguém aprove na Caixa de entrada.",
         unknownBody: "A operação ainda pode ser concluída. Verifique o histórico de implantações e o aplicativo em execução antes de tentar novamente.",
-        unverifiedBody: "Não há verificação de saúde, então o Happier não consegue saber se funciona. Adicione um healthcheck no arquivo Compose e implante de novo.",
+        unverifiedBody: "Não há verificação de saúde, então o Happier não consegue saber se funciona. Adicione uma verificação, sem precisar implantar de novo.",
         openComposeFile: "Abrir arquivo Compose",
         healthHealthy: "Saudável",
         healthUnhealthy: "Com problemas",

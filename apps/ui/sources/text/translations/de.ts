@@ -22628,7 +22628,7 @@ settingsSession: {
             headlineUnknown: ({ sha }: { sha: string }) => `${sha} konnte nicht bestätigt werden`,
             waitingBody: "Nichts läuft, bis jemand es in der Inbox freigibt.",
             unknownBody: "Der Vorgang kann noch abgeschlossen werden. Prüfe den Bereitstellungsverlauf und die laufende App, bevor du es erneut versuchst.",
-            unverifiedBody: "Es gibt keinen Health-Check, daher kann Happier nicht erkennen, ob es funktioniert. Füge in der Compose-Datei einen Healthcheck hinzu und deploye erneut.",
+            unverifiedBody: "Es gibt keinen Health-Check, daher kann Happier nicht erkennen, ob es funktioniert. Füge eine Prüfung hinzu, ein neues Deployment ist nicht nötig.",
             openComposeFile: "Compose-Datei öffnen",
             healthHealthy: "Gesund",
             healthUnhealthy: "Fehlerhaft",

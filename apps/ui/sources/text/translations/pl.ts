@@ -22334,7 +22334,7 @@ settingsSession: {
         headlineUnknown: ({ sha }: { sha: string }) => `Nie udało się potwierdzić ${sha}`,
         waitingBody: "Nic nie zostanie uruchomione, dopóki ktoś tego nie zatwierdzi w skrzynce.",
         unknownBody: "Operacja może się jeszcze zakończyć. Przed ponowną próbą sprawdź historię wdrożeń i działającą aplikację.",
-        unverifiedBody: "Brak kontroli stanu, więc Happier nie może stwierdzić, czy działa. Dodaj healthcheck w pliku Compose i wdróż ponownie.",
+        unverifiedBody: "Brak kontroli stanu, więc Happier nie może stwierdzić, czy działa. Dodaj kontrolę, bez ponownego wdrażania.",
         openComposeFile: "Otwórz plik Compose",
         healthHealthy: "Sprawne",
         healthUnhealthy: "Niesprawne",

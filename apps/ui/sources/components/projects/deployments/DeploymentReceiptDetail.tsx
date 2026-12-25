@@ -874,13 +874,11 @@ export const DeploymentReceiptDetail = React.memo(
                   onPress: () => router.push(machinePageHref({ door: 'rail',
                     target: { machineId: content.machines[0]!, serverId: props.serverId }, tab: { id: 'services' } }) as never),
                 } } : {})}
-                // Running without a health check is fixed in the Compose file: a stored one is edited in Settings (lab d3d
-                // `unverified`); a repository's lives in its repository, so there is nothing here to open.
-                {...(unchecked && environmentValue?.content?.definition.kind === 'stored'
+                // Every Environment gets a check from Settings, without a file or a new deploy: Overview's Health opens the same place.
+                {...(unchecked && environmentValue?.environment.capabilities.manage
                   && props.onOpenEnvironmentTab ? { action: {
-                  label: t('projects.deployments.openComposeFile'),
-                  icon: 'file-text' as const,
-                  onPress: () => props.onOpenEnvironmentTab?.({ tab: 'settings', section: null }),
+                  label: t('projects.deployments.monitoring.addACheck'),
+                  onPress: () => props.onOpenEnvironmentTab?.({ tab: 'settings', section: 'checks-alerts' }),
                 } } : {})}
               />
             ) : null}

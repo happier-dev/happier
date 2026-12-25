@@ -16,7 +16,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_build_dependencies_incompatible: "构建无法为当前运行时解析依赖。请检查软件包要求、锁定文件和 Dockerfile 中的运行时，然后重新部署。",
   restore_snapshot_not_confirmed: "机器快照未得到确认。数据没有被替换。你可以就此停止，或重新打开恢复，考虑是否在没有已确认快照的情况下继续。智能体可以在关闭快照后检查原始请求。",
   stateful_service_multi_machine: "有服务将数据保存在服务器上，因此此环境只能使用一台服务器。要在多台服务器上运行应用，请将数据库移到单独的环境，或考虑创建或关联托管数据库。现有数据不会被导入。",
-  deployment_start_first_unavailable: "“先启动新副本”会让新版本与当前版本同时运行，因此每个服务都需要健康检查，并且不能在服务器上保存数据、发布固定的主机端口，或设置容器名称和固定地址。请在环境设置中将发布方式改为“原地重启”，或修改 Compose 文件。",
+  deployment_start_first_unavailable: "“先启动新副本”会让新版本与当前版本同时运行，因此每个服务都需要健康检查，并且不能在服务器上保存数据、发布固定的主机端口，或设置容器名称和固定地址。请在环境设置中将发布方式改为“原地重启”，或修改该服务。",
   build_platform_unsupported: "构建机器无法执行此构建所需的平台。请打开机器设置检查构建模拟，或在环境设置中选择合适的构建机器。模拟构建速度较慢。",
   deployment_out_of_memory: "进程内存不足。请检查执行机器的内存使用情况，减少构建或应用的内存需求，或选择内存更大的机器，然后重试。",
   deployment_disk_full: "执行机器的磁盘空间不足。请检查存储并安全地释放空间，然后重新部署。",
