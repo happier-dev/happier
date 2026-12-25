@@ -297,6 +297,48 @@ export function foldWorkflowFlowNotTaken(projection: WorkflowFlowProjection, not
 }
 
 /**
+ * A card's small map of a Run says what runs, not how it was chosen: an If gives way to the steps of the path the Run
+ * took, or, before it chose, to one of two alternatives that read the same. Alternatives that differ stay until then.
+ */
+export function narrowWorkflowFlowToRunPath(
+  projection: WorkflowFlowProjection,
+  notTaken: ReadonlySet<string>,
+  runStates: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>,
+): WorkflowFlowProjection {
+  const node = (nodeId: string) => projection.nodesById.get(nodeId)!;
+  const recorded = (nodeId: string): boolean => (runStates.get(nodeId)?.length ?? 0) > 0 || node(nodeId).childNodeIds.some(recorded);
+  const reading = (nodeId: string): unknown => [node(nodeId).kind, node(nodeId).label, node(nodeId).labelDetail, node(nodeId).childNodeIds.map(reading)];
+  const readsLike = (left: string, right: string): boolean =>
+    JSON.stringify(node(left).childNodeIds.map(reading)) === JSON.stringify(node(right).childNodeIds.map(reading));
+  const dropped = new Set<string>();
+  const drop = (nodeId: string): void => {
+    dropped.add(nodeId);
+    node(nodeId).childNodeIds.forEach(drop);
+  };
+  for (const branching of projection.nodes) {
+    if (branching.kind !== 'if' || dropped.has(branching.nodeId)) continue;
+    const branches = branching.childNodeIds.filter((id) => node(id).kind === 'thenBranch' || node(id).kind === 'otherwiseBranch');
+    const open = branches.filter((id) => !notTaken.has(id));
+    const path = open.length === 1 && branches.length > 1 ? open[0]
+      // A condition that stopped the Run is where the Run stands, so it stays.
+      : open.length === 2 && !open.some(recorded) && readsLike(open[0]!, open[1]!)
+        && !runStates.get(branching.nodeId)?.some((state) => state.lifecycle === 'needs_attention' || state.lifecycle === 'failed') ? open[0]
+        : undefined;
+    if (path === undefined) continue;
+    dropped.add(branching.nodeId).add(path);
+    for (const id of branches) if (id !== path) drop(id);
+  }
+  if (dropped.size === 0) return projection;
+  const keptParent = (nodeId: string | null): string | null =>
+    nodeId !== null && dropped.has(nodeId) ? keptParent(node(nodeId).parentNodeId) : nodeId;
+  return { source: projection.source, ...buildHappierWorkMap({
+    relationships: projection.relationships,
+    nodes: projection.nodes.filter((kept) => !dropped.has(kept.nodeId))
+      .map((kept) => ({ ...kept, parentNodeId: keptParent(kept.parentNodeId) })),
+  }) };
+}
+
+/**
  * Flow selection joins Steps, Activity and the inspector on the same authored
  * identity. Edit resolves every node to a real editor: a step or evaluator to
  * its prompt, a container to itself, and a branch or conditional frame — which

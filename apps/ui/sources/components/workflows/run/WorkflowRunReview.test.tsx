@@ -19,6 +19,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
 import { WorkflowRunReview, useWorkflowRunResultReview } from './WorkflowRunReview';
+import { WorkerUpdateCard } from '@/components/sessions/work/WorkerUpdateCard';
 import { WorkflowRunFold } from '@/components/sessions/transcript/turns/WorkflowRunFold';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -372,6 +373,19 @@ it('opens a zero-turn habit fold as its linked Review summary, retaining the way
     expect(screen.findHostByTestId('review-summary:open')).toBeNull();
     expect(screen.getTextContent()).toContain(t('workflows.run.open'));
   } finally { await screen.unmount(); }
+});
+
+it('says what a finished Review found on its Run card, never its stored record', async () => {
+  const own = await renderWithSessionTranscriptSource(<WorkerUpdateCard serverId={serverId} at={1} update={{
+    v: 1, workerKind: 'workflow_run', workerId: 'hunt-run', ownerState: 'succeeded', wake: 'finished', headline: 'Finished',
+    result: JSON.stringify({ review }), canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'hunt-run' },
+  }} />, { ...createTestSessionTranscriptSource({ serverId, navigate: effects.push }), kind: 'app' as const });
+  try {
+    await waitForHomeGovernance(() => expect(own.getTextContent()).toContain('Session token written to the daemon log'));
+    expect(own.getTextContent()).not.toContain('{');
+    await own.pressByTestIdAsync('review-summary:open');
+    expect(effects.push).toHaveBeenCalledWith(expect.stringContaining(reviewId));
+  } finally { await own.unmount(); }
 });
 
 it('keeps a read-only transcript fold from looking up a private Review through the active Account', async () => {

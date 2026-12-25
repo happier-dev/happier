@@ -23,6 +23,7 @@ import { listWorkflowReusedFlowNodeIds } from '../run/workflowInvocationStructur
 import {
     foldWorkflowFlowNotTaken,
     listWorkflowFlowNotTakenNodeIds,
+    narrowWorkflowFlowToRunPath,
     resolveWorkflowFlowEditTarget,
     type WorkflowFlowEditTarget,
     type WorkflowFlowNode,
@@ -171,7 +172,10 @@ export function WorkflowFlowView(props: Readonly<{
         ? listWorkflowFlowNotTakenNodeIds(props.projection, runStates, { runSucceeded: props.runSucceeded === true, reusedNodes })
         : EMPTY_NODE_IDS, [foldsRunPath, props.projection, runStates, props.runSucceeded, reusedNodes]);
     // A Run's map keeps the "Not taken" caption on the path it did not take and folds its steps (DESIGN-REVIEW-DEPLOY-2).
-    const projection = React.useMemo(() => foldWorkflowFlowNotTaken(props.projection, notTaken), [props.projection, notTaken]);
+    // A card's small map draws only the path itself.
+    const projection = React.useMemo(() => foldWorkflowFlowNotTaken(compact && props.preview !== true && runStates !== undefined
+        ? narrowWorkflowFlowToRunPath(props.projection, notTaken, runStates) : props.projection, notTaken),
+    [compact, props.preview, props.projection, runStates, notTaken]);
     // Structural a11y strings depend only on the folded projection and locale — never on selection or live status ticks.
     const structureByNodeId = React.useMemo(() => {
         void language;

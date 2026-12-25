@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { classifyWorkerUpdateEventV1, type WorkerDeliverableReferenceV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
+import { ReviewModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { executeSessionFollowAction } from '@/sync/api/session/sessionFollowApi';
@@ -43,6 +45,9 @@ import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transc
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
+import { readWorkflowResultRows } from '@/components/workflows/presentation/workflowResultReading';
+import { readWorkflowResultReviewId } from '@/components/workflows/run/workflowRunReviewResult';
+import { WorkflowRunReview } from '@/components/workflows/run/WorkflowRunReview';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -55,6 +60,31 @@ const MARK_SIZE = HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX;
 
 function workerUpdateFallbackTitle(update: WorkerUpdateV1): string {
     return isContentFreeWorkerUpdateHeadline(update) ? describeWorkKind(update.workerKind) : update.headline;
+}
+
+/**
+ * A worker's structured result reaches its card as stored, for the Agent that reads it. A person reads its named
+ * fields, a reviewer's own overview, or the Review a Run is the record of; one cut in the middle can't be read, and
+ * the worker has it whole.
+ */
+function readWorkerResult(update: WorkerUpdateV1): Readonly<{ text: string | undefined; reviewId: string | null }> {
+    const { result } = update;
+    if (!result || !/^[[{]/.test(result)) return { text: result, reviewId: null };
+    // A follow-up fact can stand after the value, on its own lines.
+    const end = result.indexOf('\n\n');
+    const stored = end === -1 ? result : result.slice(0, end);
+    let value: JsonValue;
+    try {
+        value = JSON.parse(stored) as JsonValue;
+    } catch {
+        return { text: update.truncated && /^(?:\{"|\[\{?")/.test(result) ? undefined : result, reviewId: null };
+    }
+    const reviewed = ReviewModelOutputV1Schema.safeParse(value);
+    if (reviewed.success) return { text: reviewed.data.overviewMarkdown, reviewId: null };
+    const reviewId = update.workerKind === 'workflow_run' ? readWorkflowResultReviewId(value) : null;
+    const fields = reviewId === null ? (readWorkflowResultRows(value) ?? []).map(row => `**${row.label}:** ${row.text}`) : [];
+    const text = [...fields, ...(end === -1 ? [] : [result.slice(end + 2)])].join('\n\n');
+    return { text: text || undefined, reviewId };
 }
 
 function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean; stateWord?: string }> = {}) {
@@ -79,12 +109,14 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const workflowProblem = !resultIsFailure && update.result && (workflowEvent === 'failed_or_stopped' || workflowEvent === 'needs_you')
         ? describeKnownWorkflowRunFailure(update.result) : null;
     const title = options.title ?? workerUpdateFallbackTitle(update);
+    const result = resultIsFailure || workflowProblem ? null : readWorkerResult(update);
     return {
         title,
         state: describeWorkerUpdateHeadline(update, { title, stateWord: options.stateWord }),
         // A Run named by its kind does not say the kind again beside the state word.
         kind: joinHappierFacts(title === kind ? null : kind, age),
-        result: resultIsFailure || workflowProblem ? undefined : update.result,
+        result: result?.text,
+        reviewId: result?.reviewId ?? null,
         deviations: update.deviations,
         nextStep: update.nextStep,
         issue: workflowProblem?.message ?? (!resultIsFailure && issueText === update.result ? null : issueText),
@@ -102,7 +134,7 @@ const MARKDOWN_FIELDS: ReadonlySet<string> = new Set(['result', 'deviations', 'n
 /** Historical completion rows consume the same human fields as the actual shared worker card. */
 export function projectWorkerUpdateFindText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean }> = {}): readonly StructuredFindTextBlock[] {
     const content = buildWorkerUpdateDisplayText(update, options);
-    return Object.entries(content).flatMap(([field, text]) => field !== 'inspect' && field !== 'technicalLines' && typeof text === 'string' && text
+    return Object.entries(content).flatMap(([field, text]) => field !== 'inspect' && field !== 'technicalLines' && field !== 'reviewId' && typeof text === 'string' && text
         ? [{ id: `structured-worker-${field}`, text, ...(MARKDOWN_FIELDS.has(field) ? { format: 'markdown' as const } : {}) }] : []);
 }
 
@@ -442,8 +474,14 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         && Boolean(transcriptSource.sessionId) && Boolean(serverId) ? readWorkerMuteScope(update) : null;
     const answersAddress = needsYou && current && update.workerKind === 'session' && props.navigationEnabled !== false
         ? normalizeSessionAddress(serverId, update.workerId) : null;
+    const review = content.reviewId && canInspect && runInActiveHome
+        ? <WorkflowRunReview runId={update.workerId} reviewId={content.reviewId} scope={activeScope} enabled workflowTranscript testID="worker-update-review" />
+        : null;
     const resultBody = props.children === undefined
-        ? (content.result ? written('result', content.result) : null)
+        ? (content.result || review ? <>
+            {review}
+            {content.result ? written('result', content.result) : null}
+        </> : null)
         : props.children;
     const body = resultBody || content.issue || content.deviations || content.nextStep || update.deliverables?.length || answersAddress ? <>
         {resultBody}
@@ -480,8 +518,8 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
 
     // One primary at most, and only where the person is the blocker and the card cannot answer in
     // place: a run's review or request is decided on its own page.
-    const review = canInspect && needsYou && update.workerKind === 'workflow_run';
-    const actions = !content.inspect ? undefined : review ? (
+    const asksForReview = canInspect && needsYou && update.workerKind === 'workflow_run';
+    const actions = !content.inspect ? undefined : asksForReview ? (
         <RoundButton testID="worker-update-action:review" size="small" display="default" title={t('inbox.work.rows.review')} onPress={inspect} />
     ) : (
         <RoundButton testID="worker-update-inspect" size="small"

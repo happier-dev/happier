@@ -48,6 +48,14 @@ export function workflowResultNamesReview(
   return false;
 }
 
+/** The Review a Run's stored result is the record of: a `review.get` result, or a round's own reference. */
+export function readWorkflowResultReviewId(value: JsonValue): string | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { reviewId, review } = value as Readonly<Record<string, JsonValue>>;
+  if (typeof reviewId === 'string') return reviewId;
+  return review === undefined ? null : readWorkflowResultReviewId(review);
+}
+
 /**
  * A step whose result the Run page's embedded Review already shows (lab `hunts-running`): a step that starts the
  * Review, a step whose result names that Review, or the final output when that output is the Review. Its pane then leaves the raw record out.

@@ -284,6 +284,30 @@ describe('WorkflowFlowView map grammar (07 S14)', () => {
         expect(screen.findByTestId('flow-node-summarize')).not.toBeNull();
     });
 
+    it('draws only the path a Run took in a card, and one step while two alternatives read the same', async () => {
+        const named = (id: string, name: string) => ({ ...step(id), name });
+        const choosing = (then: string, otherwise: string) => projectWorkflowFlow({ ...definition, blocks: definition.blocks.map(block => block.kind === 'if'
+            ? { ...block, then: [named('with-steps', then)], otherwise: [named('without-steps', otherwise)] } : block) } as WorkflowDefinitionV1);
+        const projection = choosing('Review the changes', 'Review the changes');
+        const card = (map: typeof projection, runStates: Parameters<typeof indexWorkflowFlowRunStates>[0]) => renderScreen(
+            <WorkflowFlowView projection={map} selectedNodeId={null} testIDPrefix="flow" density="compact"
+                runStates={indexWorkflowFlowRunStates(runStates)} />);
+        const undecided = await card(projection, []);
+        expect(undecided.getTextContent().split('Review the changes')).toHaveLength(2);
+        expect(undecided.getTextContent()).not.toContain('workflows.editor.otherwise');
+        await undecided.unmount();
+        const decided = await card(projection, [{ nodeId: 'without-steps', invocationId: 'r-1', lifecycle: 'running' }]);
+        expect(decided.findByTestId('flow-node-without-steps')).not.toBeNull();
+        expect(decided.findByTestId('flow-node-with-steps')).toBeNull();
+        expect(decided.findByTestId('flow-node-passed#then')).toBeNull();
+        await decided.unmount();
+        // Alternatives that differ stay side by side until the Run chose one.
+        const different = await card(choosing('Publish', 'Ask first'), []);
+        expect(different.findByTestId('flow-node-with-steps')).not.toBeNull();
+        expect(different.findByTestId('flow-node-without-steps')).not.toBeNull();
+        await different.unmount();
+    });
+
     it('keeps every defined branch step on an editable Canvas, whatever path the inspected Run took', async () => {
         const projection = projectWorkflowFlow(definition);
         const canvasEdit = { holdsList: () => true, renderSlot: () => null, header: null, footer: null };

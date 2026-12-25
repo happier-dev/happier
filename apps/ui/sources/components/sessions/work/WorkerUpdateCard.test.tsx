@@ -16,7 +16,7 @@ import { DestinationInstanceHost } from '@/components/appShell/workspace/Destina
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { WorkerUpdateCard, describeWorkerFollowLine } from './WorkerUpdateCard';
+import { WorkerUpdateCard, describeWorkerFollowLine, projectWorkerUpdateFindText } from './WorkerUpdateCard';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -188,6 +188,45 @@ describe('WorkerUpdateCard hosted navigation', () => {
         }));
         expect(readerBoundaries.fetch).not.toHaveBeenCalled();
         expect(readerBoundaries.machineRpc).not.toHaveBeenCalled();
+    });
+
+    it('reads a Run\'s structured result as its named fields', async () => {
+        const update: WorkerUpdateV1 = {
+            v: 1, workerKind: 'workflow_run', workerId: 'run-1', ownerState: 'succeeded', wake: 'finished', headline: 'Finished',
+            result: JSON.stringify({ filesChanged: 3, summary: 'Release notes drafted' }), canInspect: false,
+        };
+        const screen = await renderScreen(
+            <DestinationInstanceHost tabId="tab" ref={{ kind: 'session', params: { id: 'lead' } }}
+                pathname="/session/lead" focused visible
+                navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+                <AppSessionTranscriptSourceProvider sessionId="lead" serverId="server">
+                    <WorkerUpdateCard update={update} serverId="server" />
+                </AppSessionTranscriptSourceProvider>
+            </DestinationInstanceHost>,
+        );
+        expect(screen.getTextContent()).toContain('Release notes drafted');
+        expect(screen.getTextContent()).not.toContain('{');
+        const found = projectWorkerUpdateFindText(update).find(block => block.id === 'structured-worker-result');
+        expect(found?.text).toMatch(/files ?changed/i);
+        // A value cut in the middle can't be read; the card says it is cut and the Run has it whole.
+        const cut = projectWorkerUpdateFindText({ ...update, result: '{"summary":"Release no', truncated: true });
+        expect(cut.map(block => block.id)).not.toContain('structured-worker-result');
+    });
+
+    it('reads a reviewing Session\'s structured answer as the overview the reviewer wrote', () => {
+        const answer = {
+            reviewOutcome: 'complete', summary: 'One small issue.', overviewMarkdown: 'The formula is right. One build file should not be committed.',
+            findings: [{ id: 'F1', title: 'Do not commit bytecode', severity: 'nit', category: 'maintainability', summary: 'A build file was added.' }],
+            questions: [], assumptions: [],
+        };
+        const update: WorkerUpdateV1 = {
+            v: 1, workerKind: 'session', workerId: 'reviewer', ownerState: 'settled', wake: 'finished',
+            headline: 'Review finished', result: JSON.stringify(answer), canInspect: true,
+        };
+        const result = (value: WorkerUpdateV1) => projectWorkerUpdateFindText(value).find(block => block.id === 'structured-worker-result')?.text;
+        expect(result(update)).toBe(answer.overviewMarkdown);
+        expect(result({ ...update, result: update.result!.slice(0, 90), truncated: true })).toBeUndefined();
+        expect(result({ ...update, result: 'Done. [Notes](notes.md)' })).toBe('Done. [Notes](notes.md)');
     });
 
     it('replaces only the default result with supplied findings while retaining the card and inspection', async () => {
