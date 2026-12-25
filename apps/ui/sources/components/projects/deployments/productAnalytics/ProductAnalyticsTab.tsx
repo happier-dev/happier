@@ -90,7 +90,7 @@ function projectProductReadFailure(error: unknown): ReadFailure {
   return { code: diagnosed.code, detail: formatActionFailureDetails(diagnosed) };
 }
 type ProductRead<Selection, Value> = Readonly<{ selection: Selection }> & (
-  | Readonly<{ kind: 'ready'; value: Value; observationInterrupted?: true }>
+  | Readonly<{ kind: 'ready'; value: Value; observationInterrupted?: true; refreshFailed?: true }>
   | Readonly<{ kind: 'failed'; failure: ReadFailure }>
 );
 type FunnelValue = Awaited<ReturnType<typeof readProductFunnel>>;
@@ -258,7 +258,7 @@ export function ProductAnalyticsTab(
       if (!signal.aborted) {
         const failure = projectProductReadFailure(error);
         setOverviewResult((current) => current?.selection === selection && current.kind === 'ready'
-          ? current.observationInterrupted ? current : { ...current, observationInterrupted: true }
+          ? { ...current, observationInterrupted: true, refreshFailed: true }
           : { selection, kind: 'failed', failure });
       }
     }
@@ -446,7 +446,7 @@ export function ProductAnalyticsTab(
     }));
   }, [read, funnel, windowMs]);
   const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
-  const observedUntil = offlineSince ?? (overviewInterrupted ? read?.query.now ?? null : null);
+  const observedUntil = offlineSince ?? (overview?.kind === 'ready' && overview.refreshFailed ? overview.value.query.now : null);
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
   const data = React.useMemo<ProductAnalyticsData | null>(() => read && kpis && trend
     ? { ...read.data, offlineSince: observedUntil, kpis, trend, funnel: funnel?.funnel ?? null, funnels, activeFunnelId, markers, live: liveNow }
