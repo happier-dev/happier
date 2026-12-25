@@ -28,9 +28,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('shared DB launc
     }
     const executed = /^ok \d+ - source reload and required startup reuse agree on a shared Postgres provider\r?$/m.test(result.stdout);
     assert.equal(executed, true, 'the exact native provider-agreement case must execute without a skip');
-    // The native journey owns its build-admission lifecycle; this bridge must
-    // not cut that operation off at the DB suite's unrelated default timeout.
-  });
+    // The journey builds, checks and starts a real Server, which takes about a
+    // minute; the suite's default is meant for single database cases.
+  }, 240_000);
 
   it('admits equal/source-ahead, refuses consumer-ahead, and fails closed for absent/empty ledgers', async () => {
     assert.ok(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID, 'requires the ephemeral Docker contract runner');
@@ -61,18 +61,20 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('shared DB launc
         server: { serverDir, serverComponent: 'happier-server-light', dbProvider: 'postgres',
           migration: { mode: 'external', command: 'shared-consumer-must-never-deploy' } },
         env: { ...env, HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE: sourceEnvPath }, stackBaseDir: scratch,
+        // A captured runtime carries migrations only; the checkout opens the database.
+        currentServerDir: canonicalServer,
       });
       await add(expected[0]);
-      assert.deepEqual((await assertSharedDatabaseMigrationsApplied({ serverDir, env })).missingMigrations, []);
+      assert.deepEqual((await assertSharedDatabaseMigrationsApplied({ serverDir, databaseOwnerDir: canonicalServer, env })).missingMigrations, []);
       for (const name of expected.slice(1)) await add(name);
-      assert.deepEqual((await assertSharedDatabaseMigrationsApplied({ serverDir, env })).missingMigrations, []);
+      assert.deepEqual((await assertSharedDatabaseMigrationsApplied({ serverDir, databaseOwnerDir: canonicalServer, env })).missingMigrations, []);
       await preflight();
       const missing = '29990101000000_not_deployed';
       await add(missing);
       await assert.rejects(preflight(), error => error.code === 'ESHAREDDBMIGRATIONSMISSING'
         && error.sourceStack === 'db-contract-source'
         && JSON.stringify(error.missingMigrations) === JSON.stringify([missing]));
-      await assert.rejects(assertSharedDatabaseMigrationsApplied({ serverDir, env }), error =>
+      await assert.rejects(assertSharedDatabaseMigrationsApplied({ serverDir, databaseOwnerDir: canonicalServer, env }), error =>
         error.code === 'ESHAREDDBMIGRATIONSMISSING' && error.sourceStack === 'db-contract-source'
           && JSON.stringify(error.missingMigrations) === JSON.stringify([missing])
           && !error.message.includes(env.DATABASE_URL));
@@ -86,12 +88,12 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('shared DB launc
       const freshUrl = new URL(env.DATABASE_URL);
       freshUrl.searchParams.set('schema', 'shared_db_gate_fresh');
       const freshEnv = { ...env, DATABASE_URL: freshUrl.href };
-      await assert.rejects(assertSharedDatabaseMigrationsApplied({ serverDir, env: freshEnv }), error =>
+      await assert.rejects(assertSharedDatabaseMigrationsApplied({ serverDir, databaseOwnerDir: canonicalServer, env: freshEnv }), error =>
         error.code === 'ESHAREDDBMIGRATIONSTATUSUNAVAILABLE' && error.cause === undefined
           && !error.message.includes(freshEnv.DATABASE_URL));
       await client.query('CREATE TABLE shared_db_gate_fresh._prisma_migrations '
         + '(migration_name TEXT, checksum TEXT, finished_at TIMESTAMP, rolled_back_at TIMESTAMP)');
-      await assert.rejects(assertSharedDatabaseMigrationsApplied({ serverDir, env: freshEnv }), error =>
+      await assert.rejects(assertSharedDatabaseMigrationsApplied({ serverDir, databaseOwnerDir: canonicalServer, env: freshEnv }), error =>
         error.code === 'ESHAREDDBMIGRATIONSMISSING'
           && JSON.stringify(error.missingMigrations) === JSON.stringify([...expected, missing])
           && !error.message.includes(freshEnv.DATABASE_URL));

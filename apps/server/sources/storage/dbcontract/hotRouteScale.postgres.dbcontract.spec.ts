@@ -244,6 +244,25 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("h
                     contentEnvelope: { t: "plain", v: {} } })) });
             }
         }
+        // Other people share Tasks and Artifacts in their own Teams; none of it reaches the viewer.
+        const people = Array.from({ length: 30 }, (_, index) => `${prefix}-person-${index}`);
+        const otherTeams = people.map((_, index) => ({ id: `${prefix}-other-team-${index}`, name: `${index}` }));
+        await db.account.createMany({ data: people.map(id => ({ id, encryptionMode: "plain" })) });
+        await db.team.createMany({ data: otherTeams });
+        await db.teamGroup.createMany({ data: otherTeams.map(team => ({ id: `${team.id}-group`, teamId: team.id, name: team.name })) });
+        const memberships = otherTeams.flatMap((team, index) => Array.from({ length: 5 }, (_, slot) => ({
+            id: `${team.id}-member-${slot}`, teamId: team.id, accountId: people[(index + slot) % people.length]!, role: "member" as const })));
+        await db.teamMembership.createMany({ data: memberships });
+        await db.teamGroupMembership.createMany({ data: memberships.map(row => ({ teamId: row.teamId, teamGroupId: `${row.teamId}-group`, teamMembershipId: row.id })) });
+        const sharedTasks = await db.userKVStore.findMany({ where: { accountId: bystander, key: { startsWith: "todo." } }, take: 900, select: { id: true } });
+        const principalOf = (index: number) => {
+            const teamId = otherTeams[index % otherTeams.length]!.id;
+            return index % 3 === 0 ? { principalKind: "account", accountId: people[index % people.length]! }
+                : index % 3 === 1 ? { principalKind: "team", teamId } : { principalKind: "group", teamGroupId: `${teamId}-group` };
+        };
+        const shared = { accessLevel: "view" as const, createdByAccountId: bystander };
+        await db.taskGrant.createMany({ data: sharedTasks.map((task, index) => ({ taskId: task.id, ...principalOf(index), ...shared })) });
+        await db.artifactGrant.createMany({ data: bystanderCorpus.artifactIds.slice(0, 900).map((artifactId, index) => ({ artifactId, ...principalOf(index), ...shared })) });
         await db.$executeRawUnsafe('ANALYZE');
         const large = new Set((await db.$queryRawUnsafe<Array<{ relname: string }>>(
             "SELECT relname FROM pg_class WHERE relkind = 'r' AND reltuples >= 10000")).map(row => row.relname));
@@ -362,7 +381,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("h
                 } catch { unexplained += 1; continue; }
                 const shape = scanShape(plan);
                 const relation = query.match(/\bFROM\s+(?:"public"\.)?"([^"]+)"/i)?.[1] ?? "raw";
-                const largeSeq = shape.seqScans.filter(name => large.has(name));
+                // A join that finds its other side empty stops the scan after one row; that reads nobody's corpus.
+                const largeSeq = shape.seqScans.filter(name => large.has(name) && shape.scanned[name]! > 1);
                 const overRead = Object.entries(shape.scanned).filter(([, count]) => count > viewerBound);
                 if (recordAllPlans) {
                     // Name where a slow statement spends its time: planning, JIT, or scanning.

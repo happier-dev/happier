@@ -2980,19 +2980,25 @@ test('source reload and required startup reuse agree on a shared Postgres provid
   await writeFile(join(repoDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['apps/*'] }));
   await writeFile(join(serverDir, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
   await writeFile(join(serverDir, 'tsconfig.json'), '{}');
-  await writeFile(join(serverDir, 'sources/main.light.ts'), 'export const ready = true;');
+  await writeFile(join(serverDir, 'sources/main.light.ts'), `import {createServer} from 'node:http';
+    createServer((_req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({status:'ok',service:'happier-server'}));}).listen(Number(process.env.PORT),'127.0.0.1',()=>console.log('API ready on port http://localhost:'+process.env.PORT));`);
   await writeFile(join(serverDir, 'scripts/migrate.full.deploy.ts'), 'export const migration = true;');
   await writeFile(join(serverDir, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(serverDir, 'node_modules/esbuild'),
     process.platform === 'win32' ? 'junction' : 'dir');
   await installSourcePreparationInputs(repoDir, 'server');
   const canonicalRepo = fileURLToPath(new URL('../../../../', import.meta.url));
+  // Only a server checkout opens the database, so this one borrows the real launcher and client.
+  const canonicalServer = join(canonicalRepo, 'apps/server');
+  await mkdir(join(serverDir, 'sources/storage'), { recursive: true });
+  await writeFile(join(serverDir, 'scripts/runTsx.mjs'), `import ${JSON.stringify(pathToFileURL(join(canonicalServer, 'scripts/runTsx.mjs')).href)};`);
+  await writeFile(join(serverDir, 'tsconfig.exec.json'), JSON.stringify({ extends: join(canonicalServer, 'tsconfig.exec.json') }));
+  await writeFile(join(serverDir, 'sources/storage/prismaClientConstruction.ts'),
+    `export * from ${JSON.stringify(join(canonicalServer, 'sources/storage/prismaClientConstruction.ts'))};`);
   // Shared launch readiness must observe a real applied ledger. This case runs
   // under the existing ephemeral Postgres contract owner, never a retained DB.
   const database = new URL(process.env.DATABASE_URL);
   assert.equal(database.pathname, `/happier_contract_${process.env.VITEST_POOL_ID}`);
-  await symlink(join(canonicalRepo, 'node_modules'), join(repoDir, 'node_modules'),
-    process.platform === 'win32' ? 'junction' : 'dir');
   const canonicalMigrations = join(canonicalRepo, 'apps/server/prisma/migrations');
   const appliedMigration = (await readdir(canonicalMigrations, { withFileTypes: true }))
     .filter(entry => entry.isDirectory()).map(entry => entry.name).sort()[0];
@@ -3010,8 +3016,7 @@ test('source reload and required startup reuse agree on a shared Postgres provid
     `HAPPIER_SERVER_LIGHT_DATA_DIR=${fixture.path('producer/server-light')}`,
   ].join('\n'));
 
-  // Exercise real preparation, canonical Postgres smoke skip and activation.
-  // The smoke suite separately proves sqlite/pglite isolated health admission.
+  // Exercise real preparation, the replacement's own health check and activation.
   const stackBaseDir = fixture.path('stacks/consumer');
   const { env } = sourceProducerFixtureOptions({ stackBaseDir, env: { ...native.env,
     HAPPIER_STACK_REPO_DIR: repoDir,
