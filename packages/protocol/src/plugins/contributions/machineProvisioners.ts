@@ -25,7 +25,7 @@ import { writeInputPath } from '../../inputs/inputFieldRuntime.js';
 import { compilePluginJsonSchema } from '../actions/jsonSchemaValidation.js';
 import { PluginDeclaredExecutableRefSchema } from './agentAcpTransport.js';
 import { PluginJsonSchemaV2Schema, PluginLocalizedStringV2Schema, type PluginJsonSchemaV2 } from './publicTypes.js';
-import { PluginJsonValueV2Schema } from './jsonSchema.js';
+import { PluginJsonValueV2Schema, type PluginJsonValueV2 } from './jsonSchema.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
 import { ConnectedAccountActionFormSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
 import { ManagedControllerV1Schema } from '../../machines/managed/managedMachineV1.js';
@@ -539,7 +539,7 @@ type SelectionFacts = Readonly<{
   unavailableReason?: MachineProvisionerDimensionOptionV1['unavailableReason'];
 }>;
 export type MachineProvisionerSelectionProjectionV1 = SelectionFacts & (
-  Readonly<{ kind: 'ready'; launch: ProtocolJsonValue }>
+  Readonly<{ kind: 'ready'; launch: PluginJsonValueV2 }>
   | Readonly<{ kind: 'incomplete' | 'unavailable' | 'invalid'; code: string }>
 );
 
@@ -654,7 +654,7 @@ export function projectMachineProvisionerSelectionV1(input: Readonly<{
     if (required === undefined) incomplete = true;
     else if (!constraint.requires.optionIds.includes(required)) unavailable = true;
   }
-  let launch: ProtocolJsonValue | undefined = options.base?.launch;
+  let launch: PluginJsonValueV2 | undefined = options.base?.launch;
   const assignments = selected.flatMap(option => option.assignments);
   for (let index = 0; index < assignments.length; index++) {
     const assignment = assignments[index]!;
@@ -663,7 +663,7 @@ export function projectMachineProvisionerSelectionV1(input: Readonly<{
       || previous.path.startsWith(`${assignment.path}.`) || assignment.path.startsWith(`${previous.path}.`))) invalid = 'conflicting_selectors';
     if (launch === undefined) continue;
     if (launch === null || typeof launch !== 'object' || Array.isArray(launch)) { invalid = 'invalid_launch'; continue; }
-    launch = writeInputPath(launch as Readonly<Record<string, ProtocolJsonValue>>, assignment.path, assignment.value) as ProtocolJsonValue;
+    launch = writeInputPath(launch, assignment.path, assignment.value) as PluginJsonValueV2;
   }
   if (options.base?.effectReview && !pluginJsonValuesEqual(launch, options.base.launch)) invalid = 'effect_review_mismatch';
   if (invalid) return { ...facts(), kind: 'invalid', code: invalid };
