@@ -1,3 +1,4 @@
+import { createOtherComputerSignInToken, registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -30,6 +31,9 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design';
 import type { RpcHandler } from '@/api/rpc/types';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { acquireAuthoritativePluginRuntimeRegistryLease, tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -178,6 +182,7 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
             credentials: credentialsToUse, targetActionApprovals: approvalStore,
         }) }).executor;
     };
+    registerOtherComputerSignInRoute(app);
     await registerMachineApprovalDecisionHomeHttp(app, {
         credentials: decidingCredentials, accountId: requesterId, machineId, serverId, serverIdentityId: serverId,
         serverHttpBaseUrl: origin, installation, executor: createDecisionReceiver(installedCredentials),
@@ -222,16 +227,29 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
                 ? wire.requestId : 'design-cli-request';
             // Authenticated Machine ingress is the trusted boundary. Its real
             // projection produces the private custody consumed by checkout admission.
-            const authorization = await projectRequesterAccountActionAuthorization({ serverIdentityId: serverId,
+            const isCurrent = async () => true;
+            const projected = await projectRequesterAccountActionAuthorization({ serverIdentityId: serverId,
                 authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-ingress-fixture', binding: {
                     accountId: requesterId, custodianAccountId: installedId, authentication: { kind: 'account', tokenEpoch: 0 },
                     accountEncryptionMode: 'plain', serverIdentityId: serverId, machineId, installationId: installation.installationId,
                     actionId: 'action.invoke', requestId, admittedMachineRole: 'use', target,
                     requestEnvelopeDigest: 'a'.repeat(43),
                 } }), bootstrap: { credentials: credentials(requesterId), serverHttpBaseUrl: origin,
-                    attribution: { serverId, accountId: requesterId, machineId, installationId: installation.installationId }, isCurrent: async () => true },
+                    attribution: { serverId, accountId: requesterId, machineId, installationId: installation.installationId }, isCurrent },
             });
-            if (!authorization) throw new Error('Requester custody did not project');
+            if (!projected) throw new Error('Requester custody did not project');
+            // Their own settings decide which tools their work may use here.
+            const snapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+                scopeKey: resolveAccountSettingsScopeKeyForToken(credentials(requesterId).token) };
+            const authorization = rebindRequesterAccountActionContext(projected, projected, {
+                authorization: projected, credentials: credentials(requesterId), serverHttpBaseUrl: origin, isCurrent,
+                savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: credentials(requesterId), snapshot,
+                    serverHttpBaseUrl: origin, isCurrent }),
+                accountSettingsContext: { ...snapshot, whenRefreshed: null },
+                accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+                resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
+                subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
+            });
             return handler(request.request, { signal: new AbortController().signal, verifyMachineAdmissionCurrent: async () => true,
                 callerInputAuthorization: authorization,
                 machineAdmission: { actorAccountId: requesterId, custodianAccountId: installedId, machineId,
@@ -408,6 +426,8 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
             work: { frames: { frame: { layerTree: { nodes: { title: { text: 'Home-only content' } } } } } } } });
         expect(new Set(artifactAccounts)).toEqual(new Set([
             `Bearer ${credentials(requesterId).token}`, `Bearer ${decidingCredentials.token}`,
+            // What the requester's work brings to this computer: a sign-in of its own, still theirs.
+            `Bearer ${createOtherComputerSignInToken(requesterId, machineId)}`,
         ]));
         expect(accountReads.length).toBeGreaterThan(0);
         expect(new Set(accountReads)).toEqual(new Set([requesterId]));
