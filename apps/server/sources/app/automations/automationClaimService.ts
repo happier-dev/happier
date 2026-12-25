@@ -25,7 +25,7 @@ import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machin
 import { emitAutomationRunTransition, emitAutomationRunUpdatedToMachineOnly, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
 import { lockScopedAutomationTriggersInTx } from "./automationScopedTrigger";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
+import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
 import {
     buildAutomationRuleOccupancyWhere,
     buildAutomationRunClaimEligibilityBaseWhere,
@@ -1183,7 +1183,7 @@ export async function claimAutomationRun(params: {
                         if (uniqueUnchecked.length === 1) {
                             const active = await tx.automationRun.findFirst({ where: {
                                 accountId: params.accountId, triggerId: candidate.triggerId,
-                                state: { notIn: ["queued", ...AUTOMATION_RUN_TERMINAL_STATES] },
+                                state: { notIn: ["queued", ...AUTOMATION_RUN_RELEASED_STATES] },
                             }, select: { id: true } });
                             triggerState = active ? "scoped_busy" : "scoped_free";
                             scopedTriggerState.set(candidate.triggerId, triggerState);
@@ -1192,13 +1192,13 @@ export async function claimAutomationRun(params: {
                             for (const chunk of portableQueryChunks({
                                 values: uniqueUnchecked,
                                 bindingsPerValue: 1,
-                                fixedBindings: 2 + AUTOMATION_RUN_TERMINAL_STATES.length,
+                                fixedBindings: 2 + AUTOMATION_RUN_RELEASED_STATES.length,
                             })) {
                                 const activeRows = await tx.automationRun.findMany({
                                     where: {
                                         accountId: params.accountId,
                                         triggerId: { in: [...chunk] },
-                                        state: { notIn: ["queued", ...AUTOMATION_RUN_TERMINAL_STATES] },
+                                        state: { notIn: ["queued", ...AUTOMATION_RUN_RELEASED_STATES] },
                                     },
                                     distinct: ["triggerId"],
                                     select: { triggerId: true },
@@ -1443,6 +1443,7 @@ export async function claimAutomationRun(params: {
                 previousState: candidateState,
                 expectedRunRevision: candidate.revision,
                 executionInputEnvelope: originalExecutionInputEnvelope,
+                errorCode: candidate.errorCode,
                 ...(firstFreeze ? { firstFreeze } : {}),
                 now,
                 machineId: params.machineId,

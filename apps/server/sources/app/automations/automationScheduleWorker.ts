@@ -10,7 +10,7 @@ import { armDeadlineTimer } from "@happier-dev/protocol/common/deadlineTimer";
 
 import { rejoinAutomationOccurrenceInsertRace } from "./automationOccurrencePersistence";
 import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueService";
-import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
+import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
 import { subscribeAutomationScheduleWake } from "./automationScheduleWake";
 import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
 import type { MachineDaemonPresenceSocketServer, ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
@@ -95,14 +95,14 @@ async function findEligibleScheduleTriggerPage(params: Readonly<{
     for (const idChunk of portableQueryChunks({
         values: candidateIds,
         bindingsPerValue: 1,
-        fixedBindings: 4 + AUTOMATION_RUN_TERMINAL_STATES.length,
+        fixedBindings: 4 + AUTOMATION_RUN_RELEASED_STATES.length,
     })) {
         const openRuns = await db.automationRun.findMany({
             where: {
                 triggerId: { in: [...idChunk] },
                 causeKind: "trigger",
                 causeTriggerKind: "schedule",
-                state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                state: { notIn: [...AUTOMATION_RUN_RELEASED_STATES] },
                 // Scoped firings belong to the canonical latest-pending coalescer.
                 automation: { scopeSessionId: null },
             },

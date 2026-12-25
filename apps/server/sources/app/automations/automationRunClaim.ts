@@ -2,6 +2,7 @@ import type { Tx } from '@/storage/inTx';
 import { workerLeaseExpiredWhere } from '@/app/workers/workerLeaseContract';
 import { automationRunWithoutExecutionWhere } from './automationPersistenceSelect';
 import { runAssignmentClaimWhere } from './automationRunClaimEligibility';
+import { WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { AutomationTriggerKind } from './automationTypes';
 
 export function expectedRunTriggerCauseWhere(expectedTriggerKind?: AutomationTriggerKind) {
@@ -17,6 +18,8 @@ export async function tryClaimAutomationRunInTx(params: {
     previousState: string;
     expectedRunRevision: number;
     executionInputEnvelope: string | null;
+    /** As read with that revision. */
+    errorCode?: string | null;
     firstFreeze?: Readonly<{ executionInputEnvelope: string; workflowDefinitionEnvelope: string | null }>;
     now: Date;
     machineId: string;
@@ -38,6 +41,8 @@ export async function tryClaimAutomationRunInTx(params: {
                 ...(params.firstFreeze ? { executionInputEnvelope: params.firstFreeze.executionInputEnvelope,
                     ...(params.firstFreeze.workflowDefinitionEnvelope !== null ? { workflowCustodyState: "pending" } : {}) } : {}),
                 state: "claimed",
+                // It waited for its computer until now. Whoever stopped a Run that only cleans up stays named.
+                ...(params.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 ? { errorCode: null } : {}),
                 workflowResumeRequestedRevision: null,
                 claimedAt: params.now,
                 claimedByMachineId: params.machineId,

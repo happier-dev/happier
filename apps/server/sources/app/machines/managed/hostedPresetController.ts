@@ -17,7 +17,7 @@ import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from 
 import { resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerOccurrenceV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
-import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
+import { AUTOMATION_RUN_RELEASED_STATES } from '@/app/automations/automationTypes';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { MachineInstallationPublicFactsV1Schema, type MachineInstallationBindingPayloadV1, type MachineInstallationStoredBinding, type MachineInstallationBindingV2, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { deriveManagedRestrictedMachineIdV1, type ManagedHostedPlainEnrollmentRegistrationV1, type ManagedHostedRestrictedEnrollmentRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -1103,17 +1103,19 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
         },
     });
     if (candidates.length === 0) return null;
-    const runStateById = new Map<string, string>();
+    // Taken by the Run it was made or last started for, or by an earlier one that goes on there.
+    const takenBy = new Set<string>();
     for (const ids of portableQueryChunks({
-        values: candidates.map(candidate => candidate.admittedActionRequestId),
-        bindingsPerValue: 1,
-        fixedBindings: 4,
+        values: candidates.flatMap(candidate => [candidate.admittedActionRequestId, candidate.id]),
+        bindingsPerValue: 2,
+        fixedBindings: 4 + AUTOMATION_RUN_RELEASED_STATES.length,
     })) {
-        const previousRuns = await tx.automationRun.findMany({
-            where: { id: { in: [...ids] } },
-            select: { id: true, state: true },
+        const workingRuns = await tx.automationRun.findMany({
+            where: { state: { notIn: [...AUTOMATION_RUN_RELEASED_STATES] },
+                OR: [{ id: { in: [...ids] } }, { accountId: input.requesterAccountId, managedCreationId: { in: [...ids] } }] },
+            select: { id: true, managedCreationId: true },
         });
-        for (const run of previousRuns) runStateById.set(run.id, run.state);
+        for (const run of workingRuns) { takenBy.add(run.id); if (run.managedCreationId) takenBy.add(run.managedCreationId); }
     }
     const unused = candidates.filter(candidate => {
         const admitted = readManagedAdmissionState(candidate.admittedInput);
@@ -1127,9 +1129,8 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
         if (!takesMachinePoolWork(input.requesterAccountId, candidate.enrolledMachine)) return false;
         // One that is already being stopped isn't free until it is recorded as stopped.
         if (candidate.desired === 'start' && admitted.submittedEffect?.intent === 'stop') return false;
-        const previousState = runStateById.get(candidate.admittedActionRequestId);
         // An interrupted Run does nothing until somebody continues it. Its files stay, and it goes on there like any other work.
-        return previousState === undefined || previousState === 'interrupted' || isTerminalAutomationRunState(previousState);
+        return !takenBy.has(candidate.admittedActionRequestId) && !takenBy.has(candidate.id);
     });
     const isHeard = (candidate: (typeof unused)[number]) => isMachineReachableV1({ machine: serializeMachinePresence(candidate.enrolledMachine!) });
     /** On, and its Happier reported before, but nothing is heard from it now. Asked to stop, it stays that until the stop is recorded. */

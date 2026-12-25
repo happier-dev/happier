@@ -2,7 +2,7 @@ import { buildAgentRequestNotificationContent } from '@happier-dev/protocol/acti
 import { resolveRequestToolLabel } from '@/agent/permissions/requestToolLabel';
 import { buildReadyNotificationContent } from '@happier-dev/protocol/push/readyNotificationContent';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { WORKFLOW_RUN_FAILED_NOTIFICATION_TEXT_V1, WorkflowRunUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
+import { WORKFLOW_RUN_FAILED_NOTIFICATION_TEXT_V1, WORKFLOW_RUN_INTERRUPTED_NOTIFICATION_TEXT_V1, WorkflowRunUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 import type { AttentionPreviewBehavior } from '@happier-dev/protocol';
 import { GuardStopWarningNotificationV1Schema, GuardAttentionNotificationV1Schema, buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { MachineGuardActivityNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
@@ -278,7 +278,7 @@ export function buildActivityNotificationContent(
           : workflowEvent.updateKind === 'paused'
             ? { title: 'Workflow paused', body: 'A workflow paused.' }
             : workflowEvent.updateKind === 'interrupted'
-              ? { title: 'A workflow was interrupted', body: 'Open it to choose how to continue.' }
+              ? WORKFLOW_RUN_INTERRUPTED_NOTIFICATION_TEXT_V1
               : { title: 'A workflow needs attention', body: 'Its outcome could not be confirmed.' };
     return {
       ...presentation,

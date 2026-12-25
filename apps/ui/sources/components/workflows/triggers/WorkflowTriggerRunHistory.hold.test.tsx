@@ -135,18 +135,18 @@ afterEach(async () => {
   publishAppliedActiveServerSnapshot(applied, available);
 });
 
-it.each([['due', -60_000], ['still ahead', 60 * 60_000]] as const)('says a schedule whose next time is %s waits for its interrupted previous run and opens that run', async (_label, offset) => {
+it('says a schedule whose next time is due waits for its previous run and opens that run', async () => {
   const hold = {
     triggerId,
     reason: 'open_occurrence' as const,
     runId: 'run-held',
-    runState: 'interrupted' as const,
+    runState: 'running' as const,
   };
   const screen = await renderScreen(
     <WorkflowTriggerRunHistory
       automationId="hourly"
       triggerId={triggerId}
-      nextRunAt={Date.now() + offset}
+      nextRunAt={Date.now() - 60_000}
       hold={hold}
     />,
   );
@@ -154,14 +154,14 @@ it.each([['due', -60_000], ['still ahead', 60 * 60_000]] as const)('says a sched
     expect(screen.getTextContent()).toContain(t('workflows.empty.runsTitle')),
   );
   expect(screen.getTextContent()).toContain(
-    t('workflows.triggers.row.heldByInterruptedRun'),
+    t('workflows.triggers.row.heldByRun'),
   );
   expect(screen.getTextContent()).not.toContain(
     t('automations.list.nextRunPending'),
   );
   // R11 M8: the reason is never clamped, and Open run may move beneath it on a narrow row.
   const reason = screen.findAll((node) => typeof node.type === 'string'
-    && node.props.children === t('workflows.triggers.row.heldByInterruptedRun'));
+    && node.props.children === t('workflows.triggers.row.heldByRun'));
   expect(reason.length).toBeGreaterThan(0);
   expect(reason.every((node) => !node.props.numberOfLines)).toBe(true);
   await screen.pressByTestIdAsync(
@@ -175,7 +175,7 @@ it.each([['due', -60_000], ['still ahead', 60 * 60_000]] as const)('says a sched
   );
 });
 
-it('updates the hold copy from the same Run admitted by History after the trigger snapshot', async () => {
+it('drops the hold once the same Run was interrupted, as History read after the trigger snapshot', async () => {
   home.answer(serverId, route, {
     body: { runs: [createWorkflowRunSummaryFixture({
       id: 'run-held', ownerAccountId: 'account-a', state: 'interrupted',
@@ -193,7 +193,6 @@ it('updates the hold copy from the same Run admitted by History after the trigge
   await waitForHomeGovernance(() =>
     expect(screen.findByTestId('session-work-trigger-history-row:run-held')).not.toBeNull(),
   );
-  expect(screen.getTextContent()).toContain(t('workflows.triggers.row.heldByInterruptedRun'));
   expect(screen.getTextContent()).not.toContain(t('workflows.triggers.row.heldByRun'));
 });
 

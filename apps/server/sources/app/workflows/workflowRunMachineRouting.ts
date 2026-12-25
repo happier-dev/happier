@@ -6,6 +6,8 @@ import { prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlIdentifier } from './workflowRunAttention';
 import { approvedWorkflowTriggerAdmissionWhere } from './workflowTriggerAdmission';
 import { afterTx, type Tx } from '@/storage/inTx';
+import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
+import { publishManagedRunWakeInTx } from '@/app/machines/managed/managedWake';
 import { AccountArmedWorkflowGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { Socket } from 'socket.io';
@@ -124,6 +126,24 @@ export async function publishWorkflowRunMachineWakeInTx(tx: Tx, params: Readonly
     });
 }
 
+/** Starts the computer of a queued Run if it is off, and tells it to claim the Run. */
+export async function publishQueuedRunWakesInTx(tx: Tx, params: Readonly<{ accountId: string; run: WorkflowWakeRun; cursor: AccountChangePublication }>): Promise<void> {
+    await publishManagedRunWakeInTx(tx, { accountId: params.accountId, runId: params.run.id, cursor: params.cursor });
+    await publishWorkflowRunMachineWakeInTx(tx, params);
+}
+
+/** A Run that no longer works leaves the computer its preset gave it, or kept for it, to the oldest Run that waits to go on there. */
+export async function publishNextRunOfPresetComputerWakesInTx(tx: Tx, params: Readonly<{ accountId: string; runId: string; cursor: AccountChangePublication }>): Promise<void> {
+    const run = await tx.automationRun.findFirst({
+        where: { accountId: params.accountId, state: 'queued',
+            managedCreation: { OR: [{ admittedActionRequestId: params.runId }, { birthRuns: { some: { id: params.runId } } }] } },
+        orderBy: [{ dueAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, automationId: true, triggerId: true, causeKind: true, state: true, scheduledAt: true, startedAt: true,
+            finishedAt: true, updatedAt: true, claimedByMachineId: true, attempt: true },
+    });
+    if (run) await publishQueuedRunWakesInTx(tx, { accountId: params.accountId, run: { ...run, state: 'queued' }, cursor: params.cursor });
+}
+
 /** Reopen the ordinary worker claim after Account enrollment or its installed Machine's acknowledgement. */
 export async function publishRetainedWorkflowRunReadinessWakesInTx(tx: Tx, params: Readonly<{
     accountId: string;
@@ -194,7 +214,7 @@ export async function publishQueuedAutomationRuleMachineWakesInTx(tx: Tx, params
                 AND r.${id('state')} = 'queued' AND m.${id('revokedAt')} IS NULL AND m.${id('replacedByMachineId')} IS NULL
                 ${params.capRaised ? prismaRuntime.empty : prismaRuntime.sql`AND rule.${id('maxConcurrentRuns')} IS NOT NULL`}
                 AND NOT EXISTS (SELECT 1 FROM claim_exclusions e WHERE (e.kind = 'rule' AND e.id = r.${id('automationId')})
-                    OR (e.kind = 'trigger' AND e.id = r.${id('triggerId')}))
+                    OR (e.kind = 'trigger' AND e.id = r.${id('triggerId')}) OR (e.kind = 'run' AND e.id = r.${id('id')}))
         ) SELECT * FROM ranked WHERE ordinal = 1`);
     const continuedIds = teamArmed ? rows.filter(row => row.attempt > 0).map(row => row.id) : [];
     const approvedContinuations = await readApprovedFirstStartIds(tx, continuedIds);

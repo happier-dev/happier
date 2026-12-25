@@ -67,13 +67,13 @@ describe('Scheduled Work rows', () => {
             schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } };
         const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'held', revision: 1, enabled: true, health: 'available',
             destinations: { targetSessionIds: ['session-one'], usesOriginSession: false, unresolvedWorkflowRefs: [], leaves: [] },
-            scheduleHolds: [{ triggerId: 'timer', reason: 'open_occurrence', runId: 'run-held', runState: 'interrupted' }],
+            scheduleHolds: [{ triggerId: 'timer', reason: 'open_occurrence', runId: 'run-held', runState: 'running' }],
             triggers: [trigger] });
         const screen = await renderScreen(<ScheduledWorkflowSectionView rows={projectScheduledWorkflowRows([set])}
             onOpen={() => {}} sessionId="session-one" />);
         const subtitle = JSON.stringify(screen.findByTestId('scheduled-workflow:held:timer-subtitle')?.props.children);
-        expect(subtitle).toContain('workflows.triggers.row.heldInterruptedShort');
-        expect(screen.getTextContent().split('workflows.triggers.row.heldInterruptedShort').length - 1).toBe(1);
+        expect(subtitle).toContain('workflows.triggers.row.heldShort');
+        expect(screen.getTextContent().split('workflows.triggers.row.heldShort').length - 1).toBe(1);
     });
 
     it('opens the scheduled workflow from Writes here, retaining authored step context', async () => {

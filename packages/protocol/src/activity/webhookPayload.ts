@@ -225,6 +225,8 @@ export const WorkflowRunUpdateNotificationV1Schema = lazyZodSchema(() => z.stric
 export type WorkflowRunUpdateNotificationV1 = z.infer<typeof WorkflowRunUpdateNotificationV1Schema>;
 /** What a failed Run says on a phone, from the computer that ran it or from the Home that ended it before one did. */
 export const WORKFLOW_RUN_FAILED_NOTIFICATION_TEXT_V1 = { title: 'Workflow failed', body: 'Open it to see what went wrong.' } as const;
+/** The same for a Run that broke off, from the computer that ran it or from the Home when that computer may not tell the person. */
+export const WORKFLOW_RUN_INTERRUPTED_NOTIFICATION_TEXT_V1 = { title: 'A workflow was interrupted', body: 'Open it to choose how to continue.' } as const;
 
 const ActivityWebhookContentV1Schema = lazyZodSchema(() => z.object({
   title: z.string(),

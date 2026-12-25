@@ -27,7 +27,7 @@ function readComputerStartProgress(machine: ManagedMachineReadSnapshotV1): Manag
  * Run speaks in the creation owner's words ("Starting Always on · Install Happier"); a saved computer the Run is assigned
  * to says that it is starting or that the Run waits for it to come online. Null for every other Run, once that computer is
  * there, and for a person the Home does not tell which computer it is. A Run whose preset has no room for another
- * computer says so to everybody who may see the Run.
+ * computer, or whose own computer works for another Run, says so to everybody who may see the Run.
  */
 export function useWorkflowRunComputerStart(serverId: string | null | undefined,
     run: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'machineId' | 'errorCode'> | null | undefined, active: boolean): string | null {
@@ -37,11 +37,12 @@ export function useWorkflowRunComputerStart(serverId: string | null | undefined,
     const homes = React.useMemo(() => runId && serverId ? [serverId] : [], [runId, serverId]);
     const { machinesByServerId } = useManagedMachineInventory(homes);
     const machine = runId && serverId ? machinesByServerId[serverId]?.find(row => row.creationRequestId === runId) : undefined;
+    const noRoom = waiting?.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 ? t('workflows.run.waitsForPresetRoom') : null;
     if (waiting?.machineId && assigned.name) {
         return assigned.nativeState === 'starting' ? t('managedWake.starting', { machine: assigned.name })
-            : assigned.reachability === 'unreachable' ? t('workflows.run.waitsForMachineOnline', { machine: assigned.name }) : null;
+            : assigned.reachability === 'unreachable' ? t('workflows.run.waitsForMachineOnline', { machine: assigned.name }) : noRoom;
     }
-    if (!machine) return waiting?.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 ? t('workflows.run.waitsForPresetRoom') : null;
+    if (!machine) return noRoom;
     const progress = readComputerStartProgress(machine);
     const start = progress && presentManagedCreationRun(readManagedLaunchName(machine) ?? t('common.machine'), progress);
     return start ? joinHappierFacts(start.title, start.steps.find(step => step.state === 'running')?.label) : null;

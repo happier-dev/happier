@@ -17,8 +17,6 @@ export type ScheduleHoldPresentation = Readonly<{
   text: string;
   /** The same state for a compact trailing time slot. */
   short: string;
-  /** The holding Run stopped part way and waits for the person (Stop or Continue on its page). */
-  interrupted: boolean;
   runId: string;
 }>;
 
@@ -40,8 +38,8 @@ export function readSetScheduleHold(
 }
 
 /**
- * The hold a schedule says now, or null. A working run is told only once a time is due; an interrupted
- * one stays open until the person acts, so the schedule skips every time until then and says so at once.
+ * The hold a schedule says now, or null: only once a time is due. A run that was interrupted meanwhile
+ * holds nothing any more.
  */
 export function presentScheduleHold(
   hold: ScheduleHold | null | undefined,
@@ -51,20 +49,10 @@ export function presentScheduleHold(
 ): ScheduleHoldPresentation | null {
   if (!hold || !('runId' in hold)) return null;
   const state = holdingRun?.id === hold.runId ? holdingRun.state : hold.runState;
-  const interrupted = state === 'interrupted';
-  if (!interrupted && nextRunAt !== null && nextRunAt > nowMs) return null;
+  if (state === 'interrupted' || (nextRunAt !== null && nextRunAt > nowMs)) return null;
   return {
-    text: t(
-      interrupted
-        ? 'workflows.triggers.row.heldByInterruptedRun'
-        : 'workflows.triggers.row.heldByRun',
-    ),
-    short: t(
-      interrupted
-        ? 'workflows.triggers.row.heldInterruptedShort'
-        : 'workflows.triggers.row.heldShort',
-    ),
-    interrupted,
+    text: t('workflows.triggers.row.heldByRun'),
+    short: t('workflows.triggers.row.heldShort'),
     runId: hold.runId,
   };
 }

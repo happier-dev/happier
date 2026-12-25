@@ -255,7 +255,7 @@ describe("Automation current transport and retained 0.2 data", () => {
             // Isolate the two permissions: this Account may read the definition, while the
             // saved incumbent on its second trigger is private to another Account.
             await db.automationRun.update({ where: { id: privateRunId }, data: {
-                accountId: other.id, state: "interrupted", visibleTeamId: null,
+                accountId: other.id, state: "waiting_for_review", visibleTeamId: null,
             } });
             expect(await inTx(tx => resolveWorkflowRunAccessInTx(tx, { actorAccountId: account.id, runId: privateRunId }))).toBeNull();
             let holderReads = 0;
@@ -286,6 +286,12 @@ describe("Automation current transport and retained 0.2 data", () => {
             expect(await readOccurrences()).toContainEqual(expect.objectContaining({
                 id: runId, state: "running", workflowRunState: "running", errorCode: null,
             }));
+            // A cadence edit retains an open prior occurrence as the incumbent.
+            await db.automationTrigger.update({ where: { id: trigger.id }, data: { revision: { increment: 1 } } });
+            expect(await readSet({ automationId: automation.id })).toHaveProperty("scheduleHolds", expect.arrayContaining([
+                { triggerId: trigger.id, reason: "open_occurrence", runId, runState: "running" },
+            ]));
+            await db.automationTrigger.update({ where: { id: trigger.id }, data: { revision: { decrement: 1 } } });
             const code = "credential_scope_denied";
             const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
                 mode: "plain",
@@ -308,11 +314,10 @@ describe("Automation current transport and retained 0.2 data", () => {
             expect(AutomationV3RunDetailSchema.parse(exact.json())).toMatchObject({
                 id: runId, state: "failed", workflowRunState: "interrupted", errorCode: code,
             });
-            // A cadence edit retains an open prior occurrence as the incumbent.
-            await db.automationTrigger.update({ where: { id: trigger.id }, data: { revision: { increment: 1 } } });
-            expect(await readSet({ automationId: automation.id })).toHaveProperty("scheduleHolds", expect.arrayContaining([
-                { triggerId: trigger.id, reason: "open_occurrence", runId, runState: "interrupted" },
-            ]));
+            // Nobody works on it any more: the schedule goes on with its next time.
+            expect(await readSet({ automationId: automation.id })).toHaveProperty("scheduleHolds", [
+                { triggerId: privateTrigger.id, reason: "open_occurrence" },
+            ]);
             const cancelled = await app.inject({ method: "POST", url: `/v3/automations/runs/${runId}/cancel`, headers });
             expect(cancelled.statusCode, cancelled.body).toBe(200);
             expect(await readOccurrences()).toContainEqual(expect.objectContaining({

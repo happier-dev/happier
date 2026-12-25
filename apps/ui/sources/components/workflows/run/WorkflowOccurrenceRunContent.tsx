@@ -51,7 +51,6 @@ import type { AutomationDefinitionRun } from '@/sync/domains/automations/automat
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Icon } from '@/components/ui/icons/Icon';
 import { TriggerFromActivityEvent } from '@/components/workflows/triggers/TriggerFromActivityEvent';
-import { readTriggerScheduleHold } from '@/components/workflows/triggers/scheduleHoldPresentation';
 import { useHeldWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
 import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWorkflowOccurrenceRunDetail } from './useWorkflowOccurrenceRunDetail';
@@ -898,23 +897,18 @@ function WaitingRunPresetItem({ placement, serverId }: Readonly<{
         onPress={() => router.push(machinePresetCollectionHref({ serverId, presetId: preset.id }) as never)} /> : null;
 }
 
-function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, managedRunState, waitsForPresetRoom = false }: Readonly<{
+function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, waitsForPresetRoom = false }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
     conversationTrigger: OccurrenceDetail['conversationTrigger'];
     events: AutomationV3RunDetail['events'];
     includeAdmissionFacts?: boolean;
     accountLifetime: ServerAccountScopeLifetime | null;
     active: boolean;
-    managedRunState?: WorkflowRunSummaryV1['state'];
     waitsForPresetRoom?: boolean;
 }>): React.ReactElement {
-    const scheduleTriggerId = managedRunState === 'interrupted' && run.cause.kind === 'trigger' && run.cause.triggerKind === 'schedule'
-        ? run.cause.triggerId : null;
-    const triggerSets = useHeldWorkflowTriggerSets(scheduleTriggerId === null && !waitsForPresetRoom ? [] : [run.automationId], accountLifetime, active);
+    const triggerSets = useHeldWorkflowTriggerSets(waitsForPresetRoom ? [run.automationId] : [], accountLifetime, active);
     const triggerSet = triggerSets.get(run.automationId);
     const presetPlacement = waitsForPresetRoom && triggerSet?.project?.sessionPlacement?.kind === 'preset' ? triggerSet.project.sessionPlacement : null;
-    const scheduleHold = readTriggerScheduleHold(triggerSet, scheduleTriggerId);
-    const holdsSchedule = scheduleHold !== undefined && 'runId' in scheduleHold && scheduleHold.runId === run.id;
     const router = useRouter();
     // A check the Home runs is no Event source a machine watches: it has its own page.
     const homeCheckTriggerId = run.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
@@ -983,8 +977,6 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                 onPress={() => router.push(buildServiceCheckHref({ automationId: run.automationId,
                                     triggerId: homeCheckTriggerId, checkId: homeCheckTriggerId }))} /> : null}
                             {presetPlacement && accountLifetime ? <WaitingRunPresetItem placement={presetPlacement} serverId={accountLifetime.scope.serverId} /> : null}
-                            {holdsSchedule ? <Item testID="automation-run-holds-schedule"
-                                title={t('workflows.triggers.row.holdsSchedule')} titleLines={0} showChevron={false} mode="info" /> : null}
                             {triggerRetired ? (
                                 <Item
                                     testID="automation-run-trigger-retired"
@@ -1072,7 +1064,7 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, waitsForP
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
             <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
-                conversationTrigger={detail.conversationTrigger} managedRunState={managedRunState} waitsForPresetRoom={waitsForPresetRoom} />
+                conversationTrigger={detail.conversationTrigger} waitsForPresetRoom={waitsForPresetRoom} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
                     <WorkflowOccurrenceEventPayload event={detail.privateContent.event} />

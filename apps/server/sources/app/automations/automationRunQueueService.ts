@@ -24,7 +24,7 @@ import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
 import { publishSpentScheduleAssignmentChangesInTx } from "./automationAssignmentService";
 import { computeNextDueAtForAutomation, isCanonicalScheduleKind } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
-import { AUTOMATION_RUN_TERMINAL_STATES, isTerminalAutomationRunState } from "./automationTypes";
+import { AUTOMATION_RUN_RELEASED_STATES, isReleasedAutomationRunState, isTerminalAutomationRunState } from "./automationTypes";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import type { AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { catchUpAutomationRunLifecycleSourcesTx, type WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
@@ -39,7 +39,7 @@ function hasOneOpenScheduleOccurrence(scopeSessionId: string | null): boolean {
 
 function openScheduleOccurrencesWhere(triggerId: Prisma.AutomationRunWhereInput["triggerId"]) {
     return { triggerId, causeTriggerKind: "schedule",
-        state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } } satisfies Prisma.AutomationRunWhereInput;
+        state: { notIn: [...AUTOMATION_RUN_RELEASED_STATES] } } satisfies Prisma.AutomationRunWhereInput;
 }
 
 /** Project the same incumbent the queue checks, including after a cadence edit. */
@@ -58,7 +58,7 @@ export async function loadAutomationScheduleHolds(
         }
     }
     const runs = (await Promise.all(portableQueryChunks({
-        values: [...candidates.keys()], bindingsPerValue: 1, fixedBindings: 1 + AUTOMATION_RUN_TERMINAL_STATES.length,
+        values: [...candidates.keys()], bindingsPerValue: 1, fixedBindings: 1 + AUTOMATION_RUN_RELEASED_STATES.length,
     }).map(triggerIds => db.automationRun.findMany({
         where: openScheduleOccurrencesWhere({ in: [...triggerIds] }),
         select: { id: true, automationId: true, triggerId: true, accountId: true, state: true,
@@ -368,7 +368,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                     item.trigger.scheduleKind === "once"
                     || !item.oneOpen
                     || item.overlapPolicy !== undefined
-                    || isTerminalAutomationRunState(result.run.state)
+                    || isReleasedAutomationRunState(result.run.state)
                 ) {
                     if (
                         result.run.triggerId !== null

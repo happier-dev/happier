@@ -1,7 +1,7 @@
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
-import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
+import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
 
 type ActiveAutomationRun = Readonly<{
     runId: string;
@@ -20,13 +20,13 @@ export async function readActiveAutomationRunsByTriggerId(
     for (const ids of portableQueryChunks({
         values: triggerIds,
         bindingsPerValue: 1,
-        fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length + (triggerKind === undefined ? 0 : 1),
+        fixedBindings: AUTOMATION_RUN_RELEASED_STATES.length + (triggerKind === undefined ? 0 : 1),
     })) {
         const rows = await tx.automationRun.findMany({
             where: {
                 triggerId: { in: [...ids] },
                 ...(triggerKind === undefined ? {} : { causeTriggerKind: triggerKind }),
-                state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                state: { notIn: [...AUTOMATION_RUN_RELEASED_STATES] },
             },
             select: { id: true, triggerId: true, automationId: true, occurrenceKey: true, subjectKey: true },
         });

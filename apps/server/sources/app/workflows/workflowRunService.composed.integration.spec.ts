@@ -259,6 +259,15 @@ function observeWorkflowMachineWake(accountId: string, machineId?: string) {
     return { updates, close: () => eventRouter.removeConnection(accountId, connection) };
 }
 
+// Only the external push service is replaced.
+const sendPush = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: unknown[]) { return [messages]; }
+    async sendPushNotificationsAsync(messages: unknown[]) { return await sendPush(messages); }
+    async getPushNotificationReceiptsAsync() { return {}; }
+} }));
+
 describe("workflowRunService (integration)", () => {
     let harness: LightSqliteHarness;
     let captureSqliteStatement: ((sql: string) => void) | undefined;
@@ -276,6 +285,7 @@ describe("workflowRunService (integration)", () => {
         // A cleanup failure must invalidate the proof, not leak rows into the next race.
         const cleanup = [
             () => db.managedMachine.deleteMany(),
+            () => db.accountPushToken.deleteMany(),
             () => db.accountChange.deleteMany(),
             () => db.workflowRunInvocation.deleteMany(),
             () => db.automationRunAssignment.deleteMany(),
@@ -2740,6 +2750,22 @@ describe("workflowRunService (integration)", () => {
             .resolves.toMatchObject({ id, lifecycle: "admitting" });
     });
 
+    it("keeps who stopped an interrupted Run while its computer cleans up", async () => {
+        const seeded = await seedPendingAdmission(false, undefined, true);
+        await db.machine.update({ where: { id: seeded.machineId }, data: { active: true, lastActiveAt: new Date() } });
+        await db.automationRun.update({ where: { id: seeded.runId }, data: { state: "interrupted" } });
+        await inTx(tx => workflowRunService.cancelWorkflowRunTx(tx, { accountId: seeded.accountId, runId: seeded.runId, expectedRevision: 2,
+            accountEncryptionMode: "plain", cause: "stopped_by_machine_owner" }));
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } })).toMatchObject({ state: "queued", errorCode: "stopped_by_machine_owner" });
+        const installationId = await readMachineInstallationId(seeded.machineId);
+        await db.machine.update({ where: { id: seeded.machineId }, data: {
+            installationId, installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+        const claimed = await claimAutomationRun({ ...seeded, leaseDurationMs: 60_000, recipeFeaturePolicy: { workflowsEnabled: true },
+            claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } });
+        expect(claimed.run?.id).toBe(seeded.runId);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } })).toMatchObject({ state: "claimed", errorCode: "stopped_by_machine_owner" });
+    });
+
     it.each(["cancelled", "outcome_uncertain"] as const)("admits fresh cleanup input after real Cancel and refuses a terminal %s root", async (terminalRoot) => {
         const seeded = await seedPendingAdmission(false, undefined, true);
         await db.machine.update({ where: { id: seeded.machineId }, data: { active: true, lastActiveAt: new Date() } });
@@ -2806,6 +2832,27 @@ describe("workflowRunService (integration)", () => {
         await expect(resumeWorkflowRunBoundary({ accountId: seeded.accountId, runId, expectedRevision: 1 })).resolves.toMatchObject({ run: { state: "queued", revision: 2 } });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { dueAt: true, claimedByMachineId: true, claimedAt: true, leaseExpiresAt: true } }))
             .toEqual({ dueAt, claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null });
+    });
+
+    it("tells the person once about a Run interrupted on a computer that may not read their phones", async () => {
+        for (const accessClass of ["restricted", "full"] as const) {
+            const seeded = await seed();
+            await db.machine.update({ where: { id: seeded.machineId }, data: { accessClass } });
+            const token = `ExponentPushToken[${randomUUID()}]`;
+            await db.accountPushToken.create({ data: { accountId: seeded.accountId, token } });
+            const runId = randomUUID();
+            await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId }) });
+            await db.automationRun.update({ where: { id: runId }, data: { state: "running", attempt: 1, claimedByMachineId: seeded.machineId } });
+            sendPush.mockClear();
+            for (const expectedRevision of [0, 1]) await transitionWorkflowRun({ ...seeded, runId, parentAttempt: 1, expectedRevision,
+                state: "interrupted", checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, randomUUID(), 1n) });
+            // A computer with the person's own sign-in reports it itself.
+            const told = () => sendPush.mock.calls.flatMap(([messages]) => messages as { title?: string }[]).filter(({ title }) => title);
+            if (accessClass === "restricted") await vi.waitFor(() => expect(told()).not.toEqual([]));
+            expect(told()).toEqual(accessClass === "full" ? [] : [expect.objectContaining({ to: token, title: "A workflow was interrupted",
+                    body: "Open it to choose how to continue.",
+                    data: { topic: "workflow_run_update", runId, updateKind: "interrupted", accountId: seeded.accountId } })]);
+        }
     });
 
     it("offers boundary Resume for a paused Run that never needed a checkpoint", () => {

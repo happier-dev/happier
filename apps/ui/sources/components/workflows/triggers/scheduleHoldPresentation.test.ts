@@ -27,17 +27,19 @@ describe('presentScheduleHold', () => {
     expect(presentScheduleHold(running, now - 1, now)).toEqual({
       text: 'workflows.triggers.row.heldByRun',
       short: 'workflows.triggers.row.heldShort',
-      interrupted: false,
       runId: 'run-7',
     });
   });
 
-  it('names an interrupted previous run, the case a person must act on', () => {
-    expect(presentScheduleHold(interrupted, now - 1, now)).toEqual({
-      text: 'workflows.triggers.row.heldByInterruptedRun',
-      short: 'workflows.triggers.row.heldInterruptedShort',
-      interrupted: true,
-      runId: 'run-8',
+  it('says nothing about an interrupted previous run, which holds nothing', () => {
+    expect(presentScheduleHold(interrupted, now - 1, now)).toBeNull();
+    expect(presentScheduleHold(running, now - 1, now, { id: 'run-7', state: 'interrupted' })).toBeNull();
+  });
+
+  it('says at once that access to the computer ended, with no run to open', () => {
+    expect(presentScheduleHold({ triggerId, reason: 'machine_access_ended' }, now + 5 * 60_000, now)).toEqual({
+      text: 'workflows.triggers.row.heldByEndedAccess',
+      short: 'workflows.triggers.row.heldByEndedAccessShort',
     });
   });
 
@@ -54,28 +56,17 @@ describe('presentScheduleHold', () => {
 });
 
 describe('next scheduled run with a hold', () => {
-  const hold = presentScheduleHold(interrupted, now - 1, now);
+  const hold = presentScheduleHold(running, now - 1, now);
 
   it('replaces Pending with the reason once the occurrence is due', () => {
     expect(formatNextScheduledRun(now - 1, true, now, hold)).toBe(
-      'workflows.triggers.row.heldByInterruptedRun',
+      'workflows.triggers.row.heldByRun',
     );
     expect(formatNextScheduledRun(null, true, now, hold)).toBe(
-      'workflows.triggers.row.heldByInterruptedRun',
+      'workflows.triggers.row.heldByRun',
     );
     expect(formatNextScheduledRunTime(now - 1, true, now, hold)).toBe(
-      'workflows.triggers.row.heldInterruptedShort',
-    );
-  });
-
-  it('says an interrupted run holds the schedule while its next time is still ahead', () => {
-    const next = now + 5 * 60_000;
-    const ahead = presentScheduleHold(interrupted, next, now);
-    expect(formatNextScheduledRun(next, true, now, ahead)).toBe(
-      'workflows.triggers.row.heldByInterruptedRun',
-    );
-    expect(formatNextScheduledRunTime(next, true, now, ahead)).toBe(
-      'workflows.triggers.row.heldInterruptedShort',
+      'workflows.triggers.row.heldShort',
     );
   });
 

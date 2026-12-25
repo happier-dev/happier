@@ -73,7 +73,8 @@ import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalida
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
-import { resolveAutomationWorkflowAcceptedSnapshot, resumeWorkflowRunBoundary } from '@/app/workflows/workflowRunService';
+import { readAutomationRunClaimEligibilityWhereInTx } from '@/app/automations/automationRunClaimEligibility';
+import { cancelWorkflowRunTx, resolveAutomationWorkflowAcceptedSnapshot, resumeWorkflowRunBoundary } from '@/app/workflows/workflowRunService';
 import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { readMachineIdsMadeForOneRunInTx } from '@/app/machines/machineAccess';
 import { bindPresetAcquiredMachineToAutomationRunInTx } from '@/app/machines/managed/managedWake';
@@ -3304,18 +3305,22 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         } finally { await worker.stop(); vi.useRealTimers(); }
     });
 
+    async function addFinishedFirstStep(runId: string) {
+        const rootId = randomUUID();
+        for (const step of [{ id: rootId, sequence: 1n, parentRecordId: null, lifecycle: 'running' as const },
+            { id: randomUUID(), sequence: 2n, parentRecordId: rootId, lifecycle: 'completed' as const }]) {
+            await db.workflowRunInvocation.create({ data: { ...step, runId, memberOrdinal: 0n, attempt: 0n,
+                contentRevision: 1n, contentEnvelope: '{}' } });
+        }
+    }
+
     it('gives the computer of an interrupted Run to the next one, and starts it again when that Run goes on', async () => {
         const seeded = await seedUsedAlwaysOnComputer();
         const { admittedActionRequestId: interruptedId } = await db.managedMachine.findUniqueOrThrow({ where: { id: seeded.managedId } });
         await db.automationRun.update({ where: { id: interruptedId }, data: { state: 'interrupted', finishedAt: null,
             managedCreationId: seeded.managedId, workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}',
             assignments: { create: { machineId: seeded.machineId, priority: 0 } } } });
-        const rootId = randomUUID();
-        for (const step of [{ id: rootId, sequence: 1n, parentRecordId: null, lifecycle: 'running' as const },
-            { id: randomUUID(), sequence: 2n, parentRecordId: rootId, lifecycle: 'completed' as const }]) {
-            await db.workflowRunInvocation.create({ data: { ...step, runId: interruptedId, memberOrdinal: 0n, attempt: 0n,
-                contentRevision: 1n, contentEnvelope: '{}' } });
-        }
+        await addFinishedFirstStep(interruptedId);
         await seeded.hear(true);
         const { worker, provisionSandbox, power, look } = startWorkerForSilentComputer();
         try {
@@ -3335,6 +3340,46 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await seeded.readRun(interruptedId)).toMatchObject({ state: 'queued', assignments: [{ machineId: seeded.machineId }] });
             expect(provisionSandbox).not.toHaveBeenCalled();
             expect(await db.managedMachine.count({ where: { presetId: seeded.presetId } })).toBe(1);
+        } finally { await worker.stop(); }
+    });
+
+    it.each(['had begun', 'waited for the computer'] as const)('lets an interrupted Run that goes on wait until the next one no longer works on their computer (it %s)', async next => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        const { admittedActionRequestId: interruptedId } = await db.managedMachine.findUniqueOrThrow({ where: { id: seeded.managedId } });
+        await db.automationRun.update({ where: { id: interruptedId }, data: { state: 'interrupted', finishedAt: null,
+            managedCreationId: seeded.managedId, workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}',
+            assignments: { create: { machineId: seeded.machineId, priority: 0 } } } });
+        await addFinishedFirstStep(interruptedId);
+        await seeded.hear(true);
+        const { worker, look, power } = startWorkerForSilentComputer();
+        try {
+            const nextId = await seeded.admitRun();
+            await look();
+            await db.automationRun.update({ where: { id: nextId }, data: { state: 'running', claimedByMachineId: seeded.machineId } });
+            const { accountId, revision } = await seeded.readRun(interruptedId);
+            await resumeWorkflowRunBoundary({ accountId, runId: interruptedId, expectedRevision: revision });
+            expect(await seeded.readRun(interruptedId)).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached' });
+            await look();
+            const readClaimable = async () => (await db.automationRun.findMany({ where: (await readAutomationRunClaimEligibilityWhereInTx(db, { accountId,
+                machineId: seeded.machineId, now: new Date(), recipeFeaturePolicy: { workflowsEnabled: true } }))!, select: { id: true } })).map(run => run.id);
+            for (const state of ['running', 'waiting_for_review'] as const) {
+                await db.automationRun.update({ where: { id: nextId }, data: { state } });
+                expect(await readClaimable()).toEqual([]);
+            }
+            // It gets the computer before a Run that starts later, also when that has gone to sleep.
+            await db.automationRun.update({ where: { id: nextId }, data: { state: 'queued', claimedByMachineId: null,
+                ...(next === 'had begun' ? {} : { managedCreationId: null, assignments: { deleteMany: {} } }) } });
+            await seeded.hear(false);
+            await db.managedMachine.update({ where: { id: seeded.managedId }, data: { desired: 'stop',
+                observation: { observedAt: Date.now(), availability: 'present', power: 'stopped' } } });
+            await inTx(async tx => cancelWorkflowRunTx(tx, { accountId, runId: nextId, accountEncryptionMode: 'plain',
+                expectedRevision: (await tx.automationRun.findUniqueOrThrow({ where: { id: nextId } })).revision }));
+            await look();
+            expect(power).toEqual([`start ${seeded.managedId}`]);
+            const laterId = await seeded.admitRun();
+            await look();
+            expect(await readClaimable()).toEqual([interruptedId]);
+            expect((await seeded.readRun(laterId)).managedCreationId).not.toBe(seeded.managedId);
         } finally { await worker.stop(); }
     });
 

@@ -1,7 +1,7 @@
-import { submitRunFailedAlert } from '@/app/activity/remoteAlerts/submitRunFailedAlert';
+import { submitRunAlert } from '@/app/activity/remoteAlerts/submitRunAlert';
 import type { WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
-import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
+import { publishNextRunOfPresetComputerWakesInTx, publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { afterTx, type Tx } from "@/storage/inTx";
 
@@ -69,7 +69,7 @@ export async function failAutomationRunWithoutContentInTx(params: Readonly<{
         eventPayload: { errorCode: params.errorCode } });
     // Only a Workflow has the page this news opens.
     if (params.tellPerson && run && run.workflowCustodyState !== null) {
-        afterTx(params.tx, () => { void submitRunFailedAlert({ accountId: params.accountId, runId: params.runId }); });
+        afterTx(params.tx, () => { void submitRunAlert({ accountId: params.accountId, runId: params.runId, updateKind: 'failed' }); });
     }
     return { changed: true, run };
 }
@@ -215,6 +215,10 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         automationId: run.automationId,
         runId: run.id,
     });
+    // One that ended while it waited may have had a computer kept for it.
+    if (run.managedCreationId || params.previousState === 'queued') {
+        await publishNextRunOfPresetComputerWakesInTx(params.tx, { accountId: params.accountId, runId: run.id, cursor });
+    }
     const previousState = projectAutomationRunState(params.previousState);
     if (previousState === null) throw new Error('Automation Run state is unavailable');
     // A prior pause request still had Workflow custody even when this terminal

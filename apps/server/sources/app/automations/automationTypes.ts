@@ -51,6 +51,13 @@ export function isTerminalAutomationRunState(
     return isTerminalAutomationRunStateV3(state);
 }
 
+/** States in which a Run holds back neither its trigger's next Run nor its computer: it ended, or it stopped part way until somebody continues it. */
+export const AUTOMATION_RUN_RELEASED_STATES = [...AUTOMATION_RUN_TERMINAL_STATES, 'interrupted'] as const;
+
+export function isReleasedAutomationRunState(state: string): boolean {
+    return AUTOMATION_RUN_RELEASED_STATES.some(released => released === state);
+}
+
 export type AutomationTriggerKind = import('@happier-dev/protocol').AutomationTriggerKind;
 export type AutomationObservationTransport = 'checkpointedPull' | 'durablePush' | 'socket';
 export type AutomationRunCauseKind = AutomationRunCause['kind'];
@@ -322,6 +329,8 @@ export type AutomationRunItem = Readonly<{
     automationId: string;
     /** Scoped Workflow context does not change the Run's Automation cause. */
     originSessionId: string | null;
+    /** The computer its preset made for this Run or gave it. */
+    managedCreationId?: string | null;
     accountId: string;
     state: AutomationRunState;
     triggerId: string | null;

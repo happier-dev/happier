@@ -1395,34 +1395,6 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
     });
 
-    it.each([['run-1', true], ['another-run', false]] as const)('says an interrupted scheduled Run holds its schedule only when the Home names it (%s)', async (heldBy, says) => {
-        const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
-        const { createWorkflowAutomationDetailFixture, selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } =
-            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
-        const triggerId = AutomationTriggerIdSchema.parse('hourly');
-        const rows = [AutomationDefinitionDetailSchema.parse({ ...createWorkflowAutomationDetailFixture({ id: 'a1', revision: 1 }),
-            triggers: [{ id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
-                kind: 'schedule', nextRunAt: Date.now() + 3_600_000,
-                schedule: { kind: 'interval', everyMs: 3_600_000, scheduleExpr: null, timezone: null } }],
-            scheduleHolds: [{ triggerId, reason: 'open_occurrence', runId: heldBy, runState: 'interrupted' }] })];
-        harness.answer(serverId, 'POST /v3/automations/query', { select: input => ({ body: input !== null && typeof input === 'object'
-            && 'details' in input && input.details === true ? selectWorkflowAutomationDetailsFixture(rows, input)
-            : selectWorkflowAutomationListFixture(rows, input) }) });
-        harness.answer(serverId, DETAIL_PATH, { body: detail(run({ triggerId, cause: { kind: 'trigger', triggerId, triggerRevision: 1,
-            triggerKind: 'schedule', occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId,
-                evidence: { v: 1, kind: 'schedule', scheduledFor: 10 } }), occurredAt: 10, evidence: { scheduledFor: 10 } } }),
-            { workflowRun: { recipeKind: 'workflow-v2', workflowRunId: 'run-1' } }) });
-        const { WorkflowOccurrenceRunDetails } = await import('./WorkflowOccurrenceRunContent');
-        const { storage } = await import('@/sync/domains/state/storage');
-        const screen = await renderScreen(<WorkflowOccurrenceRunDetails target={{ kind: 'occurrence', automationId: 'a1', runId: 'run-1' }}
-            serverId={serverId} active managedRunState="interrupted" />);
-        await waitForHomeGovernance(() => {
-            expect(screen.findAllByProps({ title: 'Cause' }).length).toBeGreaterThan(0);
-            expect(storage.getState().workflowTriggerSetsById.a1?.scheduleHolds).toHaveLength(1);
-        });
-        expect(screen.findAllByProps({ testID: 'automation-run-holds-schedule' }).length > 0).toBe(says);
-    });
-
     it.each(['found', 'refused'] as const)('leads from a Run its preset has no room for to that preset, only for a person who may open it (%s)', async answer => {
         const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
         const { createWorkflowAutomationDetailFixture, selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } =

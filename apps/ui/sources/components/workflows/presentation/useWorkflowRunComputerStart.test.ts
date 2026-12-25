@@ -97,6 +97,9 @@ it('says what happens to the saved computer a waiting Run is assigned to, asleep
         expect(running.getCurrent()).toBeNull();
         await show(null, true);
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBeNull());
-        for (const hook of [shown, running]) await hook.unmount();
+        // It is on, but works for another Run of its preset.
+        const taken = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...assigned, errorCode: 'preset_limit_reached' }, true));
+        expect(taken.getCurrent()).toBe(t('workflows.run.waitsForPresetRoom'));
+        for (const hook of [shown, running, taken]) await hook.unmount();
     } finally { await homes.dispose(); }
 });

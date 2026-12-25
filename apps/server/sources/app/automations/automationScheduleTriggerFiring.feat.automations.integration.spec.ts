@@ -1047,6 +1047,59 @@ describe("Automation schedule trigger firing (integration)", () => {
         expect((await claim()).run?.id).toBe(newest!.id);
     });
 
+    it("starts each later time while earlier Runs are interrupted, and still waits for one that works or waits for an answer", async () => {
+        await seedTwoScheduleTriggers();
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { enabled: false } });
+        await db.automationTrigger.update({ where: { id: fastTriggerId }, data: { nextRunAt: dueAt } });
+        const at = (minutes: number) => new Date(dueAt.getTime() + minutes * 60_000);
+        const runAt = async (minutes: number) => {
+            await runAutomationScheduleWorkerPass({ now: at(minutes) });
+            return await db.automationRun.findFirstOrThrow({ where: { triggerId: fastTriggerId, causeScheduledFor: at(minutes) } });
+        };
+        const setState = (id: string, state: "interrupted" | "running" | "waiting_for_review") => db.automationRun.update({ where: { id }, data: { state } });
+        const first = await runAt(0);
+        await setState(first.id, "interrupted");
+        const second = await runAt(1);
+        expect(second.state).toBe("queued");
+        await setState(second.id, "interrupted");
+        const third = await runAt(2);
+        expect(third.state).toBe("queued");
+        for (const [index, state] of (["running", "waiting_for_review"] as const).entries()) {
+            await setState(third.id, state);
+            expect(await runAt(3 + index)).toMatchObject({ state: "skipped", errorCode: "overlap_coalesced" });
+        }
+        expect(await db.automationRun.count({ where: { triggerId: fastTriggerId, state: "interrupted" } })).toBe(2);
+    });
+
+    it("goes on with a schedule from before overlap choices whose Run was already interrupted", async () => {
+        await seedTwoScheduleTriggers();
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { enabled: false } });
+        await db.automationTrigger.update({ where: { id: fastTriggerId }, data: { nextRunAt: dueAt, schedulePolicyEnvelope: null } });
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        await db.automationRun.updateMany({ where: { triggerId: fastTriggerId }, data: { state: "interrupted" } });
+        const later = new Date(dueAt.getTime() + 60_000);
+        await runAutomationScheduleWorkerPass({ now: later });
+        const { nextRunAt } = await db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId } });
+        expect(nextRunAt!.getTime()).toBeGreaterThan(dueAt.getTime());
+        await runAutomationScheduleWorkerPass({ now: nextRunAt! });
+        expect((await readRuns()).map(run => run.state).sort()).toEqual(["interrupted", "queued"]);
+    });
+
+    it("lets the next occurrence of a Session's schedule begin once the one before it is interrupted", async () => {
+        await seedTwoScheduleTriggers(true);
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { enabled: false } });
+        await db.automationTrigger.update({ where: { id: fastTriggerId }, data: { nextRunAt: dueAt } });
+        const claim = () => claimAutomationRun({ accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000,
+            claimRequest: { machineInstallationId: `installation-${MACHINE_ID}`, nonce: randomUUID(),
+                expiresAt: new Date(Date.now() + 300_000) } });
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        const first = (await claim()).run!;
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 60_000) });
+        expect((await claim()).run).toBeNull();
+        await db.automationRun.update({ where: { id: first.id }, data: { state: "interrupted" } });
+        expect((await claim()).run).toMatchObject({ causeScheduledFor: new Date(dueAt.getTime() + 60_000) });
+    });
+
     it("keeps open-Run suppression scoped to one trigger so a terminal sibling fires again", async () => {
         await seedTwoScheduleTriggers();
         await db.automationTrigger.updateMany({ where: { automationId }, data: { schedulePolicyEnvelope: null } });

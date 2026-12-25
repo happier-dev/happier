@@ -55,11 +55,12 @@ import { isWorkerLeaseExpired, workerLeaseActiveWhere, workerLeaseExpiredWhere }
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { submitRunAlert } from '@/app/activity/remoteAlerts/submitRunAlert';
 import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { withdrawWorkflowRunTasksInTx } from '@/app/session/pending/pendingMessageService';
-import { publishQueuedAutomationRuleMachineWakesInTx, publishWorkflowRunMachineWakeInTx } from './workflowRunMachineRouting';
+import { publishNextRunOfPresetComputerWakesInTx, publishQueuedAutomationRuleMachineWakesInTx, publishQueuedRunWakesInTx, publishWorkflowRunMachineWakeInTx } from './workflowRunMachineRouting';
 import { occupiesAutomationRuleSlot } from '@/app/automations/automationRunClaimEligibility';
 import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from '@/app/session/follow/changes';
 import { readWorkflowRunFrontierContinuationsInTx } from './workflowRunFrontierContinuation';
@@ -73,7 +74,9 @@ import { publishManagedRunWakeInTx, publishManagedContextWakeInTx } from '@/app/
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { automationRunCustodyTerminalWhere, readAutomationLiveCauseRunIdsTx } from "@/app/automations/automationCrudService";
-import { AUTOMATION_RUN_TERMINAL_STATES } from "@/app/automations/automationTypes";
+import { AUTOMATION_RUN_TERMINAL_STATES, isReleasedAutomationRunState } from "@/app/automations/automationTypes";
+import { readAutomationRunClaimExclusionsInTx } from "@/app/automations/automationRunClaimEligibility";
+import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
 import { automationRunCauseSelect, automationRunWithoutExecutionWhere } from "@/app/automations/automationPersistenceSelect";
 import { decodeAutomationRunCause, isAutomationCauseRow } from "@/app/automations/automationRunCauseCodec";
 import { automationRunCancellationSelect, cancelAutomationRunRowTx } from "@/app/automations/automationRunCancellation";
@@ -522,7 +525,19 @@ async function markWorkflowRunChangedTx(
             source: { kind: 'run', source: { kind: 'workflow_run', runId } }, endedAt: (run.finishedAt ?? new Date()).getTime() });
         await invalidateRunFollowDestinationsInTx(tx, { kind: 'workflow_run', runId });
     }
+    // The end of an Automation's Run does this for every kind of Run.
+    if (run?.managedCreationId && isReleasedAutomationRunState(run.state) && (run.state === 'interrupted' || run.originKind !== 'automation')) {
+        await publishNextRunOfPresetComputerWakesInTx(tx, { accountId, runId, cursor: ownerCursor });
+    }
     return ownerCursor;
+}
+
+/** Says on a Run that goes on why it waits: its preset gave the computer to another Run meanwhile. */
+async function setRequeuedRunWaitInTx(tx: Tx, run: Readonly<{ id: string; accountId: string; managedCreationId: string | null }>): Promise<string | null> {
+    if (run.managedCreationId === null
+        || !(await readAutomationRunClaimExclusionsInTx(tx, { accountId: run.accountId })).waitingRunIds.includes(run.id)) return null;
+    await tx.automationRun.updateMany({ where: { id: run.id, state: 'queued' }, data: { errorCode: WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } });
+    return WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1;
 }
 
 /** Says on a waiting Run why no computer was made for it, or takes that back. A Run that moved on keeps its own state. */
@@ -4223,6 +4238,14 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                 }
             }
         }
+        if (params.state === "interrupted" && previous.state !== "interrupted") {
+            // The schedule goes on with its next time.
+            if (previous.causeTriggerKind === "schedule") afterTx(tx, emitAutomationScheduleWake);
+            const machine = await tx.machine.findUnique({ where: { id: params.machineId }, select: { accessClass: true } });
+            if (machine?.accessClass === "restricted") {
+                afterTx(tx, () => { void submitRunAlert({ accountId: params.accountId, runId: params.runId, updateKind: "interrupted" }); });
+            }
+        }
         if (terminalAutomationState) {
             await applyAutomationRunTerminalEffectsTx({
                 tx,
@@ -4344,6 +4367,7 @@ async function controlWorkflowRun(params: Readonly<{
             ...current,
             state: matched.state,
             ...(current.state === "interrupted" ? { errorCode: null } : {}),
+            ...(matched.state === "queued" ? { errorCode: await setRequeuedRunWaitInTx(tx, current) } : {}),
             revision: current.revision + 1,
             updatedAt: now,
             ...(matched.clearClaim ? { claimedByMachineId: null } : {}),
@@ -4355,10 +4379,7 @@ async function controlWorkflowRun(params: Readonly<{
             onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
         });
         if (row.state === "queued") {
-            await publishManagedRunWakeInTx(tx, { accountId: ownerAccountId, runId: params.runId, cursor });
-            const machineId = row.assignments[0]?.machineId;
-            if (machineId) await publishWorkflowRunMachineWakeInTx(tx, { accountId: ownerAccountId,
-                run: row, cursor });
+            await publishQueuedRunWakesInTx(tx, { accountId: ownerAccountId, run: row, cursor });
         }
         const invocationAttention = reconciledDelivery?.invocationAttention === undefined
             ? undefined
@@ -4917,7 +4938,8 @@ export async function recoverWorkflowInvocations(params: Readonly<{
                 await tx.workflowRunDestination.createMany({ data: [...chunk] });
             }
         }
-        const updatedParent = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
+        const requeued = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
+        const updatedParent = { ...requeued, errorCode: await setRequeuedRunWaitInTx(tx, requeued) };
         const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore, false, undefined,
             { lifecyclePoolSelections: params.lifecyclePoolSelections });
         await publishWorkflowRunMachineWakeInTx(tx, { accountId: ownerAccountId,
