@@ -429,7 +429,10 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
       const guest = { ...operation, machineAdmission: { ...operation.machineAdmission!, actorAccountId: 'guest', role: 'use' as const } };
       await expect(h.set({}, guest)).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
       expect(h.counts().writes).toBe(0);
-      const executor = createActionExecutor({ machineAdminAccessAction: ({ input }) => h.set(input, operation) });
+      const executor = createActionExecutor({ machineAdminAccessAction: ({ input }) => {
+        if (input.comparison === 'initial') throw new Error('Initial admin access belongs to Machine setup');
+        return h.set({ ...input, comparison: input.comparison }, operation);
+      } });
       const execution = await executor.execute(actionId, { machineId: 'machine', expectedMetadataVersion: 1,
         expectedAdminAccess: none, adminAccess: preauthorized, comparison: 'field' },
       { surface, serverId: configuration.activeServerId, actionsSettings });

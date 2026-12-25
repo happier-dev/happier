@@ -5,6 +5,7 @@ import { registerDaemonDeploymentChildRpcHandler } from '@/deployments/daemonDep
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RpcHandlerManager } from './RpcHandlerManager';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -453,8 +454,8 @@ it('admits a Backup receiver Setup child only on the Manage receiver its root re
     deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.backups.configure', rootInput),
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
   } });
-  const plan = (machineId: string) => ({ homeId, machineId });
-  const reviewedChild = (params: unknown) => ({ actionId: 'machines.setup.plan' as const, role: BACKUP_RECEIVER_SETUP_CHILDREN_V1.plan.role,
+  const plan = (machineId: string): JsonValue => ({ homeId, machineId });
+  const reviewedChild = (params: JsonValue) => ({ actionId: 'machines.setup.plan' as const, role: BACKUP_RECEIVER_SETUP_CHILDREN_V1.plan.role,
     inputDigest: computeActionInputApprovalDigestV1('machines.setup.plan', params) });
   let effects = 0;
   const logs: string[] = [];
@@ -466,7 +467,7 @@ it('admits a Backup receiver Setup child only on the Manage receiver its root re
     rpc.registerHandler(RPC_METHODS.MACHINE_SETUP_PLAN, () => { effects += 1; return { planned: true }; });
     return rpc;
   };
-  const request = (machineId: string, params: unknown = plan(machineId), child = reviewedChild(params), role: 'manage' | 'use' = 'manage') => {
+  const request = (machineId: string, params: JsonValue = plan(machineId), child = reviewedChild(params), role: 'manage' | 'use' = 'manage') => {
     const method = `${machineId}:${RPC_METHODS.MACHINE_SETUP_PLAN}`;
     return { method, requestId: 'receiver-plan', params, originalActionEnvelope: envelope,
       workspaceSyncSourceExecution: { method, requestId: 'receiver-plan', params, originalActionEnvelope: envelope,
@@ -481,7 +482,7 @@ it('admits a Backup receiver Setup child only on the Manage receiver its root re
   for (const refused of [
     // A receiver shared only for Use, a Machine the review did not name, and a changed operand.
     request('receiver', plan('receiver'), reviewedChild(plan('receiver')), 'use'),
-    { ...request('receiver', { ...plan('receiver'), mode: 'effects' }, reviewedChild(plan('receiver'))) },
+    { ...request('receiver', { homeId, machineId: 'receiver', mode: 'effects' }, reviewedChild(plan('receiver'))) },
   ]) expect(await receiver('receiver').handleRequest(refused)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
   expect(await receiver('elsewhere').handleRequest(request('elsewhere'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
   expect(effects).toBe(1);

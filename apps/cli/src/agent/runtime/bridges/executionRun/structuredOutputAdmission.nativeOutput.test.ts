@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { assertExecutionRunStructuredAnalysisModelAllowed, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
 
 describe('Review native output selection', () => {
@@ -84,7 +85,7 @@ it('admits strict Walkthrough output only on the prepared Responses endpoint', a
   const input = {
     backendTarget: { kind: 'builtInAgent' as const, agentId: 'codex' },
     intent: 'scm_diff_summary',
-    modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_test', modelId: model.id },
+    modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_test'), modelId: model.id },
   };
   const using = (protocol: 'openai-responses' | 'openai-chat' | 'anthropic') => ({
     ...input, prepared: { providerBinding: { model, upstream: { protocol } } },
@@ -108,7 +109,7 @@ it('admits strict Claude Walkthrough output only on the prepared Messages endpoi
   const using = (protocol: 'anthropic' | 'openai-chat' | 'openai-responses') => ({
     backendTarget: { kind: 'builtInAgent' as const, agentId: 'claude' },
     intent: 'scm_diff_summary',
-    modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'pc_test', modelId: model.id },
+    modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: ProviderConnectionIdSchema.parse('pc_test'), modelId: model.id },
     prepared: { providerBinding: { model, upstream: { protocol } } },
   });
   await expect(assertExecutionRunStructuredAnalysisModelAllowed(using('anthropic'))).resolves.toBeUndefined();

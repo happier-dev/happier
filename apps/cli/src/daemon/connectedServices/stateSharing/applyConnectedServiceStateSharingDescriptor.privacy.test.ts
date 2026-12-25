@@ -17,7 +17,7 @@ describe('materialized real native state privacy', () => {
         descriptor: {
           providerId: 'fixture', providerSupportStatus: 'supported' as const,
           config: { supported: true, modes: ['isolated'] as const, entries: [] },
-          state: { supported: true, modes: ['shared'] as const, entries: ['sessions', 'session-files'].map(name => ({
+          state: { supported: true, modes: ['shared'] as const, symlinkUnavailableDegradePolicy: 'block_continuity' as const, entries: ['sessions', 'session-files'].map(name => ({
             path: `.native/${name}`, mode: 'linked' as const, createIfMissing: 'directory' as const, requiresRealDirectory: true,
           })) },
           authIsolation: { mode: 'materialized_home' as const, secretEntries: [] },

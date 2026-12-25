@@ -1534,7 +1534,8 @@ describe('ensureExternalSessionLink', () => {
       type: 'user', uuid: 'first', timestamp: '2026-06-08T00:00:00.000Z', cwd: '/repo', message: { content: 'First question' },
     })}\n`);
     const followStatusV1 = { v: 1, status: 'active', reason: 'viewer_attached', updatedAtMs: 121 } as const;
-    const source = { kind: 'claudeConfig' as const, configDir, ...storedProject };
+    const source: ExternalSessionsSource = { kind: 'claudeConfig', configDir,
+      ...(storedProject.projectId === undefined ? {} : { projectId: storedProject.projectId }) };
     const releasedMetadata = {
       tag: `direct:v1:${sha256Hex(`machine_1|claude|remote-1|${resolveExternalSessionsSourceKey(source)}`)}`,
       machineId: 'machine_1', path: '/repo', flavor: 'claude', claudeSessionId: 'remote-1',

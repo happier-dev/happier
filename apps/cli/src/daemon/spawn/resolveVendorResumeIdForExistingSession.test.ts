@@ -52,6 +52,7 @@ describe('resolveVendorResumeIdForExistingSession', () => {
     };
 
     const ctx = resolveSessionEncryptionContextFromCredentials(credentials);
+    if (!ctx) throw new Error('Recovery credentials open an e2ee Session');
     const ciphertext = encryptStoredSessionPayload({
       mode: 'e2ee',
       ctx,

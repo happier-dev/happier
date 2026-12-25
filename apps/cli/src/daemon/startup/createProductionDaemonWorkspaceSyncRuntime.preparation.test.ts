@@ -307,7 +307,7 @@ describe('signed Project clean preparation', () => {
                 source: { ...source, sourceContext: source.sourceContext }, target: descriptor.routing },
               verifyMachineAdmissionCurrent: async () => true };
         // The TARGET is a separate installed daemon: it reads its own published rows first.
-        const readRows = (credentials: typeof targetCredentials) => runWithServerHttpBaseUrl('https://bind-child-home.invalid',
+        const readRows = (credentials: Parameters<typeof readProjectAccountRows>[0]['credentials']) => runWithServerHttpBaseUrl('https://bind-child-home.invalid',
           () => readProjectAccountRows({ credentials, serverId: current!.serverId, publication: 'installed' }));
         await readRows(targetCredentials);
         await current.settleProjects(targetInstallation.machineId);
@@ -355,7 +355,7 @@ describe('signed Project clean preparation', () => {
       accountEncryptionMode: 'plain', actionId: 'projects.open', machineId: fixture.targetRef.machineId,
       installationId: targetInstallation.installationId, custodianAccountId: targetOwner, requestId: envelope.requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
-      workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(envelope.requestId),
+      workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId('member-keep-updated-open'),
         sourceWorkspaceRefId: fixture.sourceRef.id, source: admission },
     } });
     const routing = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: envelope.requestId,

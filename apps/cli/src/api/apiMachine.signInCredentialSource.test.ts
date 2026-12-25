@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { osStore } from '@/testkit/machines/nativeSoftwareInstall';
-import axios, { AxiosHeaders } from 'axios';
+import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -43,7 +44,7 @@ describe('Machine sign-in credential source Account custody', () => {
     // Private requester custody, catalog opening and selection remain real.
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
       const path = new URL(String(url)).pathname;
-      const isBob = AxiosHeaders.from(options?.headers).get('Authorization') === `Bearer ${bob.token}`;
+      const isBob = readCapturedField(options?.headers, 'Authorization') === `Bearer ${bob.token}`;
       requests.push(`${isBob ? 'bob' : 'alice'}:${path}`);
       if (path === '/v1/account/profile') return { status: 200, data: { id: isBob ? 'bob' : 'alice' } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1,

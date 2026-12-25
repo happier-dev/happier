@@ -783,7 +783,7 @@ it.each(['Connection aborted', 'Upstream cancelled the request'])(
   });
 
 it('preserves independent step usage identities and totals across continuations and resumed publication', async () => {
-  const snapshots: Array<Array<{ observationId: string; total: number }>> = [];
+  const snapshots: Array<Array<{ observationId: string; total: number | null }>> = [];
   for (let attachment = 0; attachment < 2; attachment += 1) {
     await withPublicContinuation(async ({ host, events }) => {
       for (let turn = 0; turn < 2; turn += 1) {

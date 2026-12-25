@@ -347,6 +347,7 @@ async function forwardSessionAction(
         sessionId: 'cli-global',
         mode: 'plain',
         ctx: null,
+        serverId: 'session-consents-home',
         serverHttpBaseUrl,
         ...(operationContext ? { savedSecretOperationContext: operationContext } : {}),
       });

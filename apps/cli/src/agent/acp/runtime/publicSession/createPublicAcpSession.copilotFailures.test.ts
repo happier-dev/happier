@@ -85,8 +85,8 @@ it.each([
       } finally { watch.dispose(); await run.dispose(); }
       return;
     }
-    const session = await createPublicAcpSession({ kind, sessionId: 'session', cwd: directory,
-      ...(kind === 'resume' ? { providerSessionId: 'native-copilot' } : {}) }, options, dependencies);
+    const session = await createPublicAcpSession({ sessionId: 'session', cwd: directory,
+      ...(kind === 'resume' ? { kind, providerSessionId: 'native-copilot' } : { kind }) }, options, dependencies);
     const events: AgentSessionRuntimeEvent[] = [];
     const watch = session.watch(event => { events.push(event); });
     try {

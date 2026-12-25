@@ -64,7 +64,7 @@ function createFixture(runPermissionMode?: string, trace = false, requestCoverag
         rpcHandlerManager.registerHandler.bind(rpcHandlerManager),
     );
     const permissions = createProviderEnforcedPermissionHandler({ session, logPrefix: '[StartupQuestion]', requestCoverage,
-        ...(trace ? { toolTrace: () => ({ protocol: 'codex' as const, provider: 'custom' }) } : {}) });
+        ...(trace ? { toolTrace: () => ({ protocol: 'native' as const, agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }) } : {}) });
     const occurrence = new AbortController();
     let witness: AgentInvocationTurnAdmissionWitness | null = null;
     const runScope = runPermissionMode ? createRunScopedExecutionPermissionHandler({

@@ -13,11 +13,11 @@ import {
   prepareWorkflowRunDataKeyV1,
   resolveValidatedAutomationAccountEncryptionV1,
   SessionInputCausalPermissionAuthorityV1Schema,
-  type AvailableE2eeAutomationAccountEncryptionV1,
   type WorkflowRunRecipientCensusResponseV1,
   type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { createWorkflowOriginContextInputPort, createWorkflowOriginDeliveryReader } from './workflowOriginInput';
@@ -445,8 +445,9 @@ describe('origin workflow current-state pull', () => {
     const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
       material: { type: 'legacy', secret: randomBytes(32), contentRoot } });
-    const encryption: AvailableE2eeAutomationAccountEncryptionV1 = { kind: 'available', material,
-      witness: { mode: 'e2ee', version: 1,
+    const encryption = { kind: 'available' as const, material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      witness: { mode: 'e2ee' as const, version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
     const prepared = await prepareWorkflowRunDataKeyV1(keyState === 'made-from-public-key' ? { accountId, randomBytes,
       targetAccountRecipient: { recipientAccountId: accountId, publicKey, bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) },

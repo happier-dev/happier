@@ -28,7 +28,7 @@ const ZIPFORMER_PACK_ID = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
 
 function zipformerCatalogManifest() {
   const entry = getModelPackCatalogEntry(ZIPFORMER_PACK_ID);
-  if (!entry || entry.runtimeFamily !== 'sherpa_zipformer_streaming') {
+  if (!entry || entry.runtimeFamily !== 'sherpa_zipformer_streaming' || entry.kind === 'transformers_onnx') {
     throw new Error('expected canonical Zipformer catalog entry');
   }
   const runtimePaths = Object.values(entry.runtimeArtifacts).map((artifact) => artifact.path);

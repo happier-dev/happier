@@ -84,7 +84,8 @@ describe('prepareTeamCredentialDirectMaterial', () => {
     const prepared = {
       ...input(),
       homeServerIdentityId,
-      expected: { ...current(), ...census },
+      // An X-Wing recipient has no plain content key; the producer reads that as absent.
+      expected: { ...current(), ...census, recipientContentPublicKey: undefined },
     };
     const result = await prepareTeamCredentialDirectMaterial(prepared);
     expect(result).toMatchObject({ ok: true, item: { stored: { t: 'encrypted-other' } } });

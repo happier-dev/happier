@@ -833,7 +833,7 @@ describe('Session RPC owner Home Settings custody', () => {
       expect(await start({}, agent)).toMatchObject(refusedPreparation('agent_start_context_unavailable'));
       expect(await start({}, workflow)).toMatchObject(refusedPreparation('agent_start_context_unavailable'));
       // The token's own limits, the Session's mode and the Role's start kind go on deciding.
-      const readOnly = { ...token, grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['read-only'] } } as const;
+      const readOnly = { ...token, grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['read-only' as const] } };
       expect(await start({ roleId: 'planner', permissionMode: 'workspace_write' }, readOnly)).toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });
       expect(await start({ roleId: 'planner', permissionMode: 'yolo' }, readOnly)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
       expect(await start({ roleId: 'planner', permissionMode: 'workspace_write' }, token)).toMatchObject({ ok: false, errorCode: 'execution_run_contribution_snapshot_unavailable' });

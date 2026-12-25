@@ -19,7 +19,9 @@ describe('managed Agent daemon prerequisite admission', () => {
       runtimeOptions: { pluginIds: ['happier.agent.ohmypi'] },
     });
     try {
-      const command = resolveAgentCliManagedCommandPathForRuntime(getAgentCliRuntimeSpec('ohMyPi'), {
+      const runtimeSpec = getAgentCliRuntimeSpec('ohMyPi');
+      if (!runtimeSpec) throw new Error('Oh My Pi declares its CLI runtime');
+      const command = resolveAgentCliManagedCommandPathForRuntime(runtimeSpec, {
         happyHomeDir: fixture.happyHomeDir,
       });
       await mkdir(dirname(command), { recursive: true });
@@ -29,6 +31,8 @@ describe('managed Agent daemon prerequisite admission', () => {
       await fixture.registry.activateContributionsOnDemand([
         { pluginId: 'happier.agent.ohmypi', family: 'agents', localId: 'ohmypi' },
       ]);
+      const profileEnvironmentVariables: Record<string, string> = withProfile
+        ? { ANTHROPIC_OAUTH_TOKEN: 'fixture-access-only' } : {};
       const input = {
         happyHomeDir: fixture.happyHomeDir,
         pluginRuntimeRegistry: fixture.registry,
@@ -40,7 +44,7 @@ describe('managed Agent daemon prerequisite admission', () => {
         processEnv: { PATH: '', HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir,
           HAPPIER_HOME_DIR: fixture.happyHomeDir, HAPPIER_OHMYPI_PATH: undefined,
           ANTHROPIC_API_KEY: 'fixture-native-api-key' },
-        profileEnvironmentVariables: withProfile ? { ANTHROPIC_OAUTH_TOKEN: 'fixture-access-only' } : {},
+        profileEnvironmentVariables,
         daemonSpawnHooks: null,
         logDebug() {}, logInfo() {}, logWarn() {},
       } satisfies Parameters<typeof resolveSpawnChildEnvironment>[0];

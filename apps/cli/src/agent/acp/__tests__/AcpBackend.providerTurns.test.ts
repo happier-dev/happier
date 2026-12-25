@@ -31,7 +31,7 @@ describe('ACP provider continuation source', () => {
         },
       });
       const output: string[] = [];
-      backend.onMessage(event => { if (event.type === 'model-output') output.push(event.textDelta); });
+      backend.onMessage(event => { if (event.type === 'model-output' && event.textDelta !== undefined) output.push(event.textDelta); });
       try {
         await backend.startSession();
         const prompt = backend.sendPrompt('owned', 'first');
@@ -56,7 +56,7 @@ describe('ACP provider continuation source', () => {
         providerTurnSource: async value => { host = value; return { catchUp: async () => {}, dispose() {} }; },
         providerTurnLifecycle: {
           registerContinuation: ({ id }) => { tasks.add(id); return true; },
-          beginContinuation: ({ id }) => tasks.delete(id),
+          beginContinuation: ({ id }) => id !== undefined && tasks.delete(id),
           releaseToolCalls() {},
           dispose() { tasks.clear(); },
         },
@@ -107,7 +107,7 @@ it('leaves an open provider continuation to its source when a steer prompt answe
       providerTurnSource: async value => { host = value; return { catchUp: async () => {}, dispose() {} }; },
       providerTurnLifecycle: {
         registerContinuation: ({ id }) => { tasks.add(id); return true; },
-        beginContinuation: ({ id }) => tasks.delete(id),
+        beginContinuation: ({ id }) => id !== undefined && tasks.delete(id),
         releaseToolCalls() {},
         dispose() { tasks.clear(); },
       },

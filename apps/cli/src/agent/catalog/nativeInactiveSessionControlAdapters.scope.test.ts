@@ -303,7 +303,7 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
             const services = await admitted.registry.createAgentInvocationServices({
               pluginId: actor.pluginId, pluginVersion: actor.pluginVersion, agentId: 'codex',
               occurrenceId: actor.occurrenceId, correlationId: `resume-${profile}`, cwd: root,
-              ...scope, signal: signal.signal, isOccurrenceCurrent: actor.isCurrent,
+              ...scope, nativeOperation: scope.nativeOperation && { ...scope.nativeOperation, signal: signal.signal }, signal: signal.signal, isOccurrenceCurrent: actor.isCurrent,
             });
             const client = await createCodexNativeAppServerClient({ exec: services.exec, cwd: root, processEnv: scope.environment });
             try {

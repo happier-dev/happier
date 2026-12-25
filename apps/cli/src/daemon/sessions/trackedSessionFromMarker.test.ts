@@ -26,7 +26,7 @@ describe('buildTrackedSessionFromMarker', () => {
       marker,
       startedByFallback: 'reattached',
       reattachedFromDiskMarker: true,
-      ...(retainedSelection ? { spawnOptions: { profileId: 'original-profile',
+      ...(retainedSelection ? { spawnOptions: { directory: '/tmp/project', profileId: 'original-profile',
         secretReferenceOverlay, environmentVariables: { TOKEN: 'not-retained' } } } : {}),
     }).runnerAgentInvocationContext).toEqual({
       cwd: '/tmp/project',

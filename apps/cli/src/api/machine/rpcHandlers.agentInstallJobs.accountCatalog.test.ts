@@ -77,7 +77,9 @@ it.each(['custodian', 'signed custodian', 'guest'] as const)('isolates the admit
     custody = await admitRequesterAccountActionContext({ authorization, credentials, serverId: 'home-profile',
       serverIdentityId: 'stable-home', serverHttpBaseUrl: base, isCurrent: async () => current });
     if (!custody) throw new Error('Missing admitted Account custody');
-    setActiveAccountSettingsSnapshot({ ...custody.accountSettingsContext,
+    const accountSettings = custody.accountSettingsContext;
+    if (!accountSettings?.source) throw new Error('Missing admitted Account Settings');
+    setActiveAccountSettingsSnapshot({ ...accountSettings, source: accountSettings.source,
       acpCatalog: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } } });
     const storedCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const handlers = new Map<string, RpcHandler>();

@@ -781,7 +781,7 @@ describe('resolveWorkflowWorkspace', () => {
       const resolve = createCoordinatorWorkspaceResolver({ store, projectWorkspace, ...admitted,
         scm: createGitWorkflowWorkspaceTestDependencies() });
       const request = { runId, definition: { version: 1 as const, inputs: [], defaults: {}, blocks: [] },
-        step: { id: 'inspect' }, invocation, scope: [], producerBinding: { resolve: async () => null } };
+        step: { id: 'inspect' }, invocation, scope: [], producerBinding: { resolve: async () => { throw new Error('This step binds no producer'); } } };
       await expect(resolve(request)).resolves.toEqual({ ok: false, code: 'workspace_unavailable' });
       await mkdir(guestDirectory);
       await expect(resolve(request)).resolves.toEqual({ ok: true, workspace: projectWorkspace });

@@ -1,7 +1,6 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
-import { Writable } from 'node:stream';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
 import { createNodeIrohHomeTunnelSession, IrohError } from '@happier-dev/iroh-native/node';
 
@@ -432,13 +431,19 @@ describe('runWithRunnerHomeTransport', () => {
       expect(authenticatedRoutes).toEqual(['configured', 'configured']);
 
       const { handleAuthRequest } = await import('@/cli/commands/auth/request');
-      const discardOutput = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
-      const output = vi.spyOn(process.stdout, 'write').mockImplementation(discardOutput.write.bind(discardOutput));
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation((
+        _chunk: string | Uint8Array,
+        encoding?: BufferEncoding | ((error?: Error | null) => void),
+        callback?: (error?: Error | null) => void,
+      ) => {
+        const written = typeof encoding === 'function' ? encoding : callback;
+        queueMicrotask(() => written?.());
+        return true;
+      });
       try {
         await handleAuthRequest(['--json']);
       } finally {
         output.mockRestore();
-        discardOutput.end();
       }
       expect(enrollmentRoutes).toEqual(['configured']);
     } finally {

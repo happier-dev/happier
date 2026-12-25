@@ -607,6 +607,7 @@ describe('private external Action origins with the real CLI executor', () => {
     });
     const createExecutor = (token: string) => createCliActionExecutorHarness({
       token,
+      serverId: binding.serverIdentityId,
       serverHttpBaseUrl: homeUrl,
       sessionId: '',
       mode: 'plain',
@@ -965,7 +966,7 @@ describe('private external Action origins with the real CLI executor', () => {
       return reply.code(409).send(conflict);
     });
     const host = { ...owner(), currentServerHttpBaseUrl: serverHttpBaseUrl, resolveEncryption: async () => projectedRoot(rootMaterial), executor: createCliActionExecutorHarness({
-      token: accountToken, serverHttpBaseUrl, sessionId: '', mode: 'plain', ctx: null,
+      token: accountToken, serverId: binding.serverIdentityId, serverHttpBaseUrl, sessionId: '', mode: 'plain', ctx: null,
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
     }, { actionAutomations: createEmptyActionAutomationPort(principal.accountId), ...createAccountServerActionDeps({
       token: accountToken,

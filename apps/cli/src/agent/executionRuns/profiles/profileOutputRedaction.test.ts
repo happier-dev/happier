@@ -47,7 +47,7 @@ function complete(
 describe('Execution Run profile output redaction', () => {
   const schema = {
     type: 'object',
-    required: ['line', 'note'],
+    required: ['line', 'note'] as string[],
     properties: { line: { type: 'integer' }, note: { type: 'string' } },
   } as const;
 

@@ -117,7 +117,7 @@ it.each([
         });
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
             loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
-        const request = { machineId, agentTargetKey: 'agent:happier.agent.codex/codex', connectedAccountTarget: target, sourceCatalog: true };
+        const request = { machineId, agentTargetKey: 'agent:happier.agent.codex/codex', connectedAccountTarget: target, sourceCatalog: true as const };
         expect(managedLookups).toEqual([]);
         if (!usesController) {
             await expect(guestServices.projectModels(request)).resolves.toMatchObject({

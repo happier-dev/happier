@@ -122,6 +122,7 @@ describe('W30-M CLI realtime encryption / socket message / work scheduler cost c
             const result = handleSessionNewMessageUpdate({
                 update,
                 mode: 'plain',
+                ctx: null,
                 serverId: 'srv-1',
                 sessionId: 'sess-1',
                 receivedMessageIds,

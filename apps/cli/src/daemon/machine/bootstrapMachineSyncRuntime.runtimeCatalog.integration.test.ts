@@ -410,10 +410,12 @@ describe('bootstrapMachineSyncRuntime', () => {
                     encryptionMode: 'plain', ownerAccountId: accountId, metadata: fields.sharedMetadata.ciphertext,
                     ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, share: null });
             };
+            const retainedAttemptId = retained[0]?.attemptId;
+            if (!retainedAttemptId) throw new Error('The present Session keeps its recovery attempt');
             const rows = new Map([
                 // A later turn doesn't end this wait either: only its lost recovery could.
                 [lostSession, makeRow(lostSession, 'lost-attempt', 'completed')],
-                [presentSession, makeRow(presentSession, retained[0]!.attemptId)],
+                [presentSession, makeRow(presentSession, retainedAttemptId)],
             ]);
             const writes: unknown[] = [];
             const app = fastify();

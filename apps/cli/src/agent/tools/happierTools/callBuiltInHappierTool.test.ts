@@ -24,6 +24,7 @@ function createMockResolvedContributionRegistry(params?: Readonly<{
 const { getResolvedContributionRegistry } = vi.hoisted(() => ({
   getResolvedContributionRegistry: vi.fn<() => ResolvedContributionRegistry>(() => ({
     agents: [],
+    backupDestinations: [],
     actions: [],
     resources: [],
     activationTargets: [],
