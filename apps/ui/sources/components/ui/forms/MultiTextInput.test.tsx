@@ -66,7 +66,11 @@ async function paste(input: HTMLElement, text: string, files: readonly File[] = 
 
 async function key(input: HTMLElement, key: string, options: KeyboardEventInit = {}) {
     const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options });
-    await act(async () => { input.dispatchEvent(event); });
+    // jsdom reports Safari's vendor, where the editor ignores Enter within 200 ms of a composition's end.
+    // These keys come later than that, also when an earlier case just ended one in the same pooled editor.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000);
+    try { await act(async () => { input.dispatchEvent(event); }); }
+    finally { clock.mockRestore(); }
     return event;
 }
 
