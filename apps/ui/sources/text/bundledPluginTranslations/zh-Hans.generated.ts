@@ -1637,6 +1637,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionsInvalid": "无法读取连接",
   "plugins.channels.surface.connectionsUnavailable": "无法加载连接",
   "plugins.channels.surface.connectionTransfer": "转移连接",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "此应用仍在向一个网址发送消息。请再次转移并选择该方式。如需更改，请删除连接后重新连接应用。",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "请选择消息目前的到达方式",
   "plugins.channels.surface.connectionTransferCancel": "取消转移",
   "plugins.channels.surface.connectionTransferConfirm": "确认转移",
   "plugins.channels.surface.connectionTransferDescription": "选择用来替换此连接的设置。它的对话会保持关联。",

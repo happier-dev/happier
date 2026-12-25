@@ -1637,6 +1637,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionsInvalid": "接続情報を読み取れませんでした",
   "plugins.channels.surface.connectionsUnavailable": "接続情報を読み込めませんでした",
   "plugins.channels.surface.connectionTransfer": "接続を転送する",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "このアプリは今もウェブアドレスにメッセージを送っています。もう一度移行し、その方法を選んでください。変更するには、接続を削除してアプリを接続し直します。",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "メッセージの現在の届き方を選んでください",
   "plugins.channels.surface.connectionTransferCancel": "転送をキャンセルする",
   "plugins.channels.surface.connectionTransferConfirm": "転送を確認する",
   "plugins.channels.surface.connectionTransferDescription": "この接続を置き換える設定を選んでください。会話の紐づけはそのまま残ります。",

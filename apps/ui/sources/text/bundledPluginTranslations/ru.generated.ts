@@ -1637,6 +1637,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionsInvalid": "Не удалось прочитать данные подключений",
   "plugins.channels.surface.connectionsUnavailable": "Не удалось загрузить подключения",
   "plugins.channels.surface.connectionTransfer": "Передача соединения",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "Это приложение по-прежнему отправляет сообщения на веб-адрес. Перенесите ещё раз и выберите этот способ. Чтобы изменить его, удалите подключение и подключите приложение заново.",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "Выберите способ, которым сообщения приходят сейчас",
   "plugins.channels.surface.connectionTransferCancel": "Отменить передачу",
   "plugins.channels.surface.connectionTransferConfirm": "Подтвердите передачу",
   "plugins.channels.surface.connectionTransferDescription": "Выберите настройку, которая заменит это подключение. Его разговоры останутся привязаны.",

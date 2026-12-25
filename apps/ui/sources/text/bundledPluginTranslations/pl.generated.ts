@@ -1637,6 +1637,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionsInvalid": "Nie udało się odczytać połączeń",
   "plugins.channels.surface.connectionsUnavailable": "Nie udało się wczytać połączeń",
   "plugins.channels.surface.connectionTransfer": "Przenieś połączenie",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "Ta aplikacja nadal wysyła wiadomości na adres internetowy. Przenieś ponownie i wybierz ten sposób. Aby go zmienić, usuń połączenie i połącz aplikację od nowa.",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "Wybierz sposób, w jaki wiadomości przychodzą teraz",
   "plugins.channels.surface.connectionTransferCancel": "Anuluj przeniesienie",
   "plugins.channels.surface.connectionTransferConfirm": "Potwierdzenie przeniesienia",
   "plugins.channels.surface.connectionTransferDescription": "Wybierz konfigurację, która zastąpi to połączenie. Jego rozmowy pozostaną powiązane.",

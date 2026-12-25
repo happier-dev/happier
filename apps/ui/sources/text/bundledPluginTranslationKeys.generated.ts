@@ -1677,6 +1677,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionReviewReplaySession'
     | 'plugins.channels.surface.connectionReviewTitle'
     | 'plugins.channels.surface.connectionTransfer'
+    | 'plugins.channels.surface.connectionTransferArrivalDiffersDescription'
+    | 'plugins.channels.surface.connectionTransferArrivalDiffersTitle'
     | 'plugins.channels.surface.connectionTransferCancel'
     | 'plugins.channels.surface.connectionTransferConfirm'
     | 'plugins.channels.surface.connectionTransferDescription'
@@ -13351,6 +13353,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionReviewReplaySession",
   "plugins.channels.surface.connectionReviewTitle",
   "plugins.channels.surface.connectionTransfer",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle",
   "plugins.channels.surface.connectionTransferCancel",
   "plugins.channels.surface.connectionTransferConfirm",
   "plugins.channels.surface.connectionTransferDescription",

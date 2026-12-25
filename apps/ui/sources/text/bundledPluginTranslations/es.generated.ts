@@ -1637,6 +1637,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionsInvalid": "No se pudieron leer las conexiones",
   "plugins.channels.surface.connectionsUnavailable": "No se pudieron cargar las conexiones",
   "plugins.channels.surface.connectionTransfer": "Trasladar conexión",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "Esta app sigue enviando sus mensajes a una dirección web. Transfiere de nuevo y elige esa forma. Para cambiarla, elimina la conexión y vuelve a conectar la app.",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "Elige la forma en que llegan los mensajes ahora",
   "plugins.channels.surface.connectionTransferCancel": "Cancelar traslado",
   "plugins.channels.surface.connectionTransferConfirm": "Confirmar traslado",
   "plugins.channels.surface.connectionTransferDescription": "Elige la configuración que reemplaza esta conexión. Sus conversaciones siguen vinculadas.",
