@@ -24,13 +24,15 @@ import { buildServiceCheckHref } from '@/components/projects/deployments/deploym
 import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationV3RunDetailSchema, type AutomationV3RunDetail, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCanonicalJsonSigningInput} from '@happier-dev/protocol/crypto/canonicalJson';
-import { deriveAutomationOccurrenceKeyV1, type AutomationTriggerOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { materializeAutomationRunExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1} from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { sealAutomationRunResultStoredEnvelopeV1} from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1} from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { installAutomationScreensCommonModuleMocks } from '@/components/automations/screens/automationScreensTestHelpers';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import type { IModal } from '@/modal';
+
+import type { WorkflowEventPresentation } from '../events/useWorkflowEventPresentation';
 
 const routeParamsState = vi.hoisted(() => ({ id: 'a1', runId: 'run-1', serverId: undefined as string | undefined,
     target: 'occurrence' as 'occurrence' | 'managed' }));
@@ -228,7 +230,7 @@ function detail(row: AutomationV3RunListItem, overrides: Partial<AutomationV3Run
 
 /** Producer-owned codecs create stored bytes; the screen opens them through real Sync. */
 function privateDetail(row = run(), prefix = 'The admitted issue', observation?: Readonly<{
-    eventRef: { pluginId: string; localId: string }; sourceInstanceId: string; payload: AutomationTriggerOccurrenceEvidenceV1['payload'];
+    eventRef: { pluginId: string; localId: string }; sourceInstanceId: string; payload: AutomationPluginEventOccurrenceEvidenceV1['payload'];
 }>) {
     const evidence = { v: 1 as const, kind: 'pluginEvent' as const,
         eventRef: observation?.eventRef ?? { pluginId: 'happier.scm.github', localId: 'pull-request-opened-v1' },
@@ -544,6 +546,8 @@ describe('canonical Run page occurrence target', () => {
                 triggers: definition.triggers.map(trigger => ({ ...trigger, ...(paused ? { schedule: resumedSchedule } : {}),
                     enabled: !paused, nextRunAt: paused ? null : nextActiveRunAt })),
             };
+            const incumbentTrigger = incumbent.triggers[0];
+            if (incumbentTrigger?.kind !== 'schedule') throw new Error('Expected the incumbent schedule');
             let home = incumbent;
             harness.answer(serverId, 'GET /v3/automations/a1', { select: () => ({ body: home }) });
             harness.answer(serverId, 'POST /v3/automations/query', { body: {
@@ -622,8 +626,8 @@ describe('canonical Run page occurrence target', () => {
             expect(reconciliations).toContainEqual(expect.objectContaining({ enabled: true,
                 cloudDataView: { dataViewId: hostedDataViewId, revision: 1 },
                 triggers: [expect.objectContaining({ triggerId, ...(paused ? { enabled: true } : {}),
-                    trigger: { kind: 'schedule', schedule: incumbent.triggers[0]?.schedule,
-                        overlapPolicy: incumbent.triggers[0]?.overlapPolicy, advanceRevision: true } })],
+                    trigger: { kind: 'schedule', schedule: incumbentTrigger.schedule,
+                        overlapPolicy: incumbentTrigger.overlapPolicy, advanceRevision: true } })],
             }));
             const signed = SignedPrivateBrokerDataViewArmV1Schema.parse(signedRequests[0]);
             const armedRevision = signed.request.operation === 'dataView.arm' ? signed.request.triggerRevision : null;
@@ -811,8 +815,10 @@ describe('canonical Run page occurrence target', () => {
                             }
                             return unavailable();
                         };
+                        const actionInput = action.input;
+                        if (actionInput === undefined) throw new Error('Expected the reviewed Action input');
                         try {
-                            preparedResult = await kit.invokeAction(identity.localId, action.input, {
+                            preparedResult = await kit.invokeAction(identity.localId, actionInput, {
                                 requesterAccount: { accountId }, authority: 'present_user', surface: 'ui',
                                 services: { actions: {
                                     execute: execute as import('@happier-dev/plugin-sdk/actions').ActionsService['execute'],
@@ -1581,17 +1587,17 @@ describe('canonical Run page occurrence target', () => {
         const recovering = caller === 'retry' || caller === 'blank';
         harness.answer(serverId, detailPath, recovering ? { status: 404, body: { error: 'automation_not_found' } } : source);
         const occurredAt = 1234;
-        const evidence = { v: 1, kind: 'pluginEvent', eventRef, sourceSelectorId: stored.sourceSelectorId,
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, sourceSelectorId: stored.sourceSelectorId,
             occurredAt, occurrenceId: 'observed-42', payload: transport === 'Folder' ? { relativePath: 'receipt.pdf', sizeBytes: 42 }
-                : { number: 42 } } as const;
+                : { number: 42 } });
         const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
-        const presentation = {
+        const presentation: WorkflowEventPresentation = {
             fact: { kind: 'pluginEvent', key: 'observed-plugin-event', coverage: 'retained', runId: 'run-1', automationId,
                 occurredAt, sourceRevision: 1, cause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId,
-                    triggerRevision: stored.revision, occurredAt, occurrenceKey, evidence: { eventRef, sourceSelectorId: stored.sourceSelectorId } } },
+                    triggerRevision: stored.revision, occurredAt, occurrenceKey, evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } } },
             title: 'Selected Event', subtitle: null, glyph: 'lightning', agentId: null, rowTitle: null,
             needsYou: false, lines: [], open: null, runsStarted: [],
-        } as const;
+        };
         function ObservedEvent() {
             const intents = useWorkflowEventIntents(presentation, true, { scope });
             return intents.automatePluginEvent ? <RoundButton testID="automate-selected-event" title="Automate this event"
@@ -1687,8 +1693,8 @@ describe('canonical Run page occurrence target', () => {
                 } } },
         }, body.cause.triggerRevision);
         if (trigger.kind !== 'pluginEvent') throw new Error('Expected configured Event source');
-        const evidence = { v: 1, kind: 'pluginEvent', eventRef, sourceSelectorId: trigger.sourceSelectorId,
-            occurredAt: body.cause.occurredAt, occurrenceId: 'repository-issue-42', payload: { number: 42 } } as const;
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, sourceSelectorId: trigger.sourceSelectorId,
+            occurredAt: body.cause.occurredAt, occurrenceId: 'repository-issue-42', payload: { number: 42 } });
         const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id, evidence });
         const detailPath = `/v3/automations/${body.automationId}`;
         harness.answer(serverId, detailPath, { select: async () => {
@@ -1697,13 +1703,13 @@ describe('canonical Run page occurrence target', () => {
             return { body: { ...createWorkflowAutomationDetailFixture({ id: body.automationId, revision: body.revision }),
                 triggers: [trigger] } };
         } });
-        const presentation = {
-            fact: { kind: 'pluginEvent', key: 'event:a', coverage: 'retained' as const,
-                cause: { ...body.cause, occurrenceKey, evidence: { eventRef, sourceSelectorId: trigger.sourceSelectorId } },
+        const presentation: WorkflowEventPresentation = {
+            fact: { kind: 'pluginEvent', key: 'event:a', coverage: 'retained',
+                cause: { ...body.cause, occurrenceKey, evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } },
                 occurredAt: body.cause.occurredAt, automationId: body.automationId, runId: body.id, sourceRevision: body.revision },
             title: 'Repository event', subtitle: null, glyph: 'lightning', agentId: null, rowTitle: null,
             needsYou: false, lines: [], open: null, runsStarted: [],
-        } as const;
+        };
         function ObservedEvent({ active }: { active: boolean }) {
             const intents = useWorkflowEventIntents(presentation, active, { scope });
             return intents.automatePluginEvent ? <WorkflowPluginEventAutomateButton testID="automate-pending-event"
@@ -2344,15 +2350,15 @@ describe('canonical Run page occurrence target', () => {
 
     it('names the pull request a PR comment start opened on the managed Run header and its cause', async () => {
         const { buildAutomationConversationOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const triggerId = AutomationTriggerIdSchema.parse('pr-comment-trigger');
         // The daemon seals this evidence, pull request included; the immutable cause names only the trigger.
         const evidence = buildAutomationConversationOccurrenceEvidenceV1({ accountMode: 'plain', bindingId: 'binding-1',
             occurrenceId: 'github:comment:1', occurredAt: 10,
             caller: { pluginId: 'happier.channels', contributionLocalId: 'provider/observation-ingest-v1', machineId: 'machine-a' },
             sender: { principalId: 'github:user:7' }, text: '@happier review this', resultDelivery: { kind: 'none' },
-            hostEvidence: { sessionId: 'session-1', triggerId: 'pr-comment-trigger', triggerRevision: 0, triggerKind: 'prComment',
+            hostEvidence: { sessionId: 'session-1', triggerId, triggerRevision: 0, triggerKind: 'prComment',
                 bindingId: 'binding-1', pullRequest: { repository: 'acme/widgets', number: 7 },
                 observationActorPrincipalId: 'github:user:7', actor: { principalId: 'github:user:7', repositoryWriteAccess: true } } });
-        const triggerId = AutomationTriggerIdSchema.parse('pr-comment-trigger');
         const cause = { kind: 'conversation' as const, triggerId, occurredAt: 10, occurrenceKey: deriveAutomationOccurrenceKeyV1(evidence) };
         const row = { ...run({ state: 'failed', errorCode: 'workflow_step_timeout', cause, triggerId }), workflowRunState: 'interrupted' as const };
         const summary = createWorkflowRunSummaryFixture({ id: row.id, ownerAccountId: 'account-a', machineId: 'machine-a',

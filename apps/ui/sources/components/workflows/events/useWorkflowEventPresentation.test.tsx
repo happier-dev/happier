@@ -8,6 +8,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { AutomationDefinitionDetailSchema, AutomationRunCauseSchema, AutomationV3RunDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { act, createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -20,7 +21,7 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
-import type { WorkflowActivityFact } from '@/sync/domains/workflows/workflowActivityTypes';
+import type { WorkflowActivityFact, WorkflowActivityLiveFact } from '@/sync/domains/workflows/workflowActivityTypes';
 import { createMachineExecutionRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -136,11 +137,12 @@ it('provides a way back from a cold phone Event without destination history', as
   await screen.unmount();
 });
 
-const pluginCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent',
+const parsedPluginCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent',
   triggerId: 'repository-event', triggerRevision: 1, occurrenceKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', occurredAt: 200,
   evidence: { eventRef: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'mcp/customer-portal/build-ready' },
     sourceSelectorId: '11111111-1111-4111-8111-111111111111' } });
-if (pluginCause.kind !== 'trigger' || pluginCause.triggerKind !== 'pluginEvent') throw new Error('Expected plugin cause');
+if (parsedPluginCause.kind !== 'trigger' || parsedPluginCause.triggerKind !== 'pluginEvent') throw new Error('Expected plugin cause');
+const pluginCause = parsedPluginCause;
 const pluginFact = { key: 'repository-event', kind: 'pluginEvent', automationId: 'repository-workflow', runId: 'repository-run',
   sourceRevision: 1, occurredAt: 200, coverage: 'retained', cause: pluginCause } as const satisfies WorkflowActivityFact;
 
@@ -209,7 +211,7 @@ it('names the selected Event from its authorized MCP source while list rows do n
   expect(projection.getRow(eventKey)).toBe(selected);
   await hook.rerender({ details: true, key: eventKey });
   expect(sourceOpenings).toHaveBeenCalledTimes(1);
-  const nextCause = { ...pluginCause, occurrenceKey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA' };
+  const nextCause = { ...pluginCause, occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA') };
   await act(async () => {
     projection.applyRetained([createWorkflowRunSummaryFixture({ ...summary, id: 'next-repository-run',
       origin: { kind: 'automation', automationId: pluginFact.automationId, cause: nextCause } })]);
@@ -583,7 +585,7 @@ it('batches cold Events Session display demand for the viewport and pinned row o
   const now = day.getTime();
   const keys = Array.from({ length: 240 }, (_, index) => `event-${index}`);
   for (let start = 0; start < keys.length; start += 60) {
-    projection.apply(keys.slice(start, start + 60).map((key, offset): WorkflowActivityFact => {
+    projection.apply(keys.slice(start, start + 60).map((key, offset): WorkflowActivityLiveFact => {
       const index = start + offset;
       return { key, kind: 'session', sessionId: sessionIds[index === 2 ? 0 : index]!,
         event: 'parentTurnCompleted', turnId: `turn-${index}`, coverage: 'live', occurredAt: now - index, sourceRevision: index + 1 };
@@ -623,18 +625,21 @@ it('batches cold Events Session display demand for the viewport and pinned row o
   expect(exactReads).toEqual([]);
 
   const title = 'Named after the first turn';
-  sessions[0] = createPlainSessionWithDisplayRecordFixture({
+  const updatedSession = createPlainSessionWithDisplayRecordFixture({
     id: sessionIds[0], metadataVersion: sessions[0]!.metadataVersion + 1,
     metadata: { path: '/repo', host: 'fixture', flavor: 'claude', name: title },
   });
+  const { metadataLayoutVersion } = updatedSession;
+  if (metadataLayoutVersion === undefined) throw new Error('Expected a Session metadata layout version');
+  sessions[0] = updatedSession;
   const { sync } = await import('@/sync/sync');
   await act(async () => {
     await sync.consumeSessionRealtimeUpdateForHome({
       serverId: lifetime.scope.serverId, credentials: connection!.credentials,
       encryption: null, isCurrent: () => lifetime.isCurrent(),
       update: { id: 'title-push', seq: 42, createdAt: now + 1,
-        body: { t: 'update-session', id: sessions[0]!.id, metadataDocument: 'omitted',
-          metadataVersion: sessions[0]!.metadataVersion, metadataLayoutVersion: sessions[0]!.metadataLayoutVersion } },
+        body: { t: 'update-session', id: updatedSession.id, metadataDocument: 'omitted',
+          metadataVersion: updatedSession.metadataVersion, metadataLayoutVersion } },
     });
   });
   await vi.waitFor(() => expect(screen.getTextContent().split(title)).toHaveLength(3));
@@ -804,7 +809,7 @@ it('skips formatSessionPath and session selectors when collapsed and avoids rebu
     const { createWorkflowActivityProjection } = await import('@/sync/engine/workflows/workflowActivityProjection');
     const projection = createWorkflowActivityProjection();
     const keys = Array.from({ length: 6 }, (_, index) => `sel-event-${index}`);
-    projection.apply(keys.map((key, index): WorkflowActivityFact => ({
+    projection.apply(keys.map((key, index): WorkflowActivityLiveFact => ({
       key, kind: 'session', sessionId: row.id, event: 'parentTurnCompleted', turnId: `turn-${index}`,
       coverage: 'live', occurredAt: 1000 - index, sourceRevision: index + 1,
     })));
