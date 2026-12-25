@@ -455,6 +455,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/sessionSpawnMachineTarget',
     '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1',
     '@happier-dev/protocol/actions/sessionStateFieldActions',
+    '@happier-dev/protocol/actions/sessionTargetOperandsV1',
     '@happier-dev/protocol/actions/sessionTargetV1',
     '@happier-dev/protocol/actions/sessionTerminalActionFamily',
     '@happier-dev/protocol/actions/sessionTerminalActionIdsV1',

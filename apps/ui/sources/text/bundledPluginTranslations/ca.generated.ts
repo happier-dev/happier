@@ -8833,8 +8833,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.enableDeployReviews": "Activa les revisions de desplegaments",
   "plugins.seo.ui.enterAValidConversionEvent": "Introdueix un nom vàlid per a l’esdeveniment de conversió.",
   "plugins.seo.ui.enterTheExactCustomEvent": "Introdueix el nom exacte de l’esdeveniment personalitzat que s’envia a Happier Analytics.",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "Introdueix la carpeta del projecte per rastrejar després de cada desplegament.",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Introdueix la carpeta del projecte per sincronitzar Search Console cada dia.",
   "plugins.seo.ui.enterTheSitesAddressTo": "Introdueix l’adreça del lloc per afegir-lo.",
   "plugins.seo.ui.environmentsCouldNotBeRead": "No s’han pogut llegir els entorns",
   "plugins.seo.ui.everyTwoWeeks": "Cada dues setmanes",

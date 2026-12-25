@@ -457,6 +457,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/sessionSpawnMachineTarget': () => import('../../actions/sessionSpawnMachineTarget.js'),
     '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1': () => import('../../actions/sessionSpawnNewActionIdV1.js'),
     '@happier-dev/protocol/actions/sessionStateFieldActions': () => import('../../actions/sessionStateFieldActions.js'),
+    '@happier-dev/protocol/actions/sessionTargetOperandsV1': () => import('../../actions/sessionTargetOperandsV1.js'),
     '@happier-dev/protocol/actions/sessionTargetV1': () => import('../../actions/sessionTargetV1.js'),
     '@happier-dev/protocol/actions/sessionTerminalActionFamily': () => import('../../actions/sessionTerminalActionFamily.js'),
     '@happier-dev/protocol/actions/sessionTerminalActionIdsV1': () => import('../../actions/sessionTerminalActionIdsV1.js'),
