@@ -420,7 +420,7 @@ it.each([
           { requestSessionId, requestLocalId: 'original', progress: progress() }], nextAfter: null } };
     }
     if (url.includes('/by-local-id/must-not-open')) throw new Error('A requester context cannot read another Session original');
-    if (url.endsWith('/by-local-id/original/reply')) {
+    if (new URL(url).pathname.endsWith('/by-local-id/original/reply')) {
       if (hostedRequester) expect(requester).toBe(true);
       return { status: 200, data: { v: 1, status: 'available', progress: { ...progress(), actionRequestAttributionV1 } } };
     }

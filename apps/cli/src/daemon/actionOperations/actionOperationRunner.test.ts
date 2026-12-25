@@ -16,6 +16,14 @@ import { callSocketRpc, type SocketRpcContent } from '@happier-dev/sync-client';
 
 const scope = { accountId: 'account-1', machineId: 'machine-1' } as const;
 
+/** A start as the Action executor hands it over: it has already chosen the Agent, the computer and the folder. */
+const preparedStart = (creationKey: string) => ({
+  agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+  executionTarget: { serverId: 'home', machineId: scope.machineId },
+  directory: { kind: 'path', path: '/workspace' },
+  creationKey,
+});
+
 describe('action operation canonical execution observer', () => {
   it.each(['returned', 'thrown'] as const)('retains a managed child refusal through the %s failure carrier and current reader', async carrier => {
     const store = createActionOperationStore();
@@ -201,7 +209,7 @@ describe('action operation canonical execution observer', () => {
     }, 'machines.agentIsolation.preview'));
     await runner.observe({ actionId: spec.id, scope, requestId: 'creation', input: {}, execute: async () => ({ ok: false, ...failure }) });
     const snapshot = store.get(scope, 'failed-acquire');
-    expect(snapshot).toMatchObject({ state: 'failed', error: { errorCode: 'action_failed', error: 'RPC_FORBIDDEN', failureCause: {
+    expect(snapshot).toMatchObject({ state: 'failed', error: { errorCode: 'RPC_FORBIDDEN', failureCause: {
       errorClass: 'ManagedMachineControllerError', errorCode: 'RPC_FORBIDDEN', phase: 'machines.agentIsolation.preview',
     } } });
     if (!snapshot) throw new Error('Missing retained failure');
@@ -1439,7 +1447,7 @@ describe('action operation canonical execution observer', () => {
     const refusal = { type: 'error', code: 'spawn_failed', retryable: false,
       launchError: { kind: 'launch_error', code: 'agent_cli_not_runnable', message: 'The selected Agent cannot run on this Machine.' } } as const;
     let effects = 0;
-    const request = { actionId: spec.id, scope, requestId: 'refused-creation', input: {},
+    const request = { actionId: spec.id, scope, requestId: 'refused-creation', input: preparedStart('refused-creation'),
       execute: async () => { effects++; return completeSpawnActionResult(refusal); } };
     const expected = completeSpawnActionResult(refusal);
     await expect(runner.observe(request)).resolves.toEqual(expected);
@@ -1456,12 +1464,7 @@ describe('action operation canonical execution observer', () => {
       resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }) });
     const result = completeSpawnActionResult({ type: 'error', code: 'permission_denied', retryable: false });
     const execute = vi.fn(async () => result);
-    const input = {
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
-      executionTarget: { serverId: 'home', machineId: scope.machineId },
-      directory: { kind: 'path', path: '/workspace' },
-      creationKey: 'prepared-start',
-    };
+    const input = preparedStart('prepared-start');
     const request = { actionId: spec.id, scope, requestId: 'prepared-start', execute };
 
     await expect(runner.observe({ ...request, input: { ...input, approvalProfileId: undefined, capabilitySelection: undefined } }))

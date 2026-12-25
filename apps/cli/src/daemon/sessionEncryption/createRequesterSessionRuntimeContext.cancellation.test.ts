@@ -116,9 +116,9 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
       credentials: { token: 'alice', encryption: null }, connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
       registry, trackedSessions, getRequester: () => requester, resolveQualifiedConnectedAccountV4Support: () => 'advertised' });
     // The real daemon publishes its declaration registry before coordinators
-    // consume it. No plugin callback is needed for the held inventory read.
+    // consume it. Without a service there is no inventory to read.
     plugins = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory,
-      controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+      controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
     const admitted = await admitRequesterSessionBootstrap({
       bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token } }, provenRequest: { request: null }, existingSessionId: 'bob-session',
       boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory },
@@ -141,10 +141,10 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
         connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator },
     });
     expect(requester).not.toBeNull();
-    if (loop === 'quota') {
-      holdLoopInventory = true;
-      registry.registerTarget({ pid: 123, sessionId: 'bob-session' });
-    }
+    if (loop === 'quota') holdLoopInventory = true;
+    // Both loops wait until the requester's own Session uses an account.
+    registry.registerTarget({ pid: 123, sessionId: 'bob-session', connectedServicesBindingsRaw: { v: 1,
+      bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } } } });
     if (resetRead) {
       const caller = new AbortController();
       const released: string[] = [];
