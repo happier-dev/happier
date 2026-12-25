@@ -526,8 +526,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             }));
             const managedResourceDispositions = dependencies.map(dependency => ({
                 managedId: dependency.managedId, expectedIntentRevision: dependency.intentRevision,
-                expectedAllocation: dependency.allocation, expectedResource: dependency.resource,
-                expectedNativeOperationRef: dependency.nativeOperationRef, expectedRecovery: dependency.recovery,
+                expectedAllocation: dependency.allocation,
+                ...('provider' in dependency ? { expectedResource: dependency.resource,
+                    expectedNativeOperationRef: dependency.nativeOperationRef, expectedRecovery: dependency.recovery } : {}),
                 responsibility: 'manual' as const,
             }));
             const prepare = async (tx: Tx) => {

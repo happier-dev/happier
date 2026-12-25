@@ -203,7 +203,7 @@ describe("Team shared Artifact pages on SQLite", () => {
         await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id } });
         const folder = await db.artifactSharedFolder.create({ data: { accountId: owner!.id, name: "Handbooks" } });
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner!.id,
-            ...(sharedWith === "folder" ? { sharedFolderId: folder.id, kind: encodeArtifactKindV1({ kind: "prompt" }) } : {}),
+            ...(sharedWith === "folder" ? { sharedFolderId: folder.id, kind: encodeArtifactKindV1({ kind: "prompt", kindHint: null }) } : {}),
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: "Handbook", kind: "markdown" })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: "Welcome" })), headerVersion: 1, bodyVersion: 1,
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });

@@ -40,7 +40,7 @@ it('preserves the missing-destination refusal when schedule setup resolves the d
     if (request.method !== 'POST') throw new Error('The hosted delivery Action must prepare through POST');
     await withAuthenticatedTestApp(registerHostedDataViewRoutes, async app => {
         const reply = await injectJson(app, {
-            method: request.method, url: request.path,
+            method: 'POST', url: request.path,
             payload: request.body,
             headers: { authorization: `Bearer ${token}` },
         });

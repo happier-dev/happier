@@ -60,7 +60,6 @@ describe("listPendingConnectedAccountAttemptTransactions cost contract", () => {
                 attemptId,
                 content: { t: "plain", v: { state: "ok" } },
                 expiresAtMs: nowMs + 60_000,
-                nowMs,
                 scope: {
                     machineId: "machine-a",
                     service: { pluginId: "acme.accounts", localId: "work" },

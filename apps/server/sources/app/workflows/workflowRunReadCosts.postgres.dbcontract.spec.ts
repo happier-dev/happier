@@ -666,7 +666,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             return createOrRejoinLayout1SessionByTag(prepared.prepared, createPresentUserSessionAccessAuthentication());
         };
         const automationId = randomUUID();
-        const triggerId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         try {
             statements.length = 0;
             const beforeControlAttempts = transactionAttempts;
@@ -755,7 +755,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         ["owner_migration", "public"], ["owner_migration", "in_transaction"],
     ] as const)("commits the first user-action Run with a %s tuple through the %s owner entry", async (mode, entry) => {
         const automationId = randomUUID();
-        const triggerId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const requestId = randomUUID();
         const turnId = randomUUID();
         const observedAt = Date.now();
@@ -894,7 +894,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
                 automationId, machineId, enabled: true,
             })) });
             const createTrigger = async (automationId: string, recurring: boolean, enabled = true) => db.automationTrigger.create({ data: {
-                automationId, kind: "sessionLifecycle", enabled, revision: 1,
+                automationId, kind: "sessionLifecycle", enabled,
                 ...await createAutomationSessionLifecycleFixtureFields({ automationId: automationId,
                     kind: "sessionLifecycle", sourceSessionId: sourceSession.id, events: ["parentTurnCompleted"],
                     policy: recurring ? { kind: "everyMatch" } : { kind: "currentTurn", sourceTurnId },

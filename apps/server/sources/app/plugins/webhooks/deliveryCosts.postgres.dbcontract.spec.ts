@@ -412,7 +412,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
 
     it("compacts expired terminal metadata without a second quota census and preserves the exact terminal limit", async () => {
         const endpoint = await createEndpoint();
-        const stored = createStoredDeliveryFixture(NOW);
+        const stored = await createStoredDeliveryFixture(NOW);
         const admit = () => admitPluginWebhookDeliveryV1({
             endpointId: endpoint.id, routeId: endpoint.routeId, expectedEndpointRevision: endpoint.revision,
             verifierKind: "capabilityUrl_v1", deliveryIdentityDigest: randomBytes(32).toString("hex"), stored, now: NOW,

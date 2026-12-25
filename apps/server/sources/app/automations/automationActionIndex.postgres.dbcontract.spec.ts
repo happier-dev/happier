@@ -187,7 +187,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
                     automationId: sharedAutomationId, rows: [],
                 } });
                 await inTx(async tx => {
-                    const previous = await tx.automation.findUniqueOrThrow({ where: { id: ownId }, include: { triggers: true } });
+                    const previous = await tx.automation.findUniqueOrThrow({ where: { id: ownId }, include: { triggers: true, assignments: true } });
                     await tx.automation.update({ where: { id: ownId }, data: { enabled: false, deletedAt: new Date() } });
                     await markAutomationChangedTx(tx, { accountId: actorId, automationId: ownId,
                         publication: { previous, current: null } });
@@ -276,7 +276,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
         registerAutomationActionIndexRoutes(app);
         try {
             await inTx(tx => markAutomationChangedTx(tx, { accountId, automationId: definition.id,
-                publication: { previous: null, current: definition } }));
+                publication: { previous: null, current: { ...definition, assignments: [] } } }));
             expect(updates.map(update => update.body)).toEqual([expect.objectContaining({ t: 'automation-upsert',
                 actionIndex: { automationId: definition.id, rows: [expect.objectContaining({
                     automationId: definition.id, workflowId: definition.id, workflowRevision: 4, reachesOthers: true,

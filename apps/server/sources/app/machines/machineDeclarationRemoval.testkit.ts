@@ -15,7 +15,7 @@ export async function expectGoneMachineDeclarations(ending: 'removed' | 'same in
     try {
         const machine = async (identity = { installationId: randomUUID(), installationPublicKey: randomBytes(32) }) => {
             const { id } = await db.machine.create({ data: { id: randomUUID(), accountId, active: false, ...identity,
-                metadata: encodePlainMachineStoredContent({ host: 'claims' }), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } });
+                metadata: encodePlainMachineStoredContent({ host: 'claims' }), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
             return { machineId: id, identity };
         };
         const manifests = (version: string) => ['one', 'two'].map(name => PluginManifestV2Schema.parse({ schemaVersion: 2,

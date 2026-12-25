@@ -95,7 +95,7 @@ describe('public preview change delivery', () => {
                 declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest', name: 'web' } } },
             target: { scheme: 'http', host: '127.0.0.1', port: 5173 }, initialPath: { pathname: '/', search: '' },
             display: { title: 'Service', addressLabel: 'localhost:5173' }, originMode: 'host' } satisfies LocalServicePreviewResourceV1;
-        const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'fixture-key', publicBaseUrl: 'https://home.example.test' });
+        const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'fixture-key', publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: null });
         expect(runtime.registerPreview({ resource: preview, accountId: 'service_owner', custodianAccountId: 'machine_owner' }).ok).toBe(true);
         const options = { operationSocketBatchLimits: { ok: true as const, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
             resolveLocalServicePreviewContext: runtime.resolvePreviewContext };

@@ -161,8 +161,6 @@ describe("Session lifecycle trigger registration", () => {
                 serverIdentityId,
                 input: {
                     enabled: true,
-                    subjectKind: "account",
-                    subjectKey: "account",
                     events: [producedEvent],
                     policy: { kind: "everyMatch" },
                 },

@@ -561,7 +561,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                     if (operation.startsWith("directory-")) {
                         if (operation === "directory-upsert") {
                             expect(await upsertAccountHomeDirectoryEntry({ accountId: account.id, homeServerIdentityId: descriptor.homeServerIdentityId,
-                                label: "Fixture", connectionDescriptor: descriptor })).toMatchObject({ preferred: true });
+                                label: { content: { t: "plain", v: "Fixture" }, recipients: [] }, connectionDescriptor: descriptor })).toMatchObject({ preferred: true });
                         } else if (operation === "directory-remove") {
                             await deleteAccountHomeDirectoryEntry({ accountId: account.id, homeServerIdentityId: descriptor.homeServerIdentityId });
                         } else {

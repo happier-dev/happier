@@ -16,7 +16,7 @@ export const sessionLifecycleTestServerId = "srv_0000000000000000000000000000000
 export const sessionLifecycleTestAuthentication = createPresentUserSessionAccessAuthentication();
 
 export function applySessionTurnMutation(
-    params: Omit<Parameters<typeof writeSessionTurnMutation>[0], "authentication">,
+    params: Omit<Extract<Parameters<typeof writeSessionTurnMutation>[0], { actorUserId: string }>, "authentication">,
 ) {
     return writeSessionTurnMutation({ ...params, authentication: sessionLifecycleTestAuthentication });
 }

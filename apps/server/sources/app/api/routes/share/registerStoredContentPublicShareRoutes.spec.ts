@@ -109,7 +109,7 @@ describe('Artifact public-share kind admission through the HTTP owner', () => {
             ...deriveSessionSystemRecordAddressKeys(address), kind: 'item.v1', version: 1, createdAt: new Date(1), updatedAt: new Date(1),
             content: { t: 'plain', v: { v: 1, destination: 'transcript', title: 'Published', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
                 source: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Published visual' } } } } } });
-        const token = createPublicShareMessagesAccessToken({ secret: 'public-visual-test-secret', publicShareId: share.id, sessionId: 'session', tokenHashHex: Buffer.from(share.tokenHash).toString('hex') });
+        const token = createPublicShareMessagesAccessToken({ publicShareId: share.id, sessionId: 'session', tokenHashHex: Buffer.from(share.tokenHash).toString('hex') });
         await withAuthenticatedTestApp(registerStoredContentPublicShareRoutes, async app => {
             const headers = { host: `share-${share.id}.preview.other.test`, 'x-public-share-messages-access-token': token };
             // Resolve the actual existing isolation owner, not a reconstructed hostname.

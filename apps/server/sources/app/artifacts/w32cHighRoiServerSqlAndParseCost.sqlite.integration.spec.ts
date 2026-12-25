@@ -385,7 +385,7 @@ describe('W32-C High-ROI Server SQL Batching & Parse Cost Contracts', () => {
             expect(inserted.ok).toBe(true);
             if (inserted.ok) {
                 expect(inserted.didWrite).toBe(true);
-                expect(inserted.message.inputAdmissionReceipt).toEqual(receipt);
+                expect(inserted.message?.inputAdmissionReceipt).toEqual(receipt);
             }
             expect(timingParseSpy.mock.calls.length).toBe(0);
 
@@ -405,7 +405,7 @@ describe('W32-C High-ROI Server SQL Batching & Parse Cost Contracts', () => {
             expect(replayed.ok).toBe(true);
             if (replayed.ok) {
                 expect(replayed.didWrite).toBe(false);
-                expect(replayed.message.inputAdmissionReceipt).toEqual(receipt);
+                expect(replayed.message?.inputAdmissionReceipt).toEqual(receipt);
             }
             expect(timingParseSpy.mock.calls.length).toBe(0);
             expect(receiptParseSpy.mock.calls.length).toBeLessThanOrEqual(1);

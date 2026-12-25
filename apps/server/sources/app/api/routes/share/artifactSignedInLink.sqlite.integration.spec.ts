@@ -43,7 +43,7 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
         await withAuthenticatedTestApp(app => { publicShareRoutes(app); artifactsRoutes(app); }, async app => {
             // The Fastify fixture exposes untyped JSON; canonical schemas narrow each response below.
             const parseJson = (body: string): unknown => JSON.parse(body);
-            const request = async (method: 'GET' | 'POST' | 'DELETE', url: string, payload?: unknown) => {
+            const request = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: unknown) => {
                 const response = await app.inject({ method, url, headers: headers(owner.id),
                     ...(payload === undefined ? {} : { payload: JSON.stringify(payload),
                         headers: { ...headers(owner.id), 'content-type': 'application/json' } }) });

@@ -522,7 +522,7 @@ describe('Session Follow source routes', () => {
                 .toMatchObject(kind === 'account' ? { follow: { source } } : { source: { source } });
             const listInput = { direction: 'following' as const, receiver };
             const listed = await app.inject({ method: 'GET', url: resolveSessionFollowActionRequest('follow.list', listInput).path });
-            expect(parseSessionFollowActionResponse('follow.list', listInput, { ...listed.json(), rules: [],
+            expect(parseSessionFollowActionResponse('follow.list', listInput, { ...listed.json<Record<string, unknown>>(), rules: [],
                 ...(kind === 'account' ? { sources: [] } : { follows: [] }), coverage: 'complete' }))
                 .toMatchObject(kind === 'account' ? { follows: [{ source }] } : { sources: [{ source }] });
             const reverseInput = { direction: 'followers' as const, source, limit: 1 };

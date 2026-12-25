@@ -52,7 +52,7 @@ async function setSessionResponsibility(
 }
 
 async function applySessionTurnMutation(
-    input: Omit<Parameters<typeof applySessionTurnMutationWithAuthentication>[0], "authentication">,
+    input: Omit<Extract<Parameters<typeof applySessionTurnMutationWithAuthentication>[0], { actorUserId: string }>, "authentication">,
 ) {
     return await applySessionTurnMutationWithAuthentication({
         ...input,

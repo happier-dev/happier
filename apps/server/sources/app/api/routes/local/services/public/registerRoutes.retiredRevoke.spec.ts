@@ -187,7 +187,7 @@ describe('revoking a public link after its Service lifetime ended', () => {
           mode: 'secret_link', ttlMs: 60_000, confirmation: { acknowledged: true },
         } });
       expect(created.statusCode).toBe(201);
-      const createResult = DaemonLocalServicePublicPreviewCreateResponseV1Schema.parse({ protocolVersion: 1, ...created.json() });
+      const createResult = DaemonLocalServicePublicPreviewCreateResponseV1Schema.parse({ protocolVersion: 1, ...created.json<Record<string, unknown>>() });
       expect(createResult.snapshot?.exposures).toEqual(expect.arrayContaining([createResult.exposure]));
       const revoked = await app.inject({ method: 'DELETE', url: `/v1/local-services/public/${createResult.exposure.exposureId}`,
         headers: { 'x-test-user': 'owner' }, payload: { machineId: 'machine_1', serviceTarget,

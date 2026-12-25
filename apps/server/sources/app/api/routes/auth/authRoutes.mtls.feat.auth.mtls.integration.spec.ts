@@ -2432,7 +2432,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         const prepareDevice = async (proof: string, peerHeaders = headers) => {
             const prepared = await prepare(proof, peerHeaders);
             expect(prepared.statusCode, prepared.body).toBe(200);
-            const { pending: code } = prepared.json<{ pending: string }>();
+            const { pending: code }: { pending: string } = prepared.json();
             const operation = createMtlsAccountEnrollmentContinuationV1(code);
             const issued = await app.inject({
                 method: "POST", url: "/v1/auth/challenge", payload: { continuation: operation },

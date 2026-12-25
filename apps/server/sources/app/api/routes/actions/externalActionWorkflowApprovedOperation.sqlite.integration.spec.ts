@@ -1,3 +1,4 @@
+import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -837,15 +838,15 @@ it('admits same-Account accepted Run placement without deciding receiver consent
             workspaceTarget: { project: { machineId: publisher.id, directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
     });
-    const approved = { ...snapshot, approvedOperation: { parent: { actionId: 'workflow.run.start', input: {} },
-        approvedBy: { accountId: server.accountId }, steps: [{ actionId, input: childInput }] } };
+    const approved: WorkflowAcceptedSnapshotV1 = { ...snapshot, approvedOperation: { parent: { actionId: 'workflow.run.start', input: {} },
+        approvedBy: { accountId: server.accountId }, steps: [{ actionId, input: normalizeStrictJsonValue(childInput) }] } };
     const seal = (acceptedSnapshot: WorkflowAcceptedSnapshotV1 = approved) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: server.accountId, runId }, acceptedSnapshot }));
     await admitWorkflowRun({ accountId: server.accountId, machineId: publisher.id, runId,
         accountCurrentness: server.currentness, origin: { kind: 'direct' }, acceptedEnvelope: seal() });
     await server.claim(publisher.id);
     const envelope: ExternalActionRequestEnvelopeV1 = { v: 1, requestId: `${runId}/${randomUUID()}/0`,
-        target: { kind: 'machine', machineId: receiver.id }, input: childInput };
+        target: { kind: 'machine', machineId: receiver.id }, input: normalizeStrictJsonValue(childInput) };
     const workflowActionOrigin = { runId, requestId: envelope.requestId! };
     const installedRequest = (value = envelope, signer = publisher, requestedActionId: string = actionId) => {
         const installationProof = signMachineInstallationProof({ privateKey: signer.keys.secretKey,
@@ -919,12 +920,12 @@ it('admits same-Account accepted Run placement without deciding receiver consent
                 requestId: envelope.requestId!, privateKey: receiver.keys.secretKey, method: 'POST', path, body: verifyBody }) } });
     expect((await verify()).status).toBe(200);
     expect((await mint({ ...envelope, target: { kind: 'machine', machineId: publisher.id },
-        input: { ...childInput, machineId: publisher.id } })).status).toBe(200);
+        input: normalizeStrictJsonValue({ ...childInput, machineId: publisher.id }) })).status).toBe(200);
     // Home admits provenance, not child consent. The receiving approved-operation
     // reader owns exact Action/input matching, including stricter child policy.
-    expect((await mint({ ...envelope, input: { ...childInput, targets: childInput.targets.map(target => ({ ...target,
+    expect((await mint({ ...envelope, input: normalizeStrictJsonValue({ ...childInput, targets: childInput.targets.map(target => ({ ...target,
         sources: target.sources.map(source => source.kind === 'accountPresetOpaque'
-            ? { ...source, presetRevision: 2 } : source) })) } })).status).toBe(200);
+            ? { ...source, presetRevision: 2 } : source) })) }) })).status).toBe(200);
     expect((await mint({ ...envelope, target: { kind: 'machine', machineId: other.id } })).status).toBe(200);
     await expectWorkflowScopeDenied(mint(envelope, receiver));
     const setEnvelope = async (raw: string) => { await db.automationRun.update({ where: { id: runId }, data: { workflowAcceptedSnapshotEnvelope: raw } }); };

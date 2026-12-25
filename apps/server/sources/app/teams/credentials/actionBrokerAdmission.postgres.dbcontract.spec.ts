@@ -92,6 +92,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
         try {
             const opened = await openTeamCredentialActionBroker({
                 actorAccountId: shared.recipient.id, rootActionId: shared.consumer.actionId,
+                initiatorInstallation: { accountId: shared.recipient.id, installationId: shared.machine.installationId! },
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
                 request: { v: 3, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
                     consumer: shared.consumer, inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}) },

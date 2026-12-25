@@ -487,7 +487,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         const account = await seedArtifactWriter(mode);
         const socket = createFakeSocket({ data: { userId: account.id, authTokenKind: 'account',
             authAuthority: 'present_user', tokenEpoch: account.tokenEpoch } });
-        artifactUpdateHandler(account.id, socket as Parameters<typeof artifactUpdateHandler>[1]);
+        artifactUpdateHandler(account.id, socket as unknown as Parameters<typeof artifactUpdateHandler>[1]);
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             for (const kind of ['theme_profile.v1', 'ordinary-document.v1']) {
                 const id = crypto.randomUUID();
@@ -758,7 +758,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
 
                 const socket = createFakeSocket({ data: { userId: account.id, authTokenKind: 'account',
                     authAuthority: 'present_user', tokenEpoch: account.tokenEpoch } });
-                artifactUpdateHandler(account.id, socket as Parameters<typeof artifactUpdateHandler>[1]);
+                artifactUpdateHandler(account.id, socket as unknown as Parameters<typeof artifactUpdateHandler>[1]);
                 const retry = vi.fn();
                 await getSocketHandler(socket, 'artifact-create')(replacement, retry);
                 expect(retry).toHaveBeenCalledWith(expect.objectContaining({ result: 'success', created: false,

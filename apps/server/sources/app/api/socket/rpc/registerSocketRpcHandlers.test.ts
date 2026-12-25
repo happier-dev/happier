@@ -124,7 +124,7 @@ function machineAccountGrantFixture(accountId: string, accessLevel: 'view' | 'ad
         id: `machine-grant:${accountId}`, principalKind: 'account', accountId,
         teamId: null, teamGroupId: null, accessLevel, accessClass: 'full',
         accountSelfRestricted: false, memberRestrictions: [],
-        account: { id: accountId, status: 'active', firstName: null, lastName: null, username: null, avatar: null },
+        account: { id: accountId, status: 'active', name: null, firstName: null, lastName: null, username: null, avatar: null, supporterRing: null },
         team: null, teamGroup: null,
     } satisfies MachineAdmissionFacts['grants'][number];
 }
@@ -339,7 +339,7 @@ function createRoomAwareIo() {
 }
 
 /** Machine replacement reaches admitted Session-scoped sockets as the access owner's loss push. */
-function withdrawReplacedMachineAccess(socket: Pick<Socket, 'data'>): void {
+function withdrawReplacedMachineAccess(socket: Pick<Socket, 'connected' | 'data'>): void {
     let notify: ((input: Readonly<{ accountId: string; machineId: string }>) => void) | undefined;
     watchSessionScopedMachineAccess({ socket, accountId: "user-1", onMachineAccessLoss: listener => {
         notify = listener;
@@ -857,7 +857,7 @@ describe("registerSocketRpcHandlers", () => {
     async function createSessionActionFixture(tokenKind: 'account' | 'terminal' = 'account') {
         // The Prisma fixture above models PostgreSQL read snapshots.
         vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
-        onTestFinished(() => vi.unstubAllEnvs());
+        onTestFinished(() => { vi.unstubAllEnvs(); });
         sessionFindUniqueMock.mockImplementation(async (args?: { where?: { id?: string } }) => createOwnedSessionAccessRow(args?.where?.id));
         accessKeyFindUniqueMock.mockImplementation(async (args) => {
             const tuple = args?.where?.accountId_machineId_sessionId;
@@ -3500,11 +3500,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
     it('closes a live model inventory when Home withdraws the admitted Machine grant', async () => {
         machineFindFirstMock.mockImplementation(async () => ({ revokedAt: null, replacedByMachineId: null,
             kind: 'persistent', installationId: 'installation-1', lastActiveAt: new Date(),
-            grants: [{ id: 'model-view-grant', principalKind: 'account', accountId: 'model-observer',
-                teamId: null, teamGroupId: null, team: null, teamGroup: null,
-                account: { id: 'model-observer', status: 'active', firstName: null, lastName: null, username: null, avatar: null },
-                accessLevel: 'view', accessClass: 'full', accountSelfRestricted: false, memberRestrictions: [],
-            }],
+            grants: [machineAccountGrantFixture('model-observer')],
         }));
         const method = `machine-1:${RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS}`;
         const pending = createDeferred<unknown>();
@@ -5414,7 +5410,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         const machine = {
             accountId: "custodian", revokedAt: null, replacedByMachineId: null,
             installationId: "installation-1", kind: "persistent",
-            account: { id: "custodian", status: "active", encryptionMode: "plain" },
+            account: { id: "custodian", status: "active", encryptionMode: "plain", machineDriveReach: null },
             grants: [machineAccountGrantFixture("user-1")],
         };
         machineFindFirstMock.mockResolvedValue(machine);

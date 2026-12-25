@@ -177,7 +177,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
             tx.accountPluginRelease.findUnique = (async (args: Parameters<typeof findRelease>[0]) => {
                 if (args.select?.normalizedManifest === true) recordBodyRead();
                 return findRelease(args);
-            }) as typeof tx.accountPluginRelease.findUnique;
+            }) as unknown as typeof tx.accountPluginRelease.findUnique;
             const findReleases = tx.accountPluginRelease.findMany.bind(tx.accountPluginRelease);
             tx.accountPluginRelease.findMany = (async (args: Parameters<typeof findReleases>[0]) => {
                 if (args?.select?.normalizedManifest === true) recordBodyRead();

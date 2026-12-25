@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import type { FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { vi } from "vitest";
 
 type RouteMethod = "GET" | "POST" | "PATCH" | "DELETE" | "PUT" | "HEAD" | "OPTIONS";
@@ -14,7 +14,7 @@ type RouteEntry = Readonly<{ opts: RouteOpts; handler: RouteHandler }>;
 type AuthenticationRequest = Partial<Pick<FastifyRequest, "userId" | "authTokenKind" | "authAuthority">>;
 
 export type FakeRouteApp = {
-    authenticate: ReturnType<typeof vi.fn<(request: AuthenticationRequest) => void>>;
+    authenticate: ReturnType<typeof vi.fn<(request: AuthenticationRequest, reply: Pick<FastifyReply, "code" | "send">) => void>>;
     routes: Map<string, RouteEntry>;
     withTypeProvider: () => FakeRouteApp;
     register: (plugin: (app: FakeRouteApp) => unknown) => void;
@@ -75,7 +75,7 @@ function resolveOptsAndHandler(
 export function createFakeRouteApp(): FakeRouteApp {
     const routes = new Map<string, RouteEntry>();
     const sharedRateLimitHandler = vi.fn();
-    const authenticate = vi.fn((request: AuthenticationRequest) => {
+    const authenticate = vi.fn((request: AuthenticationRequest, _reply: Pick<FastifyReply, "code" | "send">) => {
         if (typeof request.userId !== "string") return;
         request.authTokenKind ??= "account";
         request.authAuthority ??= "present_user";

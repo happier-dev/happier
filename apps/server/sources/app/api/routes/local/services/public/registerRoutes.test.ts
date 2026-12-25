@@ -337,7 +337,7 @@ describe("local service public exposure routes", () => {
         const open = vi.fn<OpenLocalServicePublicRelayOrigin>(async () => ({ ok: true as const, relay }));
         const createExposure = vi.fn(() => ({ ok: true as const, exposure }));
         const admission = { kind: 'local_service_public_exposure_admission' as const };
-        const admit = vi.fn(() => ({ ok: true as const, admission }));
+        const admit = vi.fn((): { ok: true; admission: typeof admission } | { ok: false; reasonCode: 'mode_not_allowed' } => ({ ok: true, admission }));
         let current: LocalServicePreviewResourceV1 | null = preview;
         registerLocalServicePublicRoutes(app as never, {
             ...publicRouteFixture(), resolvePreview: () => current, createExposure, authorizeSessionAccess: allowSessionAccess(),

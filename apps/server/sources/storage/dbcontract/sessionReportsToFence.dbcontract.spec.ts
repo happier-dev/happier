@@ -41,7 +41,7 @@ describe('SessionManager Home fence', () => {
                     createdByAccountId: session.accountId,
                     accountId: account.id,
                     accessLevel: 'edit',
-                })))).map(data => ({ ...data, principalKind: 'account' })),
+                principalKind: 'account' })))),
         });
         const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
         let entered = 0;

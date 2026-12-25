@@ -93,7 +93,7 @@ const REFRESH_BATCH_IF_SOCKET_ID_SCRIPT = [
 ].join(" ");
 
 type MachineSocketOwnershipRedisPipeline = Readonly<{
-    eval: (...args: unknown[]) => unknown;
+    eval(...args: unknown[]): unknown;
     exec: () => Promise<Array<[Error | null, unknown]> | null>;
 }>;
 

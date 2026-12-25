@@ -62,7 +62,7 @@ describe('Session-scoped Machine access after a dropped cluster access-loss push
                 encryptionMode: 'plain', metadata: '{}', active: false } });
             await db.accessKey.create({ data: { accountId: guest.id, machineId: machine.id,
                 sessionId: session.id, data: 'guest-binding' } });
-            const admitted = await resolveSessionScopedSocketBinding({ userId: guest.id, accountId: guest.id,
+            const admitted = await resolveSessionScopedSocketBinding({ userId: guest.id,
                 machineId: machine.id, sessionId: session.id });
             if (!admitted.ok) throw new Error('Session-scoped admission failed');
             return { sessionId: session.id, socket: createAuthenticatedFakeSocket({ data: { clientType: 'session-scoped',

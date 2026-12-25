@@ -668,7 +668,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             payload: { publicKey: publicKeyBase64, pairId, homeServerIdentityId: HOME_SERVER_IDENTITY_ID },
         });
         expect(continued.statusCode).toBe(200);
-        const body = continued.json<{ state: string; tokenEncrypted: string }>();
+        const body: { state: string; tokenEncrypted: string } = continued.json();
         expect(body.state).toBe("authorized");
         expect(body).not.toHaveProperty("homeAccountId");
         const plaintext = openBoxBundleWithSecretKey({

@@ -1,4 +1,4 @@
-import fastify from 'fastify';
+import fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { expect, it, vi } from 'vitest';
 
@@ -11,7 +11,7 @@ it('serves funded arm withdrawal only to the same installed Account authority', 
     const app = fastify().withTypeProvider<ZodTypeProvider>();
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
-    app.decorate('authenticate', async request => {
+    app.decorate('authenticate', async (request: FastifyRequest) => {
         const credential = request.headers.authorization;
         request.userId = credential === 'other-account' ? 'account-b' : 'account-a';
         request.authTokenKind = credential === 'session-runner' ? 'session_runner' : 'account';

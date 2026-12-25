@@ -34,7 +34,7 @@ export function createMachineAdmissionPersistenceBoundary(custodian: string | ((
                     daemonState: null, daemonStateVersion: 0, dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
                     managedResource: null, operationProtocolCapabilities: null, operationProtocolCapabilitiesRevision: 0,
                     account: { id: accountId, status: 'active', encryptionMode: 'plain',
-                        name: null, firstName: null, lastName: null, username: null, avatar: null },
+                        name: null, firstName: null, lastName: null, username: null, avatar: null, supporterRing: null },
                     grants: [],
                 } satisfies MachineAdmissionFacts;
             },

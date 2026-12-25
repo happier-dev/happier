@@ -984,7 +984,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             group = switched.json().group;
             expect(group.activeConnectedAccountId).toBe(backup.accountId);
             expect(group.state.lastSwitchReason).toBe(selection === "automatic" ? "usage_limit" : "manual");
-            expect(group.state.activeSince?.accountId).toBe(backup.accountId);
+            expect(group.state.activeSince).toMatchObject({ accountId: backup.accountId });
             expect(group.state.lastSwitchAt).toBe(group.state.activeSince?.atMs);
             expect(group.state.lastSwitchAt).toBeGreaterThanOrEqual(beforeSwitchMs);
             expect(group.state.lastSwitchAt).toBeLessThanOrEqual(Date.now());

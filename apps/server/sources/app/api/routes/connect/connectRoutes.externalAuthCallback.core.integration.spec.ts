@@ -597,6 +597,7 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
             endpointServerIdentityId: string;
             canonicalServerUrl: string;
             expiresAt: string;
+            desktopAttemptId?: string;
         };
         expect(paramsBody).toMatchObject({
             purpose: "account_directory",

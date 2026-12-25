@@ -49,7 +49,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('E
             operationClaimId: `claim_${randomUUID().slice(0, 12)}`,
         };
 
-        const limits = { maxBatchItems: 100, maxSerializedBytes: 1_000_000 };
+        const limits = { maxItems: 100, maxSerializedBytes: 1_000_000 };
         statements.length = 0;
         const inspected = await executeExternalSessionHistoricalImportCommand({
             actorUserId: accountId,

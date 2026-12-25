@@ -49,9 +49,8 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
         const [owner, reader, editor, direct, stranger] = await Promise.all(Array.from({ length: 5 }, account));
         const team = await db.team.create({ data: { name: 'Folder readers' } });
         const editorTeam = await db.team.create({ data: { name: 'Eligible direct grants' } });
-        await db.teamMembership.createMany({ data: [owner, reader, direct].map(actor => ({
-            accountId: actor.id, teamId: team.id, role: actor === owner ? 'owner' : 'member',
-        })).concat([owner, editor].map(actor => ({ accountId: actor.id, teamId: editorTeam.id, role: actor === owner ? 'owner' : 'member' }))) });
+        await db.teamMembership.createMany({ data: [...[owner, reader, direct].map(actor => ({ actor, team })), ...[owner, editor].map(actor => ({ actor, team: editorTeam }))]
+            .map(({ actor, team }) => ({ accountId: actor.id, teamId: team.id, role: actor === owner ? 'owner' : 'member' })) });
         const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
         const writeArtifact = (kind: string | null) => db.artifact.create({ data: {
             id: randomUUID(), accountId: owner.id, kind, header: plain({ title: 'Folder document', kind: 'markdown' }), body: plain({ body: 'Document' }),

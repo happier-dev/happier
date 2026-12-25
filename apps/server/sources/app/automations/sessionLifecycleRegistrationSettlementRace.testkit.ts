@@ -12,7 +12,7 @@ import { AutomationSessionLifecycleRegistrationValidationError } from "./automat
 const authentication = createPresentUserSessionAccessAuthentication();
 
 function applySessionTurnMutation(
-    params: Omit<Parameters<typeof applySessionTurnMutationWithAuthentication>[0], "authentication">,
+    params: Omit<Extract<Parameters<typeof applySessionTurnMutationWithAuthentication>[0], { actorUserId: string }>, "authentication">,
 ) {
     return applySessionTurnMutationWithAuthentication({ ...params, authentication });
 }

@@ -66,7 +66,7 @@ await import('./presenceRedisQueue');
 
 describe("presenceRedisQueue worker", () => {
     const env = createEnvPatcher(["HAPPY_INSTANCE_ID"]);
-    let activeWorker: { stop: () => Promise<void> } | undefined;
+    let activeWorker: { ready: Promise<void>; stop: () => Promise<void> } | undefined;
 
     beforeEach(() => {
         vi.clearAllMocks();

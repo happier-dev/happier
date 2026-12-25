@@ -58,7 +58,7 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
             const result = await createSessionMessageFromPending(tx, { sessionId: session.id, sessionEncryptionMode: 'plain', storagePolicy: 'optional',
                 localId: pending.localId, content: pending.content, messageRole: 'user', pendingRequestedAction: pending.requestedAction });
             expect(result.ok).toBe(true);
-            if (!result.ok) throw new Error('Expected a committed source message');
+            if (!result.ok || !result.message) throw new Error('Expected a committed source message');
             await tx.sessionPendingMessage.delete({ where: { id: pending.id } });
             return result.message;
         });

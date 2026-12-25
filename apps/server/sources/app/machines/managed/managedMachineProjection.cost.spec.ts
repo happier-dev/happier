@@ -22,7 +22,7 @@ function managedRow(index: number) {
     };
     return {
         id: `managed-${index}`, homeId: 'home', custodianAccountId: 'owner',
-        controllerMachineId: null, controllerInstallationId: null,
+        controllerMachineId: null, controllerInstallationId: null, machinePoolId: null,
         admittedActionRequestId: `request-${index}`, admittedInput: {},
         presetId: null, presetRevision: null, presetConfigurationRevision: null, presetSetupRevision: null,
         lastSessionStartedAt: null, launch,

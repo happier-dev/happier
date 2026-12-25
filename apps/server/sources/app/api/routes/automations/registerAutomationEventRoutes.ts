@@ -6,6 +6,7 @@ import { AutomationEventAdmitHttpResultV1Schema, AutomationEventSourceStatusRepo
 import {
     AutomationEventAdmissionError,
     admitAutomationEventV1,
+    type AutomationEventAdmissionCallerV1,
 } from "@/app/automations/automationEventAdmissionService";
 import {
     AutomationEventSourceStatusReportError,
@@ -31,7 +32,9 @@ const STORED_DEFINITION_READ_PATH = AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTT
 const ConflictResponseSchema = z.strictObject({ error: z.string().check(z.minLength(1), z.maxLength(64)) });
 
 type RouteDependencies = Readonly<{
-    admitEvent: typeof admitAutomationEventV1;
+    admitEvent: (params: Readonly<{
+        accountId: string; caller: AutomationEventAdmissionCallerV1; request: unknown; io?: Fastify["machineDaemonPresence"];
+    }>) => Promise<z.infer<typeof AutomationEventAdmitHttpResultV1Schema>>;
     reportSourceStatus: typeof reportAutomationEventSourceStatusV1;
     readStoredDefinitions: typeof readAutomationEventStoredDefinitionsV1;
     verifyPublisher: typeof verifyPluginInstallationPublisherHeader;

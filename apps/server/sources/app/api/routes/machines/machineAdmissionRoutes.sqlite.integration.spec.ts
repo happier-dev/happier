@@ -268,7 +268,7 @@ describe('Machine receiver current admission on SQLite', () => {
         const phaseMethod = (phase: 'release' | 'inspect' | 'dependencies') =>
             phase === 'release' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE
                 : phase === 'inspect' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT
-                    : RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_DEPENDENCIES_INSPECT;
+                    : RPC_METHODS.DAEMON_PROJECT_WORKER_DEPENDENCIES;
 
         const app = createAuthenticatedTestApp();
         machinesRoutes(app);

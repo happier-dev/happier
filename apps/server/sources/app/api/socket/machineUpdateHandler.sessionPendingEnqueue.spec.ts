@@ -7,7 +7,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT
 import { db } from '@/storage/db';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '../testkit/socketHarness';
+import { createFakeSocket, getSocketHandler } from '../testkit/socketHarness';
 import { machineUpdateHandler } from './machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from './machineSocketInstallationProof';
 
@@ -72,7 +72,6 @@ describe('machine Session Pending enqueue through real admission owners', () => 
 
     async function invoke(f: Awaited<ReturnType<typeof fixture>>, payload = request(f.session.id, f.source.id)) {
         const socket = createFakeSocket({
-            nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
             data: {
                 clientType: 'machine-scoped', machineId: f.source.id,
                 authAuthority: 'present_user',

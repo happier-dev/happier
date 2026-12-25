@@ -89,7 +89,7 @@ describe("V4 Connected Account pool shared membership", () => {
                 sourcePresentation: { kind: "connected_service", service },
             }));
             expect(await catalog(outsider.id)).toEqual([]);
-            const createPool = async (accountId: string, groupId: string, poolService = service) => {
+            const createPool = async (accountId: string, groupId: string, poolService: Readonly<{ pluginId: string; localId: string }> = service) => {
                 const response = await app.inject({
                     method: "POST", url: "/v4/connect/qualified/groups",
                     headers: { "x-test-user-id": accountId },
@@ -264,7 +264,7 @@ describe("V4 Connected Account pool shared membership", () => {
             // The Team ends the share while it is in use: the pool goes on with the next member that is on.
             const spare = await mutateQualifiedConnectedServiceCredential({ accountId: actor.id, ref: { service, accountId: "spare-account" },
                 authenticationModeId: "oauth", expectedCredentialRevision: null,
-                content: { t: "plain", v: { accessToken: "synthetic-token" } }, metadata: { displayName: "Connected account" } });
+                content: { t: "plain", v: { accessToken: "synthetic-token" } }, metadata: { displayName: "Connected account", scopes: [] } });
             if (spare.status !== "written") throw new Error("Missing the spare account");
             await db.teamCredentialMemberGrant.create({ data: { resourceId: resource.id, teamMembershipId: actorMembership.id, deliveryMode: "brokered" } });
             const sharedFirst = await add(actor.id, await createPool(actor.id, "share-ends"), { teamCredential });

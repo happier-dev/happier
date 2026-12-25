@@ -49,7 +49,7 @@ function sealFor(recipientPublicKey: Uint8Array, dataKey: Uint8Array): Uint8Arra
 function createTestApp(onSerialize?: (httpStatus: string | undefined) => void): AppFastify {
     const app = Fastify({ logger: false });
     app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(options => {
+    app.setSerializerCompiler((options: Parameters<typeof serializerCompiler>[0]) => {
         const serialize = serializerCompiler(options);
         return value => {
             onSerialize?.(options.httpStatus);

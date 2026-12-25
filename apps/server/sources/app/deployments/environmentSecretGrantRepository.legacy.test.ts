@@ -14,6 +14,7 @@ describe('retained Machine grant storage', () => {
         const row = { subjectKey, kind: subject.kind, machineId: subject.machineId, installationId: subject.installationId,
             environmentId: subject.environmentId, phase: subject.binding.phase, name: subject.binding.name,
             resourceId: null, resourceRevision: null, providerPluginId: null, providerLocalId: null, connectorId: null,
+            sessionId: null, connectedAccountId: null, accountRefreshEnvelope: null, teamId: null, teamCredentialResourceId: null,
             contentEnvelope: 'retained-authenticated-ciphertext' } satisfies NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
         const snapshot = structuredClone(row);
         const create = vi.fn(), update = vi.fn(), remove = vi.fn();

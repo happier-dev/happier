@@ -25,7 +25,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("account QR requ
     });
 
     it("reads a live request once and recreates the same key after it expires", async () => {
-        const key = tweetnacl.box.keyPair().publicKey;
+        const key = new Uint8Array(tweetnacl.box.keyPair().publicKey);
         const publicKey = privacyKit.encodeHex(key);
         const original = await db.accountAuthRequest.create({ data: { publicKey } });
         try {

@@ -392,7 +392,8 @@ describe('Session input & Pending queue Machine drive reach (SQLite integration)
                 handlers.set(event, handler);
             },
         };
-        machineUpdateHandler(owner.id, fakeSocket as never, {});
+        machineUpdateHandler(owner.id, fakeSocket as never, {
+            operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
 
         const enqueueHandler = handlers.get(SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1);
         expect(enqueueHandler).toBeTypeOf('function');

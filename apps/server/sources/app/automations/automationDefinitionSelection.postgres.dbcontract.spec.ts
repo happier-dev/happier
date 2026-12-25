@@ -368,7 +368,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Automation defi
                 scheduleKind: 'cron', scheduleExpr: '0 9 * * 1', timezone: 'UTC',
             } } } });
         const ids = [randomUUID(), randomUUID(), randomUUID()];
-        const triggerIds = [randomUUID(), randomUUID(), randomUUID()];
+        const triggerIds = [randomUUID(), randomUUID(), randomUUID()].map(id => AutomationTriggerIdSchema.parse(id));
         const definition = { kind: 'sessionLifecycle' as const, events: ['parentTurnCompleted'] as ['parentTurnCompleted'],
             policy: { kind: 'everyMatch' as const } };
         for (const [index, id] of ids.entries()) {

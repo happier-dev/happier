@@ -283,7 +283,7 @@ describe('session retention routes', () => {
         try {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
             const activity = new Date(now.getTime() - (retentionDays + 2) * dayMs);
-            const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep my native history' } } };
+            const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Keep my native history' } } };
             const session = await db.session.create({ data: {
                 accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1,
                 metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: {} })),
@@ -324,7 +324,7 @@ describe('session retention routes', () => {
                 const claim = { sessionId: session.id, operationId: crypto.randomUUID(), operationClaimId: crypto.randomUUID() };
                 const execute = (command: unknown) => executeExternalSessionHistoricalImportCommand({
                     actorUserId: owner.id, transportMachineId: 'native-history-fixture', command,
-                    limits: { maxBatchItems: 100, maxSerializedBytes: 1_000_000 },
+                    limits: { maxItems: 100, maxSerializedBytes: 1_000_000 },
                 });
                 await expect(execute({ v: 1, kind: 'begin', claim, expectedRevision: 0,
                     expectedPriorStableStorage: { state: 'machine_only' },

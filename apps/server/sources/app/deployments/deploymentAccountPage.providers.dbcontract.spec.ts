@@ -97,9 +97,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('a
         const dataStatements = () => statements.filter(sql => !/^(BEGIN|COMMIT|ROLLBACK|SET TRANSACTION)/i.test(sql.trim()));
         try {
             for (const kind of ['domains', 'data'] as const) {
-                const read = (actorAccountId: string, cursor?: string) => client.$transaction(tx => kind === 'domains'
-                    ? listDeploymentDomainPageInTx(tx, actorAccountId, { serverId, limit: 2, ...(cursor ? { cursor } : {}) })
-                    : listDeploymentDataPageInTx(tx, actorAccountId, { serverId, limit: 2, ...(cursor ? { cursor } : {}) }));
+                const read = (actorAccountId: string, cursor?: string) => kind === 'domains'
+                    ? client.$transaction(tx => listDeploymentDomainPageInTx(tx, actorAccountId, { serverId, limit: 2, ...(cursor ? { cursor } : {}) }))
+                    : client.$transaction(tx => listDeploymentDataPageInTx(tx, actorAccountId, { serverId, limit: 2, ...(cursor ? { cursor } : {}) }));
                 statements.length = 0;
                 const first = await read(reader.id);
                 expect(dataStatements(), `${kind} includes every access read`).toHaveLength(1);

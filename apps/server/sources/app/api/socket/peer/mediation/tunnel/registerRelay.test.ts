@@ -330,7 +330,8 @@ describe('registerPeerTcpTunnelRelaySocketHandler', () => {
         return io.roomEmit.mock.calls.flatMap(([, payload]) => {
             if (!payload || typeof payload !== 'object' || !('frame' in payload) || !(payload.frame instanceof Uint8Array)) return [];
             const decoded = decodePeerTcpTunnelBinaryFrameV2({ frame: payload.frame, maxHeaderBytes: 1024, maxPayloadBytes: 1024 });
-            return decoded.ok && decoded.header.kind === 'data' && decoded.header.direction === direction ? [decoded.header.sequence] : [];
+            return decoded.ok && decoded.header.kind === 'data' && decoded.header.direction === direction && decoded.header.sequence !== undefined
+                ? [decoded.header.sequence] : [];
         });
     }
 

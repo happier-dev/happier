@@ -88,7 +88,8 @@ it('preserves recipient-authored resource ciphertext when that recipient convert
         await withAuthenticatedTestApp(registerReviewCommentRoutes, async app => {
             const request = async (request: Parameters<Parameters<typeof executeReviewCommentTransportV1>[0]['request']>[0]) => {
                 const response = await injectJson(app, { method: request.method.toUpperCase() as 'GET' | 'POST', url: request.path,
-                    headers: { 'x-test-user-id': recipient.id }, payload: request.body, query: request.query });
+                    headers: { 'x-test-user-id': recipient.id }, payload: request.body,
+                    query: Object.fromEntries(Object.entries(request.query ?? {}).flatMap(([key, value]) => value === undefined ? [] : [[key, String(value)]])) });
                 expect(response.statusCode, response.body).toBe(200);
                 return response.json() as unknown;
             };

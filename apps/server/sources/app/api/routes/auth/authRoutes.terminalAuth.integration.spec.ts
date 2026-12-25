@@ -791,7 +791,8 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             payload: { publicKey: terminal.publicKeyBase64, claimSecret: encodeBase64Url(claimSecret) },
         });
         expect(authorized.statusCode, authorized.body).toBe(200);
-        const successor = await auth.verifyToken(authorized.json<{ token: string }>().token);
+        const { token: successorToken }: { token: string } = authorized.json();
+        const successor = await auth.verifyToken(successorToken);
         expect(successor).toMatchObject({ userId: account.id, authTokenKind: "terminal" });
         expect(successor?.authenticationEvidence ?? []).toEqual([]);
         const accepted = [{ kind: "home_method", methodId: "key_challenge" }];

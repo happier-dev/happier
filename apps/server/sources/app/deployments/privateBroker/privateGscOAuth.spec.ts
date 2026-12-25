@@ -103,7 +103,8 @@ describe('private Search Console credential enrollment', () => {
                     headers: { authorization: `Bearer ${token}` }, payload,
                 });
                 const sync = await signed('gsc.sync');
-                const forged = await send({ ...sync, request: { ...sync.request, property: 'sc-domain:other.test' } });
+                const forgedRequest = { ...sync.request, property: 'sc-domain:other.test' };
+                const forged = await send({ ...sync, request: forgedRequest });
                 expect(forged.statusCode, forged.body).toBe(403);
                 expect(grants).toHaveLength(1);
                 const synced = await send(sync);

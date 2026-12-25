@@ -85,7 +85,7 @@ describe("W31-L pending row mapping, actor projection, and SQL telemetry V8 hot-
             authorAccountId: null,
         }));
 
-        const result = await projectSessionMessageAccountActors({ account: { findMany } }, rows);
+        const result = await projectSessionMessageAccountActors({ account: { findMany }, readSupporterEnabled: async () => false }, rows);
         expect(result).toHaveLength(100);
         expect(result.every((entry) => entry === null)).toBe(true);
         expect(findMany).toHaveBeenCalledTimes(0);

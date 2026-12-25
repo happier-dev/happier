@@ -292,7 +292,7 @@ describe("artifact publication grants performance contracts (W4-LOCAL-6)", () =>
         expect(insertTx.artifactGrant.upsert).toHaveBeenCalledTimes(0);
         expect(insertTx.artifactGrant.createMany).toHaveBeenCalledTimes(2);
         const createChunkSizes = (insertTx.artifactGrant.createMany as ReturnType<typeof vi.fn>).mock.calls
-            .map(([arg]: [{ data: unknown[] }]) => arg.data.length);
+            .map(([arg]) => arg.data.length);
         expect(createChunkSizes).toEqual([95, 25]);
 
         // 1000 updated account rows at 1 bind/id + 5 fixed binds exceeds 950 -> 2 chunks (945 + 55).
@@ -325,7 +325,7 @@ describe("artifact publication grants performance contracts (W4-LOCAL-6)", () =>
         expect(updateTx.artifactGrant.upsert).toHaveBeenCalledTimes(0);
         expect(updateTx.artifactGrant.updateMany).toHaveBeenCalledTimes(2);
         const updateChunkSizes = (updateTx.artifactGrant.updateMany as ReturnType<typeof vi.fn>).mock.calls
-            .map(([arg]: [{ where: { accountId: { in: string[] } } }]) => arg.where.accountId.in.length);
+            .map(([arg]) => arg.where.accountId.in.length);
         expect(updateChunkSizes).toEqual([945, 55]);
     });
 

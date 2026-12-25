@@ -281,6 +281,7 @@ describe("identity-connection test diagnostics", () => {
             env: process.env,
             profile: { sub: "subject-6" },
             securityBinding: teamBinding({ teamId, connectionId }),
+            recipientAccountId: "initiating-admin",
         })).resolves.toBeNull();
     });
 });

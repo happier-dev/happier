@@ -193,7 +193,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
                     subjectId: limit.subjectId,
                     metric: 'inference_requests',
                     period: 'day',
-                    maximum: Number(limit.maximum),
+                    maximum: String(limit.maximum),
                     enabled: limit.enabled,
                     createdAt: limit.createdAt,
                 }],

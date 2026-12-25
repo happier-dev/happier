@@ -59,16 +59,16 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow Artifa
         // Retain the real PostgreSQL fences and publisher: an omitted reader exhausts inTx replay.
         await inTx(async tx => {
             await acquireWorkflowPublicationLocksInTx(tx, scope(automationId));
-            const previous = await tx.automation.findUnique({ where: { id: automationId }, include: { triggers: true } });
+            const previous = await tx.automation.findUnique({ where: { id: automationId }, include: { triggers: true, assignments: true } });
             const trigger = { id: triggerId, kind: 'action' as const,
                 actionIdsJson: JSON.stringify(['machines.command.run']), phase: 'before', mode: 'wait', onFailure: 'ask',
                 definitionEnvelope: 'private trigger', reachesOthers: true, subjectKind: 'machine',
                 subjectKey: automationSubjectKeyV1({ kind: 'machine', serverId: randomUUID(), machineId: randomUUID() }),
             };
             const current = previous
-                ? await tx.automation.update({ where: { id: automationId }, data: { triggers: { create: trigger } }, include: { triggers: true } })
+                ? await tx.automation.update({ where: { id: automationId }, data: { triggers: { create: trigger } }, include: { triggers: true, assignments: true } })
                 : await tx.automation.create({ data: { id: automationId, accountId: ownerId, workflowDefinitionId: workflowId,
-                    name: 'Approved check', templateCiphertext: 'private definition', triggers: { create: trigger } }, include: { triggers: true } });
+                    name: 'Approved check', templateCiphertext: 'private definition', triggers: { create: trigger } }, include: { triggers: true, assignments: true } });
             await markAutomationChangedTx(tx, { accountId: ownerId, automationId, publication: { previous, current } });
         });
         expect(await db.automationTrigger.findUnique({ where: { id: triggerId }, select: { automationId: true } }))
@@ -80,7 +80,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow Artifa
 
     it('admits former and new readers when replacing the linked Workflow', async () => {
         const automation = await db.automation.findFirstOrThrow({ where: { accountId: ownerId, workflowDefinitionId: workflowId },
-            include: { triggers: true } });
+            include: { triggers: true, assignments: true } });
         const artifact = await db.artifact.findUniqueOrThrow({ where: { id: workflowId } });
         const replacementId = randomUUID();
         await db.artifact.create({ data: { id: replacementId, accountId: ownerId,
@@ -93,7 +93,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow Artifa
             publicationScope.automationDefinitionWrite.workflowDefinitionId = replacementId;
             await acquireWorkflowPublicationLocksInTx(tx, publicationScope);
             const current = await tx.automation.update({ where: { id: automation.id },
-                data: { workflowDefinitionId: replacementId }, include: { triggers: true } });
+                data: { workflowDefinitionId: replacementId }, include: { triggers: true, assignments: true } });
             await markAutomationChangedTx(tx, { accountId: ownerId, automationId: automation.id,
                 publication: { previous: automation, current } });
         });

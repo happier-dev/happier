@@ -110,7 +110,7 @@ export function createInstalledSessionExternalActionStorage() {
                 encryptionMode: actor.encryptionMode as 'plain' | 'e2ee' },
             sources: sourceRows().filter(row => requestedIds.includes(row.id)).map(row => ({ ...row,
                 deletedAt: row.deletedAt?.getTime() ?? null, createdAt: row.createdAt.getTime(), updatedAt: row.updatedAt.getTime() })),
-            teams: team ? [{ ...team, archivedAt: team.archivedAt?.getTime() ?? null }] : [],
+            teams: team ? [{ ...team, planEndsAt: team.planEndsAt?.getTime() ?? null, archivedAt: team.archivedAt?.getTime() ?? null }] : [],
             memberships: team && membershipActive ? [{ teamId: team.id, membership: { id: isOwner ? 'source-team-owner' : 'source-team-member',
                 role: isOwner ? 'owner' : 'member', status: 'active', managedExternally: false } }] : [],
             ownerCounts: team && membershipActive ? [{ teamId: team.id, count: 1 }] : [], groups: [],

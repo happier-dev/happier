@@ -9,7 +9,7 @@ import type { Fastify as HappierFastify } from '@/app/api/types';
 
 const principal = {
     accountId: "account-1", principalId: "token-1", credentialId: "token-1",
-    authority: "account_automation" as const, expiresAt: null, parentTokenId: null,
+    authority: "account_automation" as const, expiresAt: null, parentTokenId: null, embedConfig: null,
     grant: {
         v: 1 as const, actions: { families: [], ids: ["session.message.send"] },
         targets: { sessions: ["session-1"], machines: [] }, approve: false,

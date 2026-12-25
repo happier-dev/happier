@@ -74,7 +74,7 @@ it.each(["page failure", "process loss"] as const)("recovers from %s before the 
             throw new Error("fixture: database temporarily unavailable");
         } });
     }
-    let worker: ReturnType<typeof startBillingReconciliationWorker> = null;
+    let worker: ReturnType<typeof startBillingReconciliationWorker> | null = null;
     try {
         if (interruption === "process loss") {
             // A killed worker leaves the actual lock row behind with no release or heartbeat.

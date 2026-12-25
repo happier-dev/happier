@@ -58,7 +58,7 @@ it("completes the selected re-seal only for the current root and every live sele
                 where: { id: account.id },
                 data: {
                     accountScopedWriteV2At: switchedAt,
-                    xWingContentPublicKey: recipient.publicKey,
+                    xWingContentPublicKey: new Uint8Array(recipient.publicKey),
                     settingsVersion,
                     settings: sealAccountScopedBlobCiphertext({
                         kind: "account_settings", material, payload: { analyticsOptOut: true },

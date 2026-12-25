@@ -42,7 +42,7 @@ export function createFakeSocket(overrides: FakeSocketOverrides = {}): FakeSocke
         id: "fake-socket",
         // Socket.IO always gives a connected socket its data object and its namespace's server.
         data: {},
-        nsp: { server: createSocketRoomDiscoveryHarness(async () => []), sockets: new Map() },
+        nsp: { server: createSocketRoomDiscoveryHarness(async () => []), sockets: new Map<string, never>() },
         handlers,
         emit: vi.fn(),
         on(event: string, handler: SocketHandler) {

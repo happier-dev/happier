@@ -598,7 +598,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                     const operation = Reflect.get(model, method, modelReceiver);
                     if (method !== (admission === "grant" ? "create" : "findUnique")) return operation;
                     return async (...values: unknown[]) => {
-                        const membershipRead = admission === "primary-team"
+                        const membershipRead: { id?: string } | undefined = admission === "primary-team"
                             ? await Reflect.apply(operation, model, values)
                             : undefined;
                         if (!withdrawal && (admission === "grant" || membershipRead?.id === membership.id)) {

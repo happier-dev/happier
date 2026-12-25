@@ -72,8 +72,8 @@ export function discussionSecondOpinionSecurityContracts() {
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
         await makeShareEligibleForTest(owner.id, other.id);
         await db.sessionGrant.createMany({ data: ([reader.id, other.id].map(accountId => ({
-            sessionId: source.id, createdByAccountId: owner.id, accountId, accessLevel: 'view' as const,
-        }))).map(data => ({ ...data, principalKind: 'account' as const })) });
+            sessionId: source.id, createdByAccountId: owner.id, accountId, accessLevel: 'view', principalKind: 'account',
+        }))) });
         const sessionSource = { kind: 'session' as const, message: { kind: 'session' as const,
             session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } };
         const artifact = kind === 'doc_passage' ? await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),

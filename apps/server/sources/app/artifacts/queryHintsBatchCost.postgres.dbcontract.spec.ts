@@ -26,7 +26,7 @@ afterEach(async () => {
 async function encryptedHintArtifacts(kinds: readonly (string | null)[]) {
     const binding = createSignedAccountContentBinding();
     const owner = await db.account.create({ data: { ...binding, encryptionMode: 'e2ee' } });
-    const ids = kinds.map(() => randomUUID());
+    const ids: string[] = kinds.map(() => randomUUID());
     await db.artifact.createMany({ data: ids.map((id, index) => ({
         id, accountId: owner.id, kind: kinds[index], headerVersion: 1, bodyVersion: 1,
         // The server forwards E2EE content as opaque bytes; only the wrapped key has a parsed envelope.

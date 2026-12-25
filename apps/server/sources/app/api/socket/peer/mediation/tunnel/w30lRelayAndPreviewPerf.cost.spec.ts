@@ -122,8 +122,6 @@ describe('W30-L Server tunnel, preview collector, public WebSocket & wake placem
             relayAuthorizationTrustRoots: trustRoots,
             nowMs: () => nowMs,
             serverRoutedEnabled: true,
-            maxIdleMs: 10_000,
-            maxDurationMs: 60_000,
         });
 
         const relayHandler = handlers.get(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT)!;

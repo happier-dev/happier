@@ -206,7 +206,7 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("task ciphertex
         const bytes = Buffer.from(JSON.stringify(StoredJsonContentEnvelopeSchema.parse({ t: "plain", v: { title: "Batch" } })));
         await db.userKVStore.createMany({ data: keys.map(key => ({ accountId: owner.id, key, value: bytes, version: 0 })) });
         const rows = await db.userKVStore.findMany({ where: { accountId: owner.id }, select: { id: true } });
-        await db.taskAccountGrant.createMany({ data: rows.map(row => ({ taskId: row.id, accountId: reader.id,
+        await db.taskGrant.createMany({ data: rows.map(row => ({ principalKind: "account", taskId: row.id, accountId: reader.id,
             createdByAccountId: owner.id, accessLevel: "view" as const })) });
         const costs: number[] = [];
         for (const count of [1, 100]) {

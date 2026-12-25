@@ -25,13 +25,13 @@ describe('W31-S Server KV/digest/binary codec cost contracts & byte-equality', (
             const bomPlain = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), plain]);
             const jsonArray = new TextEncoder().encode('[1,2,3]');
 
-            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: plain }).classification.representation).toBe('current_plain');
-            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: encrypted }).classification.representation).toBe('current_encrypted');
-            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: task }).classification.representation).toBe('current_resource_encrypted');
-            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: paddedPlain }).classification.representation).toBe('current_plain');
-            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: bomPlain }).classification.representation).toBe('current_plain');
-            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: jsonArray }).classification.representation).toBe('legacy_encrypted');
-            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: new Uint8Array(0) }).classification.representation).toBe('legacy_encrypted');
+            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: plain }).classification).toMatchObject({ representation: 'current_plain' });
+            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: encrypted }).classification).toMatchObject({ representation: 'current_encrypted' });
+            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: task }).classification).toMatchObject({ representation: 'current_resource_encrypted' });
+            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: paddedPlain }).classification).toMatchObject({ representation: 'current_plain' });
+            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: bomPlain }).classification).toMatchObject({ representation: 'current_plain' });
+            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: jsonArray }).classification).toMatchObject({ representation: 'legacy_encrypted' });
+            expect(classifyAndDecodeAccountJsonKvStoredContent({ key: 'todo.1', value: new Uint8Array(0) }).classification).toMatchObject({ representation: 'legacy_encrypted' });
         });
 
         it('skips TextDecoder.decode and JSON.parse on 50 opaque E2EE KV ciphertexts', () => {

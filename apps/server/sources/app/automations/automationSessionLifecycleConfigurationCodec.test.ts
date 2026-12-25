@@ -1,3 +1,4 @@
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
@@ -14,7 +15,7 @@ describe('Session lifecycle matching-header persistence', () => {
                 { field: '/changedFiles', op: 'eq', value: false },
             ] },
         };
-        const binding = { v: 1 as const, automationId: randomUUID(), triggerId: randomUUID(),
+        const binding = { v: 1 as const, automationId: randomUUID(), triggerId: AutomationTriggerIdSchema.parse(randomUUID()),
             triggerRevision: 1, triggerKind: 'sessionLifecycle' as const };
         const material = { type: 'dataKey' as const, machineKey: randomBytes(32) };
         const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ binding, definition,

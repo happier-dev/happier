@@ -1,3 +1,4 @@
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { randomUUID } from 'node:crypto';
 import type { AutomationSessionLifecycleEvent, AutomationSessionLifecyclePolicy } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { projectAutomationSessionLifecycleStructuralTrigger, type AutomationSessionLifecycleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -15,7 +16,7 @@ export async function createAutomationSessionLifecycleFixtureFields(params: Read
     triggerId?: string;
     revision?: number;
 }>) {
-    const id = params.triggerId ?? randomUUID();
+    const id = AutomationTriggerIdSchema.parse(params.triggerId ?? randomUUID());
     const revision = params.revision ?? 1;
     const definition: AutomationSessionLifecycleTrigger = {
         kind: params.kind,

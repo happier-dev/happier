@@ -33,7 +33,7 @@ it('isolates unadmitted Machine discovery and forwarding by Account while resolv
             const accepted = once(io, 'connection');
             const client = connect(baseUrl, { transports: ['websocket'], reconnection: false, autoConnect: false });
             clients.push(client);
-            const connected = once(client, 'connect');
+            const connected = new Promise<void>(resolve => { client.once('connect', () => resolve()); });
             client.connect();
             const [socket] = await accepted as [Socket];
             await connected;

@@ -674,10 +674,10 @@ describe("Artifact document grants (real SQLite)", () => {
     async function encryptedHintArtifacts(kinds: readonly string[]) {
         const binding = createSignedAccountContentBinding();
         const owner = await db.account.create({ data: { ...binding, encryptionMode: 'e2ee' } });
-        const ids = kinds.map(() => crypto.randomUUID());
+        const ids: string[] = kinds.map(() => crypto.randomUUID());
         await db.artifact.createMany({ data: ids.map((id, index) => ({
             id, accountId: owner.id, kind: kinds[index], headerVersion: 1, bodyVersion: 1,
-            header: tweetnacl.randomBytes(96), body: tweetnacl.randomBytes(96),
+            header: new Uint8Array(tweetnacl.randomBytes(96)), body: new Uint8Array(tweetnacl.randomBytes(96)),
             dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes })),
         })) });

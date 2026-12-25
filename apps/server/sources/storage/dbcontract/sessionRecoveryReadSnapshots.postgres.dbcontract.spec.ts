@@ -157,7 +157,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
         const app = createAuthenticatedTestApp();
         registerSessionLookupByTagsRoute(app);
         await app.ready();
-        const tags = Array.from({ length: SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 - 1 }, () => randomUUID());
+        const tags: string[] = Array.from({ length: SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 - 1 }, () => randomUUID());
         tags.push(session.tag);
         const read = async () => {
             const response = await app.inject({ method: "POST", url: "/v2/sessions/lookup-by-tags",

@@ -638,6 +638,7 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
                             kind: 'stored',
                             contentRevision: 2,
                             composeDigest: `sha256:${createHash('sha256').update('{"services":{"app":{"image":"app:2"}}}').digest('hex')}`,
+                            document: '{"services":{"app":{"image":"app:2"}}}', profiles: [], services: ['app'],
                         },
                         requestKey: supersedeRequestKey,
                         targetLinkId: link.id,

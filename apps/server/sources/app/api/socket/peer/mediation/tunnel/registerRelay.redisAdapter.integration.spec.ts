@@ -169,12 +169,15 @@ function registerRelayServer(
         maxIdleMs?: number;
         maxDurationMs?: number;
     }> = {},
-    createRelayAdmissionRedis: () => Redis = () => redis.duplicate({
-        enableOfflineQueue: false,
-        maxRetriesPerRequest: 0,
-        retryStrategy: (attempt) => Math.min(attempt * 50, 2_000),
-        socketTimeout: 2_000,
-    }),
+    createRelayAdmissionRedis: () => Redis = () => {
+        const relayAdmission = redis.duplicate({
+            enableOfflineQueue: false,
+            maxRetriesPerRequest: 0,
+            retryStrategy: (attempt: number) => Math.min(attempt * 50, 2_000),
+            socketTimeout: 2_000,
+        });
+        return relayAdmission;
+    },
 ): PeerTcpTunnelRelayCoordinator {
     const ownership = createMachineSocketOwnershipRegistry({ io, redis, config: { enabled: true, instanceId: String(io.httpServer.address()) } });
     ownershipByIo.set(io, ownership);

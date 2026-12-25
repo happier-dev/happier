@@ -310,7 +310,7 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
                 accountId: account.id,
                 signInId: machineSignInId,
                 installationId,
-                installationPublicKey: installationKeys.publicKey,
+                installationPublicKey: new Uint8Array(installationKeys.publicKey),
                 metadata: "metadata",
                 metadataVersion: 1,
                 daemonState: null,

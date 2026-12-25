@@ -372,9 +372,10 @@ describe("W51-A Server V8 Flame Cost Contracts", () => {
                     : null,
             }));
             const actors = await projectSessionMessageAccountActors({
+                readSupporterEnabled: async () => false,
                 account: {
                     findMany: async () => [{
-                        id: "acc_1", name: "Alice", firstName: "Alice", lastName: null, username: "alice", avatar: null,
+                        id: "acc_1", name: "Alice", firstName: "Alice", lastName: null, username: "alice", avatar: null, supporterRing: null,
                     }],
                 },
             }, rows);
@@ -401,6 +402,7 @@ describe("W51-A Server V8 Flame Cost Contracts", () => {
                     },
                     session: {
                         accountId: "acc_1",
+                        active: true,
                         lastActiveAt: new Date(),
                         pendingActivationRequestId: null,
                         pendingActivationRequestedAt: null,

@@ -39,7 +39,7 @@ describe("Session effective capability projection", () => {
         }) })).toEqual({ status: "forbidden" }); // a viewer learns why input is refused
     });
     it("preserves verified Action-effect constraints without applying a direct-token capability ceiling", async () => {
-        const principal = { grant: { ...API_TOKEN_FULL_GRANT_V1,
+        const principal = { parentTokenId: null, embedConfig: null, grant: { ...API_TOKEN_FULL_GRANT_V1,
             actions: { families: [], ids: ["session.goal.set" as const] }, permissionModes: null } };
         const invocationConstraints = { models: null, permissionModes: ["default" as const] };
         const direct = readSessionAccessAuthenticationFromRequest({ authAuthority: "account_automation", apiTokenPrincipal: principal });

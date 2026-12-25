@@ -88,7 +88,7 @@ it('admits only an exact encrypted Artifact and opens its key for the bound work
         await tx.artifactBlob.create({ data: prepared!.row });
         await completeArtifactBlobCandidateCustodyInTx(tx, prepared!);
     });
-    const binding = { requesterAccountId: owner.id, teamId: null, scheduledPostId: randomUUID(), scheduledAt: 123456,
+    const binding = { requesterAccountId: owner.id, teamId: null as string | null, scheduledPostId: randomUUID(), scheduledAt: 123456,
         artifactId, revision: artifact.bodyVersion, blobId, recipientKeyId, provider: 'instagram' } as const;
     const legacyBinding = { ...binding, recipientKeyId: computeSha256HexDigest(workerKeys.publicKey) };
     const legacy = { binding: legacyBinding, bindingTag: computeScheduledArtifactBindingTag(dataKey, legacyBinding),
