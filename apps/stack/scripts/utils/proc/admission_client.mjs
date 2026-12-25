@@ -20,7 +20,6 @@ const execFileAsync = promisify(execFile);
 const localBrokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
 const launcherPath = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
 const exactScopePath = fileURLToPath(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url));
-const exactTreePath = fileURLToPath(new URL('../../../../../scripts/testing/runExactTree.mjs', import.meta.url));
 const brokerDisconnected = error => ['ECONNRESET', 'EPIPE', 'ECONNREFUSED', 'ENOENT'].includes(error.code);
 
 function connect(root) {
@@ -413,7 +412,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, queueFirst = false, requireInherited = false, failureId, repoDir = process.cwd(),
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, exactPreparationScope, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
-  exactAdmission, legacyExactBuildCheckout = false, legacyRevisionInstall, capacityWatchId, capacityHeadId, focusedWorktree,
+  exactAdmission, capacityWatchId, capacityHeadId, focusedWorktree,
   compilerTestSuite = false, cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, env = process.env, signal,
   settleStalledPayload = false, deferStallSettlement = false, appSeatUnit, handleProcessSignals = true } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
@@ -598,8 +597,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const effectiveScratch = env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR;
     // A caller naming a separate staging root can write outside command
     // scratch. Its reservation must not be credited for the parent's scratch.
-    const exactCheckout = exactAdmission || legacyRevisionInstall;
-    const diskScratch = !scratchRoot && commandScratch && (exactCheckout || effectiveScratch === commandScratch)
+    const diskScratch = !scratchRoot && commandScratch && (exactAdmission || effectiveScratch === commandScratch)
       ? commandScratch : undefined;
     const seedCount = exactAdmission?.seedFocusedCheckoutCount;
     const seedBytes = seedCount === undefined ? undefined : focusedCheckoutSeedDiskBytes(seedCount);
@@ -614,19 +612,17 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const requireDiskFloor = resourceClass === 'gate-entry-loads' && env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR === '1';
     // Keep the legacy validation shape on the wire until the retained broker
     // has succeeded. The new broker uses resourceClass for the gate footprint.
-    // Exact builds write a checkout before the payload. Reserve its space
-    // through cold dependency preparation while retaining the build's compute class.
-    const diskClass = resourceClass === 'gate-entry-loads' || legacyExactBuildCheckout
+    const diskClass = resourceClass === 'gate-entry-loads'
       ? 'validation' : resolveAdmissionDiskClass(className);
     let revisionInstall;
     let paired = false;
-    if (exactCheckout && diskScratch && cacheBaseDir && seedCount === undefined) {
+    if (exactAdmission && diskScratch && cacheBaseDir && seedCount === undefined) {
       const { basisInstallDiskDemand, estimateBasisInstallDisk } = await import('../../build/source_revision_install_disk.mjs');
       // Keep the ABI-selected identity through READY. Only the broker observes
       // whether this installation is still published alongside the checkout.
       revisionInstall = exactAdmission?.requiredFocusedSourceRepo || exactAdmission?.focusedSourceRepo
         ? basisInstallDiskDemand(exactAdmission.revisionInstall, env)
-        : await estimateBasisInstallDisk(exactAdmission?.revisionInstall ?? legacyRevisionInstall, env);
+        : await estimateBasisInstallDisk(exactAdmission.revisionInstall, env);
       if (exactAdmission?.requiredFocusedSourceRepo && revisionInstall) revisionInstall.requirePublished = true;
       paired = exactAdmission?.pairedJudgmentTreeId !== undefined && revisionInstall === undefined;
     }
@@ -1451,21 +1447,11 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     const continuation = nativeReentry ? args.slice(2) : [command, ...args];
     const waitsForExactLaunch = exactAdmission && continuation[0] === process.execPath && continuation[1] === exactScopePath
       && continuation[2] === '--admitted' && continuation[3] === options.failureId;
-    const legacyExact = continuation[0] === process.execPath && continuation[1] === exactTreePath
-      && continuation[2] === '--admitted';
-    const legacyExactBuildCheckout = legacyExact
-      && (isTypeScriptCompilationClass(options.className) || options.className === 'runtime-build');
-    // Older paired launches and already parked controller offers lack hints.
-    // They still need a cold reservation on their next worker admission.
-    const legacyRequest = legacyExact && runEnv.HAPPIER_GIT_WORKER_REQUEST
-      ? JSON.parse(await readFile(runEnv.HAPPIER_GIT_WORKER_REQUEST, 'utf8'))
-      : undefined;
-    const legacyRevisionInstall = legacyRequest === undefined ? undefined : legacyRequest.revisionInstalls?.[continuation[4]] ?? {};
     const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload,
       exactAdmission: !waitsForExactLaunch && exactAdmission?.focusedSourceRepo
         ? { ...exactAdmission, focusedSourceRepo: undefined } : exactAdmission,
-      legacyExactBuildCheckout, legacyRevisionInstall, deferStallSettlement: waitsForExactLaunch || Boolean(preparedSetup),
-      focusedWorktree: (exactAdmission ?? legacyRequest)?.focusedWorktree,
+      deferStallSettlement: waitsForExactLaunch || Boolean(preparedSetup),
+      focusedWorktree: exactAdmission?.focusedWorktree,
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
     const runPrepared = async (env, signal, onProgress, beginStallSettlement) => {

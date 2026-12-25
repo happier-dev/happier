@@ -60,11 +60,6 @@ function matchesCommandReplicaSession(session, source, target) {
     && session.beta?.protocol === 'ssh' && session.beta.path === target.repoDir;
 }
 
-async function terminateCommandReplicaSessions({ runtime, sessionIds, runProcess }) {
-  return await runProcess({ label: 'sync', command: 'mutagen',
-    args: ['sync', 'terminate', ...sessionIds], env: runtime.env });
-}
-
 // The worker-side producer writes .happier/command-replica.json naming the
 // replica root. A directory without that exact owner record is never deleted.
 function buildRemoteCommandReplicaRemovalCommand(targets, dryRun) {
@@ -208,61 +203,6 @@ export async function withCommandReplicaLifecycle({ stackDir, sourceDirs, env = 
 
 export async function publishCommandReplicaReservation({ stackDir, sourceDir, temporary, destination }) {
   await withCommandReplicaLifecycle({ stackDir, sourceDirs: [sourceDir] }, () => rename(temporary, destination));
-}
-
-export async function retireReleasedCommandReplicaSessions(
-  { stackDir, executorRepoRoot, sourceDir, env = process.env },
-  { runProcess = runDevTargetControlProcess } = {},
-) {
-  const executor = resolve(executorRepoRoot);
-  const source = resolve(sourceDir);
-  if (source === executor || dirname(source) !== dirname(executor)) return;
-  const stateDir = join(stackDir, `${COMMAND_STATE_PREFIX}${basename(source)}`);
-  const configPath = join(stateDir, 'dev-targets.json');
-  if (!await pathExists(configPath)) return;
-
-  await withCommandReplicaLifecycle({ stackDir, sourceDirs: [source], env }, async () => {
-    const raw = await readJson(configPath);
-    if (!raw) return;
-    const targets = commandReplicaTargets(raw, basename(source));
-    if (!targets.length) return;
-    const reservations = await readdir(join(stateDir, 'dev-target-command-load-native')).catch(error => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
-    if (!reservations || reservations.some(name => name.includes('.active.'))) return;
-    await withDevTargetSyncProjectLifecycleLock({ stackBaseDir: stackDir, sourceDir: source, env }, async () => {
-      const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: stackDir, sourceDir: source,
-        env: { ...env, MUTAGEN_DISABLE_AUTOSTART: '1' } });
-      const projectId = (await readFile(runtime.projectFile + '.lock', 'utf8').catch(error => {
-        if (error.code === 'ENOENT') return '';
-        throw error;
-      })).trim();
-      if (!projectId) return;
-      const listed = await runProcess({ label: '', command: 'mutagen',
-        args: ['sync', 'list', '--template', MUTAGEN_SYNC_LIST_JSON_TEMPLATE], env: runtime.env });
-      if (listed?.code !== 0) throw new Error('command replica session inventory unavailable');
-      const sessions = JSON.parse(listed.out || '[]');
-      // An earlier Mutagen project can still be syncing this checkout.
-      if (sessions.some(session => session.paused !== true && session.labels?.['io.mutagen.project'] !== projectId
-        && session.alpha?.protocol === 'local'
-        && resolve(session.alpha.path ?? '') === source)) return;
-      const owned = sessions.filter(session => session.labels?.['io.mutagen.project'] === projectId);
-      if (!owned.length || owned.some(session => !targets.some(target =>
-        matchesCommandReplicaSession(session, source, target) && session.beta.host === mutagenSshHost(target.ssh)))) return;
-      const sessionIds = new Set(owned.map(session => session.identifier));
-      // Mutagen resolves each argument against both identifiers and names.
-      if (sessions.some(session => sessionIds.has(session.name) && !sessionIds.has(session.identifier))) return;
-
-      // Released checkouts can remain registered. Invalidate the ready result
-      // first so later dispatch reconstructs this project even with a warm
-      // worker directory, including after a partial termination.
-      await rm(runtime.syncServiceStateFile, { force: true });
-      const result = await terminateCommandReplicaSessions({ runtime,
-        sessionIds: [...sessionIds], runProcess });
-      if (result?.code !== 0) throw new Error('command replica session termination failed');
-    });
-  });
 }
 
 export async function retireCompletedCommandReplica(

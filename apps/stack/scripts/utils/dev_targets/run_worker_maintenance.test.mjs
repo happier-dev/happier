@@ -12,7 +12,7 @@ const maintenance = fileURLToPath(new URL('./run_worker_maintenance.mjs', import
 
 test('scheduled maintenance applies tool-cache retention even when disk maintenance fails', async t => {
   const { root, path } = await createTempFixture(t);
-  const expiredResult = path('cache', 'commit-typecheck', 'worker', 'results', 'expired');
+  const expiredResult = path('cache', 'workspace-package-output', 'a'.repeat(64));
   await mkdir(expiredResult, { recursive: true });
   const expired = new Date(Date.now() - 49 * 60 * 60 * 1000);
   await utimes(expiredResult, expired, expired);
@@ -25,7 +25,7 @@ test('scheduled maintenance applies tool-cache retention even when disk maintena
   });
 
   assert.equal(result.status, 76, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).typechecks.removed, [expiredResult]);
+  assert.deepEqual(JSON.parse(result.stdout).packageOutputs.removed, [expiredResult]);
   await assert.rejects(lstat(expiredResult), { code: 'ENOENT' });
 });
 
@@ -71,7 +71,7 @@ test('scheduled maintenance records reclaimed bytes and a visible failure; a sto
   const status = readWorkerMaintenanceStatus({ env });
   assert.equal(status.state, 'failed');
   assert.ok(status.failures.some(failure => failure.startsWith('disk: ') && failure.includes('worker cache owner unavailable')), JSON.stringify(status.failures));
-  assert.ok(Number.isSafeInteger(status.reclaimedBytes.typechecks), JSON.stringify(status.reclaimedBytes));
+  assert.ok(Number.isSafeInteger(status.reclaimedBytes.packageOutputs), JSON.stringify(status.reclaimedBytes));
   // Two missed daily runs outrank the last failure.
   const later = Date.parse(status.finishedAt) + 3 * 24 * 60 * 60 * 1000;
   assert.equal(readWorkerMaintenanceStatus({ env, now: later }).state, 'stale');

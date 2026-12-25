@@ -1,5 +1,5 @@
 /**
- * Replay the contributed Finding Brief in an exact-tree Playwright worker using scripts/testing/runExactTree.mjs.
+ * Replay the contributed Finding Brief in a Playwright worker.
  * Pass the observed App asset and integrity, Home identity, loaded source SHA, and matching daemon stack.
  * For split-host execution, pass the controller's observed Home listener.
  */

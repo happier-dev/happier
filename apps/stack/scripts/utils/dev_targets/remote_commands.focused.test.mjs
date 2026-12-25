@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { renderNativeCommandPolicy, resolveExactTreeRunnerPlacement, resolvePackageCommandPolicy, resolveRemoteCommandPolicy } from './remote_commands.mjs';
+import { renderNativeCommandPolicy, resolvePackageCommandPolicy, resolveRemoteCommandPolicy } from './remote_commands.mjs';
 
 test('single-root noEmit checks reserve one graph through executable wrappers', () => {
   const leaf = ['scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '--strict',
@@ -39,19 +39,6 @@ test('full package and ambiguous compiler requests retain their existing admissi
     ['--noEmit', 'one.ts', 'two.ts'], ['--noEmit', '--build']]) {
     assert.equal(resolveRemoteCommandPolicy([...runner, ...args]).heavyClass, 'compilation', args.join(' '));
   }
-});
-
-test('a named Database Workbench heartbeat suite keeps its composed workload and Docker prerequisite', async () => {
-  const root = fileURLToPath(new URL('../../../../../', import.meta.url));
-  const component = 'packages/tests';
-  const file = 'suites/core-e2e/databaseWorkbench.managed.F4.composed.slow.e2e.test.ts';
-  const command = ['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts', file,
-    '-t', 'F4 selects'];
-  const routed = await resolvePackageCommandPolicy(command, { repoRoot: root, cwd: `${root}${component}`, env: {} });
-  assert.equal(routed.heavyClass, 'validation');
-  assert.deepEqual(new Set(routed.requiredTools.split(' ')), new Set(['docker', 'go']));
-  const exact = resolveExactTreeRunnerPlacement(command, { repoRoot: root, cwd: component, env: {} });
-  assert.deepEqual(exact, { resourceClass: 'validation', requiredTools: 'docker go', preparationScope: 'host-native' });
 });
 
 // The controller refuses explicit local test runs (owner 2026-11-18): one

@@ -1,5 +1,4 @@
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import { coerceHappyMonorepoRootFromPath } from '../../apps/stack/scripts/utils/paths/paths.mjs';
@@ -33,15 +32,7 @@ export async function withFiniteTypecheckProjectInputs(directory, check, { signa
     }, { lockPath, signal, wait: false });
   } catch (error) {
     if (!acquired && error?.code === WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) {
-      const { commitPackageTypecheckStateDir } = await import('./commitPackageTypecheck.mjs');
-      let state;
-      try {
-        state = commitPackageTypecheckStateDir(root);
-      } catch {
-        // A projected source tree can lack a Git common directory.
-        state = resolve(homedir(), '.happier-stack/cache/commit-typecheck/*');
-      }
-      error.message += `. Read rolling HEAD verdicts at ${resolve(state, 'verdicts.log')}`;
+      error.message += '. Another UI or CLI type check is running in this checkout: wait for it to end, then run yours again';
     }
     throw error;
   }

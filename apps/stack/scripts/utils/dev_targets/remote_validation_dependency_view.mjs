@@ -360,7 +360,7 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
     }
   } catch (error) {
     if (!localTooling || error.code !== REVISION_DEPENDENCIES_MISMATCH_CODE) throw error;
-    console.error('[preferred-execution] HSTACK_WORKER_REQUIRED: no matching installation for sparse tooling. No controller install was attempted. Run node scripts/testing/runExactTree.mjs --base <lane-base> --component <dir> --patch <lane.patch> -- <command>');
+    console.error('[preferred-execution] HSTACK_WORKER_REQUIRED: no matching installation for sparse tooling. No controller install was attempted. Run it on a worker: apps/stack/bin/hstack-exec --worker -- <command>');
     outcome = { status: 75 };
   } finally {
     if (retainedPins) await releaseRevisionInstallPins(retainedPins);

@@ -20,8 +20,6 @@ export const focusedSourceDirectory = scratch => join(scratch, sourceName);
 export const focusedSourceScopeFile = scratch => join(scratch, scopeName);
 export const focusedSourceIndexFile = scratch => join(scratch, indexName);
 export const focusedSourceSeedSlot = (scratch, slot) => slot === 0 ? scratch : join(scratch, `focused-seed-${slot}`);
-export const focusedScopeCompletion = (scope, { seedCount, retainedUiAssets, dedicated }) =>
-  [scope, seedCount, dedicated ? 'dedicated' : undefined, retainedUiAssets ? 'ui-assets' : undefined].filter(field => field !== undefined).join('\n');
 // The previous historical sweeper recognizes broad happier-/hstack- names
 // as whole-job directories. Keep the shared container outside those prefixes.
 // Direct slots keep their own container, which generic claims and the broker's disk cleanup never read.
@@ -65,25 +63,6 @@ function matchesWorkerStore(directory, repo) {
       && readFileSync(alternatesFile, 'utf8').trim() === join(realpathSync(repo), 'objects');
   } catch (error) {
     if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error;
-    return false;
-  }
-}
-
-export function focusedUiAssetPreparation(scratch, installIdentity) {
-  return { directory: join(scratch, `${uiAssetsName}.next`), previousDirectory: previousUiAssets(scratch),
-    retain: true, installIdentity };
-}
-
-/** Park only the previous capture or the new preparation result, before the payload runs. */
-export function retainFocusedUiAssets(scratch, prepared) {
-  try {
-    const capture = [prepared?.directory, previousUiAssets(scratch)].find(path => path && isOwnedDirectory(path));
-    if (!capture) return false;
-    chmodSync(capture, 0o700);
-    renameSync(capture, join(scratch, uiAssetsName));
-    return true;
-  } catch (error) {
-    console.error(`[exact-tree] could not retain focused UI assets (${error.code ?? error.name})`);
     return false;
   }
 }

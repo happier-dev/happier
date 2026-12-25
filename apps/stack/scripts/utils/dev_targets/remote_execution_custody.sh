@@ -9,14 +9,7 @@
 set -u
 lifetime_stdin=${HAPPIER_REMOTE_EXEC_LIFELINE-0}
 control_stdin=${HAPPIER_REMOTE_EXEC_CONTROL_STDIN-0}
-focused_slot_lease_fd=${HAPPIER_FOCUSED_SLOT_LEASE_FD-}
-focused_slot_index=${HAPPIER_FOCUSED_SLOT_INDEX-}
-unset HAPPIER_REMOTE_EXEC_LIFELINE HAPPIER_FOCUSED_SLOT_LEASE_FD HAPPIER_FOCUSED_SLOT_INDEX
-
-# Only this wrapper keeps a direct slot occupied. Its children never hold the lock.
-close_focused_slot_lease() {
-  [ -z "$focused_slot_lease_fd" ] || exec {focused_slot_lease_fd}>&-
-}
+unset HAPPIER_REMOTE_EXEC_LIFELINE
 . "${BASH_SOURCE[0]%/*}/../proc/native_process_identity.sh"
 . "${BASH_SOURCE[0]%/*}/../proc/native_process_priority.sh" || exit 1
 . "${BASH_SOURCE[0]%/*}/native_execution_signals.sh" || exit 1
@@ -570,13 +563,7 @@ if [ -n "$command_temp_parent" ]; then
   # Acquire scratch after installing the teardown traps. The 45-byte Chromium
   # socket suffix leaves 62 bytes of the 107-byte Linux limit for TMPDIR.
   # /var/tmp/hstack-XXXXXX is 22 bytes, independent of the target name.
-  # The slot lock makes its path unique, so tools that key on absolute paths
-  # can recognise the previous run. A crashed run's leftover needs a new path.
-  if [ -n "$focused_slot_index" ]; then
-    slot_temp=$(printf '%s/hstack-slot%02d' "$command_temp_parent" "$focused_slot_index")
-    if mkdir -m 700 "$slot_temp" 2>/dev/null; then command_temp=$slot_temp; fi
-  fi
-  [ -n "$command_temp" ] || command_temp=$(mktemp -d "$command_temp_parent/hstack-XXXXXX") || exit 1
+  command_temp=$(mktemp -d "$command_temp_parent/hstack-XXXXXX") || exit 1
   command_temp_token=$(heavyweight_process_token "$$")
   export HAPPIER_REMOTE_EXEC_COMMAND_TEMP="$command_temp"
   if [ -z "${TMPDIR-}" ]; then
@@ -610,14 +597,14 @@ if [ "$lifetime_stdin" = 1 ]; then
     control_pipe="$pid_file.stdin"
     mkfifo -m 600 "$control_pipe" || exit 1
     exec 4<> "$control_pipe"
-    (exec 3<&- 4>&-; close_focused_slot_lease && exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" < "$control_pipe") &
+    (exec 3<&- 4>&-; exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" < "$control_pipe") &
   else
     # The lifeline belongs only to the custody reader. A payload's descendant
     # tree must not inherit this private descriptor as it launches more work.
-    (exec 3<&-; close_focused_slot_lease && exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" </dev/null) &
+    (exec 3<&-; exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" </dev/null) &
   fi
 else
-  (close_focused_slot_lease && exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" <&0) &
+  (exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" <&0) &
 fi
 remote_child_pid=$!
 command_temp_group=$remote_child_pid
@@ -633,7 +620,6 @@ register_command_temp() {
 if [ -n "$command_temp" ] && [ -z "$reserved_temp" ]; then register_command_temp; fi
 if [ "$lifetime_stdin" = 1 ]; then
   (
-    close_focused_slot_lease || exit 1
     [ -z "$control_pipe" ] || exec 4>&-
     # Read until the controller-owned writer disappears. No heartbeat, timeout,
     # external registry, or process-name scan supplies execution authority.

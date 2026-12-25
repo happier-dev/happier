@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { lstat, readdir, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { reclaimCommitTypecheckCaches } from './commitTypecheckRetention.mjs';
 import { reclaimWorkspacePackageOutputs } from './ensureWorkspacePackagesBuilt.mjs';
 import { reclaimQaIdentityPayloads } from '../../apps/stack/scripts/utils/stack/cli_identity_retention.mjs';
 import { observeHistoricalTempProcessReferences, isHistoricalTempPathReferenced, reapHistoricalTempRoots } from '../../apps/stack/scripts/utils/dev_targets/historical_temp_roots.mjs';
@@ -82,7 +81,6 @@ export async function reclaimToolCachesMain(argv) {
   const cacheRoot = resolve(option('cache-root') || join(getCanonicalHomeDirFromEnv(), 'cache'));
   const result = {
     apply,
-    typechecks: await reclaimCommitTypecheckCaches({ cacheRoot, apply }),
     packageOutputs: await reclaimWorkspacePackageOutputs({ cacheDir: join(cacheRoot, 'workspace-package-output'), apply }),
   };
   // An explicit cache root scopes maintenance to that root. Other host roots

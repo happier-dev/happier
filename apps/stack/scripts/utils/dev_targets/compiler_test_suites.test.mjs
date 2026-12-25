@@ -52,11 +52,7 @@ function launch(t, { fixture, copy, env }, mode, args, commandEnv) {
     const cwd = ${JSON.stringify(join(repo, 'packages/plugin-sdk'))};
     let policy;
     let code = 0;
-    if (${JSON.stringify(mode)} === 'checkout') {
-      const { resolveExactCheckoutPolicy } = await import(${JSON.stringify(new URL('../../../../../scripts/testing/runExactTree.mjs', owner).href)});
-      policy = await resolveExactCheckoutPolicy({ source: ${JSON.stringify(fixture.root)},
-        cwd: ${JSON.stringify(fixture.path('packages/plugin-sdk'))}, argv: args, env: commandEnv });
-    } else if (commandEnv) policy = await resolvePackageCommandPolicy(args, { repoRoot, cwd, env: commandEnv });
+    if (commandEnv) policy = await resolvePackageCommandPolicy(args, { repoRoot, cwd, env: commandEnv });
     else code = await runRemoteCommandPolicyCli([${JSON.stringify(mode)}, repoRoot, cwd, ...args]);
     process.send({ code, vitestLoads, vitestProtected, policy });
     process.exitCode = code;
@@ -82,15 +78,8 @@ function launch(t, { fixture, copy, env }, mode, args, commandEnv) {
   return { closed, waiting: waiting.promise };
 }
 
-for (const contextSource of ['process', 'checkout']) test(`Vitest policy uses the ${contextSource} writer while classifying a separate command`, async t => {
+test('Vitest policy uses the process writer while classifying a separate command', async t => {
   const context = await fixtureFor(t);
-  if (contextSource === 'checkout') {
-    await mkdir(context.fixture.path('packages/plugin-sdk'), { recursive: true });
-    await writeFile(context.fixture.path('packages/plugin-sdk/package.json'), '{"name":"@happier-dev/plugin-sdk"}');
-    await writeFile(context.fixture.path('pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
-    await symlink(fileURLToPath(policyOwner), context.fixture.path('apps/stack/scripts/utils/dev_targets/remote_commands.mjs'));
-    await symlink(fileURLToPath(new URL('../proc/', owner)), context.fixture.path('apps/stack/scripts/utils/proc'), 'junction');
-  }
   for (const component of ['ui', 'cli', 'server']) {
     const directory = context.fixture.path('apps', component);
     await mkdir(directory, { recursive: true });
@@ -100,16 +89,16 @@ for (const contextSource of ['process', 'checkout']) test(`Vitest policy uses th
   let reader;
   const first = await withDependencyRefreshLock({ installDir: context.fixture.root, env: context.env }, ({ lockPath, owner }) => {
     const env = dependencyWriterEnv(lockPath, owner, context.env);
-    reader = launch(t, contextSource === 'process' ? { ...context, env } : context, contextSource,
+    reader = launch(t, { ...context, env }, 'process',
       ['vitest', 'run', '--config', 'vitest.source.config.ts', 'src/plain.test.ts'],
-      contextSource === 'process' ? { HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' } : { HAPPIER_BUILD_DEPENDENCY_CUSTODY: env.HAPPIER_BUILD_DEPENDENCY_CUSTODY });
+      { HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' });
     return Promise.race([reader.waiting, reader.closed]);
   });
   const finished = await reader.closed;
   assert.equal(first, finished, 'policy inspection must finish while its inherited writer still holds the view');
   assert.equal(finished.code, 0, finished.stderr);
   assert.equal(finished.result.policy.heavyClass, 'validation');
-  if (contextSource === 'process') assert.equal(finished.result.vitestProtected, true);
+  assert.equal(finished.result.vitestProtected, true);
   assert.ok(finished.result.vitestLoads > 0);
 });
 

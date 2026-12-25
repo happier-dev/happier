@@ -459,9 +459,6 @@ test('native command decision artifact is current and executes the canonical cla
   const root = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/\/$/, '');
   const cases = [
     { args: ['corepack', 'yarn', '-s', 'custom-command'], expectedHeavyClass: 'dependency-install' },
-    { args: ['node', 'scripts/workspaces/checkCommitTypeCoherence.mjs', '--base=HEAD^', '--tree=HEAD'], expectedHeavyClass: 'gate-type-coherence' },
-    { args: ['node', '--test', 'scripts/workspaces/checkCommitTypeCoherence.test.mjs'], expectedHeavyClass: 'validation' },
-    { args: ['node', '--test', 'scripts/workspaces/checkCommitTypeCoherence.test.mjs', 'scripts/workspaces/resolveTypeScriptCliInvocation.test.mjs'], expectedHeavyClass: 'compilation' },
     { args: ['node', '--test', 'packages/plugin-sdk/scripts/generateActionTypeMap.test.mjs'] },
     { args: ['node', '--test', 'scripts/generateActionTypeMap.test.mjs'], cwd: 'packages/plugin-sdk' },
     { args: ['node', '--test', 'apps/ui/scripts/generateBundledPluginUiArtifacts.test.mjs'] },

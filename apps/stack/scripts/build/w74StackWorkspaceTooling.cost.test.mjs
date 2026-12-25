@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
-import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +11,6 @@ import {
 } from "../utils/dev/watchSignature.mjs";
 import { recordStackRuntimeDaemonPid } from "../utils/stack/runtime_daemon_state.mjs";
 import { readWorkspaceComponentDependencyGraph } from "../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs";
-import { runLaneWorktreeCommand } from "../../../../scripts/workspaces/laneWorktree.mjs";
 
 async function measureFsConcurrency(fn) {
   let inFlight = 0;
@@ -122,45 +120,4 @@ test("readWorkspaceComponentDependencyGraph overlaps workspace package.json read
   );
   assert.ok(result.packageDirsByName.size >= 33);
   assert.ok(maxInFlight >= 8, `expected concurrent workspace package.json reads, observed maxInFlight=${maxInFlight}`);
-});
-
-test("runLaneWorktreeCommand sweep overlaps worktree disk-usage measurements while preserving output", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "w74-lane-wt-cost-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const mainRepo = join(root, "main");
-  await mkdir(mainRepo, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: mainRepo });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: mainRepo });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: mainRepo });
-  await writeFile(join(mainRepo, "README.md"), "hi\n");
-  execFileSync("git", ["add", "README.md"], { cwd: mainRepo });
-  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: mainRepo });
-  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: mainRepo, encoding: "utf8" }).trim();
-  const records = [];
-  for (let i = 0; i < 8; i++) {
-    const lane = `lane-${i}`;
-    const wt = join(root, `.${lane}`);
-    execFileSync("git", ["worktree", "add", "-q", "--detach", wt, "HEAD"], { cwd: mainRepo });
-    records.push({ lane, path: wt, base: head, createdAt: new Date(Date.now() - 3600_000).toISOString() });
-  }
-  await writeFile(join(mainRepo, ".git", "p03-lane-worktrees.json"), JSON.stringify(records));
-
-  let inFlight = 0;
-  let maxInFlight = 0;
-  const lines = [];
-  await runLaneWorktreeCommand({
-    args: ["sweep"],
-    repo: mainRepo,
-    measure: async () => {
-      inFlight += 1;
-      if (inFlight > maxInFlight) maxInFlight = inFlight;
-      await new Promise((r) => setTimeout(r, 15));
-      inFlight -= 1;
-      return 1024;
-    },
-    observe: () => ({ availableBytes: 100 * 1024 * 1024 * 1024 }),
-    write: (line) => lines.push(line),
-  });
-  assert.ok(lines.some((l) => l.includes("8 registered lane worktree(s)")));
-  assert.ok(maxInFlight >= 4, `expected concurrent lane worktree measurements, observed maxInFlight=${maxInFlight}`);
 });

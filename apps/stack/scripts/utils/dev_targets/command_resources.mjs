@@ -29,10 +29,6 @@ export const COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS = 4;
 // Qualifies the reservation without changing the historical project identity.
 export const COMMIT_TYPE_COHERENCE_SCOPED_PROJECT = '@scoped';
 
-export function coherenceAdmissionProjects(projects, { scope, compilerClass }) {
-  return scope === 'scoped' && compilerClass === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
-    ? [COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, ...projects] : projects;
-}
 // 2026-10-23 nl1 Linux x64 cold exports: one thread's conservative live-tree
 // VmHWM sum was 8,236,000 KiB; 47 threads' concurrent RSS peak was 32,907,788
 // KiB. At eight threads the larger warm-run RSS was 12,711,296 KiB. Piecewise
@@ -241,10 +237,6 @@ const UNKNOWN_ADMISSION_CPU_CORES = COLD_ADMISSION_CPU_CORES['package-dist'];
 export const FOCUSED_TEST_ADMISSION_CLASSES = Object.freeze(Object.keys(HEAVYWEIGHT_COMMAND_RESOURCES)
   .filter(className => HEAVYWEIGHT_COMMAND_RESOURCES[className].focusedTest));
 
-export function supportsFocusedTestTools(component, requiredTools) {
-  return !requiredTools || (component === 'apps/cli' && requiredTools === 'go');
-}
-
 // A host broker outlives catalog edits, so the client resolves the disk shape
 // from its current catalog and sends that on the wire; the broker's own
 // catalog then only has to know the stable disk shapes.
@@ -314,11 +306,6 @@ export function resolveColdAdmissionCpuCost(className) {
 
 export function usesElasticAdmissionWorkers(className) {
   return className === SOURCE_RELOAD_ADMISSION_CLASS || className === SOURCE_WEB_EXPORT_ADMISSION_CLASS;
-}
-
-export function resolveAdmissionCpuCores(cost, { totalCpuCores, workers, className } = {}) {
-  return Math.min(totalCpuCores, (usesElasticAdmissionWorkers(className) ? workers : undefined)
-    ?? (Number.isSafeInteger(cost) && cost > 0 ? cost : resolveColdAdmissionCpuCost(className)));
 }
 
 export const ADMISSION_CPU_WORKER_FLAGS = Object.freeze([

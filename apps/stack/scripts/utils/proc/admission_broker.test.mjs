@@ -2102,53 +2102,6 @@ test('legacy Playwright history prices only measured completions across entry po
   assert.equal(broker.recordedIdentityFloorKiB({ ...identity, entry: 'playwright' }), 11.5 * 1024 * 1024);
 });
 
-test('exact Vitest uses live host memory during setup, setup failure and the last test group', linux, async t => {
-  const { runTest } = await import('../../../../../scripts/testing/runExactTree.mjs');
-  captureRecoveryClock(t);
-  const gib = 1024 * 1024;
-  const peak = 5.25 * gib;
-  const identity = { className: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', projects: ['.'] };
-  const key = JSON.stringify([identity.className, identity.component, identity.entry, identity.projects]);
-  const { root } = await fixture(t, {
-    readMemory: () => ({ availableMemoryKiB: 16 * gib, totalMemoryKiB: 100 * gib,
-      hostAvailableMemoryKiB: 16 * gib, hostTotalMemoryKiB: 100 * gib }),
-    readSlotWorkingSetKiB: pid => pid === process.pid ? 2 * gib : null,
-  });
-  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [peak] }));
-  const vitest = fileURLToPath(new URL('../../../../../node_modules/vitest/vitest.mjs', import.meta.url));
-  const tests = ['unit.test.ts', 'last.integration.test.ts'];
-  await writeFile(join(root, 'vitest.config.mjs'), 'export default { test: { globals: true } };');
-  await writeFile(join(root, 'vitest.source.integration.config.ts'), 'export default { test: { globals: true } };');
-  await writeFile(join(root, tests[0]), "test('unit', () => expect(true).toBe(true));");
-  await writeFile(join(root, tests[1]), `
-    beforeEach(() => { if (process.env.FAIL_SETUP) throw new Error('fixture unavailable'); });
-    test('integration', async () => {
-      const { promisify } = await import('node:util');
-      const { execFile } = await import('node:child_process');
-      const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e',
-        "import { requestAdmissionSample } from '${new URL('./admission_client.mjs', import.meta.url).href}';" +
-        "console.log((await requestAdmissionSample(process.cwd())).reservedMemoryKiB);"]);
-      expect(Number(stdout)).toBe(${5.5 * gib});
-    });
-  `);
-  const result = await runAdmittedTask({ root, repoDir: root, env: { ...process.env }, floorKiB: 2 * gib,
-    settleStalledPayload: true, ...identity }, async env => {
-    const run = fail => runTest({ phase: 'GREEN', expected: 0, cwd: root, component: identity.component,
-      command: [process.execPath, vitest, 'run', ...tests], tests, env: { ...env, FAIL_SETUP: fail } });
-    // The unit group ran a body, but the integration group failed in setup.
-    await assert.rejects(run('1'), { code: 'exact-tree-test-setup-failed' });
-    await sampleHolderWorkingSet(root, t, 2 * gib);
-    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 5.5 * gib);
-    const duringSetup = await acquire(root, 4 * gib, t, { pid: 23166, noWait: true, cpuCost: 1 });
-    assert.equal((await duringSetup.next()).reason, 'HSTACK_MEMORY_BUSY');
-    await run('');
-    const resumed = await acquire(root, 4 * gib, t, { pid: 23166, noWait: true, cpuCost: 1 });
-    assert.equal((await resumed.next()).reason, 'HSTACK_MEMORY_BUSY');
-    return 0;
-  });
-  assert.equal(result, 0);
-});
-
 test('a live focused setup retains its keyed peak when the broker adopts its slot', linux, async t => {
   const gib = 1024 * 1024;
   const peak = 5.25 * gib;
@@ -5907,7 +5860,6 @@ test('S1b does not forecast an immediate compiler grant below the live emergency
   assert.equal(tightAnswer.placementFit, 'waiting');
 });
 
-
 test('S1b forecasts the release that makes a compiler reservation fit', { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   let now = Date.now();
@@ -5978,7 +5930,6 @@ test('S1b reports a wait behind an outstanding protected offer', { ...linux, tim
   assert.equal(placement.placementFit, 'waiting');
   held.socket.destroy();
 });
-
 
 test('a named placement sample does not wait behind a workspace-blocked job', { ...linux, timeout: 5_000 }, async t => {
   const { root } = await fixture(t);
@@ -6350,7 +6301,6 @@ test('a control stream EPIPE drops only that client and preserves broker admissi
   assert.equal(code, 0, stderr);
 });
 
-
 test('measured package floors fit at capacity and queued work resumes after release', linux, async t => {
   const floorKiB = HEAVYWEIGHT_COMMAND_RESOURCES['package-dist'].memoryKiB;
   const capacityKiB = 2 * floorKiB;
@@ -6703,35 +6653,6 @@ test('exact installation checks store capacity separately and counts a shared st
   assert.equal((await inspectWorkerDiskBudget(options)).admitted, true);
   const refused = await inspectWorkerDiskBudget({ ...options, reservations: new Map([['store', 1]]) });
   assert.deepEqual(refused.reservedCapacity, { device: 'store', requiredBytes: floor + install, availableBytes: floor + install - 1 });
-});
-
-test('paired exact disk wait fits after a sibling publishes the requested installation', linux, async t => {
-  const floor = 8_600_000_000;
-  const checkout = workerDiskAdditionalBytes('validation');
-  let declined;
-  const disk = request => {
-    declined = request;
-    return inspectWorkerDiskBudget({ ...request, commandClass: request.className,
-      observeFilesystem: () => ({ device: 'root', availableBytes: floor + checkout }) });
-  };
-  const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk });
-  const tree = 'd'.repeat(40);
-  const installIdentity = 'e'.repeat(64);
-  const workerRequest = join(root, 'request.json');
-  await writeFile(workerRequest, JSON.stringify({ revisionInstalls: { [tree]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } } }));
-  const env = { HAPPIER_STACK_STORAGE_DIR: root, TMPDIR: root, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root,
-    HAPPIER_GIT_WORKER_REQUEST: workerRequest, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(floor) };
-  const entry = fileURLToPath(new URL('../../../../../scripts/testing/runExactTree.mjs', import.meta.url));
-  const offer = () => runAdmissionCommand({ root, repoDir: root, cacheBaseDir: root, machine: 'fixture', env,
-    noWait: true, className: 'focused-validation', floorKiB: 10, command: process.execPath,
-    args: [entry, '--admitted', 'GREEN', tree], treeIds: [tree] });
-  assert.equal(await offer(), 75);
-  const dir = revisionInstallDir(join(root, 'source-revision-trees'), installIdentity);
-  await mkdir(join(dir, 'node_modules'), { recursive: true });
-  await writeFile(join(dir, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [] }));
-  assert.equal((await disk(declined)).admitted, true, 'the waiting offer must not require a second cold installation');
-  await writeFile(workerRequest, '{}');
-  assert.equal(await offer(), 75, 'older paired launches have no proof of a reusable installation');
 });
 
 test('an inherited cold install uses measured checkout blocks before refusing the write window', linux, async t => {
@@ -8005,7 +7926,6 @@ test('resident descendants offset floors once, including overlapping ancestor sl
   assert.deepEqual([...sharedRss.slotRssKiB], [[10, 80]], 'calibration records tree RSS independently of admission PSS credit');
 });
 
-
 test('host admission reports swapped-out pages and Shmem without charging them against live memory again', linux, async t => {
   const gib = 1024 * 1024;
   let swapFree = 12 * gib;
@@ -8192,7 +8112,6 @@ test('memory recovery does not reoffer unchanged workspace demand or duplicate c
   assert.equal(broker.status().sampleCount, settledSamples, 'unchanged workspace-only catch-up does not resample memory');
   await held.release();
 });
-
 
 test('slow recovery observations coalesce clock ticks, let status settle, and rearm for current waiters only', linux, async t => {
   const clock = captureRecoveryClock(t);

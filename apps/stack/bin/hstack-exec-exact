@@ -178,8 +178,6 @@ score_load_sample() {
 
 
 resolve_command_policy() {
-  # A direct test resolves its one command once.
-  [ "${direct_test-0}" != 1 ] || return 0
   policy_vitestConfig=
   policy_uiAssetPreparation=
   policy_admissionScript=
@@ -220,7 +218,6 @@ sibling_runs_dependency_reader() {
 }
 
 resolve_self_publisher_policy() {
-  if [ "${direct_test-0}" = 1 ]; then nested_worker_tool=$policy_workerTool; return 0; fi
   # The native probe already ran the manifest policy for this browser payload.
   if [ "${native_test_policy_resolved-0}" = 1 ] && [ "${policy_browserRunner-0}" = 1 ]; then
     nested_worker_tool=$policy_workerTool
@@ -297,63 +294,6 @@ try_run_self_dispatching_package_command() {
   exec "$@"
 }
 
-# A literal Vitest file in a sparse lane. The answer needs no installed packages,
-# so a lane without node_modules can start its own test from the package folder.
-is_sparse_focused_test() {
-  if [ -z "${sparse_focused_status-}" ]; then
-    sparse_focused_status=1
-    focused_component=${invoked_cwd#"$command_cwd_root/"}
-    case "$focused_component: $* " in
-      apps/*:*vitest*|packages/*:*vitest*)
-        run_dependency_free_node "$executor_repo_root/scripts/testing/lib/focusedWorktreeInput.mjs" \
-          --probe "$command_cwd_root" "$focused_component" "$@"
-        sparse_focused_status=$? ;;
-    esac
-  fi
-  return "$sparse_focused_status"
-}
-
-# A package type check from a lane takes a quick slot too, and compares with the lane's base.
-try_run_focused_typecheck() {
-  case "${invoked_cwd#"$command_cwd_root/"}: $* " in packages/protocol:*typecheck*) ;; *) return 1 ;; esac
-  # A linked worktree is a lane. The coordinating checkout holds everybody's edits.
-  [ -f "$command_cwd_root/.git" ] || return 1
-  node "$executor_repo_root/scripts/testing/runFocusedTypecheck.mjs" --probe "$command_cwd_root" packages/protocol "$@" || return 1
-  ensure_launcher_control_scope "$@"
-  HAPPIER_EXEC_CONFIG_PATH="$config_path" \
-    exec node "$executor_repo_root/scripts/testing/runFocusedTypecheck.mjs" --run "$command_cwd_root" packages/protocol
-}
-
-try_run_sparse_focused_test() {
-  [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "${CI-}" ] \
-    && [ "${command_mode-}" = auto ] && [ "${target_count-0}" -gt 0 ] \
-    && [ -z "$explicit_target" ] && [ "$control_stdin" = 0 ] && [ "$(uname -s 2>/dev/null || true)" = Linux ] || return 1
-  [ -n "${queue_first_option-}" ] || try_run_focused_typecheck "$@" || :
-  if is_sparse_focused_test "$@"; then :
-  else
-    [ "$sparse_focused_status" = 1 ] && return 1
-    exit "$sparse_focused_status"
-  fi
-  ensure_launcher_control_scope "$@"
-
-  # Carry the ordinary dispatcher's named environment to the same worker
-  # command. A caller's explicit `env` assignments retain precedence.
-  focused_environment=0
-  if [ "${1##*/}" = env ]; then shift; focused_environment=1; fi
-  for focused_name in $command_preparation_environment_names $command_payload_environment_names $command_vitest_environment_names; do
-    eval "focused_present=\${$focused_name+x}"
-    [ "$focused_present" = x ] || continue
-    eval "focused_value=\${$focused_name}"
-    set -- "$focused_name=$focused_value" "$@"
-    focused_environment=1
-  done
-  [ "$focused_environment" = 0 ] || set -- env "$@"
-  HAPPIER_EXEC_CONFIG_PATH="$config_path" \
-    exec node "$executor_repo_root/scripts/testing/runExactTree.mjs" --foreground \
-    --focused-worktree "$command_cwd_root" "$focused_component" \
-    ${queue_first_option:+--queue-first} -- "$@"
-}
-
 is_heavyweight_dispatch_class() {
   case "$1" in
     validation|targeted-validation|full-validation|dependency-install) return 0 ;;
@@ -407,7 +347,6 @@ refuse_controller_local_tests() {
   controller_local_test_context=$1
   shift
   if [ "${1-}" = -- ]; then shift; fi
-  if [ "$direct_test" = 1 ]; then return 0; fi
   [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] \
     && [ "$(uname -s 2>/dev/null || true)" = Linux ] && host_routes_commands || return 0
   if [ "$routing_include_local" != 0 ] \
@@ -603,186 +542,6 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
   "$heavyweight_admission_runner" "$heavyweight_admission_root" "$heavyweight_admission_class" "$heavyweight_admission_machine" "$@"
 fi
 
-# A clean shared checkout sets `happier.directTests`. Its named tests run here,
-# from its own files, without routing, synchronization or an admission queue.
-# Runs start in order of arrival, as soon as the host has memory for one more.
-# Nothing here reads a Stack configuration, so no other checkout can be chosen.
-direct_test=0
-
-# Prints the memory that is free after every running test has grown to its usual size.
-# A test needs up to 3 GB (measured: 2.3 GB) and takes seconds to get there.
-direct_test_free_kib() {
-  direct_test_free=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
-  for direct_test_run in "$direct_test_state"/running/*; do
-    [ -f "$direct_test_run" ] || continue
-    # An unlocked record belongs to a run that ended.
-    if flock -n "$direct_test_run" true; then rm -f "$direct_test_run"; continue; fi
-    direct_test_used=0
-    { read -r direct_test_cgroup < "$direct_test_run" && read -r direct_test_used < "/sys/fs/cgroup$direct_test_cgroup/memory.current"; } 2>/dev/null || :
-    direct_test_growth=$((3145728 - direct_test_used / 1024))
-    [ "$direct_test_growth" -le 0 ] || direct_test_free=$((direct_test_free - direct_test_growth))
-  done
-  printf '%s\n' "$direct_test_free"
-}
-
-# Each waiter locks its own numbered record and waits for the lock of the one before it.
-# The kernel releases a record when its launcher ends, however it ends.
-wait_for_direct_test_turn() {
-  direct_test_state=$repo_root/.git/direct-tests
-  mkdir -p "$direct_test_state/waiting" "$direct_test_state/running" || return 1
-  exec 7>>"$direct_test_state/arrival.lock" && flock 7 || return 1
-  direct_test_ticket=$(date +%s%N)-$$
-  exec 8>"$direct_test_state/waiting/$direct_test_ticket" && flock 8 || return 1
-  exec 7>&-
-  direct_test_announced=
-  while :; do
-    direct_test_ahead=0
-    for direct_test_waiter in "$direct_test_state"/waiting/*; do
-      [ "${direct_test_waiter##*/}" != "$direct_test_ticket" ] || break
-      direct_test_ahead=$((direct_test_ahead + 1))
-      direct_test_previous=$direct_test_waiter
-    done
-    [ "$direct_test_ahead" != 0 ] || break
-    if [ -z "$direct_test_announced" ]; then
-      printf '[preferred-execution] waiting, %s before you. Keep this run: a second one goes to the end of the line.\n' "$direct_test_ahead" >&2
-      direct_test_announced=1
-    fi
-    flock "$direct_test_previous" rm -f "$direct_test_previous" 8>&-
-  done
-  if [ -r /proc/meminfo ]; then
-    direct_test_announced=
-    while :; do
-      direct_test_floor=$(git -C "$repo_root" config --local --int happier.directTestFreeMemory) || direct_test_floor=10
-      direct_test_free=$(direct_test_free_kib) || return 1
-      [ "$direct_test_free" -lt $(((direct_test_floor + 3) * 1048576)) ] || break
-      [ -n "$direct_test_announced" ] || printf '[preferred-execution] you are next; waiting for memory (%s GB free, this host keeps %s GB)\n' \
-        "$((direct_test_free / 1048576))" "$direct_test_floor" >&2
-      direct_test_announced=1
-      sleep 1 8>&-
-    done
-  fi
-  exec 9>"$direct_test_state/running/$direct_test_ticket" && flock 9 || return 1
-  HAPPIER_TEST_PROCESS_SCOPE=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
-  printf '%s\n' "$HAPPIER_TEST_PROCESS_SCOPE" >&9
-  rm -f "$direct_test_state/waiting/$direct_test_ticket"
-  exec 8>&-
-  # Test workers end by signal and leave their folders behind. Removing those reads every process
-  # of the host, so one pass at a time does it for all runs, and no test waits for it.
-  case "$HAPPIER_TEST_PROCESS_SCOPE" in
-    *.scope)
-      export HAPPIER_TEST_PROCESS_SCOPE
-      ( exec 9>&-; exec flock -n "$direct_test_state/reclaim.lock" /bin/bash "$script_dir/../scripts/utils/dev_targets/remote_execution_custody.sh" \
-        reap-test-temp-roots - - ) </dev/null >/dev/null 2>&1 & ;;
-    *) unset HAPPIER_TEST_PROCESS_SCOPE ;;
-  esac
-}
-
-run_direct_test() {
-  [ "$command_repo_explicit" = 0 ] && [ -z "$explicit_target$runtime_build_target${CI-}" ] \
-    && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] && [ -d "$repo_root/.git" ] \
-    && [ "$(git -C "$repo_root" config --local --bool happier.directTests 2>/dev/null)" = true ] || return 0
-  if [ "${HSTACK_DIRECT_TEST-}" = '' ]; then
-    # Agents' shells often lack the user's own bin directory.
-    if ! command -v pnpm >/dev/null 2>&1 && [ -x "${HOME-}/.local/bin/pnpm" ]; then
-      PATH=$HOME/.local/bin:$PATH
-      export PATH
-    fi
-    HSTACK_DIRECT_TEST=started
-    export HSTACK_DIRECT_TEST
-    jobs_scope_memory_max=$(git -C "$repo_root" config --local happier.directTestMemory) || jobs_scope_memory_max=8G
-    if [ "$explicit_relative_cwd_set" = 1 ]; then set -- "--cwd=$explicit_relative_cwd" "$@"; fi
-    exec_in_new_jobs_scope /bin/sh "$launcher_path" "$@"
-  fi
-  # A launcher started by the command follows its ordinary rules inside this scope.
-  [ "$HSTACK_DIRECT_TEST" = started ] || return 0
-  HSTACK_DIRECT_TEST=running
-  direct_test_command=$*
-  if [ "${1-}" = -- ]; then shift; fi
-  # `pnpm --dir apps/ui` and `--cwd=apps/ui` name the same package. The policy reads its test selection from the second form.
-  case "${1-}:${2-}" in
-    pnpm:--dir|pnpm:-C)
-      if [ "$invoked_cwd" = "$repo_root" ] && [ -f "$repo_root/${3-}/package.json" ]; then
-        explicit_relative_cwd=$3 explicit_relative_cwd_set=1 invoked_cwd=$repo_root/$3
-        shift 3
-        set -- pnpm "$@"
-      fi ;;
-  esac
-  resolve_command_policy "$@"
-  # Only the package-policy owner reads a script's or shell batch's phases.
-  case "$policy_command:${policy_hasScript-0}" in sh:*|bash:*|*:1) resolve_self_publisher_policy "$@" ;; esac
-  if [ "${policy_testRunner-0}" != 1 ] || [ "${policy_browserRunner-0}" = 1 ] || [ "$policy_localCompile" = 1 ]; then
-    [ "$policy_localCompile" = 1 ] || [ "${policy_testRunner-0}" = 1 ] || return 0
-    printf '[preferred-execution] HSTACK_DIRECT_TESTS_ONLY: this checkout runs named tests only: %s\nName the test files, or put --worker before -- to run a whole group on a worker. Browser runs, builds and type checks do not run on this host; the type check runs after landing.\n' \
-      "$direct_test_command" >&2
-    exit 1
-  fi
-  # These tests read built packages. Somebody always has Protocol open here, so each run would build all of them.
-  case "$policy_kind:$policy_component" in
-    runtime:apps/cli|runtime:apps/ui|runtime:packages/tests)
-      printf '[preferred-execution] HSTACK_DIRECT_TESTS_ONLY: this Vitest config needs every package built, or it is missing: %s\nUse a config that reads package sources (vitest.config.ts; for CLI integration tests vitest.source.integration.config.ts), or put --worker before --. A config of your own belongs beside vitest.config.ts: import base from "./vitest.config"; export default { ...base, plugins: [yours, ...(base.plugins ?? [])] }.\n' \
-        "$direct_test_command" >&2
-      exit 1 ;;
-  esac
-  queue_first_option=
-  if command -v flock >/dev/null 2>&1; then wait_for_direct_test_turn || exit 1; fi
-  # A configuration inherited from the caller's Stack describes another checkout.
-  unset HAPPIER_EXEC_CONFIG_PATH HAPPIER_HSTACK_EXECUTION HAPPIER_HSTACK_DISPATCH_CONTROL
-  # Vitest's native transformers start a thread per CPU core in several pools. On a many-core
-  # host that is over 500 threads per run, which cost more system time than the test itself.
-  export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-8}" TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-4}"
-  # pnpm asks for huge pages. With fragmented memory the kernel then moves pages around for up to
-  # 20 CPU seconds per run. Switching them off in pnpm covers everything it starts.
-  export MIMALLOC_ALLOW_THP="${MIMALLOC_ALLOW_THP:-0}"
-  # Most readers of these logs are agents: leave out what is the same in every run.
-  export VITE_CONFIG_NATIVE_IGNORE_WARNING=true
-  use_direct_test_module_cache
-  direct_test=1
-  run_local "$@"
-}
-
-# All runs share the modules that Vitest transformed, in one folder per set of installed dependencies.
-# Every ten minutes one run starts the trim that keeps this within its size; no test waits for it.
-use_direct_test_module_cache() {
-  direct_test_modules=$repo_root/.git/direct-tests/modules
-  direct_test_install=$(cksum < "$repo_root/node_modules/.pnpm/lock.yaml" 2>/dev/null | tr ' ' -)
-  export VITEST_FS_MODULE_CACHE_PATH="$direct_test_modules/${direct_test_install:-unknown}"
-  # Vitest records the lockfile in this file, and deletes the whole folder when a run finds another one. A test
-  # that starts its own Vitest in a temporary folder finds none. A folder in its place turns that off.
-  mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
-  if [ -z "$(find "$direct_test_modules/trimmed" -mmin -10 2>/dev/null)" ]; then
-    touch "$direct_test_modules/trimmed"
-    ( exec 9>&-; exec nice -n 19 node -e 'import(process.argv[1]).then(owner => owner.trimSharedModuleCache(process.argv[2]))' \
-      "$repo_root/scripts/testing/lib/quickRunModuleCache.mjs" "$direct_test_modules" ) </dev/null >/dev/null 2>&1 &
-  fi
-}
-
-# Sends one test command of a direct-test checkout to the workers, with every open edit of the
-# checkout. The exact-tree runner captures the folder and chooses the worker.
-run_direct_test_on_worker() {
-  worker_tools=
-  while :; do
-    case "${1-}" in
-      --required-tools=?*) worker_tools=$1 ;;
-      --cwd=?*) invoked_cwd=$repo_root/${1#--cwd=} ;;
-      --) shift; break ;;
-      *) validate_launcher_payload "$@"; break ;;
-    esac
-    shift
-  done
-  worker_config=$(git -C "$repo_root" config --local --path happier.workerConfig) || {
-    printf '%s\n' '[preferred-execution] --worker needs the dev-targets.json that names the workers: git config happier.workerConfig <file>' >&2
-    exit 1
-  }
-  worker_component=${invoked_cwd#"$repo_root"}
-  worker_component=${worker_component#/}
-  case "${1-}:${2-}" in
-    pnpm:--dir|pnpm:-C) worker_component=${worker_component:+$worker_component/}$3; shift 3; set -- pnpm "$@" ;;
-  esac
-  HAPPIER_EXEC_CONFIG_PATH=$worker_config \
-    exec node "$repo_root/scripts/testing/runExactTree.mjs" --foreground \
-    --focused-worktree "$repo_root" "${worker_component:-.}" ${worker_tools:+"$worker_tools"} -- "$@"
-}
-
 mark_public_typecheck_dispatch() {
   # Host selection alone does not authorize finite implementation tasks.
   case "${policy_script-}" in
@@ -791,30 +550,6 @@ mark_public_typecheck_dispatch() {
       export HAPPIER_TYPECHECK_DISPATCHED
       ;;
   esac
-}
-
-direct_test_is_prepared() {
-  [ -s "$direct_test_record" ] && direct_test_changed=$(tr '\n' '\0' < "$direct_test_record" \
-    | xargs -0 sh -c 'record=$1; shift; exec find "$@" -newer "$record" -print -quit' - "$direct_test_record" 2>/dev/null) \
-    && [ -z "$direct_test_changed" ]
-}
-
-# Runs the preparation unless the files it read and produced last time are all unchanged.
-prepare_direct_test() {
-  direct_test_record=$repo_root/.git/direct-tests/prepared-$(printf '%s ' "$@" | cksum | tr ' ' -)
-  if direct_test_is_prepared; then return 0; fi
-  # Runs that need the same preparation wait for the first one's.
-  if command -v flock >/dev/null 2>&1; then
-    exec 6>"$direct_test_record.lock" && flock 6 || return 1
-    if direct_test_is_prepared; then exec 6>&-; return 0; fi
-  fi
-  # The record gets the time before the preparation, so an edit made meanwhile counts as new.
-  direct_test_start=$(date +%s.%N)
-  "$@" "--record=$direct_test_record.$$" 6>&- || return $?
-  if [ -s "$direct_test_record.$$" ]; then
-    touch -d "@$direct_test_start" "$direct_test_record.$$" && mv -f "$direct_test_record.$$" "$direct_test_record"
-  fi
-  exec 6>&-
 }
 
 # Keep one preparation argv for both ordinary validation and a sparse
@@ -830,7 +565,6 @@ run_local_command() {
       "--repo-dir=$local_preparation_repo" ${local_focused_preparation:+"$local_focused_preparation"} \
       ${local_vitest_config:+"--vitest-config=$local_vitest_config"} \
       ${policy_uiAssetPreparation:+"--ui-asset-preparation=$policy_uiAssetPreparation"} "$@"
-    if [ "$local_command_mode:$direct_test" = prepare:1 ]; then prepare_direct_test "$@"; return; fi
   fi
   if [ -n "$local_test_lender" ]; then
     set -- node "$script_dir/../scripts/utils/dev_targets/remote_validation_dependency_view.mjs" \
@@ -890,7 +624,6 @@ run_local() {
   local_prepare_command=0
   local_test_lender=
   local_bootstrap_script=
-  local_bootstrap_stamp=
   local_preparation_script=
   if [ "${HAPPIER_HSTACK_EXECUTION-}" != 1 ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ]; then
     local_prepare_command=1
@@ -949,7 +682,7 @@ run_local() {
   local_focused_preparation=
   local_vitest_config=
   if [ -n "$heavyweight_local_class" ] \
-    && { [ "$direct_test" = 1 ] || heavyweight_focused_test_class "$heavyweight_local_class"; } \
+    && heavyweight_focused_test_class "$heavyweight_local_class" \
     && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] && [ -z "${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ] \
     && [ -z "${HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT-}" ]; then
     local_focused_test=1
@@ -966,7 +699,7 @@ run_local() {
     [ "$local_preparation_component" != . ] || local_preparation_component=
     local_preparation_repo=${command_repo_root:-$repo_root}
     if [ "$policy_bootstrap" = 1 ] || [ "$policy_commandClass" = targeted-validation ]; then
-      [ "${direct_test-0}" = 1 ] || printf '[preferred-execution] waiting for local validation preparation (kind=%s, component=%s); payload admission follows preparation\n' "$policy_kind" "${local_preparation_component:-.}" >&2
+      printf '[preferred-execution] waiting for local validation preparation (kind=%s, component=%s); payload admission follows preparation\n' "$policy_kind" "${local_preparation_component:-.}" >&2
     fi
     local_preparation_tools=$local_preparation_repo
     # Only the native-source-test class rules out child processes that may
@@ -989,43 +722,20 @@ run_local() {
       local_preparation_script="$local_preparation_tools/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"
       [ -f "$local_preparation_script" ] || local_preparation_script="$script_dir/../scripts/utils/dev_targets/remote_validation_preparation.mjs"
     fi
-    # The lockfile and workspace manifests decide the installation. A direct
-    # test rechecks the installed tree only after one of them changed.
-    if [ "$direct_test" = 1 ]; then
-      local_bootstrap_stamp=$local_preparation_repo/.git/direct-tests/installed
-      if [ -f "$local_bootstrap_stamp" ] && [ -d "$local_preparation_repo/node_modules" ]; then
-        local_bootstrap_changed=0
-        for local_bootstrap_input in pnpm-lock.yaml pnpm-workspace.yaml package.json node_modules/.modules.yaml; do
-          [ "$local_bootstrap_stamp" -nt "$local_preparation_repo/$local_bootstrap_input" ] || local_bootstrap_changed=1
-        done
-        [ "$local_bootstrap_changed" = 1 ] || local_bootstrap_script=
-      fi
-      # Only UI, CLI and Server sources have files to prepare for a source test.
-      if [ "$policy_kind" = source-test ]; then
-        case "$local_preparation_component" in packages/tests|apps/*) ;; packages/*) local_preparation_script= ;; esac
-      fi
-    fi
     if [ -n "$local_bootstrap_script" ]; then
       local_bootstrap_followup=
-      # The preparation below builds what a named test needs; its Server clients come with the installation.
-      local_bootstrap_tools_only=
-      if [ -n "$local_bootstrap_stamp" ]; then : > "$local_bootstrap_stamp.$$" || exit 1; fi
-      [ "$direct_test" = 0 ] || local_bootstrap_tools_only=--tools-only
       if [ -n "$local_preparation_script" ] && [ -z "$command_repo_root" ]; then
         local_bootstrap_followup=--workspace-preparation-follows
       fi
       node "$local_bootstrap_script" \
         "--validation-kind=$policy_kind" "--component-relative-dir=$local_preparation_component" \
         "--repo-dir=$local_preparation_repo" --execution-placement=local \
-        ${local_bootstrap_tools_only:+"$local_bootstrap_tools_only"} \
         ${local_bootstrap_followup:+"$local_bootstrap_followup"} || exit $?
-      # The stamp must not be newer than an input that changed during this check.
-      if [ -n "$local_bootstrap_stamp" ]; then mv -f "$local_bootstrap_stamp.$$" "$local_bootstrap_stamp"; fi
     fi
     if [ -z "$local_test_lender" ]; then
       if [ -n "$local_preparation_script" ]; then run_local_command prepare || exit $?; fi
       if [ "$policy_bootstrap" = 1 ] || [ "$policy_commandClass" = targeted-validation ]; then
-        [ "${direct_test-0}" = 1 ] || printf '[preferred-execution] local validation preparation ready (kind=%s, component=%s)\n' "$policy_kind" "${local_preparation_component:-.}" >&2
+        printf '[preferred-execution] local validation preparation ready (kind=%s, component=%s)\n' "$policy_kind" "${local_preparation_component:-.}" >&2
       fi
     fi
     # A local payload consumes its checkout's installed tree for its whole run,
@@ -1042,7 +752,7 @@ run_local() {
     local_focused_cpu=$(heavyweight_cpu_cores "$heavyweight_local_class" "$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf 1)") || exit 1
     if [ -z "${HAPPIER_VITEST_GOVERNOR_MAX_WORKERS-}" ]; then HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=$local_focused_cpu; export HAPPIER_VITEST_GOVERNOR_MAX_WORKERS; fi
     if [ -z "${GOMAXPROCS-}" ]; then GOMAXPROCS=$local_focused_cpu; export GOMAXPROCS; fi
-    [ "${direct_test-0}" = 1 ] || printf '[preferred-execution] focused test run (class=%s) starts without the admission queue\n' "$heavyweight_local_class" >&2
+    printf '[preferred-execution] focused test run (class=%s) starts without the admission queue\n' "$heavyweight_local_class" >&2
   fi
   # CI owns its local executor's capacity and does not rely on the developer
   # jobs slice. Placed workers and explicit admission descendants retain their
@@ -1190,18 +900,6 @@ project_inherited_command_environment() {
     eval "inherited_value=\${$inherited_name}"
     projected_command_environment="$projected_command_environment export $inherited_name=$(quote_remote "$inherited_value");"
   done
-}
-
-run_controller_coalesced() {
-  coalesced_command=$(quote_remote "$launcher_path")
-  [ -z "$explicit_target" ] || coalesced_command="$coalesced_command --allow-target $(quote_remote "--target=$explicit_target")"
-  coalesced_command="$coalesced_command$explicit_remote_restart_options --"
-  for coalesced_argument in "$@"; do
-    coalesced_command="$coalesced_command $(quote_remote "$coalesced_argument")"
-  done
-  exec node "$script_dir/../scripts/utils/dev_targets/controller_coalescing.mjs" \
-    "$repo_root" "$invoked_cwd" 1 \
-    "$controller_coalescing_environment_names" "$coalesced_command" "$coalescing_mode"
 }
 
 explicit_remote_restart_options=
@@ -1415,13 +1113,6 @@ validate_launcher_payload() {
 
 yarn_predecessor=
 
-if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ]; then
-  if [ "${1-}" = --worker ] && [ "$(git -C "$repo_root" config --local --bool happier.directTests 2>/dev/null)" = true ]; then
-    shift
-    run_direct_test_on_worker "$@"
-  fi
-  case "${1-}" in ''|--local|--heavyweight-admission) ;; *) run_direct_test "$@" ;; esac
-fi
 if [ "${1-}" = --local ]; then
   if [ -n "$explicit_target" ]; then
     printf '%s\n' '[preferred-execution] --target and --local cannot be combined' >&2
@@ -1517,8 +1208,7 @@ fi
 # Explicit target/local requests retain their established placement semantics.
 if [ "${1-}" = -- ]; then shift; fi
 command_cwd_root=${command_repo_root:-$repo_root}
-if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "$explicit_target" ] && [ "$explicit_relative_cwd_set" != 1 ] \
-  && ! is_sparse_focused_test "$@"; then
+if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "$explicit_target" ] && [ "$explicit_relative_cwd_set" != 1 ]; then
   try_run_self_dispatching_package_command "$@"
 fi
 case "$invoked_cwd" in
@@ -1707,7 +1397,6 @@ fi
 
 # Re-entry must precede sibling replica preparation, so it does not bootstrap twice.
 [ -z "$command_repo_root" ] || ensure_launcher_control_scope "$@"
-try_run_sparse_focused_test "$@"
 if [ -n "$command_repo_root" ]; then
   command_executor_config_path=$config_path
   yarn_predecessor=$(node --input-type=module -e '
@@ -1834,20 +1523,6 @@ if [ "$policy_placement" = primary-only ]; then
     exit 1
   fi
   run_local -- "$@"
-fi
-# Entry-loads reuse a running result. Identical typechecks share one fresh
-# follower: a caller arriving during a run gets the next run, never the older
-# one (2026-11-16: up to 7 concurrent identical apps/ui typechecks, 15-40 GiB
-# each). Other commands dispatch directly; they have no shared result.
-coalescing_mode=
-case "$policy_heavyClass" in
-  entry-loads) coalescing_mode=reuse-running ;;
-  compilation|compilation-*) coalescing_mode=fresh-follower ;;
-esac
-if [ "$select_git_worker" = 0 ] && [ -z "$queue_first_option" ] && [ -n "$coalescing_mode" ] && [ "${HAPPIER_CONTROLLER_COALESCED-}" != 1 ] && [ -z "$command_repo_root" ] \
-    && [ "$explicit_tty" != 1 ] && [ "$control_stdin" != 1 ] \
-    && [ -z "$runtime_build_target" ] && [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
-  run_controller_coalesced "$@"
 fi
 if [ "$select_git_worker" = 0 ] && [ "${policy_workspaceSync-1}" != 0 ] && ! command -v mutagen >/dev/null 2>&1; then
   printf '%s\n' '[preferred-execution] controller synchronization requires mutagen on PATH; install Mutagen or restore the controller PATH before remote execution' >&2

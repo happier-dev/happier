@@ -4,7 +4,7 @@ import { projectRemoteGuestCliPayloadEnvironment } from '../../runtime/shared/so
 export { projectRemoteGuestCliPayloadEnvironment };
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { existsSync, readFileSync, readdirSync, statSync, writeSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -33,7 +33,7 @@ import { resolveRemoteValidationPlacementClass } from './validation_preparation_
 import { readShellCommandLines, readShellCommandPrefix, workspaceBuildCommands, workspaceBuildSequence } from './shell_command_sequence.mjs';
 import { HOST_ADMISSION_OBSERVATION, HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
 import { COMPILER_NATIVE_TEST_FILES, COMPILER_TEST_SUITES, refineCompilerSuiteSelection, sourceTestNativeScope } from './compiler_test_suites.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, VITEST_HEARTBEAT_RUNNER, isTypeScriptCompilationClass, resolveHeavyweightMemoryFloorKiB, resolvePlaywrightUiAdmissionClass, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
+import { FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, VITEST_HEARTBEAT_RUNNER, resolveHeavyweightMemoryFloorKiB, resolvePlaywrightUiAdmissionClass, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
 export { HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS } from './command_resources.mjs';
 
 // Both dispatchers evaluate this policy. The native artifact is generated once,
@@ -43,7 +43,7 @@ export { HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOU
 // not travel to the worker and must not split an otherwise identical command.
 // The shared job runs with its leader's agent socket, scratch and runtime dirs,
 // so SSH_AUTH_SOCK, TMPDIR and XDG_RUNTIME_DIR are not part of its identity;
-// PATH participates through the tools it resolves (controller_coalescing.mjs).
+// PATH participates through the tools it resolves.
 const COMMAND_ENVIRONMENT = Object.freeze({
   preparation: ['HAPPIER_STACK_SKIP_REFRESH_DEPS', 'HAPPIER_STACK_DISABLE_REFRESH_DEPS', 'HAPPIER_CLI_TEST_SKIP_BUILD'],
   payload: ['HAPPIER_TYPESCRIPT_COMPILER', 'GOMAXPROCS', 'HAPPIER_TYPECHECK_LOCATIONS_ONLY', 'HAPPIER_TYPECHECK_SELECTION',
@@ -387,11 +387,6 @@ const FINAL_COMMAND_RULES = [
   { when: { nativeTest: ['1'], admissionWrapper: ['0'], heavyClass: ['validation'], nativeCompilerSuite: ['1'] }, set: { heavyClass: 'compilation' } },
   { when: { component: ['.'], script: ['test:tooling:self'], admissionWrapper: ['0'], heavyClass: ['validation'] }, set: { heavyClass: 'compilation' } },
   { when: { heavyClass: HEAVYWEIGHT_COMPILE_CLASSES }, set: { localCompile: '1' } },
-  // Private-index trees belong to this source checkout. Admit its complete
-  // compiler workload locally without the general controller compile refusal.
-  { when: { command: ['node', 'nodejs'], nativeTest: ['0'], entryRepositoryPath: ['scripts/workspaces/checkCommitTypeCoherence.mjs'] },
-    set: { ...validation, kind: 'typecheck', placement: 'primary-only',
-      commandClass: 'full-validation', heavyClass: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, localCompile: '0', selfPublisher: '1' } },
   { when: { placement: ['primary-only'], generator: ['1'] }, set: { commandClass: 'tracked-source-writer' } },
   // Input writers must repair inconsistent lockfiles before frozen preparation
   // can succeed. Keep their writes on the source authority and serialize them
@@ -762,18 +757,6 @@ function staticDirectoryCommand(sequence, options) {
   return { args, cwd, repoRoot };
 }
 
-function exactShellPlan(args, options) {
-  if (!['sh', 'bash'].includes(commandBasename(args[0])) || !['-c', '-lc'].includes(args[1])) return;
-  // The Today contract passes its file as a final positional argument. Only
-  // inspect the literal command prefix, without expanding the shell.
-  const script = args[2]?.replace(/\s+"\$[1-9]"\s*$/u, '') ?? '';
-  const sequence = workspaceBuildSequence(script);
-  const payload = sequence?.commands.length === 1
-    ? { args: sequence.commands[0], ...options }
-    : staticDirectoryCommand(sequence, options);
-  return { script, sequence, payload };
-}
-
 function initialCommandPolicy(facts) {
   return applyCommandRules(facts, COMMAND_RULES, { ...DEFAULT_COMMAND_POLICY });
 }
@@ -869,61 +852,11 @@ function isDirectShellCommand(args) {
     ...REMOTE_COMMAND_CLASSIFICATION.packageManagerCommands].includes(commandBasename(args[0]));
 }
 
-function exactCommandPolicy(args, options) {
-  const facts = normalizeCommandArguments(args, options.cwd, options.repoRoot);
-  const policy = initialCommandPolicy(facts);
-  applyComponentRules(facts, policy, options.repoRoot);
-  // runAdmittedPhase prepares Vitest as a source test even when the sparse
-  // submitter lacks the config that ordinary placement would inspect.
-  if (policy.workerTool === 'vitest') policy.kind = 'source-test';
-  // A shard of an unfiltered compiler suite can still execute the compiler.
-  // The shard environment controls distribution, not file selection.
-  const fullCompilerSuite = policy.compilerSuite === '1' && facts.vitestArguments.every(arg => arg === 'run');
-  const compilerClass = policy.kind === 'typecheck' || policy.heavyClass === 'package-dist' || fullCompilerSuite
-    ? policy.heavyClass : undefined;
-  return { facts, policy, compilerClass, fullCompilerSuite };
-}
-
-// A prepared checkout can still launch a typecheck or install during the
-// payload. A build writes its outputs a little at a time once the checkout is
-// prepared (nl3 2026-12-23: an exact CLI build wrote 5-20 MiB/min for 50 min),
-// so like a test it gives back its install space after setup.
-export function exactPayloadWrites(args, { repoRoot, cwd, resourceClass, validationKind }) {
-  if (validationKind === 'typecheck' || resourceClass === 'runtime-build') return true;
-  const options = { repoRoot, cwd };
-  const payload = exactShellPlan(args, options)?.payload ?? { args, ...options };
-  const { facts, policy } = exactCommandPolicy(payload.args, payload);
-  if (policy.payloadDiskWrites === '1' || policy.commandClass === 'dependency-install' || policy.commandClass === 'dependency-input-writer'
-    || policy.kind === 'typecheck') return true;
-  // The external authoring fixture runs a package install inside its test.
-  return facts.entryRepositoryPath === 'packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'
-    || (facts.component === 'packages/plugin-ui' && facts.script.startsWith('test:external-authoring:'));
-}
-
-function exactCompilerPreparation(steps) {
-  if (!steps.every(({ policy }) => policy.kind === 'typecheck')) return {};
-  return {
-    validationKind: 'typecheck',
-    ...(steps.some(({ facts }) => facts.component === 'apps/ui') ? { prepareUiCompilerBundles: true } : {}),
-  };
-}
-
 // Reporter flags can only be passed to a Vitest executable with known argv.
 function directVitestFacts(args, cwd) {
   const facts = normalizeCommandArguments(args, cwd, COMMAND_REPO_ROOT);
   if (facts.command === 'vitest' || (['vitest.mjs', 'run-vitest-with-heartbeat.mjs'].includes(facts.entry)
     && (['node', 'nodejs', 'tsx'].includes(facts.command) || facts.managerNode === '1'))) return facts;
-}
-
-export function isDirectVitestCommand(args, cwd) {
-  return Boolean(directVitestFacts(args, cwd));
-}
-
-function packageVitestFacts(args, component) {
-  const facts = directVitestFacts(args, component);
-  if (!facts || facts.resolverOverride !== '0' || facts.component !== component
-    || facts.managerCwd || facts.workspace || facts.binaryContext?.workspace) return;
-  return facts;
 }
 
 // Replica writes never return to the checkout that supplied the test.
@@ -932,83 +865,12 @@ function writesTestSources(facts) {
     || Object.keys(facts.commandEnvironment ?? {}).some(name => name.startsWith('UPDATE_'));
 }
 
-// Keep option values (notably -t and --config) out of file selection. The
-// caller may need the original positions to omit new files on a baseline.
-export function directVitestSelection(args, component, { readOnly = false } = {}) {
-  const facts = packageVitestFacts(args, component);
-  if (!facts || (readOnly && writesTestSources(facts))) return;
-  const tokens = facts.vitestArguments;
-  const offset = args.length - tokens.length;
-  const indices = [];
-  const filters = ['related', 'watch', 'dev'].includes(tokens[0]) ? []
-    : namedTestPositionals(tokens, index => indices.push(offset + index));
-  const config = tokens.some(arg => arg === '--config' || arg.startsWith('--config=') || arg.startsWith('-c'))
-    ? facts.config : undefined;
-  return { config, filters, indices };
-}
-
 // Only a direct run rooted in the prepared package has an unambiguous config.
 export function resolveDirectVitestConfig(args, component, cwd = component) {
   const facts = directVitestFacts(args, cwd);
   if (!facts || facts.resolverOverride !== '0' || facts.workspace || facts.binaryContext?.workspace
     || posix.join(facts.component, facts.managerCwd.replaceAll('\\', '/')) !== component) return;
   return facts.config;
-}
-
-export function resolveExactTreeRunnerPlacement(commandArgs, options) {
-  const { resourceClass: declaredClass, readTestSources } = options;
-  const component = options.cwd?.split('/').slice(0, 2).join('/');
-  const validationClass = declaredClass ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[component]
-    ?? 'focused-validation');
-  if (!commandArgs.length) return { resourceClass: validationClass };
-  let args = commandArgs;
-  const shell = exactShellPlan(commandArgs, options);
-  if (shell) {
-    const { script, sequence, payload } = shell;
-    if (!payload) {
-      // A redirected build can run before an opaque failure handler. Only
-      // inspect the literal first command when the full chain is unknown.
-      let commands = script.includes('#') ? undefined : sequence?.commands;
-      if (!commands) {
-        const redirect = script.indexOf('>');
-        if (redirect < 0) return { resourceClass: validationClass };
-        const prefix = script.slice(0, redirect).replace(/\s+\d+$/u, '');
-        commands = workspaceBuildSequence(prefix)?.commands;
-        if (commands?.length !== 1) return { resourceClass: validationClass };
-      }
-      if (!commands.every(isDirectShellCommand)) return { resourceClass: validationClass };
-      const steps = commands.map(step => exactCommandPolicy(step, options));
-      return {
-        resourceClass: declaredClass ?? (largestHeavyweightClass(...steps.map(step => step.compilerClass)) || validationClass),
-        ...(sequence ? exactCompilerPreparation(steps) : {}),
-      };
-    }
-    args = payload.args;
-    options = payload;
-  }
-  // Exact placement precedes dependency preparation. Compiler and Vitest
-  // refinements belong to the judged tree, not the controller checkout.
-  const { facts, policy, compilerClass, fullCompilerSuite } = exactCommandPolicy(args, options);
-  // Sparse callers can omit apps/cli. The coordinating launcher supplies
-  // the tool declaration used for placement before the judged tree is installed.
-  const { preparationScope, resourceClass, requiredTools = policy.requiredTools } = resolveSessionTestPreparation(facts, policy, {
-    repoRoot: options.repoRoot, toolsRepoRoot: COMMAND_REPO_ROOT, env: options.env, readTestSources,
-  });
-  return { resourceClass: resourceClass ? largestHeavyweightClass(resourceClass, declaredClass)
-    : declaredClass ?? compilerClass ?? validationClass, requiredTools,
-    ...exactCompilerPreparation([{ facts, policy }]),
-    // The broker keeps this suite's peak apart from the class's typechecks.
-    ...(fullCompilerSuite ? { compilerTestSuite: true } : {}),
-    ...(preparationScope ? { preparationScope } : {}) };
-}
-
-export function resolveCoherenceCompilerClass(projects, { repoRoot, scope }) {
-  if (scope === 'tooling') return 'compilation';
-  if (scope !== 'scoped' || projects.length !== 1 || normalizeCommandPath(projects[0]) === '.') {
-    return COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
-  }
-  const { resourceClass } = resolveExactTreeRunnerPlacement(['pnpm', 'run', 'typecheck'], { repoRoot, cwd: projects[0] });
-  return isTypeScriptCompilationClass(resourceClass) ? resourceClass : 'compilation';
 }
 
 export function resolveRemoteCommandPolicy(commandArgs, { cwd = '.', repoRoot = COMMAND_REPO_ROOT, env = process.env, packageDir } = {}) {
@@ -1687,22 +1549,6 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
 export async function resolveCommandPublisherPolicy(commandArgs, options = {}) {
   const { selfPublisher, heavyClass, requiredTools } = await resolvePackageCommandPolicy(commandArgs, options);
   return { selfPublisher, heavyClass, requiredTools };
-}
-export function classifyRemoteCommand(commandArgs, options = {}) {
-  const policy = resolveRemoteCommandPolicy(commandArgs, options);
-  return { placement: policy.placement, commandClass: policy.commandClass, requiresDependencyBootstrap: policy.bootstrap === '1' };
-}
-export function resolveRemoteValidationComponentRelativeDir(commandArgs, options = {}) {
-  return resolveRemoteCommandPolicy(commandArgs, options).component;
-}
-export function requiresRemoteWorkspacePreparation(commandArgs, options = {}) {
-  return classifyRemoteCommand(commandArgs, options).commandClass === 'targeted-validation';
-}
-export function resolveRemoteValidationKind(commandArgs, options = {}) {
-  return resolveRemoteCommandPolicy(commandArgs, options).kind;
-}
-export function requiresRemoteDependencyBootstrap(commandArgs, options = {}) {
-  return classifyRemoteCommand(commandArgs, options).requiresDependencyBootstrap;
 }
 function renderShellCommandRules(rules) {
   return rules.map(({ when, set }) => {
@@ -3495,15 +3341,6 @@ export function buildRemoteStackOperationCommand(target, { stackName, runtimeMod
   ].join('; '));
 }
 
-export function buildRemoteDaemonCommand(target, { serverUrl, activeServerId, stackName }) {
-  return buildRemoteStackCommand(target, {
-    services: { server: false, expo: false, daemon: true },
-    serverUrl,
-    activeServerId,
-    stackName,
-  });
-}
-
 export function buildRemoteForwardProbeCommand(target, { remoteServerPort }) {
   const port = Math.trunc(Number(remoteServerPort));
   if (target.platform === 'windows') {
@@ -3549,34 +3386,6 @@ export function buildRemoteDaemonReadinessProbeCommand(target, { stackName, runt
 // stall must not retire them on a 45-second silence deadline, but a forward to
 // a dead or rebooted host must end instead of holding dead listeners forever.
 const FORWARD_SSH_SERVER_ALIVE = LONG_LIVED_SSH_SERVER_ALIVE;
-
-export function buildSshTunnelArgs(
-  target,
-  { localServerPort, remoteServerPort, sshArgs = [] },
-) {
-  // Forward listeners belong to this process. A multiplexed -N request installs
-  // them on the persistent master and exits, losing per-Stack stop custody.
-  return [
-    '-T',
-    '-o',
-    'ControlMaster=no',
-    '-o',
-    'ControlPath=none',
-    ...sshArgs,
-    '-o',
-    'BatchMode=yes',
-    '-o',
-    'ExitOnForwardFailure=yes',
-    '-o',
-    `ServerAliveInterval=${FORWARD_SSH_SERVER_ALIVE.intervalSeconds}`,
-    '-o',
-    `ServerAliveCountMax=${FORWARD_SSH_SERVER_ALIVE.countMax}`,
-    '-N',
-    '-R',
-    `127.0.0.1:${remoteServerPort}:127.0.0.1:${localServerPort}`,
-    target.ssh,
-  ];
-}
 
 function formatSshForward(forward) {
   const direction = forward?.direction;
@@ -3640,28 +3449,6 @@ export function buildSshForwardArgs(target, { forwards, sshArgs = [], observeRea
 // worker must end it: without probes an idle client never learns the peer is
 // gone and its custody lifeline never closes (linux1, 2026-11-17).
 const PAYLOAD_SSH_SERVER_ALIVE = LONG_LIVED_SSH_SERVER_ALIVE;
-
-// The native placement owner emits NUL-separated configuration fields. No
-// projected availability participates in the endpoint list.
-export function parseExecutionWorkerConnections(output, { resourceFloors, endpoints } = {}) {
-  const fields = output.split('\0');
-  const fieldCount = endpoints ? 8 : resourceFloors ? 7 : 6;
-  const connections = new Map();
-  for (let i = 0; i + fieldCount <= fields.length - 1; i += fieldCount) {
-    const [name, alias, config, cliHomeDir, remotePath, role, diskFloor, executorRepoDir] = fields.slice(i, i + fieldCount);
-    const hostDiskFloorBytes = endpoints && diskFloor === '' ? undefined : Number(diskFloor);
-    if (!name || !alias || !config || !cliHomeDir) continue;
-    if ((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined
-      && (!/^\d+$/u.test(diskFloor ?? '') || !Number.isSafeInteger(hostDiskFloorBytes))) continue;
-    if (endpoints && !posix.isAbsolute(executorRepoDir)) continue;
-    connections.set(name, { alias, config, cliHomeDir,
-      ...((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
-      ...(endpoints && role === 'focused-primary' ? { focusedPrimary: true } : {}),
-      ...(endpoints && role.startsWith('focused-slots:') ? { focusedSlots: Number(role.slice('focused-slots:'.length)) } : {}),
-      ...(endpoints ? { executorRepoDir } : {}), remotePath: remotePath.split(':').filter(Boolean) });
-  }
-  return connections;
-}
 
 export function buildSshWorkerArgs(
   target,

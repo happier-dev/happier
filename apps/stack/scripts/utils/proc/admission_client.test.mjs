@@ -13,7 +13,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { basisTreesRoot, INSTALL_MARKER, revisionInstallDir, revisionInstallDiskDemand } from '../../build/source_revision_install_disk.mjs';
 import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
@@ -22,7 +21,7 @@ import { createAdmissionBroker, readAdmissionMemorySample } from './admission_br
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { requestAdmissionSample, runAdmissionCommand } from './admission_client.mjs';
 import * as admissionClient from './admission_client.mjs';
-import { admitWorkerDiskBudget, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
+import { admitWorkerDiskBudget, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, HEAVYWEIGHT_COMMAND_RESOURCES } from '../dev_targets/command_resources.mjs';
 import { resolveCommandWorkspaceLocks, resolveRemoteCommandPolicy } from '../dev_targets/remote_commands.mjs';
 
@@ -458,99 +457,6 @@ test('an exact run gives back its install space before a finite Vitest, or after
       await unlink(join(fixture.root, 'node_modules/.bin/vitest'));
       assert.equal(await launch(command), 'npx entered');
     });
-  });
-
-test('exact compiler and runtime builds reserve checkout and cold installation together',
-  { skip: process.platform !== 'linux' }, async t => {
-    const fixture = await restartFixture(t);
-    const { native } = fixture;
-    const root = native.admissionRoot;
-    const floor = 20_000_000_000;
-    const checkout = workerDiskAdditionalBytes('validation');
-    let availableBytes = floor + checkout;
-    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
-      observeFilesystem: () => ({ device: 'root-filesystem', availableBytes, totalBytes: 50_000_000_000 }) });
-    const memoryKiB = 128 * 1024 * 1024;
-    const broker = createAdmissionBroker({ root, oldLockPath: join(fixture.root, 'old-admission.lock'),
-      sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
-      readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
-      readCpuCapacity: () => 128, readCpuPressure: () => 0, readIoFullPressure: () => 0,
-      admitDisk: disk, checkDisk: disk });
-    await broker.start();
-    t.after(() => broker.close());
-
-    const cacheBaseDir = join(fixture.root, 'cache');
-    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_PM_CACHE_BASE_DIR: cacheBaseDir,
-      HAPPIER_STACK_STORAGE_DIR: fixture.root, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(floor) };
-    env.HAPPIER_GIT_WORKER_REQUEST = join(fixture.root, 'parked-request.json');
-    env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP = fixture.root;
-    const tree = 'a'.repeat(40);
-    const installIdentity = 'b'.repeat(64);
-    const demand = revisionInstallDiskDemand(basisTreesRoot(env), env);
-    const dir = revisionInstallDir(basisTreesRoot(env), installIdentity);
-    await writeFile(env.HAPPIER_GIT_WORKER_REQUEST, JSON.stringify({
-      revisionInstalls: { [tree]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } },
-    }));
-    const exactEntry = join(fixture.root, 'native-owner/scripts/testing/runExactTree.mjs');
-    const materialized = join(fixture.root, 'materialized');
-    const compiled = join(fixture.root, 'compiled');
-    const clientUrl = pathToFileURL(native.admissionClientPath).href;
-    const client = await import(clientUrl);
-    await mkdir(dirname(exactEntry), { recursive: true });
-    // Replace the checkout and payload at their subprocess boundary. The
-    // cold writer still requests an authenticated nested grant from the real broker.
-    await writeFile(exactEntry, `
-import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { isRevisionInstallComplete } from '../../apps/stack/scripts/build/source_revision_install_disk.mjs';
-import { runHostAdmittedTask } from ${JSON.stringify(clientUrl)};
-await writeFile(${JSON.stringify(materialized)}, 'checkout');
-if (!await isRevisionInstallComplete(${JSON.stringify(dir)}, ${JSON.stringify(installIdentity)})) {
-  await runHostAdmittedTask({ className: 'dependency-install', repoDir: ${JSON.stringify(join(fixture.root, 'GREEN'))},
-    ...${JSON.stringify(demand)} }, async env => {
-    assert.ok(process.env.HAPPIER_ADMISSION_DISK_SLOT);
-    assert.equal(env.HAPPIER_ADMISSION_DISK_SLOT, process.env.HAPPIER_ADMISSION_DISK_SLOT);
-  });
-}
-await writeFile(${JSON.stringify(compiled)}, 'payload');
-`);
-    const options = { root, machine: 'fixture', floorKiB: 1, repoDir: fixture.root, cacheBaseDir, env, noWait: true };
-    const holderEntered = Promise.withResolvers();
-    const finishHolder = Promise.withResolvers();
-    const holder = admissionClient.runAdmittedTask({ ...options, className: 'dependency-install',
-      requiredAdditionalBytes: 4096 }, async () => {
-      holderEntered.resolve();
-      await finishHolder.promise;
-    });
-    holder.catch(holderEntered.reject);
-    const run = (className, args) => client.runAdmissionCommand({ ...options, className,
-      command: native.launcher, args: ['--heavyweight-admitted-exec', '--', process.execPath, ...args],
-      authoredArgs: [process.execPath, 'scripts/workspaces/runTypeScriptCli.mjs'] });
-    const exact = className => run(className, [exactEntry, '--admitted', 'GREEN', tree]);
-    availableBytes += demand.requiredAdditionalBytes;
-    try {
-      await holderEntered.promise;
-      for (const className of ['compilation-ui', 'runtime-build']) {
-        assert.equal(await run(className, ['-e', '']), 0);
-        assert.equal(await exact(className), 75, className);
-      }
-      await assert.rejects(readFile(materialized), { code: 'ENOENT' });
-    } finally {
-      finishHolder.resolve();
-      await holder;
-    }
-    availableBytes--;
-    assert.equal(await exact('runtime-build'), 75);
-    await assert.rejects(readFile(materialized), { code: 'ENOENT' });
-    availableBytes++;
-    for (const className of ['compilation-ui', 'runtime-build']) assert.equal(await exact(className), 0, className);
-    assert.equal(await readFile(compiled, 'utf8'), 'payload');
-    await mkdir(join(dir, 'node_modules'), { recursive: true });
-    await writeFile(join(dir, INSTALL_MARKER), JSON.stringify({ installIdentity, binPaths: [] }));
-    availableBytes = floor + checkout;
-    assert.equal(await exact('runtime-build'), 0);
-    availableBytes--;
-    assert.equal(await exact('runtime-build'), 75);
   });
 
 test('two exact worktree jobs jointly acquire capacity and any free slot without blocking unrelated work',
@@ -2066,67 +1972,6 @@ test('an exact admission offer carries the same identity and judgment without se
     assert.match(disconnected.stderr(), /^HSTACK_ADMISSION_FAILURE:restart-client:HSTACK_ADMISSION_OUTCOME_UNKNOWN$/mu);
     assert.doesNotMatch(disconnected.stderr(), /HSTACK_ADMISSION_PRE_GRANT:/u);
     assert.equal(requests.length, cases.length * 2 + 7);
-  });
-
-test('ordinary focused arrival follows the exact admission envelope, named offer and legacy worker request',
-  { skip: process.platform !== 'linux' }, async t => {
-    const fixture = await restartFixture(t);
-    const requests = [];
-    const peer = createServer(socket => {
-      createInterface({ input: socket }).once('line', line => {
-        requests.push(JSON.parse(line));
-        socket.end(JSON.stringify({ kind: 'refused', reason: 'HSTACK_MEMORY_BUSY', preGrant: true }) + '\n');
-      });
-    });
-    peer.listen(brokerAddress(fixture.native.admissionRoot));
-    await once(peer, 'listening');
-    t.after(() => new Promise(resolve => peer.close(resolve)));
-    const className = 'focused-validation';
-    const green = 'b'.repeat(40);
-    const testFile = 'suite.test.mjs';
-    const request = { resourceClass: className, component: 'apps/stack', command: ['node', '--test', testFile],
-      tests: [testFile], green, focusedTestTrees: [green] };
-    const arrivedAt = 1797352347902;
-    const arrival = [`--arrived-at=${arrivedAt}`, '--queue-first'];
-    const watchId = 'fixture-watch/broker';
-    const headId = 'fixture-head';
-    const offerId = 'restart-client';
-    const requestFile = fixture.path('worker-request.json');
-    const legacyRunner = fixture.path('native-owner/scripts/testing/runExactTree.mjs');
-    const legacyOptions = [...arrival, '--no-wait', '--identity-cwd=apps/stack', '--projects=.',
-      `--judged-trees=${green}`, `--judged-file=apps/stack/${testFile}`, ...request.command.map(arg => `--identity-arg=${arg}`)];
-    let ordinary;
-    for (const focusedWorktree of [undefined, true]) {
-      const input = { ...request, focusedWorktree };
-      const envelope = await admissionClient.projectExactAdmission({ repoDir: fixture.root, phase: 'GREEN', request: input });
-      const foreground = fixture.start('process.exit(42)', [...arrival, '--no-wait',
-        `--exact-admission=${JSON.stringify(envelope)}`], { className });
-      assert.deepEqual(await foreground.closed, [75, null], foreground.stderr());
-      const named = fixture.start('process.exit(42)', [...arrival, '--no-wait',
-        `--exact-admission=${JSON.stringify({ ...envelope, capacityOfferId: offerId })}`,
-        `--capacity-watch-id=${watchId}`, `--capacity-head-id=${headId}`], { className });
-      assert.deepEqual(await named.closed, [75, null], named.stderr());
-      await writeFile(requestFile, JSON.stringify(input));
-      const legacy = fixture.own(spawn(process.execPath, [fixture.native.admissionClientPath, '--run',
-        `--root=${fixture.native.admissionRoot}`, `--class=${className}`, '--floor-kib=1', '--machine=fixture',
-        `--repo=${fixture.root}`, `--failure-id=${offerId}`, ...legacyOptions, '--',
-        process.execPath, legacyRunner, '--admitted', 'GREEN', green], {
-        env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_GIT_WORKER_REQUEST: requestFile }, stdio: 'ignore',
-      }));
-      assert.deepEqual(await legacy.closed, [75, null]);
-      if (focusedWorktree) ordinary = envelope;
-    }
-    assert.deepEqual(requests.map(({ kind, resourceClass, arrivedAt: time, focusedWorktree, capacityWatchId,
-      capacityHeadId, capacityOfferId, judgment }) => ({ kind, resourceClass, time, focusedWorktree, capacityWatchId,
-      capacityHeadId, capacityOfferId, judgment })), [undefined, true].flatMap(focusedWorktree => [false, true, false].map(named => ({
-      kind: 'acquire', resourceClass: className, time: arrivedAt, focusedWorktree, judgment: ordinary.judgment,
-      capacityWatchId: named ? watchId : undefined, capacityHeadId: named ? headId : undefined,
-      capacityOfferId: named ? offerId : undefined,
-    }))));
-    const invalid = fixture.start('process.exit(42)', [...arrival, '--no-wait',
-      `--exact-admission=${JSON.stringify({ ...ordinary, focusedWorktree: 'true' })}`], { className });
-    assert.deepEqual(await invalid.closed, [1, null], invalid.stderr());
-    assert.equal(requests.length, 6);
   });
 
 test('an exact admission offer requires a usable Docker daemon only when requested',

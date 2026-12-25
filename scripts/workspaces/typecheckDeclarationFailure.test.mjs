@@ -478,10 +478,8 @@ test('a second finite app check is refused while the first holds its project inp
   }
   t.after(() => rm(root, { recursive: true, force: true }));
   await installUiTypecheckFixtureDependencies(t, ui);
-  const rollingState = join(root, 'rolling-state');
   const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
-    HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft',
-    HAPPIER_COMMIT_TYPECHECK_DIR: rollingState };
+    HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
   delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
   const child = (app, preload) => {
@@ -546,7 +544,7 @@ test('a second finite app check is refused while the first holds its project inp
   const { message } = JSON.parse(detail[1]);
   assert.ok(message.includes(`pid=${first.pid} `), message);
   assert.match(message, /elapsedMs=\d+/);
-  assert.ok(message.includes(join(rollingState, 'verdicts.log')), message);
+  assert.match(message, /wait for it to end/i);
   assert.doesNotMatch(secondResult.output, /\[typescript\] starting /);
   assert.equal(firstResult.status, 0, firstResult.output);
 

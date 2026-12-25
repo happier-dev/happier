@@ -713,16 +713,6 @@ native_command_policy_finish() {
   if { [ "$policy_heavyClass" = 'compilation' ] || [ "$policy_heavyClass" = 'compilation-ui' ] || [ "$policy_heavyClass" = 'compilation-ui-tsrs' ] || [ "$policy_heavyClass" = 'compilation-cli' ] || [ "$policy_heavyClass" = 'compilation-server' ] || [ "$policy_heavyClass" = 'package-dist' ] || [ "$policy_heavyClass" = 'runtime-build' ] || [ "$policy_heavyClass" = 'native-custody' ]; }; then
     policy_localCompile='1'
   fi
-  if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ]; } && { [ "$policy_nativeTest" = '0' ]; } && { [ "$policy_entryRepositoryPath" = 'scripts/workspaces/checkCommitTypeCoherence.mjs' ]; }; then
-    policy_validation='1'
-    policy_bootstrap='1'
-    policy_heavyClass='gate-type-coherence'
-    policy_kind='typecheck'
-    policy_placement='primary-only'
-    policy_commandClass='full-validation'
-    policy_localCompile='0'
-    policy_selfPublisher='1'
-  fi
   if { [ "$policy_placement" = 'primary-only' ]; } && { [ "$policy_generator" = '1' ]; }; then
     policy_commandClass='tracked-source-writer'
   fi
