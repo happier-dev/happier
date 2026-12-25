@@ -279,13 +279,13 @@ describe('model recovery', () => {
         await useLanguage('en');
     });
     it('retains a distinct cause code but omits one already shown as Error', () => {
-        const same = presentSessionRuntimeIssue(issue({ failureCause: { code: KNOWN_CODE, phase: 'turn' } }));
+        const same = presentSessionRuntimeIssue(issue({ failureCause: { code: KNOWN_CODE, phase: 'turn', failureReason: 'unknown' } }));
         expect(same.technicalLines.filter(line => line.value === KNOWN_CODE)).toHaveLength(1);
-        const distinct = presentSessionRuntimeIssue(issue({ failureCause: { code: 'native_cause', phase: 'turn' } }));
+        const distinct = presentSessionRuntimeIssue(issue({ failureCause: { code: 'native_cause', phase: 'turn', failureReason: 'unknown' } }));
         expect(distinct.technicalLines).toContainEqual(expect.objectContaining({ value: 'native_cause' }));
     });
     it('presents a numeric provider error code as technical text', () => {
-        const presented = presentSessionRuntimeIssue(issue({ failureCause: { phase: 'turn', providerErrorCode: 429 } }));
+        const presented = presentSessionRuntimeIssue(issue({ failureCause: { phase: 'turn', failureReason: 'rate_limit', providerErrorCode: 429 } }));
         expect(presented.technicalLines).toContainEqual(expect.objectContaining({ key: 'provider-code', value: '429' }));
         expect(presented.technicalLines).not.toContainEqual(expect.objectContaining({ label: t('approvals.failureTechnicalLabels.httpStatus') }));
     });

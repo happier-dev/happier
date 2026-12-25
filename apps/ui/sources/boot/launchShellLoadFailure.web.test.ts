@@ -16,7 +16,7 @@ function openShell(languages: readonly string[] = ['en-US']) {
   const { window } = new JSDOM(html, {
     url: 'http://localhost/',
     runScripts: 'dangerously',
-    beforeParse(win) {
+    beforeParse(win: Window) {
       Object.defineProperty(win.navigator, 'languages', { value: languages, configurable: true });
       win.matchMedia = ((query: string) => ({
         matches: false, media: query, addEventListener() {}, removeEventListener() {},

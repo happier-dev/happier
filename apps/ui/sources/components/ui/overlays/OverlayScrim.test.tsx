@@ -153,7 +153,7 @@ describe('floating menu edge material', () => {
         // Native paints the fades; on the web the rows themselves fade through a mask.
         const previousOS = Platform.OS;
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
-        onTestFinished(() => Object.defineProperty(Platform, 'OS', { configurable: true, value: previousOS }));
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', { configurable: true, value: previousOS }); });
         const { FloatingOverlay } = await import('./FloatingOverlay');
         const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');
         const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');

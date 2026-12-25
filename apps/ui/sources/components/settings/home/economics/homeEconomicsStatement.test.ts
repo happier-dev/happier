@@ -43,7 +43,7 @@ describe('Economics months', () => {
   it('reads closed months whole and this month through today, in UTC days', () => {
     const months = listHomeEconomicsMonths(
       Date.UTC(2027, 0, 1, 23, 30),
-      'en-US',
+      'en',
     );
     expect(months[0]).toMatchObject({
       key: '2027-01',
@@ -104,7 +104,7 @@ describe('Economics statement', () => {
           },
         ],
       },
-      'en-US',
+      'en',
     );
 
     expect(line(statement, 'revenue-usd')).toMatchObject({
@@ -174,7 +174,7 @@ describe('Economics statement', () => {
         costs: cost({ voiceCents: 5_000, measuredMask: 0 }),
         fixedCosts: [],
       },
-      'en-US',
+      'en',
     );
 
     expect(statement.incomplete).toBe(true);
@@ -198,7 +198,7 @@ describe('Economics statement', () => {
         costs: null,
         fixedCosts: [],
       },
-      'en-US',
+      'en',
     );
 
     expect(statement.incomplete).toBe(true);
@@ -227,7 +227,7 @@ describe('Economics statement', () => {
         costs: cost({ voiceCents: 300 }),
         fixedCosts: [],
       },
-      'en-US',
+      'en',
     );
 
     expect(statement.incomplete).toBe(false);
@@ -236,7 +236,7 @@ describe('Economics statement', () => {
   });
 
   it('keeps a month with no money and no costs as an empty month, not an incomplete one', () => {
-    const statement = buildHomeEconomicsStatement({ revenue: [], costs: null, fixedCosts: [] }, 'en-US');
+    const statement = buildHomeEconomicsStatement({ revenue: [], costs: null, fixedCosts: [] }, 'en');
 
     expect(statement).toMatchObject({ empty: true, incomplete: false });
   });
@@ -263,7 +263,7 @@ describe('Economics statement', () => {
         costs: null,
         fixedCosts: [],
       },
-      'en-US',
+      'en',
     );
 
     expect(
@@ -284,7 +284,7 @@ describe('Economics statement', () => {
     expect(
       buildHomeEconomicsStatement(
         { revenue: [], costs: null, fixedCosts: [] },
-        'en-US',
+        'en',
       ).empty,
     ).toBe(true);
   });
