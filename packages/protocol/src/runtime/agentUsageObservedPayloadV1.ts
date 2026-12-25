@@ -88,6 +88,8 @@ export const AgentUsageObservedPayloadV1Schema = lazyZodSchema(() => z.strictObj
       outputIncludesReasoning: z.optional(z.boolean()),
       /** The part of `cacheWrite` kept for an hour, which costs more than a five-minute write. */
       longCacheWriteTokens: z.optional(z.number().check(z.nonnegative())),
+      /** What the newest request added to a running total. */
+      lastRequest: z.optional(UsageTokensSchema),
       historyComplete: z.optional(z.boolean()),
     })),
     ...UsageMeasurementShape,

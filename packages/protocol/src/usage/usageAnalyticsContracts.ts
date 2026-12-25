@@ -524,6 +524,8 @@ export const UsageAccountingMetadataSchema = lazyZodSchema(() => z.strictObject(
   outputIncludesReasoning: z.optional(z.boolean()),
   /** The part of `cacheWrite` kept for an hour, which costs more than a five-minute write. */
   longCacheWriteTokens: z.optional(NonNegativeNumberSchema),
+  /** What the newest request added to a running total. A reopened conversation can go on from an earlier total. */
+  lastRequest: z.optional(UsageObservationTokensSchema),
 }));
 export type UsageAccountingMetadata = z.infer<typeof UsageAccountingMetadataSchema>;
 

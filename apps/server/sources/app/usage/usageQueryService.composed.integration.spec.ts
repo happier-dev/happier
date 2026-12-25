@@ -1508,6 +1508,56 @@ describe('native usage producer → ingest → query', () => {
         });
     });
 
+    it('counts only the new request when Codex reopens a conversation with an earlier running total', async () => {
+        const account = await db.account.create({ data: { publicKey: 'codex-reopened-runtime-usage' } });
+        const machine = await db.machine.create({ data: { id: 'codex-reopened-runtime-machine', accountId: account.id, metadata: '{}' } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: 'codex-reopened-runtime-usage', encryptionMode: 'plain', metadata: '{}',
+        } });
+        const usage = (inputTokens: number, outputTokens: number) => ({ totalTokens: inputTokens + outputTokens, inputTokens, outputTokens });
+        await withCodexNativeAttachFixture(async fixture => {
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(fixture.directory, 'reopened-usage-device.key') });
+            const writes: Array<ReturnType<typeof recordUsageEvent>> = [];
+            const run = async (name: string, threadId: string | undefined, totals: ReadonlyArray<readonly [ReturnType<typeof usage>, ReturnType<typeof usage>]>) => {
+                const native = await fixture.openConfiguredSession(threadId);
+                const observe = createNativeAgentSessionUsageObserver({
+                    provider: 'codex',
+                    resolveAccountingWitness: async (nativeSessionId: string) => ({
+                        authority: { serverId: 'home', accountId: account.id, machineId: machine.id }, storage,
+                        agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, nativeSessionId,
+                    }),
+                    publish(input) {
+                        writes.push(recordUsageEvent(account.id, UsageEventIngestRequestSchema.parse(
+                            buildUsageEventIngestRequest({ ...input, sessionId: session.id, machineId: machine.id }))));
+                    },
+                }, () => true, `codex-${name}`);
+                let seen = 0;
+                const subscription = native.watch(event => {
+                    if (event.kind !== 'usage-observed') return;
+                    observe(event, event.attribution);
+                    seen += 1;
+                });
+                try {
+                    expect(await native.send({ inputIds: [`${name}-input`], input: { text: name },
+                        delivery: { kind: 'newTurn', turnId: `${name}-turn` } })).toMatchObject({ status: 'admitted' });
+                    for (const [index, [total, last]] of totals.entries()) {
+                        fixture.emitNotification('thread/tokenUsage/updated', { threadId: 'fresh-thread', turnId: `${name}-native-turn`, tokenUsage: { total, last } });
+                        await expect.poll(() => seen).toBe(index + 1);
+                    }
+                } finally {
+                    subscription.dispose();
+                    await native.dispose();
+                }
+            };
+            await run('first', undefined, [[usage(1_000, 100), usage(1_000, 100)], [usage(5_000, 500), usage(4_000, 400)]]);
+            // Codex says once more where it goes on, then counts from there.
+            await run('second', 'fresh-thread', [[usage(1_000, 100), usage(1_000, 100)], [usage(1_200, 130), usage(200, 30)], [usage(1_500, 170), usage(300, 40)]]);
+            expect((await Promise.all(writes)).every(write => write.ok)).toBe(true);
+            const { totals } = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
+            expect([totals.tokens.input, totals.tokens.output, totals.tokens.total]).toEqual([5_500, 570, 6_070]);
+        }, { initiallyMaterialized: true });
+    });
+
     it.each([
         { scenario: 'Muse child counters', agentId: 'muse', scope: 'session_cumulative', inputIncludesCache: true, outputIncludesReasoning: true,
             tokens: { input: 39_314, output: 19, reasoning: 7, cacheRead: 0, cacheWrite: 0, total: null }, measured: 39_333 },

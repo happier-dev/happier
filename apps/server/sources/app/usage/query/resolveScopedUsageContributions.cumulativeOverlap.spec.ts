@@ -35,6 +35,26 @@ describe('cumulative overlap accounting', () => {
         expect(dailyModelInputs([first, last, { ...middle, createdAt: new Date(4 * day) }])).toEqual(inOrder);
     });
 
+    it('goes on from an earlier running total when a conversation is reopened there', () => {
+        const reading = (id: string, time: number, total: number, last?: number): ScopedUsageEventRow => {
+            const row = checkpoint(id, time, 0, null, 'same');
+            return { ...row, agentId: 'codex', tokens: { ...createEmptyUsageTokens(), input: total, total },
+                cost: { ...createEmptyUsageCost(), estimatedUsd: total / 100, costSource: 'pricing_estimate' },
+                metadata: { usageAccounting: { historyComplete: true, ...(last === undefined ? {} : { lastRequest: { ...createEmptyUsageTokens(), input: last, total: last } }) } } };
+        };
+        const read = (rows: readonly ScopedUsageEventRow[]) => {
+            const result = resolveScopedUsageContributions(rows);
+            return [result.totalContributions.map(({ tokens, cost }) => [tokens.total, Number(cost.estimatedUsd?.toFixed(6))]), result.coverageReasons];
+        };
+        // The third reading repeats the first one, from which the conversation goes on; the sixth reopens it without saying so.
+        expect(read([reading('a', 1, 100, 100), reading('b', 2, 500, 400), reading('c', 3, 100, 100), reading('d', 4, 120, 20),
+            reading('e', 5, 150, 30), reading('f', 6, 110, 10)])).toEqual([[[100, 1], [400, 4], [20, 0.2], [30, 0.3], [10, 0.1]], []]);
+        // An earlier daemon doesn't send the newest request: its fall stays a new counter, also after a newer daemon's readings.
+        expect(read([reading('a', 1, 500), reading('b', 2, 120)])).toEqual([[[500, 5], [120, 1.2]], ['counter_discontinuity']]);
+        expect(read([reading('a', 1, 500, 500), reading('b', 2, 120, 20), reading('c', 3, 100), reading('d', 4, 130, 30)]))
+            .toEqual([[[500, 5], [20, 0.2], [100, 1], [30, 0.3]], ['counter_discontinuity']]);
+    });
+
     it.each([
         ['declared overlap', true, [100, 100, 130, 170]],
         ['declared disjoint', false, [100, 120, 160, 208]],

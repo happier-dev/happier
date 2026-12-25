@@ -3622,6 +3622,16 @@ it takes in again counts twice, also after the upgrade, until that source's
 history is deleted and read again. The released 0.2 frontier has no Usage
 analytics path.
 
+## Reopened running totals (unreleased 0.3)
+
+Codex can reopen a conversation at an earlier running total and count on from
+there. `usageAccounting.lastRequest` on a running total holds the tokens of its
+newest request. When a total falls, the Home adds that request, and nothing when
+the total only repeats an earlier reading. The stored total stays as reported.
+An earlier 0.3 development daemon doesn't send the field, and its rows keep their
+answer: a lower total counts as a new counter. An earlier Home drops the field, so
+the rows it took in keep that answer too, also after its update.
+
 ## Usage filter inventory (unreleased 0.3)
 
 Private accounting responses add optional closed `scopeKeys` entries containing
