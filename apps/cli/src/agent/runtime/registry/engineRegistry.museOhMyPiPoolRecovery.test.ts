@@ -45,10 +45,14 @@ vi.mock('@/configuration', async importOriginal => {
 });
 
 const nativeSession = '01a221eb-92f1-724c-a468-7d220e4cf02d';
-const codexService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+const materialized = {
+  copilot: { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, environmentKey: 'HAPPIER_CONNECTED_OPENAI_API_KEY' },
+  ohMyPi: { purpose: 'openai-codex', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, environmentKey: 'OPENAI_CODEX_OAUTH_TOKEN' },
+} as const;
 const providers = [
   { agentId: 'muse', localAgentId: 'muse', pluginId: 'happier.agent.muse', serviceId: 'happier.agent.muse/muse-account', model: 'meta/muse-wonder-1.0' },
   { agentId: 'ohMyPi', localAgentId: 'ohmypi', pluginId: 'happier.agent.ohmypi', serviceId: 'happier.agent.codex/openai-codex', model: 'openai-codex/gpt-5.3-codex' },
+  { agentId: 'copilot', localAgentId: 'copilot', pluginId: 'happier.agent.copilot', serviceId: 'happier.voice.openai/openai', model: 'gpt-5.3-codex' },
 ] as const;
 
 // MSP and ACP exercise the actual Agent runtimes at the process boundary.
@@ -58,10 +62,11 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 const cwd = process.cwd();
 const muse = process.env.FIXTURE_AGENT === 'muse';
-const account = muse ? process.env.META_API_KEY : process.env.OPENAI_CODEX_OAUTH_TOKEN;
+const copilot = process.env.FIXTURE_AGENT === 'copilot';
+const account = muse ? process.env.META_API_KEY : copilot ? process.env.COPILOT_PROVIDER_BEARER_TOKEN : process.env.OPENAI_CODEX_OAUTH_TOKEN;
 if (!['primary', 'backup'].includes(account)) throw Error('Missing selected account');
 const sessionId = '01a221eb-92f1-724c-a468-7d220e4cf02d';
-const modelId = muse ? 'muse-wonder-1.0' : 'openai-codex/gpt-5.3-codex';
+const modelId = muse ? 'muse-wonder-1.0' : copilot ? 'gpt-5.3-codex' : 'openai-codex/gpt-5.3-codex';
 const persisted = join(cwd, 'sessions', sessionId + '.jsonl');
 const session = { sessionId, status: 'idle', providerId: 'meta', modelId,
   approvalMode: { mode: 'promptUnmatched' }, permissionState: { profileId: ':ask-me' } };
@@ -117,7 +122,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         : { turnId, terminal: 'completed' });
     } else {
       notify('session/update', { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text',
-        text: account === 'primary' ? 'You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.' : answer } } });
+        text: account === 'backup' ? answer : copilot ? 'Error: 403 Your inference allowance is depleted. (code: insufficient_quota)'
+          : 'You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.' } } });
       reply({ stopReason: 'end_turn' });
     }
   } else {
@@ -163,13 +169,15 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
         return { dispose() {} };
       },
       async getBinding(purpose) {
-        if (purpose !== 'openai-codex') return null;
+        if (agentId === 'muse' || purpose !== materialized[agentId].purpose) return null;
         const accountId = pool.activeProfileId!;
-        return { purpose, service: codexService, account: { service: codexService, accountId },
+        const { service } = materialized[agentId];
+        return { purpose, service, account: { service, accountId },
           target: { kind: 'account', displayName: accountId } };
       },
       async materialize() {
-        return { kind: 'environment', env: { OPENAI_CODEX_OAUTH_TOKEN: pool.activeProfileId! } };
+        if (agentId === 'muse') throw new Error('Muse reads its account from the launch environment');
+        return { kind: 'environment', env: { [materialized[agentId].environmentKey]: pool.activeProfileId! } };
       },
     };
     const commits: string[] = [];
@@ -356,7 +364,7 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
         { account: 'backup', sessionId: nativeSession, text: scope === 'session' ? 'Next message' : 'Continue where you left off' },
       ]);
       expect(commits).toEqual(['backup']);
-      if (agentId === 'ohMyPi') expect(quotaProbes).toContain('primary');
+      if (agentId !== 'muse') expect(quotaProbes).toContain('primary');
     } finally {
       await dispose?.();
       notify.mockReset();

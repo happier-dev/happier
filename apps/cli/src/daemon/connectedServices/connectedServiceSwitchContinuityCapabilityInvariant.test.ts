@@ -24,6 +24,10 @@ import {
 } from './catalogHooks';
 
 const CONTINUITY_PROVIDERS = ['codex', 'claude', 'gemini', 'opencode', 'pi'] as const;
+/** Every other bundled Agent that takes an account. */
+const POOL_AGENTS = [
+  'antigravity', 'codebuddy', 'copilot', 'cursor', 'devin', 'droid', 'fx', 'grok', 'kilo', 'kimi', 'kiro', 'muse', 'ohmypi', 'qwen',
+] as const;
 const RESOLVED_TRANSITION_FIXTURES: ReadonlyArray<{
   name: string;
   transition: AgentConnectedAccountSwitchTransitionV1;
@@ -163,7 +167,7 @@ describe('connected-service switch continuity capability invariants', () => {
       controller: pluginReloadController,
       runtimeOptions: { pluginIds: [
         ...CONTINUITY_PROVIDERS.map((agentId) => `happier.agent.${agentId}`),
-        'happier.agent.codebuddy',
+        ...POOL_AGENTS.map((agentId) => `happier.agent.${agentId}`),
       ] },
     });
     runtime = fixture.registry;
@@ -174,22 +178,28 @@ describe('connected-service switch continuity capability invariants', () => {
     fixture = null;
   });
 
-  it('admits a CodeBuddy Session restart when the selected API key changes within its pool', async () => {
-    const agentId = 'codebuddy';
-    const entry = await runtime.acquireAgentCatalogEntry?.(agentId);
-    const serviceId = entry?.connectedAccountServiceIds?.[0];
-    if (!serviceId) throw new Error(`missing connected-account declaration for ${agentId}`);
-    const binding = { source: 'connected', selection: 'group', groupId: 'pool' } as const;
-    const bindings = { v: 2, bindingsByServiceId: { [serviceId]: binding } } as const;
+  it.each([...CONTINUITY_PROVIDERS, ...POOL_AGENTS])(
+    'lets a %s Session follow its pool to the next account, for every account it takes',
+    async (localAgentId) => {
+      const agentId = localAgentId === 'ohmypi' ? 'ohMyPi' : localAgentId;
+      const entry = await runtime.acquireAgentCatalogEntry?.(agentId);
+      const serviceIds = entry?.connectedAccountServiceIds ?? [];
+      expect(serviceIds.length).toBeGreaterThan(0);
 
-    expect(await resolveConnectedServiceSwitchContinuity(agentId, {
-      ...createChangedConnectedProfileParams(agentId, serviceId),
-      previousBinding: { ...binding, serviceId, profileId: 'primary' },
-      nextBinding: { ...binding, serviceId, profileId: 'backup' },
-      fromBindings: bindings,
-      toBindings: bindings,
-    })).toEqual({ mode: 'restart_same_home' });
-  });
+      for (const serviceId of serviceIds) {
+        const binding = { source: 'connected', selection: 'group', groupId: 'pool' } as const;
+        const bindings = { v: 2, bindingsByServiceId: { [serviceId]: binding } } as const;
+        const result = await resolveConnectedServiceSwitchContinuity(agentId, {
+          ...createChangedConnectedProfileParams(agentId, serviceId),
+          previousBinding: { ...binding, serviceId, profileId: 'primary' },
+          nextBinding: { ...binding, serviceId, profileId: 'backup' },
+          fromBindings: bindings,
+          toBindings: bindings,
+        });
+        expect(result.mode, `${agentId} with ${serviceId}`).not.toBe('unsupported');
+      }
+    },
+  );
 
   it.each(CONTINUITY_PROVIDERS)(
     'keeps %s public switch declaration aligned with its state-sharing descriptor',

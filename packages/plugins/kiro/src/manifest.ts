@@ -129,6 +129,7 @@ export const KIRO_PLUGIN = definePlugin({
       factory: createKiroAgentRuntime,
       connectedAccountLaunch: {
         stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR,
+        switchContinuity: { continuityMode: 'restart_same_home', supportedTransitions: ['connected_to_connected'] },
         continuity: {
           verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(KIRO_ACP_COMMAND, {
             inspectionUnavailable: 'kiro_resume_inspection_unavailable',

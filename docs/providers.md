@@ -2520,6 +2520,9 @@ those that belong to the account, so not for Google's, which belong to the model
 Z.ai writes its reset time without a zone. `parseProviderResetAt` reads it as UTC+8, the service's clock.
 A service without a usage reader has nothing to probe, so its pool moves on the refusal alone. The same
 holds for an account that has no usage reading, such as a Claude setup token.
+A running Session follows its pool when its Agent declares `connected_to_connected` or `same_connected_group`
+in `switchContinuity`: it goes on with the new account in the same conversation. An Agent that needs
+shared conversation storage for a change of account needs it here too.
 Each Agent plugin names how its program says that an account is used up. Kiro sends a typed error.
 Kilo and fx pass on the sentence of the service, which `classifyProviderLimitEvidence` reads. Cursor ends
 as an ordinary answer whose last paragraph is its notice; Cursor shows that notice for other limits too, so

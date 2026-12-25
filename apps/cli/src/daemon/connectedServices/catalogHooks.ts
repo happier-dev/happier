@@ -243,15 +243,19 @@ export async function resolveConnectedServiceSwitchContinuity(
   } else {
     transition = 'connected_to_connected';
   }
-  if (capability.supportedTransitions?.includes(transition) === true) {
-    return { mode: capability.continuityMode };
-  }
   const sharing = capability.providerStateSharingRequired;
-  if (
-    sharing?.supportedTransitions.includes(transition) === true
-    && (sharing.serviceIds === undefined || sharing.serviceIds.includes(params.serviceId))
-  ) {
-    return { mode: 'restart_shared_state_required' };
+  // An Agent that follows a change between two accounts follows it inside a pool too, on the same terms.
+  // Its own word about pools goes first.
+  for (const declared of transition === 'same_connected_group' ? [transition, 'connected_to_connected'] as const : [transition]) {
+    if (capability.supportedTransitions?.includes(declared) === true) {
+      return { mode: capability.continuityMode };
+    }
+    if (
+      sharing?.supportedTransitions.includes(declared) === true
+      && (sharing.serviceIds === undefined || sharing.serviceIds.includes(params.serviceId))
+    ) {
+      return { mode: 'restart_shared_state_required' };
+    }
   }
   return { mode: 'unsupported', reason: 'transition_unsupported' };
 }

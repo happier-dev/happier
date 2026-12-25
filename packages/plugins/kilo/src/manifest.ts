@@ -184,6 +184,7 @@ export const KILO_PLUGIN = definePlugin({
         requestAuthUses: [{ purpose: KILO_CODEX_PURPOSE, materialization: {
           kind: 'httpHeaders', origin: 'https://chatgpt.com', headerNames: ['authorization', 'chatgpt-account-id'],
         } }],
+        switchContinuity: { continuityMode: 'restart_same_home', supportedTransitions: ['connected_to_connected'] },
         continuity: {
           verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(KILO_ACP_COMMAND, {
             inspectionUnavailable: 'kilo_resume_inspection_unavailable',
