@@ -24474,6 +24474,9 @@ const zhHans: WorkflowTriggersCopy = {
         },
         refusals: {
             rearmRequired: "此工作流的无人值守访问已过期。请再次保存触发器以更新它。",
+            keyChangedTitle: "请再次保存这些触发器",
+            keyChanged: ({ workflows }: { workflows: string }) => `云密钥已保存，但${workflows}仍在使用旧密钥。请再次保存其触发器，使其继续运行。`,
+            keyChangedUnread: "云密钥已保存，但 Happier 无法检查哪些触发器仍在使用旧密钥。如果某个工作流停止运行，请再次保存其触发器。",
             controllerOnlineRequired: "要设置无人值守运行，运行此工作流的电脑必须在线。请在那台电脑上打开 Happier，然后再次保存。",
             hostedEscrowNotEnabled: "你的账户不允许此 Home 保管加密的工作流，因此你离开时无法运行此工作流。未发送任何内容。可在“工作流”>“运行设置”中允许。",
             hostedEscrowUnavailable: "Happier 无法确认你的账户是否允许此 Home 保管加密的工作流。未发送任何内容。请重试。",

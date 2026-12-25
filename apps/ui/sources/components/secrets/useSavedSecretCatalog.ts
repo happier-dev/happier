@@ -692,8 +692,14 @@ export function useSavedSecretCatalog(
         formatSharedSavedSecretRefV1(input.resourceId), { includeMaterial: false });
       // Storage conversion retains the resource Action and its disclosure review.
       if (resolution.status !== 'ready' || !resolution.entry || !isPrivateSavedSecretEntry(resolution.entry)
-        || input.toMode !== undefined)
-        return updateSavedSecretResource({ ...input, scope });
+        || input.toMode !== undefined) {
+        const result = await updateSavedSecretResource({ ...input, scope, onApprovalSucceeded: async value => {
+          await input.onApprovalSucceeded?.(value);
+          void renewTriggersHoldingSecret(scope, input.resourceId);
+        } });
+        if (result.ok) void renewTriggersHoldingSecret(scope, input.resourceId);
+        return result;
+      }
       const result = await updatePrivateResource(scope, input);
       return result.kind === 'succeeded'
         ? { ok: true as const }
@@ -752,14 +758,20 @@ const EMPTY_CORRUPT_ENTRIES: readonly SavedSecretCatalogCorruptEntryV1[] =
 const EMPTY_MATERIALIZED_SECRETS: readonly SavedSecret[] = Object.freeze([]);
 const subscribeNoop = () => () => undefined;
 
-function updatePrivateResource(
+/** Triggers held by Happier keep a copy of a cloud key at its exact revision, so any saved change renews them. */
+async function renewTriggersHoldingSecret(scope: AccountSettingsScope, savedSecretId: string): Promise<void> {
+  const { renewTriggersAfterKeyChange } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
+  await renewTriggersAfterKeyChange(scope, { savedSecretId });
+}
+
+async function updatePrivateResource(
   scope: AccountSettingsScope,
   input: Pick<
     Parameters<typeof updateSavedSecretResource>[0],
     'resourceId' | 'expectedRevision' | 'nextName' | 'nextValue' | 'nextSource'
   > & Partial<Pick<Parameters<typeof updateSavedSecretResource>[0], 'onApprovalSucceeded' | 'onApprovalFailed'>>,
 ) {
-  return runTeamAction<ReturnType<(typeof PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1)['secrets.update']['parse']>>({
+  const result = await runTeamAction<ReturnType<(typeof PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1)['secrets.update']['parse']>>({
     scope,
     actionId: 'secrets.update',
     input: {
@@ -773,12 +785,15 @@ function updatePrivateResource(
       PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.update'].parse(
         value,
       ),
-    ...(input.onApprovalSucceeded ? { onApprovalSucceeded: async value => {
+    onApprovalSucceeded: async value => {
       await input.onApprovalSucceeded?.({ resourceId: input.resourceId, revision: value.updatedAt });
-    } } : {}),
+      void renewTriggersHoldingSecret(scope, input.resourceId);
+    },
     ...(input.onApprovalFailed ? { onApprovalFailed: (code, failure) => {
       input.onApprovalFailed?.(code, projectSavedSecretResourceUpdateFailure(
         homeDomainFailureFromActionFailure(failure ?? { errorCode: code })));
     } } : {}),
   });
+  if (result.kind === 'succeeded') void renewTriggersHoldingSecret(scope, input.resourceId);
+  return result;
 }

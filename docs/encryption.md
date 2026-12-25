@@ -95,6 +95,10 @@ details; this list is the overview.
   uses there.** Your own device opens them and sends their text with the start, sealed
   to that computer. The Home can't read it. Memory stays out when it is off for the
   Session.
+- **Which triggers are renewed after you replace a cloud key is the Home's answer.** With
+  "Allow" on for encrypted Workflows, the App saves again every trigger the Home lists as
+  held by Happier for that key, so a dishonest Home could have a trigger of your own saved
+  Workflow renewed that you never made.
 - **Computers a Home creates.** When a Home creates a hosted computer (not
   offered yet), it can prepare that computer's first key itself. Use a computer you connected yourself when the Home must not be
   able to read its private data.

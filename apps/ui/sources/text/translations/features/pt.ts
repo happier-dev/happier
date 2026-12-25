@@ -24583,6 +24583,9 @@ const pt: WorkflowTriggersCopy = {
         },
         refusals: {
             rearmRequired: "O acesso sem supervisão deste fluxo de trabalho está desatualizado. Guarde o acionador novamente para o renovar.",
+            keyChangedTitle: "Guarde novamente estes acionadores",
+            keyChanged: ({ workflows }: { workflows: string }) => `A chave da nuvem foi guardada, mas aqui ainda se usa a antiga: ${workflows}. Guarde o acionador novamente para que continue a funcionar.`,
+            keyChangedUnread: "A chave da nuvem foi guardada, mas o Happier não conseguiu verificar que acionadores ainda usam a antiga. Se um fluxo de trabalho parar, guarde o seu acionador novamente.",
             controllerOnlineRequired: "O computador que executa este fluxo de trabalho tem de estar online para configurar execuções sem supervisão. Abra a Happier nele e guarde novamente.",
             hostedEscrowNotEnabled: "A sua conta não permite que este Home guarde fluxos de trabalho encriptados, por isso este não pode ser executado enquanto está ausente. Nada foi enviado. Permita-o em Fluxos de trabalho > Configurações de execução.",
             hostedEscrowUnavailable: "A Happier não conseguiu verificar se a sua conta permite que este Home guarde fluxos de trabalho encriptados. Nada foi enviado. Tente novamente.",

@@ -7,7 +7,7 @@ import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import {
     openAdmittedManagedMachinePresetRecipientProjectionV1,
     openManagedMachinePresetRecipientProjectionWithDataKeyV1,
@@ -239,6 +239,32 @@ export type PrepareHostedWorkflowAutomationArmV1Input = Readonly<{
         { kind: 'hosted-workflow' }>, 'kind' | 'material'>;
     signal?: AbortSignal;
 }>;
+
+/** What a person changed about a cloud key: the Saved Secret that holds it, or the connected account it belongs to. */
+export type ChangedCloudKeyV1 = Readonly<{ savedSecretId: string }> | Readonly<{ connectedAccount: QualifiedConnectedAccountRef }>;
+
+/**
+ * Whether an arm made from this preset holds a copy of the key that changed. A link holds no key itself: its account
+ * does, and the Saved Secret that account keeps its key in.
+ */
+export async function doesPresetArmHoldCloudKeyV1(input: Readonly<{
+    account: LazyActionAccountContext;
+    content: ManagedMachinePresetContentV1;
+    changed: ChangedCloudKeyV1;
+    signal?: AbortSignal;
+}>): Promise<boolean> {
+    const { account, content, changed, signal } = input;
+    const allowed = content.hostedProviderSecretRef;
+    if (!allowed) return false;
+    const reference = formatSharedSavedSecretRefV1(allowed.resourceId);
+    const catalog = await readSavedSecretContentsInContext(account, [reference], signal);
+    const selected = catalog.ok ? catalog.contents.get(reference)?.content : undefined;
+    if (selected?.v !== 3) return 'savedSecretId' in changed && changed.savedSecretId === allowed.resourceId;
+    if ('connectedAccount' in changed) return selected.source.kind === 'qualified-connected-account'
+        && sameQualifiedConnectedAccountRef(selected.source.ref, changed.connectedAccount);
+    const prepared = await prepareHostedWorkflowWakeCredential({ account, content, resources: [], signal });
+    return prepared?.hostedWakeCredential?.sourceSecret?.resourceId === changed.savedSecretId;
+}
 
 async function prepareHostedWorkflowWakeCredential(input: Readonly<{
     account: LazyActionAccountContext;

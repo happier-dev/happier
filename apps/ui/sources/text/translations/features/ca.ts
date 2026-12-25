@@ -24615,6 +24615,9 @@ const ca: WorkflowTriggersCopy = {
         },
         refusals: {
             rearmRequired: "L’accés desatès d’aquest flux de treball està desactualitzat. Desa l’activador de nou per renovar-lo.",
+            keyChangedTitle: "Torna a desar aquests activadors",
+            keyChanged: ({ workflows }: { workflows: string }) => `La clau del núvol s’ha desat, però aquí encara s’utilitza l’antiga: ${workflows}. Desa l’activador de nou perquè continuï funcionant.`,
+            keyChangedUnread: "La clau del núvol s’ha desat, però Happier no ha pogut comprovar quins activadors encara utilitzen l’antiga. Si un flux de treball s’atura, desa’n l’activador de nou.",
             controllerOnlineRequired: "L’ordinador que executa aquest flux de treball ha d’estar connectat per configurar execucions desateses. Obre-hi Happier i torna a desar.",
             hostedEscrowNotEnabled: "El teu compte no permet que aquest Home guardi fluxos de treball xifrats, així que aquest no es pot executar mentre no hi ets. No s’ha enviat res. Permet-ho a Fluxos de treball > Configuració d’execució.",
             hostedEscrowUnavailable: "Happier no ha pogut comprovar si el teu compte permet que aquest Home guardi fluxos de treball xifrats. No s’ha enviat res. Torna-ho a provar.",

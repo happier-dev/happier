@@ -24537,6 +24537,9 @@ const es: WorkflowTriggersCopy = {
         },
         refusals: {
             rearmRequired: "El acceso desatendido de este flujo de trabajo está desactualizado. Vuelve a guardar el disparador para renovarlo.",
+            keyChangedTitle: "Vuelve a guardar estos disparadores",
+            keyChanged: ({ workflows }: { workflows: string }) => `La clave de la nube se ha guardado, pero aquí se sigue usando la anterior: ${workflows}. Vuelve a guardar el disparador para que siga funcionando.`,
+            keyChangedUnread: "La clave de la nube se ha guardado, pero Happier no pudo comprobar qué disparadores usan la anterior. Si un flujo de trabajo se detiene, vuelve a guardar su disparador.",
             controllerOnlineRequired: "El ordenador que ejecuta este flujo de trabajo debe estar conectado para configurar ejecuciones desatendidas. Abre Happier en él y vuelve a guardar.",
             hostedEscrowNotEnabled: "Tu cuenta no permite que este Home guarde flujos de trabajo cifrados, así que este no puede ejecutarse mientras no estás. No se ha enviado nada. Permítelo en Flujos de trabajo > Ajustes de ejecución.",
             hostedEscrowUnavailable: "Happier no ha podido comprobar si tu cuenta permite que este Home guarde flujos de trabajo cifrados. No se ha enviado nada. Inténtalo de nuevo.",

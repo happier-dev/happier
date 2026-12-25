@@ -656,9 +656,19 @@ const ConnectedAccountServiceController = React.memo(
     const isControllerCurrent = React.useCallback(() => (
         isAccountControllerCurrent() && !getLifecycleSignal().aborted
     ), [isAccountControllerCurrent, getLifecycleSignal]);
+    /** Triggers held by Happier keep a copy of this account's key, so a new sign-in or new settings renew them. */
+    const renewTriggersHoldingAccount = async (connectedAccount: QualifiedConnectedAccountRef) => {
+        if (!('scope' in accountLifetime)) return;
+        const { renewTriggersAfterKeyChange } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
+        await renewTriggersAfterKeyChange(accountLifetime.scope, { connectedAccount });
+    };
     const { completed: setupCompleted, complete: completeSetup, reset: resetSetupCompletion } = useConnectedAccountSetupCompletion({
         isCurrent: isControllerCurrent,
-        onConnected: (account, facts) => facts ? panelRef.current?.onConnected(account, facts) : panelRef.current?.onConnected(account),
+        onConnected: (account, facts) => {
+            if (panelIntent?.kind === 'reconnect') void renewTriggersHoldingAccount(account);
+            if (facts) panelRef.current?.onConnected(account, facts);
+            else panelRef.current?.onConnected(account);
+        },
     });
     const actionExecution = useMountedActionExecution('scope' in accountLifetime ? accountLifetime.scope : null);
     const executeAction = actionExecution.execute;
@@ -1349,6 +1359,7 @@ const ConnectedAccountServiceController = React.memo(
                 return false;
             }
             const committed = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.replace'].parse(replacement.result);
+            if (configuration.target.kind === 'account') void renewTriggersHoldingAccount(configuration.target.account);
             setConfiguration(null);
             if ((pendingIntent || configurationContinuationAttemptId) && options?.settingsStep !== false) setSettingsStepSaved(true);
             const revision = committed.revision;

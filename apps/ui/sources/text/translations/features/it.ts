@@ -24598,6 +24598,9 @@ const it: WorkflowTriggersCopy = {
         },
         refusals: {
             rearmRequired: "L’accesso non presidiato di questo workflow non è aggiornato. Salva di nuovo il trigger per rinnovarlo.",
+            keyChangedTitle: "Salva di nuovo questi trigger",
+            keyChanged: ({ workflows }: { workflows: string }) => `La chiave cloud è stata salvata, ma qui si usa ancora quella vecchia: ${workflows}. Salva di nuovo il trigger perché continui a funzionare.`,
+            keyChangedUnread: "La chiave cloud è stata salvata, ma Happier non ha potuto verificare quali trigger usano ancora quella vecchia. Se un workflow si ferma, salva di nuovo il suo trigger.",
             controllerOnlineRequired: "Il computer che esegue questo workflow deve essere online per configurare le esecuzioni non presidiate. Apri Happier su di esso e salva di nuovo.",
             hostedEscrowNotEnabled: "Il tuo account non consente a questo Home di custodire workflow crittografati, quindi questo non può essere eseguito mentre non ci sei. Non è stato inviato nulla. Consentilo in Workflow > Impostazioni di esecuzione.",
             hostedEscrowUnavailable: "Happier non è riuscito a verificare se il tuo account consente a questo Home di custodire workflow crittografati. Non è stato inviato nulla. Riprova.",

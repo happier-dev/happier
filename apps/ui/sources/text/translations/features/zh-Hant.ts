@@ -24494,6 +24494,9 @@ const zhHant: WorkflowTriggersCopy = {
         },
         refusals: {
             rearmRequired: "此工作流程的無人值守存取已過期。請再次儲存觸發條件以更新它。",
+            keyChangedTitle: "請再次儲存這些觸發條件",
+            keyChanged: ({ workflows }: { workflows: string }) => `雲端金鑰已儲存，但${workflows}仍在使用舊金鑰。請再次儲存其觸發條件，讓它繼續執行。`,
+            keyChangedUnread: "雲端金鑰已儲存，但 Happier 無法檢查哪些觸發條件仍在使用舊金鑰。如果某個工作流程停止執行，請再次儲存其觸發條件。",
             controllerOnlineRequired: "要設定無人值守執行，執行此工作流程的電腦必須在線。請在那台電腦上開啟 Happier，然後再次儲存。",
             hostedEscrowNotEnabled: "你的帳戶不允許此 Home 保管加密的工作流程，因此你離開時無法執行此工作流程。未傳送任何內容。可在「工作流程」>「執行設定」中允許。",
             hostedEscrowUnavailable: "Happier 無法確認你的帳戶是否允許此 Home 保管加密的工作流程。未傳送任何內容。請重試。",

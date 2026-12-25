@@ -577,7 +577,8 @@ function ConnectSheetSavedTeam(props: Readonly<{
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
-  const execution = useMountedActionExecution(useActiveServerAccountScope());
+  const accountScope = useActiveServerAccountScope();
+  const execution = useMountedActionExecution(accountScope);
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<unknown>(null);
   const chosen = props.selection.scopes.find((scope) => scope.id === props.selection.selectedScopeId);
@@ -614,6 +615,11 @@ function ConnectSheetSavedTeam(props: Readonly<{
       if (!replacement.ok) throw createActionExecuteFailureError(replacement);
       // The settled Action publishes the profile; never substitute an optimistic local Team.
       CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.replace'].parse(replacement.result);
+      if (accountScope) {
+        // Triggers held by Happier keep a copy of this account's key together with its Team.
+        void import('@/sync/domains/workflows/renewTriggersAfterKeyChange').then(({ renewTriggersAfterKeyChange }) =>
+          renewTriggersAfterKeyChange(accountScope, { connectedAccount: props.account }));
+      }
     } catch (error) {
       if (execution.isCurrent()) setFailure(error);
     } finally {

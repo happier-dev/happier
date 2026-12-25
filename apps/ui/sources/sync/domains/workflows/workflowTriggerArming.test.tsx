@@ -4,6 +4,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { ArmedWorkflowRunMaterialV1Schema } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { AutomationArmingGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -16,6 +18,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errorIdentity';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -28,7 +31,7 @@ import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { renderScreen, waitForTestEvent } from '@/dev/testkit';
+import { renderHook, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -59,6 +62,10 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
     await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { addWorkflowTrigger, listWorkflowTriggerSets, updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+const { useSavedSecretCatalog } = await import('@/components/secrets/useSavedSecretCatalog');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+const { renewTriggersAfterKeyChange } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
 const { TriggerPresetCustodyRow } = await import('@/components/workflows/triggers/TriggerArmCustodyRow');
 const { HostedWorkflowCustodySection } = await import('@/components/automations/settings/HostedWorkflowCustodySection');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -106,7 +113,7 @@ afterEach(async () => {
 /** One person's E2EE Home with a verified Account recipient, their own controller-less preset and Automation persistence. */
 async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' = 'e2ee',
     controller?: Readonly<{ machineId: string; installationId: string }>, accountEncryptionMode: 'e2ee' | 'plain' = 'e2ee',
-    serverUrl = 'https://hosted-trigger-arm.example', hostedEscrowEnabled = true) {
+    serverUrl = 'https://hosted-trigger-arm.example', hostedEscrowEnabled = true, cloudKeyResourceId?: string) {
     disposeLoader = await installRealActionExecutorModuleLoader();
     const recoverySecret = new Uint8Array(32).fill(17);
     const credentials = {
@@ -145,7 +152,10 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
 
     const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' as const }] },
-        funding: { kind: 'home', size: 'small' } };
+        ...(cloudKeyResourceId ? {
+            launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud computer', choices: {} },
+            hostedProviderSecretRef: { resourceId: cloudKeyResourceId, resourceRevision: 3 },
+        } : { funding: { kind: 'home', size: 'small' } }) };
     const sealed = await sealManagedMachinePresetContentV1({
         homeId, presetId, mode: 'e2ee', content, copyDataKey: sourceKey, randomBytes: getRandomBytes,
         actor: { accountId, readXWingPublicKey: async () => deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret)) },
@@ -201,7 +211,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
         return { status: response.status, body };
     };
     harness.answer(serverId, 'POST /v3/automations', { select: persist('POST') });
-    return { serverId, settings, persistCreate: persist('POST'), ownerWriteRecipient, content, preset, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
+    return { serverId, settings, automations, persistCreate: persist('POST'), ownerWriteRecipient, content, preset, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
         accountSigningPublicKey: binding.mlDsa65Pk };
 }
 
@@ -616,6 +626,94 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(home.writes).toEqual([]);
             expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe(code);
         } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it.each(['key', 'account'] as const)('saves the triggers that hold a cloud key again when the person replaces the %s, and names the ones it could not', async replaced => {
+        const [linkId, keyId] = ['c123456789abcdefghijklmn', 'cabcdefghijklmn123456789'];
+        const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId: 'selected-login' };
+        const home = await createArmingHome('e2ee', undefined, 'e2ee', undefined, true, linkId);
+        const scope = { serverId: home.serverId, accountId };
+        storage.setState({ settingsScope: scope });
+        const account = await captureLazyActionAccountContext(home.serverId);
+        // What "Allow cloud runs" leaves on an encrypted Account: a link to the connected account, which names its key.
+        const dataKey = getRandomBytes(32);
+        const key = { revision: 6, storedContent: sealSavedSecretResourceStoredContentV1({ mode: 'e2ee', resourceId: keyId,
+            resourceDataKey: dataKey, randomBytes: getRandomBytes, content: { v: 1, name: 'E2B key', kind: 'apiKey', value: 'first-key' } }) };
+        const recipientEnvelope = { encryptedDataKey: await encryptDataKeyForRecipientV0(dataKey, encodeBase64(home.encryption.contentDataKey, 'base64')),
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(home.encryption.contentDataKey) };
+        const entry = (resourceId: string, name: string, kind: string, encryptionMode: string, revision: number) => ({
+            source: 'shared_resource', ref: formatSharedSavedSecretRefV1(resourceId), relationship: 'owner', ownerAccountId: accountId,
+            name, kind, encryptionMode, revision, materialStatus: 'ready', audience: { accounts: [], teams: [], groups: [] },
+            capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true } });
+        const resources = () => [
+            { resourceId: linkId, encryptionMode: 'plain', recipientEnvelope: null, entry: entry(linkId, 'E2B', 'token', 'plain', 3),
+                storedContent: { t: 'plain', v: { v: 3, name: 'E2B', kind: 'token', source: { kind: 'qualified-connected-account', ref },
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } } },
+            { resourceId: keyId, encryptionMode: 'e2ee', recipientEnvelope, entry: entry(keyId, 'E2B key', 'apiKey', 'e2ee', key.revision),
+                storedContent: key.storedContent },
+        ];
+        harness.answer(home.serverId, '/v1/account/saved-secrets/resources/materials', { select: () => ({ body: { resources: resources() } }) });
+        harness.answer(home.serverId, 'GET /v1/account/saved-secrets/resources', { select: () => ({ body: { resources: resources().map(row => row.entry) } }) });
+        harness.answer(home.serverId, 'POST /v1/account/saved-secrets/resources/update', { select: raw => {
+            key.revision += 1;
+            key.storedContent = (raw as { storedContent: typeof key.storedContent }).storedContent;
+            return { body: { resourceId: keyId, revision: key.revision } };
+        } });
+        const credential = { revision: 'csr_123456789ABCDEFGHJKMNPQRST' };
+        const content = await createUiConnectedAccountContent(account).seal('credential', 'e2ee', {
+            v: 1, values: {}, secretRefs: { token: formatSharedSavedSecretRefV1(keyId) } });
+        harness.answer(home.serverId, '/v4/connect/qualified/credential', { select: () => ({ body: {
+            ref, credentialRevision: credential.revision, revisionSemantics: 'revisioned', configurationRevision: null,
+            authenticationModeId: 'token', content, metadata: { scopes: [] },
+            health: { v: 1, status: 'connected', reconnectRequired: false },
+        } }) });
+        // The Home reads each saved trigger back with who holds its arm.
+        harness.answer(home.serverId, 'POST /v3/automations/query', { select: async (raw, request) => {
+            const answer = await home.automations.handle(new URL(request.url), { method: 'POST', body: JSON.stringify(raw) });
+            return { status: answer!.status, body: await answer!.json() };
+        } });
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(async () => {});
+        try {
+            const { set: { automationId } } = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, display: { name: 'Nightly check', description: null },
+                project: { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset', homeId, presetId } }, trigger: schedule });
+            home.rows.set(automationId, { ...home.rows.get(automationId)!, arming: { kind: 'hosted', scope: 'own' } });
+            expect(readHostedArm(home.writes[0]!.input).material.hostedWakeCredential).toMatchObject({ token: 'first-key',
+                credentialRevision: credential.revision, sourceSecret: { resourceId: keyId, resourceRevision: 6 } });
+            const secrets = await renderHook(() => useSavedSecretCatalog({ scope }));
+            const replace = (value: string) => act(async () => {
+                if (replaced === 'key') {
+                    expect(await secrets.getCurrent().updateResource({ resourceId: keyId, expectedRevision: key.revision, nextValue: value })).toEqual({ ok: true });
+                    return;
+                }
+                credential.revision = value === 'second-key' ? 'csr_223456789ABCDEFGHJKMNPQRST' : 'csr_323456789ABCDEFGHJKMNPQRST';
+                await renewTriggersAfterKeyChange(scope, { connectedAccount: ref });
+            });
+
+            await replace('second-key');
+            expect(home.writes.slice(1).map(write => write.method)).toEqual(['PUT']);
+            const renewed = readHostedArm(home.writes[1]!.input);
+            expect(renewed.grant).toMatchObject({ automationId, templateVersion: 2 });
+            expect(renewed.material.hostedWakeCredential).toMatchObject(replaced === 'key'
+                ? { token: 'second-key', sourceSecret: { resourceId: keyId, resourceRevision: 7 } } : { credentialRevision: credential.revision });
+            expect(alert).not.toHaveBeenCalled();
+
+            // The Home refuses the next save: the key is replaced all the same, and the person hears which workflow to save.
+            harness.answer(home.serverId, `PUT /v3/automations/${automationId}`, { status: 503, body: { error: 'unavailable' } });
+            await replace('third-key');
+            expect(alert).toHaveBeenCalledExactlyOnceWith(t('workflows.triggers.custody.refusals.keyChangedTitle'),
+                t('workflows.triggers.custody.refusals.keyChanged', { workflows: 'Nightly check' }));
+
+            // Another account's key is none of these triggers' business.
+            const writes = home.writes.length;
+            await renewTriggersAfterKeyChange(scope, { connectedAccount: { ...ref, accountId: 'another-login' } });
+            expect(home.writes).toHaveLength(writes);
+            expect(alert).toHaveBeenCalledOnce();
+        } finally {
+            account.dispose();
             home.encryption.retireAccountMaterial();
         }
     });

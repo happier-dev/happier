@@ -24626,6 +24626,9 @@ const pl: WorkflowTriggersCopy = {
         },
         refusals: {
             rearmRequired: "Dostęp bez nadzoru tego przepływu pracy jest nieaktualny. Zapisz wyzwalacz ponownie, aby go odnowić.",
+            keyChangedTitle: "Zapisz ponownie te wyzwalacze",
+            keyChanged: ({ workflows }: { workflows: string }) => `Klucz do chmury został zapisany, ale tu nadal używany jest stary: ${workflows}. Zapisz wyzwalacz ponownie, aby działał dalej.`,
+            keyChangedUnread: "Klucz do chmury został zapisany, ale Happier nie mógł sprawdzić, które wyzwalacze używają jeszcze starego. Jeśli przepływ pracy się zatrzyma, zapisz jego wyzwalacz ponownie.",
             controllerOnlineRequired: "Komputer, który uruchamia ten przepływ pracy, musi być online, aby skonfigurować przebiegi bez nadzoru. Otwórz na nim Happier i zapisz ponownie.",
             hostedEscrowNotEnabled: "Twoje konto nie pozwala temu Home przechowywać zaszyfrowanych przepływów pracy, więc ten nie może działać pod twoją nieobecność. Nic nie wysłano. Zezwól na to w Przepływy pracy > Ustawienia uruchomień.",
             hostedEscrowUnavailable: "Happier nie mógł sprawdzić, czy twoje konto pozwala temu Home przechowywać zaszyfrowane przepływy pracy. Nic nie wysłano. Spróbuj ponownie.",

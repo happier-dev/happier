@@ -24114,6 +24114,9 @@ const de: WorkflowTriggersCopy = {
         },
         refusals: {
             rearmRequired: "Der unbeaufsichtigte Zugriff dieses Workflows ist veraltet. Speichere den Auslöser erneut, um ihn zu erneuern.",
+            keyChangedTitle: "Diese Auslöser erneut speichern",
+            keyChanged: ({ workflows }: { workflows: string }) => `Der Cloud-Schlüssel ist gespeichert, aber hier gilt noch der alte: ${workflows}. Speichere den Auslöser erneut, damit er weiterläuft.`,
+            keyChangedUnread: "Der Cloud-Schlüssel ist gespeichert, aber Happier konnte nicht prüfen, welche Auslöser noch den alten verwenden. Falls ein Workflow stehen bleibt, speichere seinen Auslöser erneut.",
             controllerOnlineRequired: "Der Computer, der diesen Workflow ausführt, muss online sein, um unbeaufsichtigte Läufe einzurichten. Öffne dort Happier und speichere erneut.",
             hostedEscrowNotEnabled: "Dein Konto erlaubt diesem Home nicht, verschlüsselte Workflows zu verwahren. Deshalb kann dieser Workflow nicht laufen, während du weg bist. Es wurde nichts gesendet. Erlaube es unter Workflows > Lauf-Einstellungen.",
             hostedEscrowUnavailable: "Happier konnte nicht prüfen, ob dein Konto diesem Home erlaubt, verschlüsselte Workflows zu verwahren. Es wurde nichts gesendet. Versuche es erneut.",

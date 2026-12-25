@@ -24675,6 +24675,9 @@ const fr: WorkflowTriggersCopy = {
         },
         refusals: {
             rearmRequired: "L’accès sans surveillance de ce workflow n’est plus à jour. Enregistrez de nouveau le déclencheur pour le renouveler.",
+            keyChangedTitle: "Enregistrez de nouveau ces déclencheurs",
+            keyChanged: ({ workflows }: { workflows: string }) => `La clé cloud est enregistrée, mais l’ancienne sert encore ici : ${workflows}. Enregistrez de nouveau le déclencheur pour qu’il continue de fonctionner.`,
+            keyChangedUnread: "La clé cloud est enregistrée, mais Happier n’a pas pu vérifier quels déclencheurs utilisent encore l’ancienne. Si un workflow s’arrête, enregistrez de nouveau son déclencheur.",
             controllerOnlineRequired: "L’ordinateur qui exécute ce workflow doit être en ligne pour configurer les exécutions sans surveillance. Ouvrez-y Happier, puis enregistrez de nouveau.",
             hostedEscrowNotEnabled: "Votre compte n’autorise pas ce Home à conserver des workflows chiffrés. Celui-ci ne peut donc pas s’exécuter en votre absence. Rien n’a été envoyé. Autorisez-le dans Workflows > Réglages d’exécution.",
             hostedEscrowUnavailable: "Happier n’a pas pu vérifier si votre compte autorise ce Home à conserver des workflows chiffrés. Rien n’a été envoyé. Réessayez.",

@@ -43,6 +43,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
 import { QualifiedConnectedAccountCredentialDeleteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -1976,8 +1977,15 @@ describe('ConnectedAccountSetupController real ownership', () => {
             const credentialWrites: Array<ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>> = [];
             const secretWrites: Array<ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>> = [];
             const beforeReconnectHttp = handleHttp;
+            // This person lets their Home hold Workflows, so its triggers may keep a copy of the key.
+            retainAccountSettingsRawSnapshot(captureActiveServerAccountScopeLifetime()!.scope, 1, { hostedWorkflowCustodyAllowed: true });
+            const triggerReads: unknown[] = [];
             handleHttp = async (input, init) => {
                 const url = new URL(String(input));
+                if (url.pathname === '/v3/automations/query') {
+                    triggerReads.push(JSON.parse(String(init?.body)));
+                    return Response.json({ automations: [], nextCursor: null });
+                }
                 if (url.pathname === '/v4/connect/qualified/credential') {
                     if (init?.method === 'POST') {
                         credentialWrites.push(QualifiedConnectedAccountCredentialMutationV4Schema.parse(JSON.parse(String(init.body))));
@@ -2024,8 +2032,10 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     expect(credentialWrites).toEqual([]);
                     expect(secretWrites).toEqual([]);
                     expect(onConnected).not.toHaveBeenCalled();
+                    expect(triggerReads).toEqual([]);
                 } else {
                     expect(onConnected, settled).toHaveBeenCalledWith(held.ref);
+                    await vi.waitFor(() => expect(triggerReads).toEqual([expect.objectContaining({ details: true })]));
                     // The held key changes only inside the credential write fenced by the viewed revision.
                     expect(secretWrites).toEqual([]);
                     expect(credentialWrites).toEqual([expect.objectContaining({ ref: held.ref,

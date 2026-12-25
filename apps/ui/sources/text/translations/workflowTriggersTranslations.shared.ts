@@ -641,6 +641,9 @@ export const en = {
         },
         refusals: {
             rearmRequired: "This workflow’s unattended access is out of date. Save the trigger again to renew it.",
+            keyChangedTitle: "Save these triggers again",
+            keyChanged: ({ workflows }: { workflows: string }) => `The cloud key was saved, but these workflows still use the old one: ${workflows}. Save their triggers again to keep them running.`,
+            keyChangedUnread: "The cloud key was saved, but Happier couldn’t check which triggers use the old one. If a workflow stops, save its trigger again.",
             controllerOnlineRequired: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again.",
             hostedEscrowNotEnabled: "Your account doesn’t let this Home hold encrypted workflows, so this one can’t run while you’re away. Nothing was sent. Allow it in Workflows > Run settings.",
             hostedEscrowUnavailable: "Happier couldn’t check whether your account lets this Home hold encrypted workflows. Nothing was sent. Try again.",

@@ -81,7 +81,7 @@ export function selectWorkflowAutomationListFixture(rows: readonly AutomationDef
     const offset = query.cursor === undefined ? 0 : Number(query.cursor.replace('fixture-page-', ''));
     const page = filtered.slice(offset, offset + query.limit);
     return AutomationDefinitionListResponseSchema.parse({ automations: page.map(({ executionRecipe: _recipe,
-        templateCiphertext: _template, scheduleOccurrences: _occurrences, scheduleHolds: _holds, triggers, ...row }) => AutomationDefinitionListItemSchema.parse({ ...row,
+        templateCiphertext: _template, scheduleOccurrences: _occurrences, scheduleHolds: _holds, arming: _arming, triggers, ...row }) => AutomationDefinitionListItemSchema.parse({ ...row,
             triggers: triggers.map(({ triggerDefinitionEnvelope: _envelope, ...trigger }) => trigger) })),
         nextCursor: offset + page.length < filtered.length ? `fixture-page-${offset + page.length}` : null });
 }
