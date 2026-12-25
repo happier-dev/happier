@@ -38,6 +38,7 @@ it.each(['denied', 'transport', 'malformed', 'cancelled'] as const)(
             admissions++;
             return { status: 403, data: { code: 'managed_power_required' } };
         }
+        if (path === '/v1/automations/actions/index') return { status: 200, data: { v: 1, rows: [] } };
         nativeRequests.push(path);
         throw new Error(`Unexpected native request ${path}`);
     });
@@ -55,8 +56,9 @@ it.each(['denied', 'transport', 'malformed', 'cancelled'] as const)(
         presentUserConfirmation: { actionId: 'machines.managed.power.set' } });
     if (read === 'malformed') await expect(execution).rejects.toThrow();
     else expect(await execution).toMatchObject({ ok: false,
-        errorCode: read === 'denied' ? 'managed_power_required' : read === 'cancelled' ? 'cancelled' : 'server_unreachable' });
-    expect(admissions).toBe(read === 'denied' ? 1 : 0);
+        errorCode: read === 'denied' ? 'permission_denied' : read === 'cancelled' ? 'cancelled' : 'server_unreachable' });
+    // The Home already refused the read, so nothing is asked of the computer.
+    expect(admissions).toBe(0);
     expect(nativeRequests).toEqual([]);
 });
 
