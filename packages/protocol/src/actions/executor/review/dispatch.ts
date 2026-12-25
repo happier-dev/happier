@@ -14,7 +14,7 @@ import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema, Rev
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
-import { deriveAdmittedDetachedReviewIdV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdentitiesForStartV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { deriveAdmittedDetachedReviewIdV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
@@ -773,7 +773,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             ...(comparisonCapture ? { comparisonCapture } : {}),
             ...(sourceSessionId ? { sourceSessionId } : {}),
             reviewerIds: reviewReviewerIdsForStartV1(reviewInput),
-            ...reviewReviewerIdentitiesForStartV1(reviewInput, (_selection, id) => selectedReviewEngineItems.get(id)?.label),
+            ...await readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild, id => selectedReviewEngineItems.get(id)?.label),
           },
         }, { reviewRecords: reviewRecords!, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt: Date.now(), signal: ctx.signal,
           captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request) });

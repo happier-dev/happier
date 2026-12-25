@@ -8,6 +8,7 @@ import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1';
 import { buildAcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOverridesV1';
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewArtifactTransportV1, type ReviewRecordPortV1 } from '../reviews/reviewArtifactV1.js';
+import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { ReviewStartInputSchema, deriveAdmittedDetachedReviewIdV1, reviewReviewerIdForSelectionV1 } from '../reviews/reviewStart.js';
@@ -495,6 +496,27 @@ describe('createActionExecutor (review.start)', () => {
       permissionMode: 'read_only', then: 'report', childSelection: 'agentDefault',
     }, { surface: 'cli', authority: 'present_user', executionRunTargetMachineId: 'machine-1', agentStartContext: context }))
       .toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId: 'native-review-run' } }] } });
+  });
+
+  it('names the only reviewer by the Role picked for it', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    let binding: unknown;
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'opencode', label: 'OpenCode' }] }),
+      roleActionExecute: async () => ({ roleId: 'inspector', role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release inspector' },
+        shared: false, viewOnly: false, migratedFromV0_2: false }),
+      executionRunStart: async (_sessionId, input) => {
+        binding = (input.intentInput as Readonly<Record<string, unknown>>).reviewRound;
+        return { runId: 'native-review-run', callId: 'call', sidechainId: 'call' };
+      },
+    } as ActionExecutorDeps);
+    expect(await executor.execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Find repository issues.',
+      reviewers: [{ kind: 'engine', engineId: 'opencode', roleId: 'inspector' }],
+    }, { surface: 'ui' })).toMatchObject({ ok: true });
+    const round = ReviewRoundBindingV1Schema.parse(binding);
+    expect((await records.read(round.reviewId))?.rounds[0]?.reviewerDisplayNames).toEqual({ 'step-1-reviewer-1': 'Release inspector' });
   });
 
   it('retains saved Workflow lineage in durable native Review admission', async () => {

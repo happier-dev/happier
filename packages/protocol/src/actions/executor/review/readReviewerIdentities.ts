@@ -8,9 +8,10 @@ import { resolveBackendTargetKeyV2 } from '../../../backends/targets/backendTarg
 import { RoleActionOutputSchemasV1 } from '../../../prompts/roles/roleActionsV1.js';
 import { reviewReviewerIdentitiesForStartV1, type ReviewReviewerSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 
-/** Resolve the composed Review's display names once, independently of SCM capture. */
+/** Resolve the Review's display names once, independently of SCM capture. A Role's name leads its engine's label. */
 export async function readReviewReviewerIdentitiesV1(reviewInput: ReviewStartInput, ctx: ActionExecutorContext,
-  executeHostChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>): Promise<ReturnType<typeof reviewReviewerIdentitiesForStartV1>> {
+  executeHostChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
+  readEngineLabel?: (reviewerId: string) => string | undefined): Promise<ReturnType<typeof reviewReviewerIdentitiesForStartV1>> {
   const reviewers = reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers;
   const sessionKey = (session: Readonly<{ serverId: string; sessionId: string }>) => JSON.stringify([session.serverId, session.sessionId]);
   const selectedSessions = new Map(reviewers.flatMap(reviewer => reviewer.kind === 'session'
@@ -66,6 +67,6 @@ export async function readReviewReviewerIdentitiesV1(reviewInput: ReviewStartInp
   const [startedNameEntries, sessionIdentityEntries] = await Promise.all([startedNamesRead, sessionIdentitiesRead]);
   const startedNames = new Map<unknown, string | undefined>(startedNameEntries);
   const sessionIdentities = new Map(sessionIdentityEntries);
-  return reviewReviewerIdentitiesForStartV1(reviewInput, reviewer => startedNames.get(reviewer),
+  return reviewReviewerIdentitiesForStartV1(reviewInput, (reviewer, id) => startedNames.get(reviewer) ?? readEngineLabel?.(id),
     reviewer => sessionIdentities.get(sessionKey(reviewer.session)), reviewer => startedNames.get(reviewer));
 }
