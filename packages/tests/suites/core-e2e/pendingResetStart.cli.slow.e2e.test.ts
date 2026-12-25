@@ -7,7 +7,6 @@ import {
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   FeaturesResponseSchema,
   buildQualifiedPluginContributionKey,
-  sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
@@ -18,6 +17,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { getProviderAccountUsageQuotaHistoryV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -27,6 +27,7 @@ import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configurati
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import { signPluginInstallationPublisherHeader } from '../../../../apps/cli/src/plugins/installations/publisherProof';
 import { readProviderAccountUsageQuotaV4 } from '../../../../apps/cli/src/daemon/connectedServices/accountUsage/readQuota';
+import { buildSessionMetadataEnvelopeCreateFields } from '../../../../apps/cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth, type TestAuth } from '../../src/testkit/auth';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { createConnectedServiceProfile } from '../../src/testkit/connectedServicesRecovery';
@@ -46,7 +47,7 @@ import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailable
 import { startServerLight } from '../../src/testkit/process/serverLight';
 import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSessionWithCiphertexts, fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { seedUsageQaQuota } from '../../src/testkit/usageQa/seedUsageQaQuota';
 
@@ -60,6 +61,7 @@ const codexSource = { ...source, ref: { service: source.ref.service, accountId: 
 let env: NodeJS.ProcessEnv;
 let quotaProxy: Awaited<ReturnType<typeof startConnectedAccountTlsRecordingProxy>> | undefined;
 let credentials: Parameters<typeof resolveCliAccountContentStorageContext>[0]['credentials'];
+let writePolicy: ReturnType<typeof admitAccountWritePolicy>;
 let account: TestAuth;
 let resetAtMs = 0;
 let quotaPhase: 'exhausted' | 'backoff' | 'comparable' = 'exhausted';
@@ -70,7 +72,7 @@ const requestsPath = join(testDir, 'codex-app-server.jsonl');
 let machineId: string;
 let cliServerId: string;
 let token: string;
-let contentPublicKey: Uint8Array;
+let contentRoot: ReturnType<typeof deriveAccountContentRootV2>;
 let reset: Readonly<{ source: typeof source; recordId: string; meterId: string; witness: Readonly<{ id: string; observedAtMs: number }> }>;
 let server: Awaited<ReturnType<typeof startServerLight>>;
 let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
@@ -113,11 +115,11 @@ beforeAll(async () => {
   const terminal = await createTestTerminalAuth(server.baseUrl, auth, 'ml-dsa-65');
   const currentness = AccountEncryptionCurrentnessResponseSchema.parse(await request(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1));
   if (currentness.mode !== 'e2ee') throw new Error('Expected an encrypted fixture Account');
-  const material = { type: 'dataKey' as const, machineKey: auth.accountMachineKey,
-    contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed) };
-  await seedUsageQaQuota({ request, nowMs: Date.now(), material, writePolicy: admitAccountWritePolicy({
-    mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }) });
-  contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(auth.accountMachineKey).publicKey;
+  contentRoot = deriveAccountContentRootV2(auth.accountSigningSeed);
+  const material = { type: 'dataKey' as const, machineKey: auth.accountMachineKey, contentRoot };
+  writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
+  await seedUsageQaQuota({ request, nowMs: Date.now(), material, writePolicy });
+  const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(auth.accountMachineKey).publicKey;
   credentials = { token: terminal.token, encryption: { ...material, publicKey: contentPublicKey } };
   const quota = await readQuota(source);
   const witness = buildReset(quota, source);
@@ -211,10 +213,23 @@ async function makeCli() {
 }
 
 it('holds and cancels an encrypted message on an inactive Session from the CLI, and names why Home refuses a hold', async () => {
-  const createSession = async () => (await createSessionWithCiphertexts({ baseUrl: server.baseUrl, token,
-    metadataCiphertextBase64: encryptDataKeyBase64({ name: 'Held', path: testDir, homeDir: testDir, machineId, flavor: 'codex', host: 'e2e' }, sessionKey),
-    dataEncryptionKeyBase64: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session', dataKey: sessionKey,
-      recipientPublicKey: contentPublicKey, randomBytes })).toString('base64') })).sessionId;
+  const createSession = async () => {
+    const preparedFinalSessionId = randomUUID();
+    const { session } = await request<{ session: { id: string } }>('/v1/sessions', 'POST', {
+      tag: `e2e-${preparedFinalSessionId}`,
+      encryptionMode: 'e2ee',
+      preparedFinalSessionId,
+      ...buildSessionMetadataEnvelopeCreateFields({
+        credentials, accountEncryptionMode: 'e2ee', writePolicy, preparedFinalSessionId, agentState: null,
+        metadata: { name: 'Held', path: testDir, homeDir: testDir, machineId, flavor: 'codex', host: 'e2e' },
+        storedContentMode: 'e2ee', encryptionKey: sessionKey, encryptionVariant: 'dataKey',
+      }),
+      dataEncryptionKey: Buffer.from(sealOwnResourceDataKeyEnvelopeV1({
+        purpose: 'session', dataKey: sessionKey, contentRoot, randomBytes,
+      })).toString('base64'),
+    });
+    return session.id;
+  };
   const invoke = await makeCli();
   const hold = (label: string, sessionId: string, localId: string) => invoke(label, 'session.pending.resetStart.set', {
     sessionId, localId, reset, initialInput: { targetMachineId: machineId, content: { t: 'encrypted',
