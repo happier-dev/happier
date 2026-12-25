@@ -200,7 +200,7 @@ describe('registerScmHandlers status snapshot coalescing', () => {
         account: { authorization, credentials, serverHttpBaseUrl, isCurrent,
           accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture(),
           accountSettingsContext: null,
-          savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, isCurrent }),
+          savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, isCurrent, snapshot: null }),
           resolveEncryption: async () => null,
           refreshAccountSettings: async () => true,
           subscribeEnvironmentAccess: () => () => {},

@@ -93,6 +93,8 @@ describe('CLI host Message admission', () => {
       machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }),
     });
     await expect(deps.sessionSendMessage({
+      context: { surface: 'plugin', authority: 'account_automation',
+        actionCaller: { kind: 'plugin', pluginId: 'acme.plugin', contributionLocalId: 'send' } },
       sessionId, message: 'Read this', callerSurface: 'plugin', idempotencyKey: 'message-attachment',
       actionCaller: { kind: 'plugin', pluginId: 'acme.plugin', contributionLocalId: 'send' },
       requestedAction: { v: 1, kind: 'enqueue' },

@@ -797,7 +797,7 @@ describe('action operation observation RPC handlers', () => {
       const seen = store.get(scope, 'held-run')!.revision;
       const waiting = handlers.getV2({ operationId: 'held-run', waitForTerminal: true, sinceRevision: seen },
         { signal: observer.signal });
-      publish({ state: 'running', progress: { kind: 'phase', phase: 'running', label: 'Holding' } });
+      publish({ state: 'running', progress: { phase: 'running', label: 'Holding' } });
       const answer = await waiting;
       expect(answer).toMatchObject({ kind: 'found', operation: { state: 'running', progress: { label: 'Holding' } } });
       expect(answer.kind === 'found' && answer.operation.revision).toBeGreaterThan(seen);

@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
+import { createUnavailablePluginServices } from './services/unavailable';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
 import { activate, activateAccount, PLUGIN_MANIFEST as manifest } from '../../../../../../packages/plugins/seo-dataforseo/src/manifest';
@@ -67,7 +68,13 @@ it('admits only the agent Session requester’s DataForSEO Account through the A
             materializeAccount: async ({ request, credentialRevisionBasis, signal }) => {
                 if (request.kind !== 'httpHeaders') return unexpected();
                 credentialRevisionBasis?.captureCredentialRevision(revision);
-                return materialize(request, { credentials } as Parameters<typeof materialize>[1], { signal });
+                return materialize(request, {
+                    plugin: { id: pluginId, version: canonical.version },
+                    contribution: { id: descriptor.id, qualifiedId: `${pluginId}/connectedAccountDescriptors/${descriptor.id}` },
+                    surface: 'plugin', invokedAtMs: Date.now(), signal, services: createUnavailablePluginServices(),
+                    account, credentials, configuration: { revision, values: {},
+                        target: { kind: 'account', account, modeId: authentication.defaultModeId } },
+                }, { signal });
             },
             projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
         });
