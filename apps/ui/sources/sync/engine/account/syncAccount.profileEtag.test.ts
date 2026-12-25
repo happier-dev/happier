@@ -63,7 +63,8 @@ vi.mock('@/sync/domains/scope/activeServerAccountScope', () => ({
     isCurrent: () => true,
   }),
 }));
-vi.mock('@/sync/runtime/orchestration/homeAccountChange', () => ({
+vi.mock('@/sync/runtime/orchestration/homeAccountChange', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/sync/runtime/orchestration/homeAccountChange')>()),
   readHomeAccountDepartures: (serverId: string | null | undefined) =>
     departureState.departuresByServer.get(serverId ?? '') ?? 0,
   subscribeHomeCredentialChange: (observer: (event: any, meta: { accountLeft: boolean }) => void) => {

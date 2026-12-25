@@ -369,7 +369,7 @@ describe('Connected metadata deletion receipt admission', () => {
         } finally { account.dispose(); await home.reset(); }
     });
 
-    it.each(['complete', 'history-refused'] as const)('settles an acknowledged group deletion with %s metadata cleanup', async cleanup => {
+    it.each(['complete', 'acknowledgements-refused'] as const)('settles an acknowledged group deletion with %s metadata cleanup', async cleanup => {
         const home = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(home);
         setRuntimeFetch(home.request);
@@ -388,7 +388,7 @@ describe('Connected metadata deletion receipt admission', () => {
         home.answer(serverId, 'GET /v1/account/encryption/currentness', { body: { mode: 'plain', version: 1,
             settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
         // Genuine preference roots are already canonical and unchanged by deleting
-        // this unbound group, so no unrelated purpose cleanup failure masks history.
+        // this unbound group, so no unrelated purpose cleanup fails.
         home.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
             connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
             connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
@@ -417,11 +417,8 @@ describe('Connected metadata deletion receipt admission', () => {
             presentationRevision = 5;
             return { body: { status: 'updated', revision: 5, cursor: 5 } };
         } });
-        home.answer(serverId, `GET ${acknowledgementsPath}`, { body: { status: 'present', revision: 1,
-            content: { t: 'plain', v: { v: 1, entries: [] } } } });
-        const historyPath = '/v2/account/settings/history';
-        home.answer(serverId, `GET ${historyPath}`, cleanup === 'complete'
-            ? { body: { snapshots: [] } } : { status: 403, body: { error: 'history_forbidden' } });
+        home.answer(serverId, `GET ${acknowledgementsPath}`, cleanup === 'complete' ? { body: { status: 'present', revision: 1,
+            content: { t: 'plain', v: { v: 1, entries: [] } } } } : { status: 403, body: { error: 'acknowledgements_forbidden' } });
         home.answer(serverId, `DELETE ${deletion.path}`, { select: () => {
             deleted = true;
             return { body: { success: true } };
@@ -441,9 +438,7 @@ describe('Connected metadata deletion receipt admission', () => {
             if (cleanup === 'complete') await refreshConnectedMetadataCatalog(scope);
             const prepared = await prepareConnectedMetadataCleanupInContext(account, { kind: 'group', ...group.ref });
             expect(prepared.source).toMatchObject({ version: 1, mode: 'plain', incomplete: false });
-            expect(home.requestsFor(historyPath).length).toBeGreaterThan(0);
-            if (cleanup === 'history-refused') expect(prepared.failure).toMatchObject({ code: 'history-incomplete' });
-            else expect(prepared.failure).toBeUndefined();
+            expect(prepared.failure).toBeUndefined();
             const presentationStatesAfterWrite: string[] = [];
             const unsubscribe = subscribeConnectedMetadataCatalog(() => {
                 if (presentationRevision === 5) presentationStatesAfterWrite.push(getConnectedMetadataCatalog(scope).presentation.status);

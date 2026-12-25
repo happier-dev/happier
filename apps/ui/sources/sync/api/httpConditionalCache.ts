@@ -2,7 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { readHomeAccountReadRevision, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { LruMap } from '@/utils/cache/lruMap';
 
 export type HttpConditionalTransportScope = Readonly<{
@@ -59,6 +59,8 @@ type InFlightConditionalRequest = {
     promise: Promise<unknown>;
     controller: AbortController;
     activeWaiters: number;
+    /** The Home's read revision when this request left. */
+    readRevision: number;
 };
 
 function createAbortError(): Error {
@@ -441,6 +443,7 @@ export function invalidateConditionalHttpCacheForServer(
  * Coalesce concurrent in-flight GETs sharing the exact same stable (Account + Home/transport + route/query) key.
  * When callers pass per-caller AbortSignals, aborting one borrower rejects only that borrower; the underlying
  * shared transport is retired as soon as every borrower has left.
+ * A request that left before this Home's latest write or push takes no new borrowers: it can carry the older row.
  * Invalidation drops the matching in-flight entry so fresh callers start a new request and `isCurrent()` returns
  * false for the retired read so a late response does not refill the cache.
  */
@@ -454,13 +457,16 @@ export async function runCoalescedConditionalHttpRequest<T>(
         throw signal.reason ?? createAbortError();
     }
     ensureHomeCredentialChangeObserver();
+    const serverId = parseScopeMetaFromCacheKey(cacheKey)?.serverId;
+    const readRevision = serverId ? readHomeAccountReadRevision(serverId) : 0;
     let entry = options?.fresh ? undefined : inFlightRequests.get(cacheKey);
-    if (!entry) {
+    if (!entry || entry.readRevision !== readRevision) {
         const controller = new AbortController();
         const created: InFlightConditionalRequest = {
             promise: Promise.resolve(),
             controller,
             activeWaiters: 1,
+            readRevision,
         };
         inFlightRequests.set(cacheKey, created);
         const isCurrent = () => inFlightRequests.get(cacheKey) === created;
