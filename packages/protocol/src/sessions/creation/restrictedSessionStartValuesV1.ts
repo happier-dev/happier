@@ -20,6 +20,7 @@ import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environ
 import { RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../../workspaces/workspaceSyncTopology.js';
 import type { StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
 import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
@@ -452,17 +453,10 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
       return { skillId, name: skillId, ...origin };
     }
   }));
-  let prompts: RestrictedStartPromptsV1 | undefined;
-  try {
-    prompts = await prepareRestrictedStartPromptsV1({ readAccountPrompts: input.readAccountPrompts, renderPrompts: input.renderPrompts,
-      promptStack: spawnInput.promptStack, memoryEnabled: spawnInput.memoryEnabled });
-  } catch (error) {
-    if (!(error instanceof PromptStackPreparationError)) throw error;
-    return refuse(error.code, "One of your prompts can't be read now, so the Session wasn't started.", { reason: error.reason });
-  }
   // Without it the Session starts all the same, and Git asks for a name at the first commit.
   const gitIdentity = await input.readGitIdentity().catch(() => null);
   let startProject: StartProjectV1 | undefined;
+  let projectFolder: StartProjectV1['rows']['workspaceRefs'][number] | undefined;
   if (spawnInput.directory?.kind === 'path') {
     let prepared: PreparedStartProjectV1;
     try {
@@ -477,6 +471,16 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
       && !Object.hasOwn(secretEnvironment, name) && !Object.hasOwn(spawnInput.environmentVariables ?? {}, name));
     if (undelivered) return refuseSavedSecret(undelivered.name, undelivered.reason);
     if (prepared.project.rows.workspaceRefs.length > 0) startProject = prepared.project;
+    projectFolder = prepared.project.rows.workspaceRefs[0];
+  }
+  let prompts: RestrictedStartPromptsV1 | undefined;
+  try {
+    prompts = await prepareRestrictedStartPromptsV1({ readAccountPrompts: input.readAccountPrompts, readProjectPrompts: input.readProjectPrompts,
+      renderPrompts: input.renderPrompts, promptStack: spawnInput.promptStack, memoryEnabled: spawnInput.memoryEnabled,
+      ...(projectFolder ? { projectFolder: { machineId: resolveWorkspaceSyncExecutionMachineIdV1(projectFolder), path: projectFolder.rootPath } } : {}) });
+  } catch (error) {
+    if (!(error instanceof PromptStackPreparationError)) throw error;
+    return refuse(error.code, "One of your prompts can't be read now, so the Session wasn't started.", { reason: error.reason });
   }
   const startSkills = skills.flatMap(item => 'skill' in item && item.skill ? [item.skill] : []);
 

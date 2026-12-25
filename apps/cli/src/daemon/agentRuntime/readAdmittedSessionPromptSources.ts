@@ -108,7 +108,7 @@ async function renderSources(input: Context, metadata: Record<string, unknown>,
   }
 }
 
-/** The prompts the requester's start brought: all there is when this Machine can't open their Account. */
+/** The prompts the requester's start brought, with those of their Project: all there is when this Machine can't open their Account. */
 export function readBroughtPromptSources({ inheritedBlocks = [], sessionBlocks = [], incomplete }: Partial<RestrictedStartPromptsV1> = {}): Sources {
   return { status: 'ready', inheritedBlocks, sessionBlocks, incomplete: incomplete === true };
 }
@@ -139,11 +139,13 @@ export async function readAdmittedSessionPromptSources(input: Context & Readonly
     }
     return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, project, sources } } };
   };
-  const wantsProject = demand.kind === 'session_project_prompt' || demand.kind === 'session_prompt_sources' && demand.includeProject;
+  const includesProject = demand.kind === 'session_prompt_sources' && demand.includeProject;
   const wantsSources = demand.kind !== 'session_project_prompt' && !bootstrap.settingsWithheld;
   const brought = bootstrap.settingsWithheld ? readBroughtPromptSources(input.startPrompts) : null;
+  const wantsProject = demand.kind === 'session_project_prompt' || includesProject && !brought;
   const current = async () => await bootstrap.isCurrent(signal) && await input.isCurrent();
-  if (!wantsProject && !wantsSources) return await current() ? respond(null, brought) : unavailable;
+  if (!wantsProject && !wantsSources) return await current()
+    ? respond(brought && includesProject ? { ok: true, blocks: [], designPrompt: null } : null, brought) : unavailable;
   let rawSession;
   try {
     rawSession = await fetchSessionById({

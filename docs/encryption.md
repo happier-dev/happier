@@ -102,7 +102,8 @@ details; this list is the overview.
 - **The owner of somebody else's computer can read the prompts and memory your Session
   uses there.** Your own device opens them and sends their text with the start, sealed
   to that computer. The Home can't read it. Memory stays out when it is off for the
-  Session.
+  Session. The documents and the design system of the Project you start in go the same way,
+  also a Team's, as far as you may open them.
 - **The owner of somebody else's computer can also read the settings and secrets of the Project
   your Session works in there.** Your device sends that one Project's setup, with the values of your
   own secrets it uses, sealed to that computer in the Session's `startProject` grant. A secret

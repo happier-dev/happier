@@ -1,11 +1,26 @@
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { resolvePromptStackSystemAppendBlocksV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PromptStackPreparationError, resolvePromptStackSystemAppendBlocksV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import type { RestrictedStartPromptPortsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
 import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import type { LazyActionAccountContext } from './actionAccountContext';
+import { readUiSessionProjectContext } from './readUiMemoryInheritedContext';
 
-/** This person's own prompts for a start on another person's Machine, which can't read them. */
+/** The Project's design system in the version its Team chose. */
+async function readProjectDesignPrompt(account: LazyActionAccountContext, project: Awaited<ReturnType<typeof readUiSessionProjectContext>>,
+  signal?: AbortSignal): Promise<string | null> {
+  if (!project.designSystem || !project.sourceId) return null;
+  const { ref: { artifactId }, revision: { bodyVersion } } = project.designSystem;
+  const opened = await account.readArtifactContent(artifactId, { projectSourceId: project.sourceId, revision: { bodyVersion }, signal });
+  if (opened?.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) return null;
+  const { body } = opened.artifact;
+  const bytes = body && typeof body !== 'string' ? await account.readArtifactBinary(artifactId, body, signal, opened.artifact) : undefined;
+  const { projectDesignPromptText } = await import('@happier-dev/plugins-design/project-prompt');
+  return projectDesignPromptText(body, bytes, project.designBreakpoints);
+}
+
+/** This person's own prompts, and those of their Project, for a start on another person's Machine, which can't read them. */
 export function createUiStartPromptPorts(account: LazyActionAccountContext, signal?: AbortSignal): RestrictedStartPromptPortsV1 {
   return {
     readAccountPrompts: async () => {
@@ -14,6 +29,13 @@ export function createUiStartPromptPorts(account: LazyActionAccountContext, sign
       const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'coding' });
       if (read.status !== 'ready' || read.record.key !== 'coding') throw new Error('prompt_library_unavailable');
       return read.record.value.entries;
+    },
+    readProjectPrompts: async ({ machineId, path }) => {
+      const project = await readUiSessionProjectContext(account, { metadata: { machineId, path } }, signal ? { signal } : {});
+      const designPrompt = await readProjectDesignPrompt(account, project, signal).catch(() => null);
+      signal?.throwIfAborted();
+      if (project.designSystem && designPrompt === null) throw new PromptStackPreparationError('unavailable');
+      return { entries: project.entries, designPrompt };
     },
     renderPrompts: layers => withUiPromptLibraryArtifactReader(reader => resolvePromptStackSystemAppendBlocksV1({ ...layers, ...reader,
       scope: { serverId: account.serverId, accountId: account.accountId }, signal }), { accountContext: account, signal }),

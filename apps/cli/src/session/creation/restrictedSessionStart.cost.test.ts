@@ -67,15 +67,35 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Style' }),
     body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Answer briefly.', createdAtMs: 1, updatedAtMs: 1 }) }) };
+  // Another folder there is a Project of a Team. The Team owns its handbook and design system; the person who made them has no Account any more.
+  const teamRow = (id: string, kind: string, body: object) => ({ ...promptRow, id, ownerAccountId: undefined, owner: { kind: 'team', teamId: 'team' },
+    access: 'view', canManageGrants: false, canDelete: false,
+    header: encodePlainArtifactStoredContent({ v: 1, kind, title: id }), body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }) });
+  const teamRows = [teamRow('handbook', 'prompt_doc.v2', { v: 1, markdown: 'Team: ship behind a flag.', createdAtMs: 1, updatedAtMs: 1 }),
+    teamRow('design', 'design_system.v1', { v: 1, kind: 'design_system.v1', designMarkdown: 'Buttons are square.', provenance: [], specimens: [], assets: [],
+      tokenModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-surface': '#fff' } }] })];
+  let teamDocuments = teamRows;
+  let teamSourceStatus = 200;
+  const teamSource = { id: 'team-shop', revision: 1, name: 'Shop', owner: { kind: 'team', teamId: 'team' }, createdByAccountId: null, audience: [], attachments: [
+    { purpose: 'context', entry: { id: 'handbook', ref: { kind: 'doc', artifactId: 'handbook' }, enabled: true, required: true, placement: 'system_append' } },
+    { purpose: 'design_system', ref: { kind: 'design_system', artifactId: 'design' }, revision: { kind: 'pinned', bodyVersion: 1 } }] };
+  vi.spyOn(axios, 'request').mockImplementation(async config => {
+    expect(new URL(String(config.url)).pathname).toBe('/v1/projects/sources/team-shop');
+    expect(config.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    return { status: teamSourceStatus, data: teamSourceStatus === 200 ? { ok: true, source: teamSource, canManage: false }
+      : { ok: false, errorCode: 'not_found', error: 'not_found' } };
+  });
   const promptRows = PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: key === 'coding'
     ? { key, value: { v: 1, scope: { kind: key }, entries: [{ id: 'always', ref: { kind: 'doc', artifactId: promptRow.id }, enabled: true, placement: 'system_append' }] } }
     : emptyPromptLibraryRecordV1(key) } }));
   vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
     const url = new URL(String(input));
-    if (url.origin === serverHttpBaseUrl && url.pathname === '/v1/artifacts/read') return artifactReadResponse(body, id => id === promptRow.id ? promptRow : null);
+    if (url.origin === serverHttpBaseUrl && url.pathname === '/v1/artifacts/read') return artifactReadResponse(body, id => [promptRow, ...teamDocuments].find(row => row.id === id) ?? null);
     if (url.origin === serverHttpBaseUrl && url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 200, data: { status: 'listed', coverage: 'complete',
       rows: [[{ kind: 'workspace-ref', serverId: 'requester-home', id: 'shop-folder' }, { id: 'shop-folder', serverId: 'requester-home', machineId: 'other-machine',
-        rootPath: '/work/shop', projectKey: 'shop', createdAtMs: 1 }], [projectKey, { environmentBindings: { v: 1, bindings: projectBindings } }]]
+        rootPath: '/work/shop', projectKey: 'shop', createdAtMs: 1 }],
+      [{ kind: 'workspace-ref', serverId: 'requester-home', id: 'team-folder' }, { id: 'team-folder', serverId: 'requester-home', machineId: 'other-machine',
+        rootPath: '/work/team', projectKey: 'team', createdAtMs: 1, source: { sourceId: 'team-shop', revision: 1 } }], [projectKey, { environmentBindings: { v: 1, bindings: projectBindings } }]]
         .map(([key, value]) => ({ key, revision: 1, content: { t: 'plain', v: { key, value } } })) } };
     throw new Error(`Unexpected requester Home request: ${url.pathname}`);
   });
@@ -102,6 +122,8 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
       mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (url.pathname === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`) return { status: 200, data: { status: 'absent' } };
     if (url.pathname === `${PROFILE_ROWS_ROUTE_V1}/reference-guard`) return { status: 200, data: { status: 'ready', revision: 5 } };
+    const document = teamDocuments.find(row => url.pathname === `/v1/artifacts/${row.id}`);
+    if (document) return { status: 200, data: document };
     if (url.pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url.toString(), []) };
     if (url.pathname === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: toolServers } } };
     if (url.pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: promptRows } };
@@ -146,10 +168,19 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   // On their own Restricted Machine it reaches nobody else.
   await expect(startAgent('shared', true)).resolves.toMatchObject({ ok: true, secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` } });
   materialRequests.length = 0;
-  const startInShop = (ownMachine = false) => prepareRestrictedSessionStart({ ownMachine, credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
-    isCurrent: async () => true, spawnInput: { directory: { kind: 'path', path: '/work/shop' } } });
+  const startIn = (path: string, ownMachine = false) => prepareRestrictedSessionStart({ ownMachine, credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
+    isCurrent: async () => true, spawnInput: { directory: { kind: 'path', path } } });
+  const startInShop = (ownMachine = false) => startIn('/work/shop', ownMachine);
   projectBindings = { SHOP_TOKEN: { ref: formatSharedSavedSecretRefV1(ownResourceId), revision: 1 } };
   await expect(startInShop()).resolves.toMatchObject({ ok: true, startValues: { project: true }, startProject: { rows: { setups: [{ key: projectKey }] }, secrets: { SHOP_TOKEN: 'shop-value' } } });
+  // What the Team gives every Session of its Project comes along too, read with this person's own access and after their own prompts.
+  await expect(startIn('/work/team')).resolves.toMatchObject({ ok: true, startValues: { prompts: {
+    inheritedBlocks: ['Answer briefly.', 'Team: ship behind a flag.'], sessionBlocks: [expect.stringContaining('Buttons are square.')] } } });
+  teamDocuments = teamRows.filter(({ id }) => id !== 'handbook');
+  await expect(startIn('/work/team')).resolves.toMatchObject({ ok: false, effectAttempted: false });
+  teamDocuments = teamRows;
+  teamSourceStatus = 404;
+  await expect(startIn('/work/team')).resolves.toMatchObject({ ok: true, startValues: { prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: [], incomplete: true } } });
   projectBindings = { ...projectBindings, SHARED_TOKEN: { ref: selections[0]!.ref, revision: selections[0]!.revision } };
   await expect(startInShop()).resolves.toMatchObject({ ok: false, effectAttempted: false, details: { name: 'SHARED_TOKEN' } });
   await expect(startInShop(true)).resolves.toMatchObject({ ok: true, startProject: { secrets: { SHOP_TOKEN: 'shop-value', SHARED_TOKEN: `synthetic-value:${selections[0]!.resourceId}` } } });

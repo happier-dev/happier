@@ -259,7 +259,9 @@ it("gives an E2EE guest's Session and its Run the prompts that came with their s
         ...startValues.prompts, inheritedBlocks: [...startValues.prompts.inheritedBlocks], sessionBlocks: [...startValues.prompts.sessionBlocks] } } } : {}) };
       for (const demand of demands) {
         expect.soft(await fixture.dispatch({ kind: 'admitted_facts.read', demand }), JSON.stringify(demand))
-          .toMatchObject({ ok: true, result: { facts: { kind: demand.kind, sources: { status: 'ready', ...sources } } } });
+          .toMatchObject({ ok: true, result: { facts: { kind: demand.kind, sources: { status: 'ready', ...sources },
+            // The Project's text came with the start too, so nothing of it is reported missing.
+            ...(demand.includeProject ? { project: { ok: true, blocks: [], designPrompt: null } } : {}) } } });
       }
       // The start of a Restricted guest brings no sign-in, but their device sealed the same prompts into it.
       const signIn = fixture.tracked.requesterSessionRuntimeContext;

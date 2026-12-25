@@ -335,6 +335,9 @@ later changes count from the next start. No field means there are none. `incompl
 is gone or the list couldn't be read, and only then the Session shows that prompts are missing. A prompt
 that exists but can't be read stops the start, as on the requester's own Machine. The Machine keeps the
 text with the other start values, and the Session gets it also when the start carried no sign-in.
+When the start's folder is a Project of the requester, the Project's documents follow their own prompts in
+`inheritedBlocks`, and its design system closes `sessionBlocks`: the order of a start on their own Machine.
+Shape and readers are unchanged, so a Machine without this change delivers them too.
 
 `startValues.gitIdentity` is the requester's own name and address for commits, from their settings. A
 name set in the repository wins. No field means that their device found none or couldn't read it, and

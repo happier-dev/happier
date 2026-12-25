@@ -3,6 +3,7 @@ import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agen
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
 import { projectRequesterRolesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
@@ -179,11 +180,24 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         credentials, metadata: null, machineId: input.machineId ?? '', projectEntries: [], operationContext, signal }));
       return accountEntries ?? [];
     },
+    readProjectPrompts: async ({ machineId, path: directory }) => {
+      const operationContext = await readOperation();
+      const { readSessionProjectDesignPrompt, readSessionProjectPromptContext } = await import('@/agent/prompting/coding/sessionProjectPromptStack');
+      const project = { credentials, serverId: input.serverIdentityId, machineId, directory, metadata: {}, operationContext, ...(signal ? { signal } : {}) };
+      return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+        const { entries, designSystem, designBreakpoints } = await readSessionProjectPromptContext(project);
+        const designPrompt = designSystem ? await readSessionProjectDesignPrompt({ ...project, designSystem, designBreakpoints }).catch(() => {
+          signal?.throwIfAborted();
+          throw new PromptStackPreparationError('unavailable');
+        }) : null;
+        return { entries, designPrompt };
+      });
+    },
     renderPrompts: async layers => {
       const operationContext = await readOperation();
       const { resolveCliPromptStackSystemAppendBlocks } = await import('@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks');
       return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
-        resolveCliPromptStackSystemAppendBlocks({ ...layers, credentials, operationContext, signal }));
+        resolveCliPromptStackSystemAppendBlocks({ ...layers, serverId: input.serverIdentityId, credentials, operationContext, signal }));
     },
     readGitIdentity: async () => (await readOperation()).readSnapshot()?.settings.scmGitIdentity ?? null,
     readStartProject: async directory => {

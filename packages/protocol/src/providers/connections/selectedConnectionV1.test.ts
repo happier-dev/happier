@@ -35,7 +35,7 @@ const start = ({ selectedProviderConnection: selected }: ReturnType<typeof selec
   readSavedSecretRevisions: async ids => new Map(ids.map(id => [id, 3])), readSavedSecretValues: async () => new Map(),
   readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readGitIdentity: async () => null,
   readStartProject: async () => ({ project: { rows: { workspaceRefs: [] } }, missingSecrets: [] }),
-  readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
+  readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
 });
 
 it('opens the key only for a computer where the requester enabled the Provider', async () => {

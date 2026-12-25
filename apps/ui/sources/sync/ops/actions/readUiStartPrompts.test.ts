@@ -1,7 +1,10 @@
 import { afterEach, expect, it } from 'vitest';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { prepareRestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const homes = createHomeGovernanceHarness();
@@ -23,9 +26,40 @@ it("reads the person's own prompts as text for a start on another person's Machi
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
     expect(seeded?.status).toBe(200);
   }
+  const homeId = 'srv_start_prompts';
+  // One folder is a Project of a Team, whose documents and design system are the Team's; the other one is the person's own.
+  const design = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: 'Buttons are square.', tokenModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-surface': '#fff' } }], provenance: [], specimens: [], assets: [] };
+  for (const [id, kind, body] of [['handbook', 'prompt_doc.v2', { v: 1, markdown: 'Team: ship behind a flag.', createdAtMs: 1, updatedAtMs: 1 }],
+    ['notes', 'prompt_doc.v2', { v: 1, markdown: 'Own: use the staging shop.', createdAtMs: 1, updatedAtMs: 1 }], ['design', DESIGN_SYSTEM_ARTIFACT_KIND_V1, design]] as const) {
+    const seeded = await homes.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
+      header: encodePlainArtifactStoredContent({ v: 1, kind, title: id }), body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+    expect(seeded?.status).toBe(200);
+  }
+  // The Team owns the two; the person who made them has no Account any more.
+  for (const id of ['handbook', 'design']) {
+    const { ownerAccountId: _creator, ...row } = homes.artifacts(serverId).read(id)!;
+    homes.artifacts(serverId).replaceStoredRow({ ...row, owner: { kind: 'team', teamId: 'team' }, access: 'view', canManageGrants: false, canDelete: false });
+    homes.artifacts(serverId).seedAccountGrant(id, 'guest', 'view');
+  }
+  const folder = (id: string, source?: object) => ({ id, serverId: homeId, machineId: 'other-machine', rootPath: `/work/${id}`, projectKey: id, createdAtMs: 1, ...(source ? { source } : {}) });
+  homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({
+    workspaceRefs: [folder('shop', { sourceId: 'team-shop', revision: 1 }), folder('own')],
+    organizations: [{ key: { kind: 'project-organization', serverId: homeId, projectKey: 'own' }, revision: 1, value: { promptStack: [entry('own.notes', 'notes')] } }] }) });
+  const source = { ok: true, canManage: false, source: { id: 'team-shop', revision: 1, name: 'Shop', owner: { kind: 'team', teamId: 'team' }, createdByAccountId: null,
+    audience: [], attachments: [{ purpose: 'context', entry: entry('team.handbook', 'handbook') },
+      { purpose: 'design_system', ref: { kind: 'design_system', artifactId: 'design' }, revision: { kind: 'pinned', bodyVersion: 1 } }] } };
+  homes.answer(serverId, '/v1/projects/sources/team-shop', { body: source });
   const account = await captureLazyActionAccountContext(serverId);
+  const start = (path?: string) => prepareRestrictedStartPromptsV1({ ...createUiStartPromptPorts(account), promptStack: [entry('session.instructions', 'task')],
+    ...(path ? { projectFolder: { machineId: 'other-machine', path } } : {}) });
   try {
-    await expect(prepareRestrictedStartPromptsV1({ ...createUiStartPromptPorts(account), promptStack: [entry('session.instructions', 'task')] }))
-      .resolves.toEqual({ inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'] });
+    await expect(start()).resolves.toEqual({ inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'] });
+    await expect(start('/work/own')).resolves.toEqual({ inheritedBlocks: ['Answer briefly.', 'Own: use the staging shop.'], sessionBlocks: ['Fix the login.'] });
+    await expect(start('/work/shop')).resolves.toEqual({ inheritedBlocks: ['Answer briefly.', 'Team: ship behind a flag.'],
+      sessionBlocks: ['Fix the login.', expect.stringContaining('Buttons are square.')] });
+    // The Team took it away: the Session starts and says that something is missing.
+    homes.answer(serverId, '/v1/projects/sources/team-shop', { status: 404, body: { ok: false, errorCode: 'not_found', error: 'not_found' } });
+    await expect(start('/work/shop')).resolves.toEqual({ inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'], incomplete: true });
   } finally { account.dispose(); }
 });

@@ -4,7 +4,7 @@ import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/wor
 import { readPromptLibraryCatalogProjectionInContext, writePromptLibraryRecordAndPublishInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { canUsePrivateProjectAccountAction, createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { createUiProjectContextAction } from './projectContextAction';
-import { readProjectContextAttachmentTargetV1 } from '@happier-dev/protocol/projects/projectContextV1';
+import { projectSourceContextV1, readProjectContextAttachmentTargetV1 } from '@happier-dev/protocol/projects/projectContextV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
@@ -18,33 +18,40 @@ function pending(reason: 'project_association_unavailable' | 'project_source_una
   throw Object.assign(new Error(reason), { code: 'preparation_pending', reason });
 }
 
-/** Qualified row/Source transport feeds the canonical workspace association owner. */
+type UiSessionProjectContext = Readonly<{ entries: readonly PromptStackEntryV1[]; sourceId?: string }>
+  & Partial<Pick<ReturnType<typeof projectSourceContextV1>, 'designSystem' | 'designBreakpoints'>>;
+
 export async function readUiSessionProjectPromptStack(account: LazyActionAccountContext, snapshot: MemorySessionSnapshotV1,
   context: ActionExecutorContext): Promise<readonly PromptStackEntryV1[]> {
+  return (await readUiSessionProjectContext(account, snapshot, context)).entries;
+}
+
+/** Qualified row/Source transport feeds the canonical workspace association owner. */
+export async function readUiSessionProjectContext(account: LazyActionAccountContext, snapshot: Pick<MemorySessionSnapshotV1, 'metadata'>,
+  context: ActionExecutorContext): Promise<UiSessionProjectContext> {
   const metadata = snapshot.metadata;
   const machineId = resolveSessionMachineId(metadata);
   const ownerMetadata = { ...metadata, machineId };
   if ((!machineId || typeof metadata.path !== 'string' || !metadata.path.trim())
-    && resolveSessionProjectKeyV1(ownerMetadata, account.serverId, []).kind === 'none') return [];
+    && resolveSessionProjectKeyV1(ownerMetadata, account.serverId, []).kind === 'none') return { entries: [] };
   let rows: Awaited<ReturnType<ReturnType<typeof createUiProjectAccountRowsClient>['read']>>;
   try { rows = await createUiProjectAccountRowsClient(account).read(context.signal); }
   catch { account.assertCurrent(); context.signal?.throwIfAborted(); return pending('project_association_unavailable'); }
   account.assertCurrent();
   const resolved = resolveSessionProjectKeyV1(ownerMetadata, account.serverId, rows.workspaceRefs);
-  if (resolved.kind === 'none') return [];
+  if (resolved.kind === 'none') return { entries: [] };
   if (resolved.kind !== 'resolved' || !resolved.ref) return pending('project_association_unavailable');
   const project = resolved.projectKey;
-  const personal = rows.organizations.find(row => row.key.serverId === account.serverId
-    && row.key.projectKey === project.projectKey)?.value.promptStack ?? [];
-  let shared: readonly PromptStackEntryV1[] = [];
   if (resolved.ref.source) {
     const result = await createProjectSourceActionDeps(account).projectSourcesRead({ serverId: account.serverId,
       sourceId: resolved.ref.source.sourceId }, context);
     account.assertCurrent(); context.signal?.throwIfAborted();
     if (!result.ok) return pending('project_source_unavailable');
-    shared = (result.source.attachments ?? []).flatMap(attachment => attachment.purpose === 'context' ? [attachment.entry] : []);
+    return { ...projectSourceContextV1(result.source, account.serverId), sourceId: result.source.id };
   }
-  return (resolved.ref.source ? shared : personal).map(entry => ({ ...entry, ref: { ...entry.ref, serverId: entry.ref.serverId ?? account.serverId } }));
+  const personal = rows.organizations.find(row => row.key.serverId === account.serverId
+    && row.key.projectKey === project.projectKey)?.value.promptStack ?? [];
+  return { entries: personal.map(entry => ({ ...entry, ref: { ...entry.ref, serverId: entry.ref.serverId ?? account.serverId } })) };
 }
 
 /** Destination selection stays in the shared Action owner; Account attachments use captured coding-row CAS. */

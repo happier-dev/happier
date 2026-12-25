@@ -11,6 +11,7 @@ import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js
 import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
 import type { ScmGitIdentity } from '../../scm/gitIdentity.js';
+import type { RestrictedStartProjectFolderV1, RestrictedStartProjectPromptsV1 } from './restrictedStartPromptsV1.js';
 import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
 import { prepareRestrictedSessionStartV1, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
@@ -47,6 +48,8 @@ function prepare(input: Readonly<{
   gitIdentity?: ScmGitIdentity | null;
   /** The person's own Project in the start's folder, or why it can't be read. */
   startProject?: PreparedStartProjectV1 | Error;
+  /** The prompts of the Project in the start's folder. Null: the Team's Project can't be read. */
+  projectPrompts?: RestrictedStartProjectPromptsV1 | null;
   accountPrompts?: readonly PromptStackEntryV1[] | null; promptTexts?: Readonly<Record<string, string>>; promptReadFails?: boolean;
   spawnInput?: Partial<StartInput['spawnInput']>;
   toolServers?: StartInput['toolServers'];
@@ -73,6 +76,10 @@ function prepare(input: Readonly<{
     readAccountPrompts: vi.fn(async () => {
       if (input.accountPrompts === null) throw new Error('offline');
       return input.accountPrompts ?? [];
+    }),
+    readProjectPrompts: vi.fn(async (_folder: RestrictedStartProjectFolderV1): Promise<RestrictedStartProjectPromptsV1> => {
+      if (input.projectPrompts === null) throw new Error('offline');
+      return input.projectPrompts ?? { entries: [], designPrompt: null };
     }),
     renderPrompts: vi.fn((layers: Parameters<Parameters<typeof prepareRestrictedSessionStartV1>[0]['renderPrompts']>[0]) =>
       resolvePromptStackSystemAppendBlocksV1({ ...layers, scope: { serverId: 'home', accountId: 'guest' }, readArtifact: async ref => {
@@ -168,6 +175,19 @@ describe('start values for another person\'s Machine', () => {
       startValues: { prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'], incomplete: true } } });
   });
 
+  it("puts the Project's prompts after the person's own, and its design system after this Session's instructions", async () => {
+    const start = (projectPrompts: RestrictedStartProjectPromptsV1 | null) => prepare({ projectPrompts, startProject: { project: ownProject, missingSecrets: [] },
+      accountPrompts: [prompt('always', 'style')], promptTexts: { style: 'Answer briefly.', handbook: 'Ship behind a flag.', task: 'Fix the login.' },
+      spawnInput: { directory: folder, promptStack: [prompt('session.instructions', 'task', true)] } });
+    const { reads, result } = start({ entries: [prompt('handbook', 'handbook')], designPrompt: 'Buttons are square.' });
+    await expect(result).resolves.toMatchObject({ ok: true, startValues: { prompts: {
+      inheritedBlocks: ['Answer briefly.', 'Ship behind a flag.'], sessionBlocks: ['Fix the login.', 'Buttons are square.'] } } });
+    expect(reads.readProjectPrompts).toHaveBeenCalledExactlyOnceWith({ machineId: 'other-machine', path: '/work/app' });
+    await expect(start(null).result).resolves.toMatchObject({ ok: true, startValues: { prompts: {
+      inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'], incomplete: true } } });
+    await expect(start({ entries: [prompt('handbook', 'gone', true)], designPrompt: null }).result).resolves.toMatchObject({ ok: false, effectAttempted: false });
+  });
+
   it('says so when the list of prompts could not be read, and starts nothing when a chosen prompt could not', async () => {
     await expect(prepare({ accountPrompts: null }).result).resolves.toEqual({ ok: true,
       startValues: { prompts: { inheritedBlocks: [], sessionBlocks: [], incomplete: true } } });
@@ -227,7 +247,7 @@ describe('start values for another person\'s Machine', () => {
     const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { profileId: 'lead-profile' },
       admittedPreset: { presetId: 'profile-1', requirements: [], bindings: {} },
       readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map(), readStartProject: async () => noProject,
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) });
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) });
     expect(readLaunchProfile).toHaveBeenCalledExactlyOnceWith('profile-1');
     expect(prepared).toMatchObject({ ok: true, startValues: { launchProfile: { id: 'profile-1' } } });
   });
@@ -244,7 +264,7 @@ describe('start values for another person\'s Machine', () => {
         AGENT_TOKEN: { t: 'savedSecret', secretId: agentOnly },
       }),
       readSavedSecretRevisions, readStartProject: async () => noProject,
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
     });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
       effectAttempted: false, details: { name: 'AGENT_TOKEN', reason: 'unavailable' } });
@@ -402,7 +422,7 @@ describe('start values for another person\'s Machine', () => {
     const ports = { readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map<string, number>(),
       readSavedSecretValues: async () => new Map(), readPoolAccount: async () => null,
       readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readStartProject: async () => noProject,
-      readSkillArtifact: async () => null, readSkillRules: async () => noSkills, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) };
+      readSkillArtifact: async () => null, readSkillRules: async () => noSkills, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) };
 
     const reads = (accountId: string, credentialKind: 'token' | null = 'token') => ({
       readConnectedAccountModels: async (_ref: unknown, services: unknown) => ({ status: 'success' as const,

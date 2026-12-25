@@ -52,7 +52,7 @@ it('prepares a start on somebody else\'s computer with the pool\'s current accou
             readSavedSecretValues: async () => new Map(), readPoolAccount: async () => 'second', readAgentSignInDefault: async () => null,
             readStartProject: async () => ({ project: { rows: { workspaceRefs: [] } }, missingSecrets: [] }),
             readGitIdentity: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null,
-            readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
+            readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
             ...createPickedAccountStartReads(context, shared.id),
         })).resolves.toMatchObject({ ok: true, connectedServices: second,
             startValues: { connectedAccountModel: { descriptor: { id: 'muse-1' }, credentialKind: 'token' } } });
