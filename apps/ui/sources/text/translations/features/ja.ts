@@ -4020,7 +4020,6 @@ const addFlowsTranslations = { ja: {
         signInNewAccountNote: 'まだ何も作成されません',
         signInHomeUnchangedNote: '現在の Home は変わりません',
         resultSignedInWith: 'サインイン方法',
-        homeSignInTitleUnnamed: 'この Home にどの方法でサインインしますか？',
         homeReadyUnnamed: 'Home の準備ができました',
         homeConnectedUnnamed: 'このデバイスに接続されています。',
         cloudMachineBeingSetUp: ({ machine }) => `${machine} を準備しています。準備ができると、このページは自動で続行します。`,

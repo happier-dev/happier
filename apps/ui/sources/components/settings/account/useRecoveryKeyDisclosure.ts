@@ -17,14 +17,13 @@ import type { PasswordUnlockAddress } from '@/auth/password/recoverPasswordEnvel
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { unlockPhoneRecoveryKey } from './unlockPhoneRecoveryKey';
 
 /**
  * Whose recovery key is opened. `home` (the default) is the signed-in Home Account: its local secret,
  * else the Home's password unlock. `account_service` is an Account on an account service: this device
  * never holds that key, so it is only ever unlocked with that Account's email and password against the
- * service itself, and saving it answers that service's own reminder.
+ * service itself.
  */
 export type RecoveryKeySource =
     | Readonly<{ kind: 'home' }>
@@ -32,7 +31,6 @@ export type RecoveryKeySource =
         kind: 'account_service';
         request: ServerFetch;
         address: PasswordUnlockAddress;
-        reminderTarget: RecoveryKeyReminderTarget;
     }>;
 
 /** Where a request to the focused Home goes now. */
@@ -96,14 +94,13 @@ export async function withLocalHomeRecoveryKey(
 type RecoveryKeyUse = (secret: string | Uint8Array) => void | Promise<void>;
 
 /** The backup disclosure of an opened key; "I saved it" answers `target`'s reminder. */
-function showRecoveryKeyBackup(value: string | Uint8Array, target: RecoveryKeyReminderTarget, triggerRef?: FocusReturnRef) {
+function showRecoveryKeyBackup(value: string | Uint8Array, target: RecoveryKeyReminderTarget) {
     Modal.show({
         component: SecretKeyBackupModal,
         props: {
             secret: value,
             onSaved: () => recordRecoveryKeyHandled(target),
         },
-        focusReturnRef: triggerRef,
     });
 }
 
@@ -172,6 +169,11 @@ export async function discloseHomeRecoveryKey(credentials: LegacyAuthCredentials
     await withHomeRecoveryKey(credentials, recoveryEmail, undefined, (value) => showRecoveryKeyBackup(value, target));
 }
 
+/** Whether the Home Account's key can be shown here: this device holds it, or the Home's password unlocks it. */
+export function canDiscloseHomeRecoveryKey(credentials: AuthCredentials | null, recoveryEmail: string | null): boolean {
+    return Boolean(recoveryEmail || (credentials && isLegacyAuthCredentials(credentials) && credentials.secret));
+}
+
 /**
  * Check before showing or copying the recovery key. `recoveryEmail` is the
  * enrolled password's email from the Account Security projection. `triggerRef`
@@ -183,8 +185,6 @@ export function useRecoveryKeyDisclosure(
     source: RecoveryKeySource = HOME_SOURCE,
 ): Readonly<{
     canDisclose: boolean;
-    /** Opens the backup disclosure (the key, copy, download/share, "I saved it"). */
-    open: () => void;
     /**
      * Runs `use` after the Home's password or phone unlock; at once on a computer that holds the key itself.
      * The caller owns the secret it receives and must not keep it.
@@ -196,13 +196,7 @@ export function useRecoveryKeyDisclosure(
     const credentials = source.kind === 'home' && auth.credentials && isLegacyAuthCredentials(auth.credentials)
         ? auth.credentials
         : null;
-    const secret = credentials?.secret ?? null;
-    const reminderTarget = source.kind === 'account_service' ? source.reminderTarget : undefined;
-    const canDisclose = source.kind === 'account_service' || Boolean(secret || recoveryEmail);
-
-    const showDisclosure = React.useCallback((value: string | Uint8Array) => {
-        showRecoveryKeyBackup(value, reminderTarget ?? getActiveServerSnapshot(), triggerRef);
-    }, [reminderTarget, triggerRef]);
+    const canDisclose = source.kind === 'account_service' || canDiscloseHomeRecoveryKey(credentials, recoveryEmail);
 
     const withRecoveryKey = React.useCallback(async (use: RecoveryKeyUse) => {
         if (source.kind === 'account_service') {
@@ -228,6 +222,5 @@ export function useRecoveryKeyDisclosure(
         await withHomeRecoveryKey(credentials, recoveryEmail, triggerRef, use);
     }, [credentials, recoveryEmail, source, triggerRef]);
 
-    const open = React.useCallback(() => fireAndForget(withRecoveryKey(showDisclosure)), [showDisclosure, withRecoveryKey]);
-    return React.useMemo(() => ({ canDisclose, open, withRecoveryKey }), [canDisclose, open, withRecoveryKey]);
+    return React.useMemo(() => ({ canDisclose, withRecoveryKey }), [canDisclose, withRecoveryKey]);
 }

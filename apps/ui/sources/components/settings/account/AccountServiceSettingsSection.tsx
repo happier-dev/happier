@@ -1119,7 +1119,6 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                                 runtimeOrigin: entry.transport?.runtimeOrigin || discovery.endpointUrl,
                                 ...(serviceIdentity ? { serverIdentityId: serviceIdentity } : {}),
                             },
-                            reminderTarget: { kind: 'account_service', serverIdentityId: serviceIdentity },
                         }}
                     />
                 ) : connected && recoveryKeyOpen === serviceKey && account?.recoveryKey === 'key_only' ? (

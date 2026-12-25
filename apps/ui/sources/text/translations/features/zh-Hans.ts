@@ -3965,7 +3965,6 @@ const addFlowsTranslations = { 'zh-Hans': {
         signInNewAccountNote: '目前不会创建任何内容',
         signInHomeUnchangedNote: '你当前的 Home 不会改变',
         resultSignedInWith: '登录方式',
-        homeSignInTitleUnnamed: '你将如何登录此 Home？',
         homeReadyUnnamed: '你的 Home 已就绪',
         homeConnectedUnnamed: '它已连接到此设备。',
         cloudMachineBeingSetUp: ({ machine }) => `正在准备 ${machine}。准备好后，此页面会自动继续。`,

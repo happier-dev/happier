@@ -104,7 +104,7 @@ it('opens an account-service key only through that service password, never from 
     const serviceRequest = vi.fn(async () => new Response('{}'));
     const screen = await renderRecoveryItem({
         recoveryEmail: null,
-        source: { kind: 'account_service', request: serviceRequest, address: null, reminderTarget: { kind: 'account_service', serverIdentityId: 'srv_accounts' } },
+        source: { kind: 'account_service', request: serviceRequest, address: null },
         testIDPrefix: 'svc-recovery-key',
     });
 

@@ -7,7 +7,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { setActiveServer, upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { useRecoveryKeyDisclosure } from '@/components/settings/account/useRecoveryKeyDisclosure';
+import { discloseHomeRecoveryKey } from '@/components/settings/account/useRecoveryKeyDisclosure';
 import { useRecoveryKeyReminder } from './useRecoveryKeyReminder';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -65,8 +65,7 @@ describe('useRecoveryKeyReminder', () => {
         expect(banner.getCurrent().needed).toBe(true);
 
         const status = await renderHook(() => useRecoveryKeyReminder(), { wrapper: AccountShell });
-        const disclosure = await renderHook(() => useRecoveryKeyDisclosure(null, { current: null }), { wrapper: AccountShell });
-        await act(async () => { disclosure.getCurrent().open(); });
+        await act(async () => { await discloseHomeRecoveryKey(legacyCredentials, null); });
         const backup = modal.show.mock.lastCall?.[0] as { props: { onSaved: () => Promise<void> } };
         await act(async () => { await backup.props.onSaved(); });
         expect(banner.getCurrent()).toMatchObject({ needed: false, step: 'done' });

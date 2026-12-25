@@ -4073,7 +4073,6 @@ const addFlowsTranslations = { ru: {
         signInNewAccountNote: 'Пока ничего не создаётся',
         signInHomeUnchangedNote: 'Ваш текущий Home не изменится',
         resultSignedInWith: 'Вход через',
-        homeSignInTitleUnnamed: 'Как вы войдёте в этот Home?',
         homeReadyUnnamed: 'Ваш Home готов',
         homeConnectedUnnamed: 'Он подключён к этому устройству.',
         cloudMachineBeingSetUp: ({ machine }) => `${machine} настраивается. Эта страница продолжит сама, когда всё будет готово.`,

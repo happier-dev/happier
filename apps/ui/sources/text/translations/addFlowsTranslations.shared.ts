@@ -136,7 +136,6 @@ export type AddFlowsTranslation = Readonly<{
     signInNewAccountNote: string;
     signInHomeUnchangedNote: string;
     resultSignedInWith: string;
-    homeSignInTitleUnnamed: string;
     homeReadyUnnamed: string;
     homeConnectedUnnamed: string;
     /** A page that needs a machine, while the cloud machine made for it is on its way. */
@@ -299,7 +298,6 @@ export const addFlowsTranslationsEnglish = { en: {
         signInNewAccountNote: 'Nothing is created yet',
         signInHomeUnchangedNote: 'Your current Home won’t change',
         resultSignedInWith: 'Signed in with',
-        homeSignInTitleUnnamed: 'How will you sign in to this Home?',
         homeReadyUnnamed: 'Your Home is ready',
         homeConnectedUnnamed: 'It’s connected to this device.',
         cloudMachineBeingSetUp: ({ machine }) => `${machine} is being set up. This page continues by itself once it’s ready.`,

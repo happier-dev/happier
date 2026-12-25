@@ -14,6 +14,7 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/t
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
+import { formatRecoveryKeyForDisplay } from '@/auth/recovery/secretKeyBackup';
 import { encodeBase64 } from '@/encryption/base64';
 import sodium from '@/encryption/libsodium.lib';
 import type { AuthCredentials, LegacyAuthCredentials } from '@/auth/storage/tokenStorage';
@@ -71,6 +72,8 @@ function accountCredentials(accountId: string, localSecret = false): AuthCredent
     const pair = sodium.crypto_box_seed_keypair(new Uint8Array(32).fill(7));
     return { token, encryption: { publicKey: encodeBase64(pair.publicKey), machineKey: encodeBase64(pair.privateKey) } };
 }
+/** The key `accountCredentials` leaves on this device, as its row shows it. */
+function displayedLocalKey() { return formatRecoveryKeyForDisplay(encodeBase64(new Uint8Array(32).fill(7), 'base64url')); }
 async function prepare(options: Readonly<{ mode?: 'plain' | 'e2ee'; email?: string | null; localSecret?: boolean }> = {}) {
     const mode = options.mode ?? 'e2ee';
     credentials = mode === 'plain' && !options.localSecret
@@ -129,7 +132,7 @@ it('opens existing password enrollment from the passwordless Recovery key row', 
     await prepare({ email: null });
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
-    await screen.pressByTestIdAsync('settings-account-recovery-key');
+    await screen.pressByTestIdAsync('settings-account-recovery-key-add-password');
     expect(screen.findByTestId('settings-account-password-enroll-email')).not.toBeNull();
     expect(modal.show).not.toHaveBeenCalled();
 });
@@ -138,18 +141,18 @@ it.each([false, true])('opens password unlock for an E2EE Account with local rec
     await prepare({ localSecret });
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
-    await screen.pressByTestIdAsync('settings-account-recovery-key');
+    await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
     expect(modal.alert).not.toHaveBeenCalled(); expect(modal.show).toHaveBeenCalledTimes(1);
     expect(modal.show.mock.calls[0]?.[0]).toMatchObject({ props: { email: 'person@example.test' } });
 });
 
-it('opens a passwordless local key at the press on a computer', async () => {
+it('shows a passwordless local key in its row at the press on a computer', async () => {
     await prepare({ email: null, localSecret: true });
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
-    await screen.pressByTestIdAsync('settings-account-recovery-key');
-    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
-    expect(modal.show.mock.calls[0]?.[0]).toMatchObject({ props: { secret: expect.any(String) } });
+    await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(displayedLocalKey()));
+    expect(modal.show).not.toHaveBeenCalled();
     expect(modal.confirm).not.toHaveBeenCalled();
 });
 
@@ -204,12 +207,13 @@ it.each([false, true])('opens a phone-held passwordless key only after phone unl
     phone.authenticate.mockReturnValueOnce(unlock.promise);
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
-    await screen.pressByTestIdAsync('settings-account-recovery-key');
+    await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
     expect(modal.show).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(phone.authenticate).toHaveBeenCalledOnce());
     expect(modal.confirm).not.toHaveBeenCalled();
     await act(async () => { unlock.resolve({ success }); });
-    expect(modal.show).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect(screen.getTextContent().includes(displayedLocalKey())).toBe(success);
+    expect(modal.show).not.toHaveBeenCalled();
     expect(homes.requestsFor('/v1/account/security')).toHaveLength(1);
 });
 
@@ -218,7 +222,7 @@ it('keeps a password option for a Home with a phone-held key', async () => {
     phone.platform = 'android';
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
-    await screen.pressByTestIdAsync('settings-account-recovery-key');
+    await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
     expect(modal.show.mock.calls[0]?.[0]).toMatchObject({
         props: { email: 'person@example.test', unlockWithPhone: expect.any(Function) },
     });
@@ -238,9 +242,9 @@ it('shows the key this device holds for a plain Account without asking for the H
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
     expect(screen.findByTestId('settings-account-rotate-recovery-key')).toBeNull();
-    await screen.pressByTestIdAsync('settings-account-recovery-key');
-    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
-    expect(modal.show.mock.calls[0]?.[0]).toMatchObject({ props: { secret: expect.any(String) } });
+    await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(displayedLocalKey()));
+    expect(modal.show).not.toHaveBeenCalled();
 });
 
 it('reports unavailable recovery facts when their initial HTTP read fails', async () => {

@@ -135,8 +135,8 @@ describe('Add a Home as a flow sheet', () => {
       screenKey: 'sign_in',
       subtitle: 'Use an account you already have there, or make a new one.',
     });
-    // The Home answered with no name: the question names it as "this Home", never by its raw address.
-    expect(signIn.title).toBe('How will you sign in to this Home?');
+    // The Home answered with no name: the question names the host it answered at.
+    expect(signIn.title).toBe('How will you sign in to sheet-home.example.test?');
     expect(screen.findByTestId('add-home-sheet.choice:direct')).toBeNull();
     expect(screen.findByTestId('already-use-happier.another-way')).toBeNull();
     expect(screen.findAllByTestId('welcome-way-rows').length).toBeGreaterThan(0);

@@ -11,7 +11,7 @@ import {
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { resolveHomeDeviceOnlyAddress, useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDeviceOnlyAddress, resolveHomeNameOrHost, useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
@@ -274,19 +274,19 @@ export function HomeAddFlowSheet(
     [back, primaryLoading, setupBackPress, step, testID],
   );
 
-  // The Home by its name (the naming owner's nullable answer); an unnamed Home is "this Home", never its raw address.
-  const signInHome = useHomeDisplayName(
-    flow.pane.pane === 'home_sign_in' ? flow.pane.profile : null,
-  );
+  // The Home by its name, which its answer can still bring; an unnamed Home by its host.
+  const signInProfile =
+    flow.pane.pane === 'home_sign_in' ? flow.pane.profile : null;
+  const signInHomeName = useHomeDisplayName(signInProfile);
   const title =
     step === 'where'
       ? t('addFlows.whereHomeTitle')
       : step === 'set_up'
         ? (slots.setupHeading?.title ?? '')
         : step === 'sign_in'
-          ? signInHome
-            ? t('addFlows.homeSignInTitle', { home: signInHome })
-            : t('addFlows.homeSignInTitleUnnamed')
+          ? t('addFlows.homeSignInTitle', {
+              home: signInHomeName ?? resolveHomeNameOrHost(signInProfile),
+            })
           : '';
   const subtitle =
     step === 'where'

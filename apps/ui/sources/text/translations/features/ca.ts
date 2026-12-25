@@ -4061,7 +4061,6 @@ const addFlowsTranslations = { ca: {
         signInNewAccountNote: 'Encara no es crea res',
         signInHomeUnchangedNote: 'El teu Home actual no canviarà',
         resultSignedInWith: 'Sessió iniciada amb',
-        homeSignInTitleUnnamed: 'Com iniciaràs la sessió en aquest Home?',
         homeReadyUnnamed: 'El teu Home està a punt',
         homeConnectedUnnamed: 'Està connectat a aquest dispositiu.',
         cloudMachineBeingSetUp: ({ machine }) => `${machine} s’està preparant. Aquesta pàgina continua sola quan estigui a punt.`,

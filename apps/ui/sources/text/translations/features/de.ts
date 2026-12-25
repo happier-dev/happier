@@ -4073,7 +4073,6 @@ const addFlowsTranslations = { de: {
         signInNewAccountNote: 'Noch wird nichts erstellt',
         signInHomeUnchangedNote: 'Dein aktuelles Home ändert sich nicht',
         resultSignedInWith: 'Angemeldet mit',
-        homeSignInTitleUnnamed: 'Wie meldest du dich bei diesem Home an?',
         homeReadyUnnamed: 'Dein Home ist bereit',
         homeConnectedUnnamed: 'Es ist mit diesem Gerät verbunden.',
         cloudMachineBeingSetUp: ({ machine }) => `${machine} wird eingerichtet. Diese Seite macht von selbst weiter, sobald alles bereit ist.`,

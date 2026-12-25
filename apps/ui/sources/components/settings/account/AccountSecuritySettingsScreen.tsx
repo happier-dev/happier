@@ -1,5 +1,4 @@
 import React from 'react';
-import type { Pressable } from 'react-native';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
@@ -22,7 +21,8 @@ import { settingRendersOnHost } from '@/components/settings/catalog/settingDecla
 import { AccountEncryptionSettingsSection } from './AccountEncryptionSettingsSection';
 import { AccountSessionSecuritySection } from './AccountSessionSecuritySection';
 import { createAccountSecurityActionClient } from './accountSecurityActionClient';
-import { describeHomeRecoveryKey, useRecoveryKeyDisclosure } from './useRecoveryKeyDisclosure';
+import { canDiscloseHomeRecoveryKey, describeHomeRecoveryKey } from './useRecoveryKeyDisclosure';
+import { AccountRecoveryKeyItem } from './AccountRecoveryKeyItem';
 import { useAccountContentRelink } from './useAccountContentRelink';
 import { accountSecurityProjectionScopeKey } from './accountSecurityProjectionStore';
 import { useScopedAccountSecurityProjection } from './useAccountSecurityProjection';
@@ -31,7 +31,7 @@ import { fetchBackupVaultCheckoutEmail } from '@/sync/api/account/apiAccountPlan
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { BackupVaultCheckoutIdV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
-import { SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { ACCOUNT_SECURITY_SETTINGS } from './accountSecuritySettings';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -165,9 +165,8 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
         setSwitchAttempt((attempt) => attempt + 1);
     }, [targetKey]);
 
-    const recoveryKeyTriggerRef = React.useRef<React.ComponentRef<typeof Pressable> | null>(null);
-    const { canDisclose, open: openRecoveryKey } = useRecoveryKeyDisclosure(recoveryEmail, recoveryKeyTriggerRef);
-    const canRotateRecoveryKey = routeTargetsActiveHome && routeTargetsActiveAccount && canDisclose
+    const canRotateRecoveryKey = routeTargetsActiveHome && routeTargetsActiveAccount
+        && canDiscloseHomeRecoveryKey(auth.credentials, recoveryEmail)
         && projection?.recoveryKeyRotation === 'available';
     const onRotateRecoveryKey = () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -267,15 +266,13 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             <SettingSection section={ACCOUNT_SECURITY_SETTINGS.sectionRefs.backup}>
             {recoveryApplicable ? (
                 <ItemGroup title={t('settingsAccount.backup')}>
-                    <SettingRow
-                        setting={ACCOUNT_SECURITY_SETTINGS.settings.recoveryKey}
-                        testID="settings-account-recovery-key"
-                        icon={<Icon name="key" />}
-                        pressableRef={recoveryKeyTriggerRef}
-                        subtitle={canDisclose ? undefined : t('settingsAccount.nativePassword.recoveryKeyOffDevice')}
-                        detail={canDisclose ? undefined : t('settingsAccount.nativePassword.addPassword')}
-                        onPress={canDisclose ? openRecoveryKey : openPasswordEnrollment}
-                    />
+                    <SettingAnchor setting={ACCOUNT_SECURITY_SETTINGS.settings.recoveryKey}>
+                        <AccountRecoveryKeyItem
+                            testIDPrefix="settings-account-recovery-key"
+                            recoveryEmail={recoveryEmail}
+                            onAddPassword={openPasswordEnrollment}
+                        />
+                    </SettingAnchor>
                     {canRotateRecoveryKey ? (
                         <Item testID="settings-account-rotate-recovery-key"
                             title={t('settingsAccount.rotateRecoveryKey')}
