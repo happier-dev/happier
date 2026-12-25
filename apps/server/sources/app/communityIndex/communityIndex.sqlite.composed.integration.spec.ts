@@ -893,6 +893,46 @@ describe('Community Index through the server API', () => {
         }, { authentication: 'real', bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
     });
 
+    it('keeps Verified through a refused edit and answers a repeated publish only for the same terms', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const account = await db.account.create({ data: { publicKey: 'community-refused-edit', encryptionMode: 'plain' } });
+        const token = await auth.createToken(account.id, undefined,
+            { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const slug = 'refused-edit';
+        const path = `/v1/community-index/listings/${slug}`;
+        const listing = {
+            slug, kind: 'designSystem', title: 'Calm design', summary: 'A calm style', markdownDescription: 'Calm.',
+            galleryKeys: [], tags: ['calm'], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'First name',
+            version: '1.0.0', payload: { kind: 'designSystem', state: 'published', version: '1.0.0',
+                contentBase64: Buffer.from(JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+                    designMarkdown: 'Use calm colors.', tokenModes: [], provenance: [], specimens: [], assets: [] })).toString('base64') },
+        };
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const send = (method: 'POST' | 'PATCH', url: string, payload: object) =>
+                app.inject({ method, url, headers: bearer(token), payload });
+            const publish = (changes: object = {}) => send('POST', '/v1/community-index/listings', { ...listing, ...changes });
+            expect((await publish()).statusCode).toBe(201);
+            expect((await publish()).statusCode).toBe(201);
+            for (const changes of [{ license: 'MIT' }, { publisherByline: 'Second name' }]) {
+                const refused = await publish(changes);
+                expect(refused.statusCode).toBe(409);
+                expect(refused.json()).toEqual({ error: 'slug_taken' });
+            }
+
+            await db.communityIndexListing.update({ where: { slug }, data: { verified: true } });
+            const stored = () => db.communityIndexListing.findUniqueOrThrow({ where: { slug },
+                select: { verified: true, publisherByline: true, license: true } });
+            const refusedEdit = await send('PATCH', path, { publisherByline: 'Second name', galleryKeys: ['a'.repeat(64)] });
+            expect(refusedEdit.statusCode).toBe(400);
+            expect(refusedEdit.json()).toEqual({ error: 'unknown_gallery_key' });
+            expect(await stored()).toEqual({ verified: true, publisherByline: 'First name', license: 'CC0-1.0' });
+
+            // The accepted edit shows another name, which nobody reviewed yet.
+            expect((await send('PATCH', path, { publisherByline: 'Second name', galleryKeys: [] })).statusCode).toBe(200);
+            expect(await stored()).toEqual({ verified: false, publisherByline: 'Second name', license: 'CC0-1.0' });
+        }, { authentication: 'real' });
+    });
+
     it('only stores exact portable Board bytes through native and Directory publication routes', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const account = await db.account.create({ data: { publicKey: 'community-wave2-publisher', encryptionMode: 'plain' } });

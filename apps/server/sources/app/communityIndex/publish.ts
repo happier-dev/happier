@@ -176,12 +176,17 @@ export async function publishCommunityIndexListing(accountId: string, input: Com
     return inTx(async tx => {
         await admitPublisher(tx, accountId);
         const existing = await tx.communityIndexListing.findUnique({
-            where: { slug: metadata.slug }, select: { id: true, publisherAccountId: true, status: true, ...listingGallerySelectionFields },
+            where: { slug: metadata.slug }, select: { id: true, publisherAccountId: true, status: true, slug: true, kind: true,
+                title: true, summary: true, markdownDescription: true, tags: true, category: true, license: true,
+                publisherByline: true, ...listingGallerySelectionFields },
         });
         if (existing) {
             if (existing.publisherAccountId !== accountId || existing.status !== 'live') return occupiedSlug;
             const publishedGallery = readListingGallerySelection(existing);
-            return publishedGallery.cover === gallery.cover && sameStrictJsonValue(publishedGallery.galleryKeys, gallery.galleryKeys)
+            const { id: _id, publisherAccountId: _publisher, status: _status, galleryKeys: _keys, cover: _cover, media: _media,
+                ...publishedMetadata } = existing;
+            // A repeat after a lost answer succeeds only when everything it says is what the listing shows.
+            return sameStrictJsonValue(publishedMetadata, metadata) && publishedGallery.cover === gallery.cover && sameStrictJsonValue(publishedGallery.galleryKeys, gallery.galleryKeys)
                 && await publishedVersionAlreadyMatches(tx, existing.id, version, prepared.payloadBytes)
                 ? created(metadata.slug, version) : occupiedSlug;
         }
@@ -255,11 +260,15 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
         await admitPublisher(tx, accountId);
         if (metadata.publisherByline && !await bylineMatches(tx, accountId, metadata.publisherByline, env)) return bylineChanged;
         const where = { slug, publisherAccountId: accountId };
-        // The mark is shown beside the publisher name the operator reviewed; another name needs a new review.
-        if (metadata.publisherByline) await tx.communityIndexListing.updateMany({
-            where: { ...where, publisherByline: { not: metadata.publisherByline } }, data: { verified: false },
-        });
+        // The mark is shown beside the publisher name the operator reviewed; another name needs a new review. A refused
+        // edit commits too, so this belongs to the accepted write.
+        const clearMarkForAnotherName = async () => {
+            if (metadata.publisherByline) await tx.communityIndexListing.updateMany({
+                where: { ...where, publisherByline: { not: metadata.publisherByline } }, data: { verified: false },
+            });
+        };
         if (galleryMedia === undefined && galleryKeys === undefined && cover === undefined) {
+            await clearMarkForAnotherName();
             const result = await tx.communityIndexListing.updateMany({ where, data: metadata });
             if (result.count === 0) return notFound;
             await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
@@ -282,6 +291,7 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
         for (const chunk of portableQueryChunks({ values: gallery.removals.map(record => record.key), bindingsPerValue: 1, fixedBindings: 1 })) {
             await tx.communityIndexListingMedia.deleteMany({ where: { listingId: listing.id, key: { in: [...chunk] } } });
         }
+        await clearMarkForAnotherName();
         await tx.communityIndexListing.update({ where: { id: listing.id }, data: {
             ...metadata, galleryKeys: gallery.galleryKeys, cover: gallery.cover,
             ...(gallery.additions.length ? { media: { createMany: { data: gallery.additions } } } : {}),
