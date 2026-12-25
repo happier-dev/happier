@@ -171,7 +171,7 @@ it('adds and opens a site with a Home Machine when Voice inventory is disabled',
   await mounted.pressByName('Add a site');
   await type('Site URL', 'https://fathom.dev');
   await type('Site name', 'fathom.dev');
-  await mounted.pressByName('History Machine');
+  await mounted.pressByName('History Machine: dev-box-2');
   await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: 'dev-box-2' })));
   await mounted.pressByName('Add site');
   await vi.waitFor(() => mounted!.getByRole('button', { name: 'fathom.dev, No Search Console' }));
