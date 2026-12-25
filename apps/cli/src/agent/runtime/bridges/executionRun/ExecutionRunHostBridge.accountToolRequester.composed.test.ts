@@ -90,6 +90,7 @@ it.each([
   { name: 'a guest admitted without anything of theirs', actor: 'guest', carries: 'nothing' },
   { name: 'an encrypted guest whose settings stay locked here', actor: 'guest', carries: 'settingsLocked' },
   { name: 'an encrypted guest whose signed start is here and whose settings stay locked', actor: 'guest', carries: 'signedSettingsLocked' },
+  { name: 'an encrypted guest whose own request came without their settings', actor: 'guest', carries: 'signedRequestLocked' },
   { name: 'a guest whose settings could not be loaded here', actor: 'guest', carries: 'settingsFailed' },
   { name: "a guest's own Session on this computer", actor: 'guest', carries: 'ownRuntime' },
   { name: "the owner's Workflow step", actor: 'owner', carries: 'signIn' },
@@ -97,7 +98,8 @@ it.each([
   { name: 'work without an admitted caller', actor: 'owner', carries: 'noAdmission' },
 ] as const)('uses the sign-in of the person who asked: $name', async ({ actor, carries }) => {
   const runtimeAccountId = carries === 'ownRuntime' ? 'guest' : 'owner';
-  const settingsLocked = carries === 'settingsLocked' || carries === 'signedSettingsLocked';
+  const signedLocked = carries === 'signedSettingsLocked' || carries === 'signedRequestLocked';
+  const settingsLocked = carries === 'settingsLocked' || signedLocked;
   const refusesAccount = carries === 'signedRootOnly' || carries === 'settingsFailed' || (actor === 'guest' && carries === 'nothing');
   const used = [...calls, ...(actor !== runtimeAccountId ? [runs] : []), ...(refusesAccount || settingsLocked ? ownerReaching : []), ...(actor !== runtimeAccountId ? [commit] : [])];
   const runReaders: unknown[] = [];
@@ -213,10 +215,10 @@ it.each([
   expect(f.bootstrap.settingsWithheld ?? false).toBe(settingsLocked);
   const failed = createInvocationSavedSecretOperationContextV1({ credentials: signIn(actor), snapshot: null,
     loadSettingsSnapshot: async () => { throw new Error('Home did not answer'); }, serverHttpBaseUrl: f.bootstrap.serverHttpBaseUrl, isCurrent: async () => true });
-  const signed = carries === 'signedRoot' || carries === 'signedSettingsLocked' ? await admitRequesterAccountActionContext({ authorization: signedRoot, credentials: signIn(actor),
+  const signed = carries === 'signedRoot' || signedLocked ? await admitRequesterAccountActionContext({ authorization: signedRoot, credentials: signIn(actor),
     serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: f.bootstrap.serverHttpBaseUrl,
     isCurrent: async () => true, isCustodyCurrent: async () => true }) : null;
-  if ((carries === 'signedRoot' || carries === 'signedSettingsLocked') && !signed) throw new Error('The signed start was not admitted');
+  if ((carries === 'signedRoot' || signedLocked) && !signed) throw new Error('The signed start was not admitted');
   if (signed) onTestFinished(() => signed.dispose());
   const authorization = signed && carries === 'signedSettingsLocked' ? rebindRequesterAccountActionContext(signed.authorization, signed.authorization,
     { ...readRequesterAccountActionContext(signed.authorization)!, savedSecretOperationContext: f.bootstrap.savedSecretOperationContext }) : signed?.authorization ?? signedRoot;
@@ -226,7 +228,7 @@ it.each([
     ...(carries === 'noAdmission' ? {} : { machineAdmission }),
     ...(carries === 'settingsFailed' ? { requesterSessionBootstrap: { ...f.bootstrap, savedSecretOperationContext: failed } } : {}),
     ...(carries === 'settingsLocked' || carries === 'signIn' || carries === 'signInUnnamed' ? { requesterSessionBootstrap: f.bootstrap } : {}),
-    ...(carries === 'signedRoot' || carries === 'signedRootOnly' || carries === 'signedSettingsLocked' || carries === 'ownRuntime' ? { callerInputAuthorization: root,
+    ...(carries === 'signedRoot' || carries === 'signedRootOnly' || signedLocked || carries === 'ownRuntime' ? { callerInputAuthorization: root,
       localActionContext: { authority: 'account_automation', externalActionExecutionAuthorization: root } } : {}) };
   const bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: f.directory, machineId: 'machine', happyHomeDir: f.directory,
     runtimeAccountId, resolveAccountSettings: async () => ({}), sendAcp: async () => {},
@@ -248,7 +250,7 @@ it.each([
     expect(readRecord(answers.get('scm.commit.create')).code, seen).toBe(carries === 'signIn' || carries === 'nothing' || carries === 'settingsLocked' || carries === 'settingsFailed' ? 'permission_denied' : 'requester_account_material_unavailable');
     answers.delete('scm.commit.create');
     // Everybody sees their own background Runs: the receiver gets the signed person, or nothing is asked.
-    const signedHere = carries === 'signedRoot' || carries === 'signedSettingsLocked';
+    const signedHere = carries === 'signedRoot' || signedLocked;
     expect(runReaders, seen).toEqual(signedHere ? [actor] : []);
     if (signedHere) expect(answers.get(runs[0]), seen).toEqual({ runs: [] });
     else if (refusesAccount) expect(readRecord(answers.get(runs[0])).code, seen).toBe('requester_account_material_unavailable');
@@ -256,7 +258,7 @@ it.each([
   }
   if (refusesAccount || settingsLocked) {
     // What the computer itself does stays possible, and it is told for whom. A signed start can't be spent on another Action, as before.
-    const writes = carries !== 'signedRootOnly' && carries !== 'signedSettingsLocked';
+    const writes = carries !== 'signedRootOnly' && !signedLocked;
     expect(fileWriters, seen).toEqual(writes ? ['guest'] : []);
     if (writes) expect(answers.get('daemon.filesystem.writeFile'), seen).toMatchObject({ success: true });
     answers.delete('daemon.filesystem.writeFile');
@@ -272,9 +274,12 @@ it.each([
     // Sealed content is named as sealed, never shown as empty.
     expect(answers.get('settings.get'), seen).toBeInstanceOf(Error);
     expect(answers.get('artifact.get'), seen).toBeInstanceOf(Error);
-    expect(answers.get('secrets.list'), seen).toMatchObject({ secrets: [], older: [{ secretId: 'credential', status: 'unreadable' }] });
+    // One request doesn't load the list of secret names; a Session does.
+    if (carries === 'signedRequestLocked') expect(readRecord(answers.get('secrets.list')).code, seen).toBe('requester_account_material_unavailable');
+    else expect(answers.get('secrets.list'), seen).toMatchObject({ secrets: [], older: [{ secretId: 'credential', status: 'unreadable' }] });
     const reads = homeRequests.filter(request => request.action !== 'daemon.filesystem.writeFile');
-    expect(reads.map(request => request.action), seen).toEqual(expect.arrayContaining(['secrets.list', 'settings.get', 'artifact.get']));
+    expect(reads.map(request => request.action), seen).toEqual(expect.arrayContaining([
+      ...(carries === 'signedRequestLocked' ? [] : ['secrets.list']), 'settings.get', 'artifact.get']));
     expect([...new Set(reads.map(request => request.account).filter(account => account !== null))], seen).toEqual(['guest']);
     return;
   }

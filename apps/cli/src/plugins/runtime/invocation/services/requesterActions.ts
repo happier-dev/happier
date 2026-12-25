@@ -10,6 +10,7 @@ import { configuration } from '@/configuration';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionContext, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
@@ -77,6 +78,14 @@ export function createRequesterActionsHostExecutor(
         // The Action's own rule has the sentence when it knows who asked; without a name it stays refused all the same.
         return refuseBeforeStart(actionId, readActionAccountChangeRefusalV1(actionId, input, context) ?? requesterSignInMissing);
     };
+    /** An encrypted person's own request brings no settings here. Then what their Session has here applies; null once their access ended. */
+    const readToolSettings = (requester: SavedSecretOperationContextV1) => {
+        try { return requester.readSnapshot(); }
+        catch (error) {
+            if (!requester.settingsWithheld) throw error;
+            return createWithheldRequesterAccountSettings(requester.credentials, 0);
+        }
+    };
     // One per person's admitted sign-in, not per tool call.
     const requesterPluginActionExecutors = new WeakMap<SavedSecretOperationContextV1, ActionsExecutor>();
     const readRequesterPluginActionExecutor = (requester: SavedSecretOperationContextV1) => {
@@ -91,7 +100,7 @@ export function createRequesterActionsHostExecutor(
             serverApiUrl: requester.serverHttpBaseUrl,
             resolveAuthenticatedAccountId: undefined,
             actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
-                const snapshot = requester.readSnapshot();
+                const snapshot = readToolSettings(requester);
                 if (!snapshot) throw createRequesterSettingsUnavailableError('requester_actions_policy');
                 return snapshot;
             }, requester),
@@ -124,7 +133,7 @@ export function createRequesterActionsHostExecutor(
                     refusal = parseActionExecuteFailure(error) ?? refusal;
                     // An encrypted Account's settings stay locked here; its admission brought the read-only rule Agents follow instead.
                     settingsLocked = readRecord(refusal.failureCause).nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1
-                        && Boolean(usable?.readSnapshot());
+                        && Boolean(usable && readToolSettings(usable));
                     if (!settingsLocked) usable = null;
                 }
                 if (answeredBy === 'session' && (!usable || settingsLocked)) return await own.execute(actionId, input, context);
