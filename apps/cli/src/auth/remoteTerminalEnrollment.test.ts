@@ -50,14 +50,15 @@ describe('managed remote terminal enrollment', () => {
     { matches: false, run: false, hosted: false },
     { matches: true, run: false, hosted: true },
     { matches: false, run: false, hosted: true },
-  ])('admits a Restricted bootstrap only for its installed guest (matches=$matches, run=$run, hosted=$hosted)', async ({ matches, run, hosted }) => {
+    { matches: false, run: false, hosted: false, foreignApprover: true },
+  ])('admits a Restricted bootstrap only for its installed guest (matches=$matches, run=$run, hosted=$hosted, foreignApprover=$foreignApprover)', async ({ matches, run, hosted, foreignApprover }) => {
     await withTempDir('happier-restricted-enrollment-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: descriptor.canonicalServerUrl, HAPPIER_API_TOKEN: undefined });
       vi.resetModules();
       const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
       const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
       const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
-      const { signMachineInstallationBindingV1, signMachineInstallationBindingV2 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+      const { signMachineInstallationBindingV1, signMachineInstallationBindingV2, signMachineInstallationBindingV3 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
       const { automationRunGrantXWingContextV1 } = await import('@happier-dev/protocol/automations/automationApiV3');
       const { attestTeamControllerArmingKeyV1, readTeamControllerArmingSigningSeedV1,
         signHostedRestrictedRunGrantOriginV2, signRestrictedArmingDelegationV1, sealMachineSecretGrantBoxV1,
@@ -70,17 +71,21 @@ describe('managed remote terminal enrollment', () => {
       const { readInstallationXWingPublicKey } = await import('@/daemon/identity/readInstallationXWingPublicKey');
       const local = await readOrCreateInstallationIdentity();
       const installation = { installationId: local.installationId, installationEd25519Pk: local.publicKey,
-        installationXWingPk: matches ? await readInstallationXWingPublicKey(local) : key(recipient.publicKey) };
+        installationXWingPk: matches || foreignApprover ? await readInstallationXWingPublicKey(local) : key(recipient.publicKey) };
       recipient.secretKey.fill(0);
       const payload = { homeId: correlation.homeId, accountId: 'account', machineId: 'machine', ...installation };
-      const directBinding = await signMachineInstallationBindingV1({ payload: { v: 1, ...payload },
-        accountMlDsa65Pk, recoverySecret: secret, randomBytes });
+      // The paired computer that Home names as controller signs for the Restricted computer it creates.
+      const approverKeys = tweetnacl.sign.keyPair();
+      const approver = await signMachineInstallationBindingV1({ payload: { v: 1, ...payload, ...correlation.controller,
+        ...(foreignApprover ? { machineId: 'another-computer' } : {}), installationEd25519Pk: key(approverKeys.publicKey) }, accountMlDsa65Pk, recoverySecret: secret, randomBytes });
+      if (!approver) throw new Error('Expected the approving computer');
       const { installationEd25519Pk: _ed25519, installationXWingPk: _xWing, ...base } = payload;
       const scope = { ...base, managedId: correlation.managedId, runId: correlation.requestId, automationRunId: correlation.requestId,
         automationId: 'workflow', templateVersion: 1, armingGrantId: randomUUID() };
       const grantScope = { ...scope, ...installation };
       let restrictedRunGrant;
-      let installationBinding: Awaited<ReturnType<typeof signMachineInstallationBindingV1 | typeof signMachineInstallationBindingV2>> = directBinding;
+      let installationBinding: ReturnType<typeof signMachineInstallationBindingV3> | Awaited<ReturnType<typeof signMachineInstallationBindingV2>>
+        = signMachineInstallationBindingV3({ payload: { v: 1, ...payload }, approver, approverEd25519SecretKey: approverKeys.secretKey });
       if (run || hosted) {
         const arming = { v: 1 as const, homeId: scope.homeId, accountId: scope.accountId, automationId: scope.automationId,
           templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId, presetId: 'preset', resources: [],
