@@ -615,7 +615,7 @@ describe('Doc collaboration Actions', () => {
     expect(await executor.replayApprovedApprovalRequest({ artifactId: 'approved-doc' })).toMatchObject({ ok: true });
     expect(publications).toEqual([expect.objectContaining({ authority: 'account_automation', surface: 'agent', defaultSessionId: 'receiver',
       actionCaller: { kind: 'session', sessionId: 'receiver', starterDepth: 0, turnDepth: 0 },
-      approvedActionReplay: { artifactId: 'approved-doc', origin: { surface: 'agent', sessionId: 'receiver', accountId: 'reader',
+      approvedActionReplay: { artifactId: 'approved-doc', personDecision: true, origin: { surface: 'agent', sessionId: 'receiver', accountId: 'reader',
         caller: { kind: 'session', sessionId: 'receiver', starterDepth: 0, turnDepth: 0 } } } })]);
     expect(stored.status).toBe('executed');
   });
