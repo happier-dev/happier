@@ -197,12 +197,32 @@ describe('followUpSpawnedSessionWithServerScope', () => {
             'sess_target',
             'Investigate this bug\n\n[attachments block]',
             'Investigate this bug',
-            attachmentMeta,
+            { modelSelectionV1: null, ...attachmentMeta },
             {
                 localId: 'spawn-first-turn:nonce-1',
                     requestedAction: { v: 1, kind: 'send_now' },
             },
         );
+    });
+
+    it('leaves the model to the computer that just started the Session with it', async () => {
+        const sendSessionMessageWithServerScope = vi.fn(async () => ({ ok: true as const }));
+        const { createFollowUpSpawnedSessionWithServerScope } = await import('./followUpSpawnedSession');
+        const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
+            resolveContext: async () => ({ scope: 'active', timeoutMs: 5_000 }),
+            activeSync: { refreshSessions: async () => {} },
+            ensureSessionVisibleForMessageRoute: async () => {},
+            getStoredSession: () => ({ id: 'sess_target' }) as Session,
+            sendSessionMessageWithServerScope,
+        });
+
+        await followUpSpawnedSessionWithServerScope({ sessionId: 'sess_target', initialMessageText: 'Hello' });
+        expect(sendSessionMessageWithServerScope).toHaveBeenLastCalledWith(expect.objectContaining({ metaOverrides: { modelSelectionV1: null } }));
+
+        // A model chosen for this very message stays.
+        const chosen = { v: 1, updatedAt: 3, ref: { agentTargetKey: 'agent:opencode', providerConnectionId: 'connection', modelId: 'model' } };
+        await followUpSpawnedSessionWithServerScope({ sessionId: 'sess_target', initialMessageText: 'Hello', metaOverrides: { modelSelectionV1: chosen } });
+        expect(sendSessionMessageWithServerScope).toHaveBeenLastCalledWith(expect.objectContaining({ metaOverrides: { modelSelectionV1: chosen } }));
     });
 
     it.each(attachmentOnly)('sends a first turn that is only a %s through the canonical sender', async (_name, readMeta) => {
@@ -242,7 +262,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
             message: '',
             serverId: null,
             displayText: undefined,
-            metaOverrides,
+            metaOverrides: { modelSelectionV1: null, ...metaOverrides },
             profileId: undefined,
             messageLocalId: 'spawn-attachment-only-1',
             providerDeliveryIntent: 'first_turn',
@@ -492,6 +512,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
             serverId: 'server-b',
             displayText: 'hello display',
             metaOverrides: {
+                modelSelectionV1: null,
                 happier: {
                     kind: 'attachments.v1',
                 },
@@ -568,7 +589,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
             message: '',
             serverId: 'server-b',
             displayText: undefined,
-            metaOverrides,
+            metaOverrides: { modelSelectionV1: null, ...metaOverrides },
             profileId: undefined,
             messageLocalId: 'scoped-spawn-attachment-only-1',
             providerDeliveryIntent: 'first_turn',

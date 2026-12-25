@@ -1,3 +1,4 @@
+import { SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY } from '@happier-dev/protocol/providers/model-selection';
 import { hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -208,6 +209,9 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                     getSession: getStoredSession,
                 }).sendSessionMessageWithServerScope;
             const trimmedInitialMessage = String(params.initialMessageText ?? '').trim();
+            // The computer just started this Session with its model. Not every copy of the Session names that model
+            // completely (an Embed's visitor can't read its Provider), so the first message names none.
+            const metaOverrides = { [SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY]: null, ...params.metaOverrides };
             const hasInitialInput = trimmedInitialMessage.length > 0
                 || hasAttachmentSelection(params.metaOverrides);
 
@@ -224,7 +228,7 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                         message: trimmedInitialMessage,
                         serverId: params.targetServerId ?? null,
                         displayText: typeof params.displayText === 'string' ? params.displayText : undefined,
-                        metaOverrides: params.metaOverrides ?? undefined,
+                        metaOverrides,
                         profileId: params.profileId,
                         messageLocalId: params.messageLocalId,
                         providerDeliveryIntent: 'first_turn',
@@ -298,7 +302,7 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                     message: trimmedInitialMessage,
                     serverId: context.targetServerId,
                     displayText: typeof params.displayText === 'string' ? params.displayText : undefined,
-                    metaOverrides: params.metaOverrides ?? undefined,
+                    metaOverrides,
                     profileId: params.profileId,
                     messageLocalId: params.messageLocalId,
                     providerDeliveryIntent: 'first_turn',
