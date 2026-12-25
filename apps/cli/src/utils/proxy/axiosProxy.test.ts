@@ -6,6 +6,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 import { getAxiosProxyOptionsForUrl } from './axiosProxy';
 import { getDirectHttpAgents, getHttpsProxyAgent } from './agents';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { closeIdleHomeConnections, fetchHomeConnectionObservation } from './resolveHomeTransportForUrl';
 
 async function withProxyProbe(check: (probe: {
@@ -89,7 +90,8 @@ describe('getAxiosProxyOptionsForUrl', () => {
         const target = new URL(targetUrl);
         expect(authorities).toEqual([target.host]);
 
-        closeIdleHomeConnections(targetUrl);
+        // A runner that serves one Session has a scope without connections of its own.
+        runInHostedSessionScope({}, () => closeIdleHomeConnections(targetUrl));
         expect(await (await fetchHomeConnectionObservation(targetUrl)).text()).toBe('from-target');
         expect((await get()).data).toBe('from-target');
         expect(authorities).toEqual([target.host, target.host, target.host]);

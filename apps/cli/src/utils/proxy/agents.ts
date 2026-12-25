@@ -86,12 +86,12 @@ function createHttpAgentPool(identity?: HomeAgentIdentity) {
       const secureEndpoint = target.protocol === 'https:';
       const destination = {
         host: target.hostname.replace(/^\[|\]$/gu, ''),
-        port: target.port || (secureEndpoint ? '443' : '80'),
-        secureEndpoint,
+        port: Number(target.port) || (secureEndpoint ? 443 : 80),
       };
       const directAgent = secureEndpoint ? direct?.httpsAgent : direct?.httpAgent;
       if (directAgent) closeFreeSockets(directAgent, directAgent.getName(destination));
-      for (const proxy of proxies.values()) closeFreeSockets(proxy, proxy.getName(destination));
+      for (const proxy of proxies.values()) closeFreeSockets(proxy, proxy.getName(
+        secureEndpoint ? { ...destination, secureEndpoint } : { ...destination, secureEndpoint }));
     },
     direct() {
       if (direct) return direct;
@@ -189,7 +189,7 @@ export function createHostedSessionHttpTransport(): HostedSessionHttpTransport {
 
 export function closeIdleHomeHttpAgentSockets(target: URL): void {
   processPool.closeIdle(target);
-  readHostedSessionScope()?.httpTransport.closeIdle(target);
+  readHostedSessionScope()?.httpTransport?.closeIdle(target);
 }
 
 export function getDirectHttpAgents(): DirectHttpAgents {
