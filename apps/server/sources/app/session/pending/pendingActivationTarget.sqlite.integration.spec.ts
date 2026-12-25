@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -135,6 +136,19 @@ describe('exact requester pending activation target (real SQLite)', () => {
                 .reduce((sum, statement) => sum + statement.count, 0);
             expect([reads('Session'), reads('SessionPendingMessage')]).toEqual([5, 2]);
         } finally { for (const connection of connections) eventRouter.removeConnection(connection.userId, connection); }
+    });
+
+    it('keeps a message for an updated computer that is still starting, and refuses it for one that is too old', async () => {
+        const f = await fixture();
+        // Neither has told this Home what it can do. Only an updated computer registers with its second key.
+        await db.machine.updateMany({ where: { id: { in: [f.selectedMachine.id, f.otherMachine.id] } },
+            data: { operationProtocolCapabilities: Prisma.DbNull, operationProtocolCapabilitiesRevision: null } });
+        await db.machine.update({ where: { id: f.selectedMachine.id }, data: { installationXWingPublicKey: new Uint8Array(1216).fill(7) } });
+        expect(await enqueuePendingMessage({ ...f.input, localId: randomUUID(), targetMachineId: f.otherMachine.id }))
+            .toMatchObject({ ok: false, admissionRejectionCode: 'session_input_target_update_required' });
+        expect(await enqueuePendingMessage(f.input)).toMatchObject({ ok: true, didWrite: true, pendingCount: 1 });
+        // It waits for exactly this computer, which finds it as soon as it is ready.
+        expect(await loadPendingActivationPublication(f.session.id)).toMatchObject({ status: 'waiting', admittedTarget: f.target });
     });
 
     it('publishes an accepted activation from one decision of its current target', async () => {

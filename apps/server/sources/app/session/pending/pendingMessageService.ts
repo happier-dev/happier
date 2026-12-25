@@ -1407,6 +1407,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                                 installationId: true,
                                 revokedAt: true,
                                 replacedByMachineId: true,
+                                installationXWingPublicKey: true,
                                 operationProtocolCapabilities: true,
                                 operationProtocolCapabilitiesRevision: true,
                             },
@@ -1434,8 +1435,12 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 ) {
                     return { ok: false, ...bindingUnavailable } as const;
                 }
+                // This key's presence says only that an updated program registered here, and proves nothing else.
+                // Until that program first says what it can do it is still starting, so the message waits for it.
+                const startingTarget = targetAccess.machine.operationProtocolCapabilitiesRevision === null
+                    && targetAccess.machine.installationXWingPublicKey !== null;
                 if (
-                    !legacyOwnedTarget && (typeof targetAccess.machine.operationProtocolCapabilitiesRevision !== "number"
+                    !legacyOwnedTarget && !startingTarget && (typeof targetAccess.machine.operationProtocolCapabilitiesRevision !== "number"
                     || targetAccess.machine.operationProtocolCapabilitiesRevision < 1
                     || !supportsMachineSessionInputAdmissionProtocolVersion(
                         targetAccess.machine.operationProtocolCapabilities,
