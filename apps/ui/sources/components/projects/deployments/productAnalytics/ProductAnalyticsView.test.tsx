@@ -1756,6 +1756,7 @@ describe('ProductAnalyticsView', () => {
     const { WidgetInstanceActionInputSchemasV1 } = await import('@happier-dev/protocol/widgets/actionsV1');
     const { createWorkBoardWidgetActionPortV1 } = await import('@happier-dev/protocol/widgets/workBoardWidgetActionPortV1');
     const { PluginUiRendererV2Schema } = await import('@happier-dev/protocol/plugins/contributions/ui/v2');
+    const { normalizePluginActionInputHintsV2 } = await import('@happier-dev/protocol/plugins/actions/v2');
     const { resolveConfiguredWidgetInputs } = await import('@happier-dev/protocol/widgets/widgetInputAdmissionV1');
     const { plugin } = await import('@happier-dev/plugins-analytics-views/manifest');
     type Actions = import('@happier-dev/plugin-sdk/actions').ActionsService;
@@ -1876,7 +1877,7 @@ describe('ProductAnalyticsView', () => {
         const resource = kit.registration('resources', renderer.documentSource.resourceId);
         if (!resource) throw new Error('Missing saved View document resource');
         const binding = resolveConfiguredWidgetInputs({
-          instance, descriptor: { inputs: widget.inputs, inputSchema: widget.inputSchema }, providedContext: {}, viewerValues: {},
+          instance, descriptor: { inputs: normalizePluginActionInputHintsV2(widget.inputs, widget.inputSchema), inputSchema: widget.inputSchema }, providedContext: {}, viewerValues: {},
         });
         if (binding.status !== 'ready') throw new Error('The saved View reference did not bind after reopening');
 

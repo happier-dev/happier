@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorReadable } from '../workflowEditorDraftStore';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 
@@ -69,6 +70,8 @@ const sampleDefinition: WorkflowDefinitionV1 = {
   ],
 };
 
+const sampleDraft = buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Test', definition: sampleDefinition });
+
 const emptyHistory: WorkflowRunInvocationHistoryRead = {
   pending: false,
   failure: null,
@@ -103,7 +106,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
       },
     };
 
-    const draftStore = createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition });
+    const draftStore = createWorkflowEditorReadable(sampleDraft);
     const screen = await renderScreen(
       <StatefulOutputPane
         draftStore={draftStore}
@@ -166,7 +169,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     try {
       const screen = await renderScreen(
         <StatefulOutputPane
-          draftStore={createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition })}
+          draftStore={createWorkflowEditorReadable(sampleDraft)}
           blockId="analyze" onChange={vi.fn()} editable={false}
           runId="run-1" runDefinition={sampleDefinition} runHistory={emptyHistory} runLifetime={null}
           invocationId="inv-2" occurrencePath={{ blockId: 'analyze', scope: [] }}
@@ -200,7 +203,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
       },
     };
 
-    const draftStore = createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition });
+    const draftStore = createWorkflowEditorReadable(sampleDraft);
     const screen = await renderScreen(
       <StatefulOutputPane
         draftStore={draftStore}
@@ -247,7 +250,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
       },
     };
 
-    const draftStore = createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition });
+    const draftStore = createWorkflowEditorReadable(sampleDraft);
     const screen = await renderScreen(
       <StatefulOutputPane
         draftStore={draftStore}
@@ -275,7 +278,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
   });
   const renderPane = (extra: Partial<React.ComponentProps<typeof StatefulOutputPane>> = {}) => renderScreen(
     <StatefulOutputPane
-      draftStore={createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition })}
+      draftStore={createWorkflowEditorReadable(sampleDraft)}
       blockId="analyze"
       onChange={vi.fn()}
       editable={false}

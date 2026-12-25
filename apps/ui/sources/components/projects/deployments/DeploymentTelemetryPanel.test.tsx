@@ -1386,7 +1386,7 @@ describe('Environment Telemetry tabs', () => {
       if (call.actionId !== DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 || !isTraceAnswer(result)) return result;
       const finding = { ...result.findings[0], kind: 'suspected_n_plus_one', title: 'Suspected N+1 queries', evidenceIdentity,
         normalizedShape: 'SELECT * FROM orders WHERE id = ?', summary: { records: 1, calls: '3', totalTimeMs: 120 } };
-      const requested = call.input && typeof call.input === 'object' && 'workflowFindingId' in call.input;
+      const requested = typeof call.input === 'object' && call.input !== null && 'workflowFindingId' in call.input;
       if (requested) createReads.push(call);
       return { ...result, findings: [finding], ...(requested && { workflowSubject: subject }) };
     });
@@ -2719,7 +2719,7 @@ describe('Environment Telemetry capability views', () => {
       const answers: Partial<Record<HostedAnalyticsQueryOperationV1, unknown>> = {
         trend,
         breakdown: request.operation === 'breakdown'
-          ? initial[request.input.dimension.kind as keyof typeof initial] ?? breakdown('other')
+          ? initial[TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(request.input).dimension.kind as keyof typeof initial] ?? breakdown('other')
           : undefined,
         overview: { trend: compared && !before ? { ...trend, totalEvents: 24 } : trend,
           previous: trend, pageviews: trend, breakdowns: comparisonBreakdowns },
@@ -2955,7 +2955,7 @@ describe('Environment Telemetry capability views', () => {
       });
       const comparisonCalls = hostedCalls.slice(beforeComparison).filter(call => call.operation !== 'retention');
       expect(comparisonCalls.map(call => call.operation).sort()).toEqual(['funnel', 'funnel', 'overview', 'overview']);
-      const windows = comparisonCalls.flatMap(({ operation, input }) => operation === 'overview' && input.since !== null && input.until !== null
+      const windows = comparisonCalls.flatMap(({ operation, input }) => operation === 'overview' && typeof input.since === 'number' && typeof input.until === 'number'
         ? [{ since: input.since, until: input.until }] : []);
       expect(windows).toHaveLength(2);
       const before = windows.find(window => window.until === rolloutStart)!;

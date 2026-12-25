@@ -33,7 +33,7 @@ import { useActionFieldOptionsForMachine } from './useSessionActionFieldOptions'
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { InputFieldHintSchema } from '@happier-dev/protocol/inputs/inputFields';
-import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
+import { normalizePluginActionInputHintsV2, PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
@@ -463,7 +463,7 @@ describe('qualified input field options scope', () => {
         const platformCreate = scenario === 'create environment';
         const action = PluginActionContributionV2Schema.parse(manifest.contributes.actions?.find(
             entry => entry.id === (platformCreate ? 'service-create' : 'project-create')));
-        const field = action.inputHints?.fields.find(entry => entry.path === (platformCreate ? 'providerEnvironment' : 'workspaceId'));
+        const field = normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema)?.fields.find(entry => entry.path === (platformCreate ? 'providerEnvironment' : 'workspaceId'));
         if (!field) throw new Error('Expected the authored Railway picker field');
         const actionId = `${manifest.id}/actions/${action.id}`;
         const origin = 'https://railway-workspace-options.example';
