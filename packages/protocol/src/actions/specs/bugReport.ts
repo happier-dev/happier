@@ -58,14 +58,33 @@ export type BugReportDraftInput = z.infer<typeof BugReportDraftInputSchema>;
 export type BugReportSubmitInput = z.infer<typeof BugReportSubmitInputSchema>;
 export type BugReportSubmitOutput = z.infer<typeof BugReportSubmitOutputSchema>;
 
+/** The kinds of diagnostics in the words the question about a report uses. */
+const BUG_REPORT_USUAL_DIAGNOSTICS = 'Configured diagnostic defaults';
+const BUG_REPORT_DIAGNOSTIC_KIND_OPTIONS = [
+  { value: BUG_REPORT_USUAL_DIAGNOSTICS, label: 'The usual diagnostics', labelKey: 'bugReports.composer.logOptions.kindUsual' },
+  { value: 'ui-mobile', label: 'App activity', labelKey: 'bugReports.composer.logOptions.kindApp' },
+  { value: 'ui-desktop', label: 'Desktop app activity', labelKey: 'bugReports.composer.logOptions.kindDesktop' },
+  { value: 'cli', label: 'Command line details', labelKey: 'bugReports.composer.logOptions.kindCli' },
+  { value: 'daemon', label: 'Daemon logs', labelKey: 'bugReports.composer.logOptions.kindDaemon' },
+  { value: 'server', label: 'Home details', labelKey: 'bugReports.composer.logOptions.kindServer' },
+  { value: 'stack-service', label: 'Service logs', labelKey: 'bugReports.composer.logOptions.kindService' },
+  { value: 'user-note', label: 'Your note', labelKey: 'bugReports.composer.logOptions.kindNote' },
+  { value: 'session-log', label: 'Happier session logs', labelKey: 'bugReports.composer.logOptions.sessionTitle' },
+  { value: 'provider-transcript', label: 'Provider transcript', labelKey: 'bugReports.composer.logOptions.providerTitle' },
+  { value: 'attachment', label: 'Attachments', labelKey: 'bugReports.composer.logOptions.kindAttachment' },
+];
+
 /** Only the declared review operands enter observation or durable approval custody. */
 export function projectBugReportSubmitInput(input: unknown) {
   const parsed = BugReportSubmitInputSchema.safeParse(input);
   if (!parsed.success) return {};
+  // Collected diagnostics say what really travels; before that, only the kinds asked for are known.
+  const collected = parsed.data.preparedDiagnostics?.artifacts.map(artifact => artifact.sourceKind);
   return {
     draft: {
       includeDiagnostics: parsed.data.draft.includeDiagnostics,
-      diagnosticsKinds: parsed.data.draft.diagnosticsKinds ?? 'Configured diagnostic defaults',
+      ...(parsed.data.draft.includeDiagnostics
+        ? { diagnosticsKinds: collected ? [...new Set(collected)] : parsed.data.draft.diagnosticsKinds ?? BUG_REPORT_USUAL_DIAGNOSTICS } : {}),
       acceptedPrivacyNotice: parsed.data.draft.acceptedPrivacyNotice,
     },
     ...(parsed.data.pastedCliDoctorSnapshotJson ? { pastedCliDoctorSnapshotJson: '[supplied privately]' } : {}),
@@ -110,7 +129,7 @@ function createBugReportActionSpecs() {
       { path: 'draft.title', title: 'Report title', widget: 'text', required: true },
       { path: 'draft.summary', title: 'Summary', widget: 'text', required: true },
       { path: 'draft.includeDiagnostics', title: 'Include diagnostics', widget: 'text', required: true },
-      { path: 'draft.diagnosticsKinds', title: 'Diagnostic selections', widget: 'json' },
+      { path: 'draft.diagnosticsKinds', title: 'Diagnostics', widget: 'multiselect', options: BUG_REPORT_DIAGNOSTIC_KIND_OPTIONS },
       { path: 'draft.acceptedPrivacyNotice', title: 'Privacy notice acknowledged', widget: 'text', required: true },
       { path: 'pastedCliDoctorSnapshotJson', title: 'Pasted diagnostics', widget: 'secret' },
       { path: 'destination', title: 'Exact report destination', widget: 'json', required: true },

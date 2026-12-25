@@ -93,6 +93,17 @@ describe('bug report Submit Action admission', () => {
     }
   });
 
+  it('names the diagnostics that travel in words, from what was really collected', () => {
+    const artifact = (sourceKind: string) => ({ filename: `${sourceKind}.txt`, sourceKind, contentType: 'text/plain', content: 'private' });
+    const kinds = (raw: BugReportSubmitInput) => describeApprovalActionFields({ actionId: 'bugreport.submit', actionArgs: raw }).rows.find(row => row.path === 'draft.diagnosticsKinds');
+    const accepted = { ...draft, includeDiagnostics: true, diagnosticsKinds: ['ui-mobile', 'daemon', 'provider-transcript'] };
+    expect(kinds({ ...input, draft: accepted })).toMatchObject({ value: 'App activity, Daemon logs, Provider transcript' });
+    // The person left the transcript out: the list of kinds the service accepts is not what is sent.
+    expect(kinds({ ...input, draft: accepted, preparedDiagnostics: { environment: draft.environment,
+      artifacts: [artifact('ui-mobile'), artifact('ui-mobile'), artifact('daemon')] } })).toMatchObject({ value: 'App activity, Daemon logs' });
+    expect(kinds({ ...input, draft: { ...accepted, includeDiagnostics: false } })).toBeUndefined();
+  });
+
   it('declares external danger, client placement, unchanged automation authority and live-only input', () => {
     expect(getActionSpec('bugreport.submit')).toMatchObject({ safety: 'danger', sideEffectClass: 'external',
       executionPlacement: 'client', requiredAuthority: 'account_automation', approvalInputCustody: 'live_only' });
