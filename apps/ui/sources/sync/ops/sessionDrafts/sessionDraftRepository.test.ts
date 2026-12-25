@@ -1468,6 +1468,28 @@ describe('sessionDraftRepository', () => {
         expect(vi.mocked(remote.transport.mutate)).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps the attempt of a start sent without a message, also from an opener that only set its context', async () => {
+        const storage = createMemoryStorage();
+        for (const opened of [false, true]) {
+            const draftId = uuid(opened ? 331 : 330);
+            const patch = { authoring: { directory: '/work' } };
+            const repository = createSessionDraftRepository({ storage, syncEnabled: false, cipher: plainCipher(), now: () => 10 });
+            if (opened) repository.writeNewSessionDraft({ scope, draftId, patch, materializationIntent: 'seededContext' });
+
+            repository.writeNewSessionDraft({ scope, draftId, patch, materializationIntent: 'launchInterrupted' });
+            const address = { kind: 'newSession', draftId } as const;
+            repository.captureSessionDraftLaunchCurrentness({ scope, address, userAttemptId: 'attempt' });
+
+            const reloaded = createSessionDraftRepository({ storage, syncEnabled: false, cipher: plainCipher(), now: () => 20 });
+            expect(reloaded.getSessionDraftSnapshot(scope, address)?.localSupplement.launchUserAttemptId).toBe('attempt');
+
+            // Once its Session exists, nothing of it stays among the drafts.
+            const currentness = reloaded.readSessionDraftLaunchCurrentness({ scope, address, userAttemptId: 'attempt' });
+            await reloaded.clearSessionDraftCurrentness({ scope, address, currentness: currentness! });
+            expect(reloaded.getSessionDraftSnapshot(scope, address)).toBeNull();
+        }
+    });
+
     it('keeps an opened composer out of the drafts until the user writes content', async () => {
         // Opening New Session resolves and autosaves its configuration (Machine,
         // folder, permission) before the user types anything. That must not

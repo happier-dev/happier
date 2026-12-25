@@ -4905,7 +4905,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [cancelManagedMachineTarget]);
 
     const flushAuthoringDraft = React.useCallback(() => {
-        persistDraftIfEnabled(buildCurrentPersistedDraft());
+        // A Send without a message keeps its draft too: it holds the attempt a Retry after a reload goes on with.
+        persistDraftIfEnabled(buildCurrentPersistedDraft(), 'launchInterrupted');
     }, [buildCurrentPersistedDraft, persistDraftIfEnabled]);
 
     const [cloudConsentRefusal, setCloudConsentRefusal] = React.useState<{

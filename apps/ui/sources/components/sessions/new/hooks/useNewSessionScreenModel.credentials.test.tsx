@@ -1954,7 +1954,12 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('starts once on the sleeping computer an earlier try joined, however often Retry is pressed after a reload', async () => {
+    it.each([
+        { draft: 'an earlier Send joined it', name: 'asleep-retry', joined: 'noted' },
+        { draft: 'an earlier Send there was let go', name: 'asleep-retry-let-go', joined: 'let go' },
+        { draft: 'it was chosen, with a first message', name: 'asleep-chosen', input: 'Say hello' },
+        { draft: 'it was chosen, without a first message', name: 'asleep-chosen-empty' },
+    ])('keeps one start on a sleeping computer after a reload, however often Retry is pressed: $draft', async ({ name, input, joined }) => {
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { installRealActionExecutorModuleLoader, createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
         const { managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
@@ -1963,18 +1968,19 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
         const { captureNewSessionDraftLaunchCurrentness } = await import('@/components/sessions/new/modules/newSessionDraftLifecycle');
         onTestFinished(await installRealActionExecutorModuleLoader());
-        const accountId = 'catalog-authoring-asleep-retry';
-        const homeId = 'srv_asleep_retry';
-        const starts: unknown[] = [];
+        const accountId = `catalog-authoring-${name}`;
+        const homeId = `srv_${name}`;
+        const starts: Readonly<{ input: unknown; machineRuntimeDemand: unknown }>[] = [];
         const managedCalls: string[] = [];
         const answered = createDeferred<void>();
         onTestFinished(() => answered.resolve());
+        const asleep = { nativeReady: false, wakeState: 'asleep' as const, newSessionWake: { kind: 'available' as const } };
         const guest = await createExternalActionAccountHttpBoundary({ serverUrl: `https://${accountId}.test`,
             serverIdentityId: homeId, accountId, machineId: 'sleeping-guest', installationId: 'guest-installation',
-            machine: { active: false, managedMachineRef: { homeId, managedId: 'sleeping' } },
+            machine: { active: false, managedMachineRef: { homeId, managedId: 'sleeping' }, managedInputRuntime: asleep },
             actionId: 'session.spawn_new', tokenEpoch: 0,
-            execute: async (input, { envelope }) => {
-                starts.push({ input, machineRuntimeDemand: envelope.v === 2 ? envelope.machineRuntimeDemand
+            execute: async (startInput, { envelope }) => {
+                starts.push({ input: startInput, machineRuntimeDemand: envelope.v === 2 ? envelope.machineRuntimeDemand
                     : readExternalActionMachineRuntimeDemandV1('session.spawn_new', envelope) });
                 await answered.promise;
                 return { type: 'success', sessionId: 'started-session' };
@@ -1991,12 +1997,14 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
             observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: 1 },
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
-        const fixture = await restoreCatalogAuthoringFixture({ name: 'asleep-retry', target: bundledTarget, seedDraft: false,
+        const restored = await restoreCatalogAuthoringFixture({ name, target: bundledTarget, seedDraft: false,
             serverIdentityId: homeId, credentials: { token: createServedHomeAccountToken(accountId, true) },
             externalActionRequest: async (request, init) => {
                 if (request.pathname.startsWith('/v1/machines/managed/actions/')) managedCalls.push(request.pathname);
                 if (request.pathname === managedMachineActionEndpointPathV1('machines.managed.get')) return Response.json(managed);
                 if (request.pathname === managedMachineActionEndpointPathV1('machines.managed.list')) return Response.json({ machines: [managed] });
+                if (request.pathname === '/v1/machines') return Response.json([guest.machine, createPlainMachineRowFixture({ id: 'credential-devbox',
+                    accountId, machine: createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() }) })]);
                 if (request.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
                     return createMachineReadBatchResponseFixture(init.body, id => id === guest.machine.id ? guest.machine : null);
                 }
@@ -2004,7 +2012,9 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 return request.pathname.startsWith(`/v1/machines/${guest.machine.id}`) || request.pathname.startsWith('/v1/actions/session.spawn_new')
                     ? guest.handle(request, init) : null;
             } });
-        storage.getState().applyMachines([{ ...guest.machineProjection, active: false, activeAt: 1 }], false,
+        // The device keeps drafts under their real ids only.
+        const fixture = { ...restored, draftId: randomUUID() };
+        storage.getState().applyMachines([{ ...guest.machineProjection, active: false, activeAt: 1, managedInputRuntime: asleep }], false,
             { sourceServerId: fixture.scope.serverId });
         // Nobody answers for a sleeping computer.
         const answer = rpc.getMockImplementation()!;
@@ -2012,35 +2022,58 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             if (request.machineId === guest.machine.id) throw new Error('The computer sleeps');
             return answer(request);
         });
-        const acquisition = { requestId: 'retained-send', selection: selection.selection, managedId: managed.id };
-        writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Say hello', targetServerId: fixture.scope.serverId,
+        const acquisition = joined ? { requestId: 'retained-send', selection: selection.selection, managedId: managed.id } : null;
+        authoringRoute.prompt = undefined;
+        authoringRoute.machineId = joined ? undefined : guest.machine.id;
+        authoringRoute.directory = joined ? undefined : '/work';
+        if (acquisition) writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Say hello', targetServerId: fixture.scope.serverId,
             selectedMachineId: null, selectedPath: '/work', agentType: 'claude', backendTarget: bundledTarget,
             acpSessionModeId: null, selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1,
             managedMachineSelection: selection, managedMachineAcquisition: acquisition } });
         // A Send notes its attempt on the draft, which keeps it until that attempt ended without a Session.
-        captureNewSessionDraftLaunchCurrentness({ scope: fixture.scope, draftId: fixture.draftId,
-            launchUserAttemptId: acquisition.requestId, configurationUpdatedAtMs: 1 });
+        if (joined === 'noted') captureNewSessionDraftLaunchCurrentness({ scope: fixture.scope, draftId: fixture.draftId,
+            launchUserAttemptId: 'retained-send', configurationUpdatedAtMs: 1 });
         const host: import('@/components/sessions/new/navigation/newSessionHost').NewSessionEmbeddedHost = {
-            kind: 'docked', demanded: true, params: { draftId: fixture.draftId, spawnServerId: fixture.scope.serverId },
+            kind: 'docked', demanded: true, params: { ...authoringRoute, draftId: fixture.draftId, spawnServerId: fixture.scope.serverId },
             setParams: () => {}, openDraft: vi.fn(), onHandedOff: vi.fn() };
-        const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }), {
+        const openComposer = () => renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }), {
             wrapper: ({ children }: React.PropsWithChildren) => <NewSessionEmbeddedHostProvider host={host}>{children}</NewSessionEmbeddedHostProvider>,
         });
+        let hook = await openComposer();
         const model = () => {
             const current = hook.getCurrent();
             if (current.variant !== 'simple') throw new Error('Expected simple composer');
             return current;
         };
-        const retry = () => act(() => { void model().simpleProps.handleCreateSession(); });
+        const send = () => act(() => { void model().simpleProps.handleCreateSession(); });
         try {
-            await vi.waitFor(() => expect(model().managedMachineDraft?.acquisition).toEqual(acquisition));
-            act(() => { void model().simpleProps.handleCreateSession(); void model().simpleProps.handleCreateSession(); });
-            await vi.waitFor(() => expect(starts).toHaveLength(1), { timeout: 10_000 });
-            retry();
+            await vi.waitFor(() => expect(model().managedMachineDraft?.acquisition ?? null).toEqual(acquisition));
+            if (input) act(() => model().simpleProps.promptStore.setPrompt(input));
+            await vi.waitFor(() => expect(model().simpleProps.canCreate, model().simpleProps.connectionStatus?.text).toBe(true));
+            send();
+            await vi.waitFor(() => expect(starts, JSON.stringify(model().managedMachineDraft?.progress)).toHaveLength(1), { timeout: 30_000 });
             await flushHookEffects();
-            expect(starts).toEqual([{ machineRuntimeDemand: 'required', input: expect.objectContaining({
-                creationKey: 'manual:retained-send',
-                executionTarget: expect.objectContaining({ machineId: 'sleeping-guest' }) }) }]);
+
+            // The App is loaded again, and the draft comes back from the device.
+            await hook.unmount();
+            const draftStorage = getSessionDraftPersistenceStorage();
+            if ('flush' in draftStorage) await draftStorage.flush();
+            resetSessionDraftRepositoryForTests();
+            hook = await openComposer();
+            await vi.waitFor(() => expect(model().simpleProps.canCreate, model().simpleProps.connectionStatus?.text).toBe(true));
+            await flushHookEffects();
+            send();
+            send();
+            await vi.waitFor(() => expect(starts, JSON.stringify(model().managedMachineDraft?.progress)).toHaveLength(2), { timeout: 10_000 });
+            send();
+            await flushHookEffects();
+            const start = starts[0]!;
+            expect(start).toEqual({ machineRuntimeDemand: 'required', input: expect.objectContaining({
+                creationKey: joined === 'noted' ? 'manual:retained-send' : expect.not.stringMatching(/^manual:retained-send$/),
+                executionTarget: expect.objectContaining({ machineId: 'sleeping-guest' }) }) });
+            // The Home starts one Session for one key.
+            const key = (sent: typeof start) => (sent.input as { creationKey?: string }).creationKey;
+            expect(starts.map(key)).toEqual(starts.map(() => key(start)));
             // The computer exists: Retry reads it, and neither installs it again nor asks for another.
             expect(managedCalls.filter(path => path !== managedMachineActionEndpointPathV1('machines.managed.get')
                 && path !== managedMachineActionEndpointPathV1('machines.managed.list'))).toEqual([]);

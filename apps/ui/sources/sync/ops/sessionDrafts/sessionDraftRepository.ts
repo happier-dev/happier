@@ -1665,7 +1665,9 @@ export class SessionDraftRepository {
             });
             changed = true;
         }
-        if (!changed && (existing || materializationIntent === 'passiveHydration')) return;
+        // A Send turns an opener's untouched context into a kept draft, so that its attempt survives a reload.
+        const launchKeepsContext = materializationIntent === 'launchInterrupted' && existing?.materialized === false;
+        if (!changed && !launchKeepsContext && (existing || materializationIntent === 'passiveHydration')) return;
         const now = this.now();
         const materialized = existing?.materialized === true
             || materializationIntent === 'seeded'
