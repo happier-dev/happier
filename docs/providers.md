@@ -2485,7 +2485,8 @@ balance, Google's `quotaId` for a day or its `QUOTA_EXHAUSTED` reason, and `reje
 `anthropic-ratelimit-unified-status`. Google's quota for a minute stays a throttle. A pool moves only for
 those that belong to the account, so not for Google's, which belong to the model or name no owner.
 Z.ai writes its reset time without a zone. `parseProviderResetAt` reads it as UTC+8, the service's clock.
-A service without a usage reader has nothing to probe, so its pool moves on the refusal alone.
+A service without a usage reader has nothing to probe, so its pool moves on the refusal alone. The same
+holds for an account that has no usage reading, such as a Claude setup token.
 Each Agent plugin names how its program says that an account is used up. Kiro sends a typed error.
 Kilo and fx pass on the sentence of the service, which `classifyProviderLimitEvidence` reads. Cursor ends
 as an ordinary answer whose last paragraph is its notice; Cursor shows that notice for other limits too, so

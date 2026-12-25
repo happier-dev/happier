@@ -3930,7 +3930,9 @@ export class ConnectedServiceQuotasCoordinator {
       minFreshnessMs: this.quotaPersistenceMinFreshnessMs,
     });
     if (!decision.persist) {
-      const unchanged = decision.reason === 'unchanged_fresh';
+      // An empty placeholder only makes the source addressable: a newer stored row already does.
+      const unchanged = decision.reason === 'unchanged_fresh'
+        || (decision.reason === 'stale_snapshot' && snapshot.state === 'not_loaded');
       if (input.trace && unchanged) input.trace.writeResult = 'unchanged';
       return unchanged;
     }
