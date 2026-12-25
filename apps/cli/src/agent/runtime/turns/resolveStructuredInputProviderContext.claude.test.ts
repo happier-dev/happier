@@ -21,7 +21,7 @@ it.each(['create', 'resume'] as const)('submits the workspace path for uploads f
   const runtime = createClaudeNativeRuntime({ openSession: async () => operations,
     resolveSupportsEffort: async () => false, resolveSupportsSystemPromptSnapshotOff: async () => false });
   const sessionContext = {
-    session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+    session: { services: { activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} }, models: { bind: () => ({ dispose() {} }) } } },
   } as unknown as AgentSessionRuntimeContext;
   const session = await runtime.sessions.open({
     ...(kind === 'resume' ? { kind, providerSessionId: 'prior-session' } : { kind }),
@@ -100,11 +100,11 @@ it('delivers two native user-only skills from Claude catalog through identity re
   } }) + '\n'), stderr: new Uint8Array(), termination: { observed: { kind: 'exit', exitCode: 0 } } };
   });
   const controlContext = { session: { id: 'skill-session', cwd: root, activity: 'active', connectedAccounts: [] },
-    services: { exec: { run, systemTools: { resolve: async () => ({ executable: { kind: 'system', path: '/fixture/claude' } }) } },
+    services: { exec: { run, readEnvironment: () => ({}), systemTools: { resolve: async () => ({ executable: { kind: 'system', path: '/fixture/claude' } }) } },
       settings: { forScope: () => ({ snapshot: async () => ({ values: {} }) }) } },
   } as unknown as AgentSessionControlContext;
   const sessionContext = { services: controlContext.services,
-    session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+    session: { services: { activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} }, models: { bind: () => ({ dispose() {} }) } } },
   } as unknown as AgentSessionRuntimeContext;
   let session: AgentSessionRuntime | undefined;
   try {

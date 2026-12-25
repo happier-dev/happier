@@ -359,9 +359,10 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
     daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' });
   const worker = await bootstrap.startAutomationWorkerForMachine(machineId);
   onTestFinished(() => worker?.stop());
-  await worker?.refreshAssignments();
+  // As the first Machine connection does; until then the worker is paused.
+  await worker?.resume();
   worker?.handleServerUpdate({ id: 'workflow-project-wake', seq: 1, createdAt: Date.now(), body: {
-    t: 'automation-run-updated', runId, automationId: 'automation-project', state: 'queued', scheduledAt: Date.now(), startedAt: null,
+    t: 'automation-run-updated', runId, automationId: 'automation-project', state: 'queued', attempt: 0, scheduledAt: Date.now(), startedAt: null,
     finishedAt: null, updatedAt: Date.now(), machineId: null, targetMachineId: machineId } });
   if (scenario === 'renewal') {
     await vi.waitFor(() => {
