@@ -14,7 +14,7 @@ import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/execut
 import { ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RpcRequest } from '@/api/rpc/types';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, SocketRpcContinuationFrameV1Schema, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema,
   type DirectRouteGrantRequestV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
@@ -26,8 +26,9 @@ import { maybeStartPeerMediationLoopback } from '@/daemon/machine/bootstrapMachi
 import { IROH_MACHINE_ADMISSION_PATH, IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
   IROH_MACHINE_APPLICATION_PORT_HEADER, IROH_MACHINE_REMOTE_ENDPOINT_HEADER } from '@happier-dev/iroh-native/node';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { decodeStoredCredentials, encodeStoredCredentials, writeStoredCredentialsForServerId } from '@/persistence';
+import { decodeStoredCredentials, encodeStoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
+import { PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { createRequesterWorkspaceSyncFixture } from '@/daemon/startup/createRequesterWorkspaceSyncFixture.testkit';
 import { readWorkspaceSyncFinalReadyFactAtPath } from '@/workspaces/sync/workspaceSyncFinalReadyFact';
@@ -98,6 +99,8 @@ it.skipIf(process.platform !== 'linux').each(['create', 'recover', 'retire', 're
   const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo,
     sourceCustodianAccountId: sourceCustodian, targetCustodianAccountId: targetCustodian,
     remoteTarget: true, workerCleanCopy: true, remoteSeed: true, originalActionHomeHttp: true,
+    // The computer runs its own Actions on a stored sign-in that states its kind, as today's CLI writes it.
+    allowRelationshipControls: true, withRetainedCopyRemoval: true,
     prepareActiveServerDirectory: async directory => {
       if (directory.includes(`${sep}target-parent${sep}`)) {
         targetMaterializationDirectory = join(directory, 'workspace-sync', 'materialization');
@@ -206,13 +209,25 @@ it.skipIf(process.platform !== 'linux').each(['create', 'recover', 'retire', 're
         return { port: Number(response.headers.get(IROH_MACHINE_APPLICATION_PORT_HEADER)), localCapability };
       },
     },
-    forwardHomeRpc: async (payload, receive) => {
+    forwardHomeRpc: async (payload, receive, _token, continuation) => {
       if (!originalHome || !payload || typeof payload !== 'object' || !('method' in payload)
         || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Incomplete Home socket request');
       // This fixture substitutes a remote socket only. The child receives and
       // admits the original signed payload before the real native receiver runs.
       const packet = payload as SocketRpcRequestPayload;
-      machineReceivers.set(packet.method, receive);
+      // While a removal runs, the two computers also write to each other; this relay stands for the Home's sockets there.
+      let stopRelay: (() => void) | undefined;
+      const { requestId } = packet;
+      const relayed = continuation && packet.continuation === true && requestId ? continuation : undefined;
+      machineReceivers.set(packet.method, !relayed ? receive : incoming => {
+        stopRelay = relayed.bind((peer, value) => {
+          const { returnTo: _returnTo, ...frame } = SocketRpcContinuationFrameV1Schema.parse(value);
+          relayed.deliver(peer === 'source' ? 'target' : 'source', SOCKET_RPC_EVENTS.CONTINUATION,
+            { ...frame, requestId, senderSocketId: `${peer}-socket` });
+        });
+        relayed.deliver('source', SOCKET_RPC_EVENTS.CONTINUATION, { requestId, selectedSocketId: 'target-socket' });
+        return receive({ ...incoming, requestId, continuationReturn: { socketId: 'source-socket', requestId, proof: 'home-relay' } });
+      });
       const senderMachineId = 'workspaceSyncSeedRouting' in packet ? 'target-parent' : setup.installed.machineId;
       try {
         const response = await originalHome.forwardMachineRpc(senderMachineId, packet);
@@ -220,10 +235,13 @@ it.skipIf(process.platform !== 'linux').each(['create', 'recover', 'retire', 're
           ok: Boolean(response && typeof response === 'object' && 'ok' in response && response.ok === true) });
         return response;
       }
-      finally { machineReceivers.delete(packet.method); }
+      finally { machineReceivers.delete(packet.method); stopRelay?.(); }
     },
     readHomePost: async (url, body, config) => {
       const path = new URL(url).pathname;
+      // The person never agreed to a cleanup for this Project.
+      if (path === `${PROJECT_TRUST_ROUTE_V1}/list`) return { status: 200, data: { rows: [] } };
+      if (path === `${PROJECT_TRUST_ROUTE_V1}/read`) return { status: 200, data: { status: 'absent' } };
       if (!path.startsWith('/v1/actions/')
         && path !== '/v1/machines/peer/mediation/route-grants') return undefined;
       if (!originalHome) throw new Error('Original Home is not ready');
@@ -312,7 +330,6 @@ it.skipIf(process.platform !== 'linux').each(['create', 'recover', 'retire', 're
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     return new URL(url).pathname === '/v1/features' ? Response.json(features) : await fixtureFetch(input, init);
   });
-  await writeStoredCredentialsForServerId(setup.installed.serverId, setup.installed.bootstrap.credentials);
   const { mcp } = runWithServerHttpBaseUrl(setup.installed.serverHttpBaseUrl, () => createExternalMcpServer({
     credentials: { ...setup.credentials, token: requesterToken }, machineId: 'current-client-machine', daemonControlTarget: null,
     serverFeaturesSnapshot: { status: 'ready', features } }));
