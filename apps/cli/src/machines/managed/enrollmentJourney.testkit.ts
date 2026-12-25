@@ -282,6 +282,7 @@ lines.close(); process.stdin.destroy();\n`);
             else if (command.includes('effect-internal')) {
                 const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(stdin.trim()));
                 if (frame.mode === 'check' && !('steps' in frame)) throw new Error('Unexpected firewall check frame');
+                if ('preparation' in frame) throw new Error('Unexpected preparation frame');
                 const result = frame.mode === 'check'
                     ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
                     : await machineSetup.applyMachineSetupEffectPlans({ ...frame, backend });
@@ -379,7 +380,8 @@ lines.close(); process.stdin.destroy();\n`);
         machineId: controller.machineId, serverBaseUrl: controller.baseUrl, serverId: controller.serverId,
         installationIdentity: { installationId: controller.installationId, privateKey: controller.keys.secretKey },
         managedProviderOperationAuthority: providerAuthority,
-        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: controller.machineId, serverIdentityId: target.homeServerIdentityId }),
+        resolveCurrentMachineExecutionOriginContext: async () => target.homeServerIdentityId === null ? null
+            : { machineId: controller.machineId, serverIdentityId: target.homeServerIdentityId },
         acquireRuntimeRegistryLease: async () => ({ registry: native.runtimeRegistry, source: 'active', durableRevision: 1, release: async () => {} }),
         observeRecordedApprovalExecution: observePolicyApproval,
     });

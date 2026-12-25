@@ -171,8 +171,7 @@ createInterface({ input: process.stdin }).on('line', line => {
             // Only createClient is used from this boundary's otherwise unavailable host services.
             const context = { signal: session.signal, services: { ...createUnavailablePluginServices(), exec, logger: { debug() {} } },
                 session: { id: 'placed-codex', services: { nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) } } } as unknown as AgentSessionRuntimeContext;
-            const host = createCodexNativeAppServerRuntimeHost({ request: { sessionId: 'placed-codex' } as AgentSessionOpenRequest,
-                context, processEnv, sharedAppServer: shared });
+            const host = createCodexNativeAppServerRuntimeHost({ context, processEnv, sharedAppServer: shared });
             client = await host.createClient({ cwd: hostRoot, processEnv, configOverrides: [], disableUserMcpServers: true });
             await expect(client.request('fixture/observe', {})).resolves.toMatchObject({
                 cwd: targetRoot, home: '/target/codex-home', args: expect.arrayContaining(['app-server', '--listen', 'stdio://']),
