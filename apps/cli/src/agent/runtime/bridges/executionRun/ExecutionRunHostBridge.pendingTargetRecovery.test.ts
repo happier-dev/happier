@@ -107,7 +107,11 @@ import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import type { SessionMessageContent } from '@/api/types';
-import { SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2,
+import {
+  SessionExecutionRunPendingEnqueueRequestV1Schema,
+  SessionPendingExecutionRunEnqueueByMachineRequestV2Schema,
+  SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2,
+  type SessionExecutionRunPendingEnqueueRequestV1,
 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -1864,15 +1868,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         return reply.code(401).send({ error: 'invalid_token' });
       }
     });
-    const daemonDeps = deps(async (request, options) => {
+    const admitRunInput = (request: Pick<SessionExecutionRunPendingEnqueueRequestV1, 'targetMachineId' | 'requestedAction' | 'content' | 'localId'>) => {
       try {
-        if (authorization) {
-          expect(options?.callerInputAuthorization?.token).toBe(authorization.token);
-          expect(options?.callerInputAuthorization?.binding).toBe(authorization.binding);
-          expect(options?.callerInputAuthorization?.scmRefineSession?.sessionId).toBe(sessionId);
-          expect(verifyScmRefineSavedSessionV1(options!.callerInputAuthorization!, installation.publicKey)).toBe(true);
-        }
-        expect(request).toMatchObject({ v: 2, sessionId, targetMachineId: 'machine-1', recipient: { kind: 'execution_run', runId: 'run-1' },
+        expect(request).toMatchObject({ targetMachineId: 'machine-1',
           requestedAction: { v: 1, kind: actionId === 'scm.diffSummary.refine' ? 'send_now' : 'steer_if_active' } });
         if (request.content.t !== 'encrypted') throw new Error('Expected encrypted Pending input');
         const message = UserMessageSchema.parse(decrypt(secret, 'legacy', decodeBase64(request.content.c)));
@@ -1891,13 +1889,36 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         admitted.push(request.localId);
         // The Session pending-change boundary schedules reconciliation after durable admission.
         recovery = harness.notifyPendingTarget('run-1');
-        return { status: 'accepted', localId: request.localId };
       } catch (error) { boundaryFailures.push(error); throw error; }
+    };
+    const daemonDeps = deps(async (request, options) => {
+      const signed = options?.callerInputAuthorization;
+      if (authorization) {
+        if (!signed) throw new Error('Expected the signed Refine root on Machine admission');
+        expect(signed.token).toBe(authorization.token);
+        expect(signed.binding).toBe(authorization.binding);
+        expect(signed.scmRefineSession?.sessionId).toBe(sessionId);
+        expect(verifyScmRefineSavedSessionV1(signed, installation.publicKey)).toBe(true);
+      } else {
+        expect(authority).toBe('account_automation');
+        expect(signed).toBeUndefined();
+      }
+      expect(request).toMatchObject({ v: 2, sessionId, recipient: { kind: 'execution_run', runId: 'run-1' } });
+      admitRunInput(request);
+      return { status: 'accepted', localId: request.localId };
     });
     app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
     app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: rawSession }));
+    app.post<{ Params: { runId: string } }>(`/v2/sessions/${sessionId}/execution-runs/:runId/pending`, async (request, reply) => {
+      if (request.params.runId !== 'run-1') return reply.code(404).send({ error: 'session-not-found' });
+      expect(authorization).toBeUndefined();
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      const input = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(request.body);
+      admitRunInput(input);
+      return { didWrite: true, pending: { localId: input.localId } };
+    });
     app.post('/v1/actions/session.message.send', async () => {
       standaloneSessionDispatches++;
       throw new Error('An admitted SCM receiver must use its Machine input transport');
@@ -1908,7 +1929,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     let settled = false;
     let action: Promise<void> | undefined;
     try {
-      const caller = deps(); // Standalone caller retained for the wrong-target refusal below.
+      const caller = deps();
       if (completed) {
         // Install the real retained controller, rather than labelling an orphaned
         // Run "running" with no interaction capabilities.
@@ -1922,10 +1943,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           inputTurns: { last: { state: 'completed', inputIds: ['original-input'] } },
           interaction: { kind: 'retained_agent_session.v1' } });
       }
-      // createCliActionExecutorFromCredentials routes the original Refine Action
-      // to its Machine before this owner runs. That admitted receiver has the
-      // installed Machine transport; running this host expansion on a standalone
-      // caller invented a second public Session-send hop with private fields.
+      // A signed Refine root brings its installed Machine transport; the person's
+      // own Account send uses the Run's Pending route on Home.
       const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
         actionAutomations: createEmptyActionAutomationPort('account-1'), sessionSendMessage: async input => {
         receivedAuthorities.push(input.context?.authority);
@@ -1973,14 +1992,12 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           externalActionExecutionAuthorization: authorization, externalActionTarget: authorization!.binding.target }))
           .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
       }
-      // The original credential rows also exercise standalone wrong-target
-      // refusal; the signed-root Home fixture deliberately rejects bearer reads.
+      // A standalone request for an absent Run must leave the recovered Run's input untouched.
       if (!completed) {
         const refused = await runWithServerHttpBaseUrl(origin, () => caller.sessionSendMessage({
-          sessionId, message: 'Wrong target', recipient: { kind: 'execution_run', runId: 'run-1' }, localId: 'wrong-target',
+          sessionId, message: 'Wrong target', recipient: { kind: 'execution_run', runId: 'missing-run' }, localId: 'wrong-target',
           requestedAction: { v: 1, kind: 'send_now' },
-          callerSurface: 'cli', actionCaller: { kind: 'host' }, context: { surface: 'cli', authority,
-            externalActionTarget: { kind: 'machine', machineId: 'other-machine' } },
+          callerSurface: 'cli', actionCaller: { kind: 'host' }, context: { surface: 'cli', authority: 'present_user' },
         }));
         expect(refused).toMatchObject({ status: 'rejected', code: 'session_input_target_unavailable' });
       }

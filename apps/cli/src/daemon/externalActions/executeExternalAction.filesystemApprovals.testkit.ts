@@ -1780,7 +1780,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       const agentSessionId = 'move-agent-session';
       const execute = createDaemonSessionAccountActionExecutor({ machineId: target.machineId, serverId: 'srv_n2',
         serverHttpBaseUrl: params.serverHttpBaseUrl, token: credentials.token, credentials,
-        readAccountEncryptionMode: async () => 'plain', createExecutor: () => owner,
+        readAccountEncryptionMode: async () => 'plain', createExecutor: () => ({
+          execute: owner.execute,
+          prepare: async () => { throw new Error('This terminal request must reach the installed executor for approval'); },
+        }),
         prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({ credentials,
           requesterRuntime: null, serverHttpBaseUrl: params.serverHttpBaseUrl, serverId: 'srv_n2', machineId: target.machineId,
           externalActionAccountId: 'account', resolveCurrentMachineExecutionOriginContext: resolveOrigin,

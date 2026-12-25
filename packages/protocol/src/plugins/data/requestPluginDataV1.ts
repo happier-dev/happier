@@ -5,13 +5,14 @@ import { PluginIdSchema } from '../pluginId.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
 import { ResourceCallerAccessV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { PluginAccountStorageEntryV1Schema, type PluginAccountStorageEntryV1 } from './accountKvV1.js';
-import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { StrictJsonValueSchema, type JsonObject } from '../../json/strictJsonValue.js';
 import { PluginAccountStorageLogicalKeyV1Schema } from './accountKvValueV1.js';
 import { PluginCollectionPrivatePayloadV1Schema, PluginCollectionRevisionV1Schema } from './collectionRowV1.js';
 import { PluginCollectionRowIdV1Schema } from './collectionUiQueryWireV1.js';
 
 const ownRow = () => ({ collectionId: asProtocolZod(PluginContributionLocalIdSchema), rowId: PluginCollectionRowIdV1Schema });
 const secretRef = z.string().check(z.minLength(1));
+const requestRowValue: z.ZodMiniType<JsonObject> = PluginCollectionPrivatePayloadV1Schema;
 /** With `ownerAccountId`: a row that somebody shared with the person. */
 const readableRow = () => ({ ...ownRow(), ownerAccountId: z.optional(z.string().check(z.minLength(1))) });
 
@@ -23,7 +24,7 @@ export const RequestPluginDataV1Schema = lazyZodSchema(() => z.strictObject({
   pluginId: asProtocolZod(PluginIdSchema),
   kv: z.array(z.strictObject({ key: PluginAccountStorageLogicalKeyV1Schema, entry: z.nullable(PluginAccountStorageEntryV1Schema) })),
   rows: z.optional(z.array(z.strictObject({ ...readableRow(), entry: z.nullable(z.strictObject({
-    revision: PluginCollectionRevisionV1Schema, value: PluginCollectionPrivatePayloadV1Schema,
+    revision: PluginCollectionRevisionV1Schema, value: requestRowValue,
     /** What the owner lets the person do with a shared row. */
     access: z.optional(ResourceCallerAccessV1Schema),
   })) }))),
@@ -56,7 +57,7 @@ export const RequestPluginChangesV1Schema = lazyZodSchema(() => z.strictObject({
     sentVersion: z.nullable(z.number().check(z.int(), z.nonnegative())), entry: PluginAccountStorageEntryV1Schema })),
   /** Only the person's own rows. `value: null` removes one. */
   rows: z.optional(z.array(z.strictObject({ ...ownRow(), sentRevision: z.nullable(PluginCollectionRevisionV1Schema),
-    value: z.nullable(PluginCollectionPrivatePayloadV1Schema) }))),
+    value: z.nullable(requestRowValue) }))),
 }));
 export type RequestPluginChangesV1 = z.infer<typeof RequestPluginChangesV1Schema>;
 

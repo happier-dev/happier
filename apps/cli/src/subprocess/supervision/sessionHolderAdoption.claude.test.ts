@@ -199,13 +199,17 @@ describeHolder('Claude SDK runtime adopts a held Agent after a runner crash', ()
         } as unknown as ExecService;
         const fixture = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
             { exec: createClaudeNativeSdkQueryContext(exec) });
-        const ctx = { ...fixture, agentRuntime: { ...fixture.agentRuntime,
-            toolExecution: { before: async (call: { input: unknown }) => ({ status: 'continue', input: call.input }) },
-            ...(input.adoptsHeldAgent ? { adoptsHeldAgent: true } : {}) } };
+        const ctx = { ...fixture, agentRuntime: {
+            ...fixture.agentRuntime,
+            toolExecution: {
+                before: async call => ({ status: 'continue', input: call.input }),
+            },
+            ...(input.adoptsHeldAgent ? { adoptsHeldAgent: true } : {}),
+        } } satisfies Parameters<typeof createClaudeAgentSdkTurnOperations>[0]['ctx'];
         const operations = createClaudeAgentSdkTurnOperations({ ctx, directory, launchEnv: {}, happierSessionId: 'held-session',
             permissionMode: 'default', publishTranscriptMessages: true,
             permissionEngine: { canCallTool: (tool, _input, options) => new Promise(answer => {
-                questions.push({ tool, toolUseId: options?.toolUseId, answer });
+                questions.push({ tool, toolUseId: options?.toolUseId ?? undefined, answer });
                 options?.signal?.addEventListener('abort', () => answer({ behavior: 'deny', message: 'Stopped' }), { once: true });
             }) } });
         const context = { session: { services: {

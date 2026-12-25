@@ -191,7 +191,7 @@ it.each(['completes', 'loses its computer'] as const)(
     return await reply;
   } }) as unknown as ReturnType<typeof io>);
   const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain',
-    ctx: null, serverHttpBaseUrl: 'https://handoff.example.test',
+    ctx: null, serverId: 'handoff-test', serverHttpBaseUrl: 'https://handoff.example.test',
     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }) });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   try {

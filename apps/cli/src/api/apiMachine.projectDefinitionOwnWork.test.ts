@@ -156,7 +156,8 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
     const ingress = await signedIngress('localServices.launcher.start');
     const runtime = ports && await finite?.(ports, ingress);
     const config = await runtime?.resolveWorkspaceExecutionConfig({}, ingress, 'localServices.launcher.start');
-    return await config?.getService({ workspace: { serverId: f.serverId, refId: guestRef.id }, serviceName: 'web' });
+    if (!config?.getService) throw new Error('Expected the Project Service placement reader');
+    return await config.getService({ workspace: { serverId: f.serverId, refId: guestRef.id }, serviceName: 'web' });
   };
   return { call, manifest, rowReaders, servicePlacement };
 }

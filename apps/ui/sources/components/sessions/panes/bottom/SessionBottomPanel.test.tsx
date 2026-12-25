@@ -133,7 +133,7 @@ describe('SessionBottomPanel', () => {
         machineTargetMock = { machineId: 'machine-1', basePath: '/repo/happier' };
         machineRpc.mockResolvedValue({ ok: true, terminals: [] });
         const session = createSessionFixture({ id: 's1', serverId: 'home-1', metadata: { machineId: 'machine-1', path: '/repo/happier', host: 'machine-1' } });
-        storage.setState({ profileScope: scope, sessions: { s1: session }, projectAccountRows: { scope, status: 'ready', coverage: 'complete', relationships: [], organizations: [], revisionsByKey: {},
+        storage.setState({ profileScope: scope, sessions: { s1: session }, projectAccountRows: { scope, status: 'ready', coverage: 'complete', relationships: [], organizations: [], revisionsByPhysicalKey: {},
             workspaceRefs: inProject ? [{ id: 'accepted', serverId: 'home-1', machineId: 'machine-1', rootPath: '/repo/happier', createdAtMs: 1 }] : [] } });
         try {
             const { SessionBottomPanel } = await import('./SessionBottomPanel');

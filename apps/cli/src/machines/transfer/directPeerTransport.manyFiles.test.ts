@@ -8,7 +8,7 @@ afterEach(() => { vi.unstubAllEnvs(); });
 describe('one copy with many files', () => {
   it('takes one place among the published transfers and only ever serves its own files', async () => {
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_PUBLISHED_TRANSFER_REGISTRY_MAX_ENTRIES', '2');
-    const files = new Map(Array.from({ length: 5 }, (_, index) => [`copy:file:${index}`, Buffer.from(`file ${index}`)] as const));
+    const files = new Map(Array.from({ length: 5 }, (_, index): [string, Buffer] => [`copy:file:${index}`, Buffer.from(`file ${index}`)]));
     const released: string[] = [];
     let nowMs = 1_000;
     const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001, now: () => nowMs });

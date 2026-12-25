@@ -218,7 +218,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
   it('asks for one permission per copy, and once more when the connection breaks inside a file', async () => {
     const { clock, directory, sourceLifecycle, copyingLifecycle, admissions, grants, tunnels, openFor, stop } = await twoMachines();
     try {
-      const files = new Map(Array.from({ length: 6 }, (_, index) => [`first-copy:${index}`, Buffer.from(`file ${index}`)] as const));
+      const files = new Map(Array.from({ length: 6 }, (_, index): [string, Buffer] => [`first-copy:${index}`, Buffer.from(`file ${index}`)]));
       const payloadSource = createBufferTransferPayloadSource(Buffer.from('the list'));
       const published = await sourceLifecycle.publishTransferWhenReady({ transferId: 'first-copy', payloadSource, onDemandScope: {
         allowTransferId: transferId => files.has(transferId),

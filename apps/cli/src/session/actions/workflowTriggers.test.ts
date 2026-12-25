@@ -728,7 +728,7 @@ describe('CLI workflow trigger Account codec', () => {
     network.list.mockImplementation(schedules);
     const { createCliActionDeps } = await import('./createCliActionDeps');
     const { settingsDeclarationAction } = createCliActionDeps({ token, credentials: own.credentials, sessionId: '', ctx: null,
-      sessionEncryptionMode: 'plain', resolveServerFeaturesSnapshot: own.resolveServerFeaturesSnapshot, serverId: own.serverId,
+      mode: 'plain', resolveServerFeaturesSnapshot: own.resolveServerFeaturesSnapshot, serverId: own.serverId,
       serverIdentityId: own.serverIdentityId, serverHttpBaseUrl: origin });
     const switchStart = async (enabled: boolean) => ActionPolicyOutputSchemas['actions.policy.set'].parse(await settingsDeclarationAction!({
       actionId: 'actions.policy.set', input: { actionId: 'session.spawn_new', change: { kind: 'enabled', enabled } },

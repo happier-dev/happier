@@ -13,6 +13,7 @@ import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/reso
 import { projectRequesterRolesV1, readRequesterRoleSourcesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -152,7 +153,7 @@ describe('reopening a stopped Session of another person', () => {
     const key = buildBackendTargetKeyV2(agentTarget);
     const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'preset', name: 'Only reads', createdAt: 1, updatedAt: 1,
       preferredAgentTargetKey: key, defaultPermissionModeByTargetKey: { [key]: 'read-only' } });
-    const prepared = projectSessionSpawnStartV1({ creationKey: 'start', executionTarget: { serverId: 'home', machineId: 'machine' },
+    const prepared = projectSessionSpawnStartV1({ creationKey: SessionCreationKeyV1Schema.parse('start'), executionTarget: { serverId: 'home', machineId: 'machine' },
       directory: { kind: 'path', path: '/stored/folder' }, agentTarget, profileId: 'preset' },
     { documents: { preset }, managed: {}, routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined });
     if (!prepared.ok) throw new Error('start refused');

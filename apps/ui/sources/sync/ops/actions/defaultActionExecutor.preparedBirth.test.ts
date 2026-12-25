@@ -800,9 +800,10 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
             homes.answer(serverId, '/v1/actions/action.operations.get', { select: read => {
                 events.push('running');
                 const { envelope: request, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(read);
+                if (!authorization || request.v !== 2) throw new Error('Expected a read sealed to this computer');
                 const material = openManagedControllerActionCodecV1({ authorization, machineId: operation.machineId, installationId: 'asleep-installation',
                     serverIdentityId: operation.serverId, installationPrivateKey: installationKeys.secretKey });
-                if (request.v !== 2 || !material) throw new Error('Expected a read sealed to this computer');
+                if (!material) throw new Error('Expected a read sealed to this computer');
                 return { body: prepareExternalActionResponseV2({ binding: projectExternalActionEncryptionBindingV2(authorization.binding),
                 request, material, randomBytes: tweetnacl.randomBytes, executedMachineId: operation.machineId,
                 execution: { ok: true, result: { kind: 'found', operation: {

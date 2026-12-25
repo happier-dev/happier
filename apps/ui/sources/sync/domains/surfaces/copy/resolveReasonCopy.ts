@@ -895,6 +895,9 @@ type LocalServiceLauncherMessageKey =
     | 'localServices.launcher.unavailableReason.unavailable';
 
 type LocalServiceActionMessageKey =
+    | 'projectServices.settingsUnavailable'
+    | 'projectWorkers.workspaceUnavailable'
+    | 'projectWorkers.copyMissingFact'
     | 'localServices.launcher.unavailableReason.custodyUnavailable'
     | 'actionConfirmations.turnedOffUnnamedMessage'
     | 'localServices.actions.failure.outcomeUnknown'
