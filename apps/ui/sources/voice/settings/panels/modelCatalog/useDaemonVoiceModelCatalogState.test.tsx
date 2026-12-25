@@ -347,9 +347,9 @@ describe('useDaemonVoiceModelCatalogState', () => {
         await started.promise;
         const current = storage.getState().settings;
         storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: {
-            ...current.voice, waitingSound: !current.voice.waitingSound,
+            ...current.voice, audibleWaitingCue: !current.voice.audibleWaitingCue,
         } }, current));
-        expect(storage.getState().settings.voice.waitingSound).toBe(!current.voice.waitingSound);
+        expect(storage.getState().settings.voice.audibleWaitingCue).toBe(!current.voice.audibleWaitingCue);
         pending.resolve(installed());
         expect(await action).toMatchObject({ ok: true, result: { status: 'completed', value: { packId: STT_PACK } } });
     });

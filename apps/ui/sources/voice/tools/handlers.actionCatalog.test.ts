@@ -352,7 +352,7 @@ describe('Voice Action reference catalog', () => {
     tryWriteServerEnabledBitInPlace(features, 'voice', true);
     answerHomeFeatures(serverId, features);
     home.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: {
-      t: 'plain', v: { voice: { ...settingsDefaults.voice, waitingSound: true } },
+      t: 'plain', v: { voice: { ...settingsDefaults.voice, audibleWaitingCue: true } },
     } } });
     const { registerFileViewActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
     const unregister = registerFileViewActionOwner('voice-file-view', () => ({
@@ -581,7 +581,7 @@ describe('Voice Action reference catalog', () => {
     tryWriteServerEnabledBitInPlace(features, 'voice', true);
     answerHomeFeatures(serverId, features);
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = {
-      t: 'plain', v: { voiceSettingsV1: { ...settingsDefaults.voiceSettingsV1, canApproveRequests: true, waitingSound: true } },
+      t: 'plain', v: { voiceSettingsV1: { ...settingsDefaults.voiceSettingsV1, canApproveRequests: true, audibleWaitingCue: true } },
     };
     home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version: 1 } }) });
     home.answer(serverId, 'POST /v2/account/settings', { select: raw => {
@@ -601,7 +601,7 @@ describe('Voice Action reference catalog', () => {
         input: { anchor: 'voiceConversations.waitingSound', value: false } },
       { serverId, effectId: 'waiting-sound-off', turnOrigin: 'person' }));
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { value: false } });
-      expect(content.v).toMatchObject({ voiceSettingsV1: { waitingSound: false } });
+      expect(content.v).toMatchObject({ voiceSettingsV1: { audibleWaitingCue: false } });
       expect(readBacks).toEqual([]);
       expect(home.artifacts(serverId).list()).toEqual([]);
     } finally { resetVoiceSessionStoreForTests(); }
@@ -757,7 +757,7 @@ describe('Voice Action reference catalog', () => {
       answerHomeFeatures(serverId, features);
       let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = {
         t: 'plain', v: { voiceSettingsV1: { ...settingsDefaults.voice,
-          waitingSound: source === 'mcp-scalar-setting',
+          audibleWaitingCue: source === 'mcp-scalar-setting',
           canApproveRequests: source !== 'voice-off' && source !== 'mcp-off' && source !== 'mcp-scalar-setting'
             && source !== 'mcp-brief-rejected' } },
       };
@@ -919,7 +919,7 @@ describe('Voice Action reference catalog', () => {
               artifactId: asks[0]!.id, actionId: 'settings.set' } });
           }
           expect(version).toBe(source === 'mcp-rejected' || source === 'mcp-brief-rejected' ? 1 : 2);
-          if (source === 'mcp-scalar-setting') expect(content.v.voiceSettingsV1).toMatchObject({ waitingSound: false });
+          if (source === 'mcp-scalar-setting') expect(content.v.voiceSettingsV1).toMatchObject({ audibleWaitingCue: false });
           expect(home.artifacts(serverId).list()).toHaveLength(1);
         }
         if (voice) voice.native.complete('The reviewed setting was updated.');

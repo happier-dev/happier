@@ -243,7 +243,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         const { silentWorkId } = publishedSnapshot;
         const providerId = publishedSnapshot.adapterId ?? 'voice';
         void waitingPlayback.setWaitingCue(!disposed && silentWorkId
-            && storage.getState().settings.voice.waitingSound
+            && storage.getState().settings.voice.audibleWaitingCue
             && resolveVoiceSurfaceState(publishedSnapshot) === 'thinking' ? silentWorkId : null, playWaitingCue).catch((error) => {
                 recordVoiceRuntimeFailure(providerId, 'provider_error', 'tts_failed', 'audio_playback_failed',
                     undefined, undefined, readSafeVoiceRuntimeFailureFacts(error).failureCause);

@@ -2441,7 +2441,7 @@ describe('VoiceConversationController', () => {
     const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
     const { settingsParse } = await import('@/sync/domains/settings/settings');
     const { createDefaultRealtimeToolBarrier } = await import('@/voice/tools/defaultRealtimeToolBarrier');
-    const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: 'local_conversation', waitingSound: true },
+    const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: 'local_conversation', audibleWaitingCue: true },
       actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['voice'] } } }));
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     expect(await createDefaultActionExecutor().execute('settings.get', { anchor: 'voiceConversations.waitingSound' }, {
@@ -2490,7 +2490,7 @@ describe('VoiceConversationController', () => {
         callId: 'slow-call', status: 'success', output: expect.objectContaining({ ok: true,
           result: expect.objectContaining({ anchor: 'voiceConversations.waitingSound', value: false }) }),
       })]);
-      expect(account.persistedSettings.voice.waitingSound).toBe(false);
+      expect(account.persistedSettings.voice.audibleWaitingCue).toBe(false);
     } finally {
       release.resolve();
       await controller.stop();

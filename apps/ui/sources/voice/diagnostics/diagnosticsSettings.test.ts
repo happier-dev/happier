@@ -9,14 +9,14 @@ describe('Diagnostic recording settings declarations', () => {
     it('loads the waiting sound preference through the Protocol producer and UI settings entry', () => {
         const setting = VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound;
         expect(readBuiltInSettingDeclarationV1(setting.anchor)?.storage).toMatchObject({
-            owner: 'voiceSettingBinding', options: ['waitingSound'], scope: 'account', access: 'read_write',
+            owner: 'voiceSettingBinding', options: ['audibleWaitingCue'], scope: 'account', access: 'read_write',
         });
         const binding = setting.storage;
         if (!binding || !('kind' in binding) || binding.kind !== 'owner') throw new Error('Expected Voice preference owner');
         const settings = { ...settingsDefaults, voice: voiceSettingsParse({}) };
-        expect(binding.read(settings)).toBe(true);
-        const next = binding.mutate(settings, false);
-        expect(next?.voice?.waitingSound).toBe(false);
+        expect(binding.read(settings)).toBe(false);
+        const next = binding.mutate(settings, true);
+        expect(next?.voice?.audibleWaitingCue).toBe(true);
     });
 
     it('turns recording off and revokes consent when its final capture direction is disabled', () => {

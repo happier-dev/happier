@@ -98,12 +98,12 @@ describe('shared Voice settings owner', () => {
     });
   });
 
-  it('plays the waiting sound until the person switches it off; the earlier stored default says nothing about that', () => {
-    expect(owner.voiceSettingsParse({}).waitingSound).toBe(true);
-    expect(owner.voiceSettingsParse({ audibleWaitingCue: false })).toMatchObject({ waitingSound: true });
-    for (const waitingSound of [true, false]) {
-      const voice = owner.voiceSettingsParse({ waitingSound });
-      expect(owner.voiceSettingsParse(JSON.parse(JSON.stringify(voice))).waitingSound).toBe(waitingSound);
+  it('plays the waiting sound only for a person who switched it on; the default that was stored in between is no choice', () => {
+    expect(owner.voiceSettingsParse({}).audibleWaitingCue).toBe(false);
+    expect(owner.voiceSettingsParse({ waitingSound: true }).audibleWaitingCue).toBe(false);
+    for (const audibleWaitingCue of [true, false]) {
+      const voice = owner.voiceSettingsParse({ audibleWaitingCue });
+      expect(owner.voiceSettingsParse(JSON.parse(JSON.stringify(voice))).audibleWaitingCue).toBe(audibleWaitingCue);
     }
   });
 

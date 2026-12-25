@@ -217,7 +217,7 @@ function createCanonicalVoiceSettingsSchema(createDefaultProviderEnvelopes: () =
   canApproveRequests: z._default(z.boolean(), true),
   /** Absent until chosen, so a Local speech choice stored before this preference still counts. */
   spokenReplies: z.optional(z.enum(VOICE_SPOKEN_REPLIES_CHOICES)),
-  waitingSound: z._default(z.boolean(), true),
+  audibleWaitingCue: z._default(z.boolean(), false),
   assistantLanguage: z._default(z.nullable(z.string()), null),
   dictation: z.prefault(VoiceDictationSettingsSchema, {}),
   welcome: z.prefault(VoiceWelcomeSchema, {}),
@@ -712,8 +712,8 @@ function voiceSettingsParse(
   const spokenReplies = CanonicalVoiceSettingsSchema.shape.spokenReplies.safeParse(raw.spokenReplies);
   if (spokenReplies.success && spokenReplies.data) base.spokenReplies = spokenReplies.data;
 
-  const waitingSound = CanonicalVoiceSettingsSchema.shape.waitingSound.safeParse(raw.waitingSound);
-  if (waitingSound.success) base.waitingSound = waitingSound.data;
+  const audibleWaitingCue = CanonicalVoiceSettingsSchema.shape.audibleWaitingCue.safeParse(raw.audibleWaitingCue);
+  if (audibleWaitingCue.success) base.audibleWaitingCue = audibleWaitingCue.data;
 
   const canonicalAssistantLanguage = z.nullable(z.string()).safeParse(raw.assistantLanguage);
   if (canonicalAssistantLanguage.success) base.assistantLanguage = canonicalAssistantLanguage.data;

@@ -1420,7 +1420,7 @@ describe('createVoiceSessionLifecycleController', () => {
         ])('records safe cause for a waiting cue $name', async ({ error, expected }) => {
             const state = await getStorage();
             const settings = state.getState().settings;
-            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
+            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct', audibleWaitingCue: true } } });
             await loadLocalVoiceEngineWithCompatState();
             const { createLocalDirectVoiceAdapter } = await import('@/voice/adapters/localDirect/localDirectAdapter');
             const { registerVoiceAdapters } = await import('./voiceAdapterRegistry');

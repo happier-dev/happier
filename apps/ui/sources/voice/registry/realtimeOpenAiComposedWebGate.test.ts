@@ -1579,6 +1579,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     await environment.configureVoice({
       ...acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)),
       providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+      audibleWaitingCue: true,
     });
     const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
     const lifecycle = getVoiceSessionLifecycleController();

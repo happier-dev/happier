@@ -78,7 +78,7 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
         duringConversation: {
             titleKey: 'settingsVoice.pages.conversations.duringConversationTitle',
             settings: {
-                waitingSound: { storage: voiceSettingBinding('waitingSound') },
+                waitingSound: { storage: voiceSettingBinding('audibleWaitingCue') },
                 spokenReplies: { storage: voiceSettingBinding('spokenReplies') },
                 canApproveRequests: { storage: voiceSettingBinding('canApproveRequests') },
             },

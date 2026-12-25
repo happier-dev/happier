@@ -10003,9 +10003,9 @@ writes preserve admitted values without a transition, shim or parallel policy.
 
 ### Voice settings and transcript memory (development)
 
-The deliberate Account preference `voice.waitingSound` defaults to true
-in unreleased 0.3 source. It replaces `voice.audibleWaitingCue`, whose stored
-default can't be told from a choice, so readers ignore that key. The existing
+The deliberate Account preference `voice.audibleWaitingCue` defaults to false
+in unreleased 0.3 source, so a stored true is a person's choice. Readers ignore
+`voice.waitingSound`, an interim key whose stored default was true. The existing
 Settings declaration and Action writer own edits. When enabled, each reply
 whose tool work begins before Voice said a word in it starts one finite cue;
 speech, opt-out and disposal stop it through the existing playback owner. A

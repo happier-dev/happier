@@ -1113,8 +1113,8 @@ export function VoiceDuringConversationSection(props: Readonly<{ voice: VoiceSet
             <Switch
               testID="settings.voice.waitingSound"
               accessibilityLabel={t(VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound.titleKey)}
-              value={voice.waitingSound}
-              onValueChange={(waitingSound) => props.setVoice({ ...voice, waitingSound })}
+              value={voice.audibleWaitingCue}
+              onValueChange={(audibleWaitingCue) => props.setVoice({ ...voice, audibleWaitingCue })}
             />
           )}
         />

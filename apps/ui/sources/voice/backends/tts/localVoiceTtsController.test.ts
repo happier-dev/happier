@@ -125,7 +125,10 @@ describe('localVoiceTtsController', () => {
         storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
             voice: { ...settings.voice, providerId: 'local_direct' },
         }, settings));
-        expect(storage.getState().settings.voice.waitingSound).toBe(true);
+        const switchSound = (audibleWaitingCue: boolean) => {
+            const current = storage.getState().settings;
+            storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: { ...current.voice, audibleWaitingCue } }, current));
+        };
         registerVoiceAdapters([createLocalDirectVoiceAdapter()]);
         const lifecycle = (await import('@/voice/session/voiceSessionLifecycleController')).createVoiceSessionLifecycleController();
         lifecycle.setConfiguredProviderId('local_direct');
@@ -138,6 +141,10 @@ describe('localVoiceTtsController', () => {
             expect(encodedAudio.start).not.toHaveBeenCalled();
             const firstCue = speechBoundary.holdNextPlayback('encoded');
             machine.transitionToThinking({ controlSessionId: 'cue', silentWorkId: 'first' });
+            // A person who never chose it hears none.
+            await new Promise(resolve => setTimeout(resolve, 100));
+            expect(encodedAudio.start).not.toHaveBeenCalled();
+            switchSound(true);
             await vi.waitFor(() => expect(encodedAudio.start).toHaveBeenCalledTimes(1));
             await firstCue.started;
             for (let i = 0; i < 20; i++) machine.transitionToThinking({ controlSessionId: 'cue', silentWorkId: 'first' });
@@ -148,10 +155,7 @@ describe('localVoiceTtsController', () => {
             machine.transitionToThinking({ controlSessionId: 'cue', silentWorkId: 'second' });
             await vi.waitFor(() => expect(encodedAudio.start).toHaveBeenCalledTimes(2));
             await secondCue.started;
-            const current = storage.getState().settings;
-            storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
-                voice: { ...current.voice, waitingSound: false },
-            }, current));
+            switchSound(false);
             await vi.waitFor(() => expect(encodedAudio.stop).toHaveBeenCalledTimes(2));
             machine.transitionToListening({ controlSessionId: 'cue' });
             machine.transitionToThinking({ controlSessionId: 'cue', silentWorkId: 'third' });
