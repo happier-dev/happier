@@ -111,7 +111,8 @@ describe('managed handoff source ownership', () => {
         sourceMachineId: 'a', targetMachineId: 'b', sessionStorageMode: 'persisted',
         preferredTransportStrategies: ['server_routed_stream'], negotiatedTransportStrategy: 'server_routed_stream',
       })).toMatchObject({ ok: false, errorCode: 'SESSION_DIRECTORY_MISSING',
-        failureCause: { phase: 'session_handoff.source_export', errorCode: 'SESSION_DIRECTORY_MISSING' } });
+        // The cause names only causes from its own closed list; the refusal itself is the errorCode above.
+        failureCause: { phase: 'session_handoff.source_export', errorCode: null } });
     } finally { await rm(activeServerDir, { recursive: true, force: true }); }
   });
 });

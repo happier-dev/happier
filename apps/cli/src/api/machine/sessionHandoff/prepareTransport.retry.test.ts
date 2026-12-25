@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { createDirectPeerTransferApp, createDirectPeerTransferRegistry, requestDirectPeerTransferToFile } from '../../../machines/transfer/directPeerTransport';
 import { createSessionHandoffAgentBundlePayloadSource } from '../../../session/handoff/agentBundle/file';
 
+// A handoff's bytes only travel over a connection both computers were admitted to.
+const envelope = { format: 'finite_manifest_v1', admission: { homeId: 'home', accountId: 'account', grantId: 'handoff-grant' } } as const;
+
 describe('prepared HTTP transfer recovery for handoff bytes', () => {
   it.each(['protocol', 'reset', 'persistent-reset'] as const)(
     'lets the prepared HTTP transport own %s with a real encrypted payload', async mode => {
@@ -17,7 +20,7 @@ describe('prepared HTTP transfer recovery for handoff bytes', () => {
       const transferId = 'handoff-retry';
       const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
       const publication = registry.publishTransfer({ transferId, payloadSource });
-      const app = createDirectPeerTransferApp({ readPublishedTransfer: registry.readPublishedTransfer });
+      const app = createDirectPeerTransferApp({ readPublishedTransfer: registry.readPublishedTransfer, readTransferEnvelope: () => envelope });
       let opens = 0;
       let reset = false;
       // Only the network boundary is replaced; requests reach the real app,
@@ -51,7 +54,7 @@ describe('prepared HTTP transfer recovery for handoff bytes', () => {
         return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
       };
       try {
-        const result = requestDirectPeerTransferToFile({ transferId, endpointCandidates: publication.endpointCandidates,
+        const result = requestDirectPeerTransferToFile({ transferId, envelope, endpointCandidates: publication.endpointCandidates,
           destinationPath, expectedSizeBytes: sizeBytes, expectedManifestHash: manifestHash, fetchFn });
         if (mode === 'protocol') {
           await expect(result).rejects.toThrow('Invalid direct peer transfer response');
