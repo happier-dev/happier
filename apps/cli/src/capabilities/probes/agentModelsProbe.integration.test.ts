@@ -1,32 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
-import { mkdir } from 'node:fs/promises';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { AcpBackend, type AcpBackendOptions, type AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type { AcpProbeBackend } from '@/agent/acp/runtime/acpRuntimeBackendContract';
 import { probeAgentModelsBestEffort, probeModelsFromAcpBackend } from './agentModelsProbe';
 import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { withAgentPreflightCatalog } from './withAgentPreflightCatalog';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 import {
   createProbeTempDir,
+  probeCommandEnvironment,
+  writeProbeCommand,
   resolveAcpSdkEntryFromCwd,
-  writeExecutableScript,
+  writeFakeOpenCodeModelServer,
   writeFakeAcpAgentScript,
 } from './agentModelsProbe.testkit';
 
 const CLI_MODELS_PROBE_TEST_TIMEOUT_MS = 5_000;
-
-async function withPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T> | T): Promise<T> {
-  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
-  if (!descriptor) return await run();
-
-  Object.defineProperty(process, 'platform', { ...descriptor, value: platform });
-  try {
-    return await run();
-  } finally {
-    Object.defineProperty(process, 'platform', descriptor);
-  }
-}
 
 function createProbeBackendOptions(params: {
   cwd: string;
@@ -278,332 +269,70 @@ describe('probeModelsFromAcpBackend', () => {
 });
 
 describe('probeAgentModelsBestEffort', () => {
-  it('returns dynamic model list from `opencode models` when available', async () => {
-    const fixture = await createProbeTempDir('happier-cli-model-probe');
-    const binDir = resolve(join(fixture.dir, 'bin'));
-    await mkdir(binDir, { recursive: true });
+  let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+  beforeAll(async () => {
+    runtime = await createAdmittedPluginRuntimeFixture({
+      controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.opencode', 'happier.agent.auggie', 'happier.agent.codex'] },
+    });
+  });
+  afterAll(async () => { await runtime?.dispose(); });
 
-	    const opencodePath = resolve(join(binDir, 'opencode'));
-	    await writeExecutableScript(
-	      opencodePath,
-	      `#!/usr/bin/env node
-	const args = process.argv.slice(2);
-	if (args[0] === "models" && args.includes("--verbose")) {
-	  process.stdout.write(
-	    "openai/gpt-4.1\\n"
-	    + "{\\n"
-	    + "  \\"id\\": \\"gpt-4.1\\",\\n"
-	    + "  \\"providerID\\": \\"openai\\",\\n"
-	    + "  \\"name\\": \\"GPT-4.1\\",\\n"
-	    + "  \\"family\\": \\"gpt-4.1\\",\\n"
-	    + "  \\"status\\": \\"active\\",\\n"
-	    + "  \\"capabilities\\": { \\"toolcall\\": true, \\"reasoning\\": true, \\"input\\": { \\"text\\": true } },\\n"
-	    + "  \\"variants\\": {\\n"
-	    + "    \\"low\\": { \\"reasoningEffort\\": \\"low\\" },\\n"
-	    + "    \\"medium\\": { \\"reasoningEffort\\": \\"medium\\" },\\n"
-	    + "    \\"high\\": { \\"reasoningEffort\\": \\"high\\" }\\n"
-	    + "  }\\n"
-	    + "}\\n"
-	    + "openai/gpt-4.1-mini\\n"
-	    + "{\\n"
-	    + "  \\"id\\": \\"gpt-4.1-mini\\",\\n"
-	    + "  \\"providerID\\": \\"openai\\",\\n"
-	    + "  \\"name\\": \\"GPT-4.1 Mini\\",\\n"
-	    + "  \\"family\\": \\"gpt-4.1\\",\\n"
-	    + "  \\"status\\": \\"active\\",\\n"
-	    + "  \\"capabilities\\": { \\"toolcall\\": true, \\"reasoning\\": false, \\"input\\": { \\"text\\": true } }\\n"
-	    + "}\\n"
-	  );
-	  process.exit(0);
-	}
-	if (args[0] === "models") {
-	  process.stdout.write("openai/gpt-4.1\\nopenai/gpt-4.1-mini\\n");
-	  process.exit(0);
-	}
-	process.exit(1);
-	`,
-	    );
+  async function probe(agentId: 'opencode' | 'auggie' | 'codex', cwd: string, env: NodeJS.ProcessEnv, accountSettings?: Readonly<Record<string, unknown>>) {
+    return await withAgentPreflightCatalog({ agentId }, async context =>
+      await probeAgentModelsBestEffort({ agentId, cwd, env, timeoutMs: CLI_MODELS_PROBE_TEST_TIMEOUT_MS,
+        catalogEntry: context.catalogEntry, runtimeCacheKey: context.runtimeCacheKey, registrySnapshot: context.registrySnapshot, accountSettings }));
+  }
 
-    const prevPath = process.env.PATH;
-    const prevOverride = process.env.HAPPIER_OPENCODE_PATH;
-    process.env.PATH = `${binDir}${delimiter}${prevPath ?? ''}`;
-    delete process.env.HAPPIER_OPENCODE_PATH;
+  it.each(['opencode', 'opencode2'] as const)('reads OpenCode models from the managed %s server', async name => {
+    const fixture = await createProbeTempDir('happier-cli-opencode-model-probe');
     try {
-      const res = await probeAgentModelsBestEffort({
-        agentId: 'opencode',
-        cwd: fixture.dir,
-        timeoutMs: CLI_MODELS_PROBE_TEST_TIMEOUT_MS,
-      });
-	      expect(res.source).toBe('dynamic');
-	      expect(res.availableModels[0]).toEqual({ id: 'default', name: 'Default' });
-	      expect(res.availableModels.some((m) => m.id === 'openai/gpt-4.1')).toBe(true);
-	      expect(res.availableModels.some((m) => m.id === 'openai/gpt-4.1-mini')).toBe(true);
-	      expect(res.availableModels).toContainEqual(expect.objectContaining({
-	        id: 'openai/gpt-4.1',
-	        modelOptions: [expect.objectContaining({ id: 'reasoning_effort' })],
-	      }));
-	    } finally {
-	      process.env.PATH = prevPath;
-	      if (typeof prevOverride === 'string') {
-        process.env.HAPPIER_OPENCODE_PATH = prevOverride;
-      } else {
-        delete process.env.HAPPIER_OPENCODE_PATH;
-      }
-      await fixture.cleanup();
-    }
-  }, 20_000);
-
-  it('wraps OpenCode JavaScript model probe entrypoints with the managed JavaScript runtime', async () => {
-    const fixture = await createProbeTempDir('happier-cli-model-probe-opencode-js');
-    const binDir = resolve(join(fixture.dir, 'bin'));
-    await mkdir(binDir, { recursive: true });
-
-    const opencodePath = resolve(join(binDir, 'opencode.js'));
-    await writeExecutableScript(
-      opencodePath,
-      `
-const args = process.argv.slice(2);
-if (args[0] === "models" && args.includes("--verbose")) {
-  process.stdout.write(
-    "openai/gpt-4.1-js\\n"
-    + "{\\n"
-    + "  \\"id\\": \\"gpt-4.1-js\\",\\n"
-    + "  \\"providerID\\": \\"openai\\",\\n"
-    + "  \\"name\\": \\"GPT-4.1 JS\\",\\n"
-    + "  \\"family\\": \\"gpt-4.1\\",\\n"
-    + "  \\"status\\": \\"active\\",\\n"
-    + "  \\"capabilities\\": { \\"toolcall\\": true, \\"reasoning\\": true, \\"input\\": { \\"text\\": true } },\\n"
-    + "  \\"variants\\": { \\"medium\\": { \\"reasoningEffort\\": \\"medium\\" } }\\n"
-    + "}\\n"
-  );
-  process.exit(0);
-}
-process.exit(1);
-`,
-    );
-
-    const prevPath = process.env.PATH;
-    const prevOverride = process.env.HAPPIER_OPENCODE_PATH;
-    const prevRuntime = process.env.HAPPIER_JS_RUNTIME_PATH;
-    process.env.PATH = binDir;
-    process.env.HAPPIER_OPENCODE_PATH = opencodePath;
-    process.env.HAPPIER_JS_RUNTIME_PATH = process.execPath;
-    try {
-      const res = await probeAgentModelsBestEffort({
-        agentId: 'opencode',
-        cwd: fixture.dir,
-        timeoutMs: CLI_MODELS_PROBE_TEST_TIMEOUT_MS,
-      });
-      expect(res.source).toBe('dynamic');
-      expect(res.availableModels).toContainEqual(expect.objectContaining({
-        id: 'openai/gpt-4.1-js',
-        name: 'GPT-4.1 JS',
+      await writeFakeOpenCodeModelServer({ dir: fixture.dir, name });
+      const result = await probe('opencode', fixture.dir, probeCommandEnvironment(fixture.dir),
+        name === 'opencode2' ? { opencodeCliGeneration: 'v2' } : undefined);
+      expect(result.source, JSON.stringify(result)).toBe('dynamic');
+      expect(result.availableModels[0]).toMatchObject({ id: 'default', name: 'Default' });
+      expect(result.availableModels).toContainEqual(expect.objectContaining({
+        id: 'openai/gpt-4.1',
         modelOptions: [expect.objectContaining({ id: 'reasoning_effort' })],
       }));
+      expect(result.availableModels).toContainEqual(expect.objectContaining({ id: 'openai/gpt-4.1-mini' }));
     } finally {
-      process.env.PATH = prevPath;
-      if (typeof prevOverride === 'string') process.env.HAPPIER_OPENCODE_PATH = prevOverride;
-      else delete process.env.HAPPIER_OPENCODE_PATH;
-      if (typeof prevRuntime === 'string') process.env.HAPPIER_JS_RUNTIME_PATH = prevRuntime;
-      else delete process.env.HAPPIER_JS_RUNTIME_PATH;
       await fixture.cleanup();
     }
   }, 20_000);
 
-  it('runs `opencode models` via opencode.CMD on PATH on Windows when only the .CMD shim exists', async () => {
-    const fixture = await createProbeTempDir('happier-cli-model-probe-win32');
-    const binDir = resolve(join(fixture.dir, 'bin'));
-    await mkdir(binDir, { recursive: true });
-
-    const opencodePath = resolve(join(binDir, 'opencode.CMD'));
-    await writeExecutableScript(
-      opencodePath,
-      `#!/usr/bin/env node
-const args = process.argv.slice(2);
-if (args[0] === "models") {
-  process.stdout.write("openai/gpt-4.1\\nopenai/gpt-4.1-mini\\n");
-  process.exit(0);
-}
-process.exit(1);
-`,
-    );
-
-    const cmdExePath = resolve(join(binDir, 'cmd.exe'));
-    await writeExecutableScript(
-      cmdExePath,
-      `#!/usr/bin/env node
-const cp = require('node:child_process');
-
-function splitCommandLine(raw) {
-  const tokens = [];
-  let current = '';
-  let inQuotes = false;
-  for (let i = 0; i < raw.length; i += 1) {
-    let ch = raw[i];
-    if (ch === '^' && i + 1 < raw.length) {
-      const next = raw[i + 1];
-      i += 1;
-      if (next === ' ' || next === '\\t') {
-        current += next;
-        continue;
-      }
-      ch = next;
-    }
-    if (ch === '"') {
-      inQuotes = !inQuotes;
-      continue;
-    }
-    if (!inQuotes && (ch === ' ' || ch === '\\t')) {
-      if (current) tokens.push(current);
-      current = '';
-      continue;
-    }
-    current += ch;
-  }
-  if (current) tokens.push(current);
-  return tokens;
-}
-
-const args = process.argv.slice(2);
-const cIndex = args.findIndex((a) => String(a).toLowerCase() === '/c');
-const rest = cIndex === -1 ? [] : args.slice(cIndex + 1);
-if (rest.length === 0) process.exit(1);
-
-let commandLine = rest.join(' ');
-if (rest.length === 1) commandLine = rest[0];
-if (commandLine.startsWith('"') && commandLine.endsWith('"')) commandLine = commandLine.slice(1, -1);
-
-const tokens = splitCommandLine(commandLine);
-if (tokens.length === 0) process.exit(1);
-
-const command = tokens[0];
-const commandArgs = tokens.slice(1);
-const child = cp.spawn(command, commandArgs, { stdio: 'inherit', env: process.env });
-
-const forward = (signal) => {
-  try { child.kill(signal); } catch {}
-};
-process.on('SIGTERM', () => forward('SIGTERM'));
-process.on('SIGINT', () => forward('SIGINT'));
-
-child.on('exit', (code, signal) => {
-  if (signal) {
-    try { process.kill(process.pid, signal); } catch {}
-  }
-  process.exit(code ?? 1);
-});
-child.on('error', (error) => {
-  const msg = error && error.message ? error.message : String(error);
-  console.error(msg);
-  process.exit(127);
-});
-`,
-    );
-
-    const prevPath = process.env.PATH;
-    const prevPathext = process.env.PATHEXT;
-    const prevOverride = process.env.HAPPIER_OPENCODE_PATH;
-    process.env.PATH = `${binDir}${delimiter}${dirname(process.execPath)}`;
-    process.env.PATHEXT = '.CMD';
-    delete process.env.HAPPIER_OPENCODE_PATH;
-    try {
-      await withPlatform('win32', async () => {
-        const res = await probeAgentModelsBestEffort({
-          agentId: 'opencode',
-          cwd: fixture.dir,
-          timeoutMs: CLI_MODELS_PROBE_TEST_TIMEOUT_MS,
-        });
-        expect(res.source).toBe('dynamic');
-        expect(res.availableModels[0]).toEqual({ id: 'default', name: 'Default' });
-        expect(res.availableModels.some((m) => m.id === 'openai/gpt-4.1')).toBe(true);
-        expect(res.availableModels.some((m) => m.id === 'openai/gpt-4.1-mini')).toBe(true);
-      });
-    } finally {
-      process.env.PATH = prevPath;
-      if (typeof prevPathext === 'string') process.env.PATHEXT = prevPathext;
-      else delete process.env.PATHEXT;
-      if (typeof prevOverride === 'string') {
-        process.env.HAPPIER_OPENCODE_PATH = prevOverride;
-      } else {
-        delete process.env.HAPPIER_OPENCODE_PATH;
-      }
-      await fixture.cleanup();
-    }
-  }, 20_000);
-
-  it('returns dynamic model list from `auggie model list` output when available', async () => {
+  it('returns dynamic models from the Auggie JSON model list', async () => {
     const fixture = await createProbeTempDir('happier-cli-model-probe-auggie');
-    const binDir = resolve(join(fixture.dir, 'bin'));
-    await mkdir(binDir, { recursive: true });
-
-    const auggiePath = resolve(join(binDir, 'auggie'));
-    await writeExecutableScript(
-      auggiePath,
-      `#!/usr/bin/env node
-const args = process.argv.slice(2);
-if (args[0] === "model" && args[1] === "list") {
-  process.stdout.write(
-    "Available models:\\n" +
-    " - GPT-5 [gpt5]\\n" +
-    "     OpenAI GPT-5 legacy\\n" +
-    " - Claude Opus 4.6 [opus4.6]\\n" +
-    "     Best for complex tasks\\n"
-  );
-  process.exit(0);
-}
-process.exit(1);
-`,
-    );
-
-    const prevPath = process.env.PATH;
-    const prevOverride = process.env.HAPPIER_AUGGIE_PATH;
-    process.env.PATH = `${binDir}${delimiter}${prevPath ?? ''}`;
-    delete process.env.HAPPIER_AUGGIE_PATH;
     try {
-      const res = await probeAgentModelsBestEffort({
-        agentId: 'auggie',
-        cwd: fixture.dir,
-        timeoutMs: CLI_MODELS_PROBE_TEST_TIMEOUT_MS,
-      });
-      expect(res.source).toBe('dynamic');
-      expect(res.availableModels[0]).toEqual({ id: 'default', name: 'Default' });
-      expect(res.availableModels.some((m) => m.id === 'gpt5' && m.name === 'GPT-5')).toBe(true);
-      expect(res.availableModels.some((m) => m.id === 'opus4.6' && m.name === 'Claude Opus 4.6')).toBe(true);
+      await writeProbeCommand(fixture.dir, 'auggie', `
+const args = process.argv.slice(2);
+if (args.join(' ') !== 'model list --json') process.exit(42);
+process.stdout.write(JSON.stringify({ models: [
+  { shortName: 'gpt5', displayName: 'GPT-5', description: 'OpenAI GPT-5 legacy' },
+  { shortName: 'opus4.6', displayName: 'Claude Opus 4.6', description: 'Best for complex tasks' },
+] }));
+`);
+      const result = await probe('auggie', fixture.dir, probeCommandEnvironment(fixture.dir));
+      expect(result.source, JSON.stringify(result)).toBe('dynamic');
+      expect(result.availableModels[0]).toMatchObject({ id: 'default', name: 'Default' });
+      expect(result.availableModels).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'gpt5', name: 'GPT-5' }),
+        expect.objectContaining({ id: 'opus4.6', name: 'Claude Opus 4.6' }),
+      ]));
     } finally {
-      process.env.PATH = prevPath;
-      if (typeof prevOverride === 'string') {
-        process.env.HAPPIER_AUGGIE_PATH = prevOverride;
-      } else {
-        delete process.env.HAPPIER_AUGGIE_PATH;
-      }
       await fixture.cleanup();
     }
   }, 20_000);
 
-  // Antigravity deliberately has no CLI-derived model probe: its Happier ACP
-  // sessions run the managed `agy_acp_server`, whose models are negotiated per
-  // session, so interactive `agy models` output is never borrowed as a fallback.
-
-  it('falls back only to the default Codex model when Codex dynamic probing is unavailable', async () => {
-    const prevPath = process.env.PATH;
-    const prevOverride = process.env.HAPPIER_CODEX_ACP_BIN;
-    process.env.PATH = '';
-    delete process.env.HAPPIER_CODEX_ACP_BIN;
+  it('reports an unavailable Codex catalog when the native probe cannot run', async () => {
+    const fixture = await createProbeTempDir('happier-cli-model-probe-codex');
     try {
-      const res = await probeAgentModelsBestEffort({
-        agentId: 'codex',
-        cwd: process.cwd(),
-        timeoutMs: 500,
-      });
-      expect(res.source).toBe('static');
-      expect(res.availableModels).toEqual([{ id: 'default', name: 'Default' }]);
+      await writeProbeCommand(fixture.dir, 'codex', 'process.exitCode = 1;');
+      const result = await probe('codex', fixture.dir, probeCommandEnvironment(fixture.dir));
+      expect(result).toMatchObject({ source: 'unavailable', availableModels: [], refreshError: true });
     } finally {
-      process.env.PATH = prevPath;
-      if (typeof prevOverride === 'string') {
-        process.env.HAPPIER_CODEX_ACP_BIN = prevOverride;
-      } else {
-        delete process.env.HAPPIER_CODEX_ACP_BIN;
-      }
+      await fixture.cleanup();
     }
   });
 });
