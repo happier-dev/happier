@@ -3235,12 +3235,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const read = this.sessionInteractionHost?.readAppliedChildSelection;
     const { nativeRequester } = params;
     if (!read || nativeRequester === undefined || nativeRequester?.requester.accountId === this.runtimeAccountId) return read;
-    // The Session's accounts belong to its own person. Somebody else's Run takes neither those nor a model they pay for.
+    // Somebody else's Run takes nothing its person has no right to: no account, and no model that needs an account, a connection or a Team.
     return async options => {
       const selection = await read(options);
       if (selection.status !== 'applied') return selection;
-      const { modelSelection } = selection;
-      return modelSelection && 'source' in modelSelection
+      const { modelSelection, teamCredentialModel } = selection;
+      return teamCredentialModel || (modelSelection && isSessionModelRefSourceBound(modelSelection))
         ? { status: 'applied', backendTarget: selection.backendTarget, modelId: null, connectedServices: null }
         : { ...selection, connectedServices: null };
     };

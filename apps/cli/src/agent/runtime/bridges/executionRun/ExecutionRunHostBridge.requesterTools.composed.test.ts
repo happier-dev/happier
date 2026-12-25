@@ -536,15 +536,21 @@ const ownerAccounts = { v: 2 as const, bindingsByServiceId: {
 
 it.each([
   { starter: 'a guest', title: "a guest, without the Session's account" },
-  { starter: 'a guest', title: "a guest, without the model that account pays for", parentModelSelection: { source: 'connected_account' as const,
-    purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, purpose: 'upstream' }, endpointTemplateId: 'responses',
-    agentTargetKey: 'agent:test.c42.attribution/agent', modelId: 'paid-model' } },
+  { starter: 'a guest', title: "a guest, on the Session's model when nobody pays for it", parentModel: { modelId: 'free-model' }, modelId: 'free-model' },
+  { starter: 'a guest', title: 'a guest, without the model that account pays for', parentModel: { modelId: 'paid-model', modelSelection: {
+    source: 'connected_account' as const, purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, purpose: 'upstream' },
+    endpointTemplateId: 'responses', agentTargetKey: 'agent:test.c42.attribution/agent', modelId: 'paid-model' } } },
+  { starter: 'a guest', title: "a guest, without a model of the owner's Provider connection", parentModel: { modelId: 'paid-model', modelSelection: {
+    providerConnectionId: 'pc_of_the_owner', agentTargetKey: 'agent:test.c42.attribution/agent', modelId: 'paid-model' } } },
+  { starter: 'a guest', title: "a guest, without a Team's model", parentModel: { modelId: 'paid-model', teamCredentialModel: {
+    kind: 'team_credential_provider_model' as const, teamId: 'team', resourceId: 'team-model', expectedResourceRevision: 1, deliveryMode: 'brokered' as const,
+    agentTargetKey: 'agent:test.c42.attribution/agent', modelId: 'paid-model' } } },
   { starter: 'the owner', title: "the owner, with the Session's account" },
-])("starts a Run in the owner's Session for $title, when they name none in the App", async ({ starter, parentModelSelection }) => {
+])("starts a Run in the owner's Session for $title, when they name none in the App", async ({ starter, parentModel, modelId }) => {
   const accounts: unknown[] = [];
   const opened: AgentSessionOpenRequest[] = [];
   await withAdmittedSessionRun({ resume: true, agentNativeHome: true, tools: accountTools, parentMetadata: { machineId: 'admitted-machine' },
-    parentConnectedServices: ownerAccounts, parentModelSelection, connectedAccounts: request => { accounts.push(request.connectedServices); return { ACME_ACCOUNT: 'owner-work' }; },
+    parentConnectedServices: ownerAccounts, parentModel, connectedAccounts: request => { accounts.push(request.connectedServices); return { ACME_ACCOUNT: 'owner-work' }; },
     registerHomeRoutes, async run(fixture) {
     const { agentIdentity, rpc, session } = fixture;
     const failures = serveRunAgents(fixture, async (_tools, request) => { opened.push(request); });
@@ -564,7 +570,8 @@ it.each([
     { timeout: 60_000, interval: 500 });
     const state = (await readRetainedExecutionRunRecord(runId))?.state;
     expect(state?.launch?.connectedServicesSelection).toEqual(starter === 'a guest' ? null : ownerAccounts);
-    expect(state?.launch?.modelSelection).toBeUndefined();
+    expect(state?.launch?.modelId).toBe(modelId);
+    expect(state?.launch?.teamCredentialModel).toBeUndefined();
     expect(accounts).toEqual(starter === 'a guest' ? [] : [ownerAccounts]);
     expect(opened).toHaveLength(1);
   } });

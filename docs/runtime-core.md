@@ -1969,9 +1969,9 @@ with `noRunCreated`. Missing registrations and failed validation still return
 the generic start-context refusal through Actions.
 
 A Run another person starts in the owner's Session without naming an account
-inherits neither the Session's accounts nor a model one of them pays for. It
-starts on the Agent's default model, or on the Session's model when that needs
-no account. An account they name themselves is refused with
+inherits neither the Session's accounts nor a model that needs an account, a
+Provider connection or a Team. It keeps a model that needs none of them and
+starts on the Agent's default model otherwise. An account they name themselves is refused with
 `connected_account_not_lent`, because none travels with such a Run.
 
 Attached SCM summary Runs inherit the applied parent when available; otherwise
