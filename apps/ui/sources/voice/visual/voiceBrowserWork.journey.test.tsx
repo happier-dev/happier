@@ -434,6 +434,20 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(sent).toEqual([]);
     });
 
+    it('tells Voice how to activate an ordinary button in the shared tab', async () => {
+        const { tool, feature } = draft;
+        const button = document.createElement('button');
+        button.textContent = 'Show details';
+        button.id = 'details';
+        button.addEventListener('click', () => { button.textContent = 'Hide details'; });
+        document.body.append(button);
+
+        expect(feature.readSharedContext()).toContain('browser.automation.tap');
+        expect(await tool('action_execute', { actionId: 'browser.automation.tap', input: { payload: { locator: '#details' } } }))
+            .toMatchObject({ status: 'success' });
+        expect(button.textContent).toBe('Hide details');
+    });
+
     it('takes the form from read to sent on nothing but what Voice is told, with each fill approved on the card', async () => {
         allowSpokenApproval(true);
         await home.setActionPolicy(draft.serverId, 'browser.automation.setValue', 'voice', 'ask');
@@ -1042,20 +1056,80 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(controls).toEqual([]);
     });
 
-    it('says that the person has the tab before it reads a form out, and asks for the form once it is handed back', async () => {
+    const requestSend = () => draft.tool('action_execute', { actionId: 'browser.automation.click',
+        input: { payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'nora@example.test' } } } } });
+
+    it('speaks the form refusal while the person holds the page', async () => {
         allowSpokenApproval(true);
-        const { sent, work } = draft;
         await draft.fill('#to', 'nora@example.test');
         await visitByHand();
-        const refused = await draft.tool('action_execute', { actionId: 'browser.automation.click',
-            input: { payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'nora@example.test' } } } } });
-        expect(refused).toMatchObject({ status: 'error', errorCode: 'human_interrupted',
-            errorDetails: { explanation: t('voicePresence.browserWork.youHaveControl') } });
-        expect(work.read()).toMatchObject({ phase: 'working', hold: 'taken', review: null });
 
-        await draft.feature.controlSharedWork('continue');
-        expect(work.read()).toMatchObject({ phase: 'review', hold: null, review: { form: { control: 'Send' } } });
+        expect(await requestSend()).toMatchObject({ status: 'error', errorCode: 'human_interrupted',
+            errorDetails: { explanation: t('voicePresence.browserWork.youHaveControl') } });
+        expect(draft.asksAloud()).toBe(t('voicePresence.browserWork.youHaveControl'));
+    });
+
+    it('settles a repeated form request while the person holds the page', async () => {
+        allowSpokenApproval(true);
+        await draft.fill('#to', 'nora@example.test');
+        await visitByHand();
+        expect(await requestSend()).toMatchObject({ status: 'error', errorCode: 'human_interrupted' });
+
+        let repeated: Awaited<ReturnType<typeof requestSend>> | undefined;
+        void requestSend().then(result => { repeated = result; });
+        await vi.waitFor(() => expect(repeated).toMatchObject({ status: 'error', errorCode: 'human_interrupted' }));
+        expect(draft.asksAloud()).toBeUndefined();
+        expect(draft.sent).toEqual([]);
+    });
+
+    it.each(['Browser toolbar', 'Voice continue'] as const)('reads and asks for the current form after %s hands back control', async (source) => {
+        allowSpokenApproval(true);
+        const { sent, work, machine, page } = draft;
+        await draft.fill('#to', 'nora@example.test');
+        await visitByHand();
+        expect(await requestSend()).toMatchObject({ status: 'error', errorCode: 'human_interrupted' });
+        expect(work.read()).toMatchObject({ phase: 'working', hold: 'taken', review: null });
+        document.querySelector<HTMLInputElement>('#to')!.value = 'updated@example.test';
+        machineEffect.mockClear();
+
+        if (source === 'Voice continue') await draft.feature.controlSharedWork('continue');
+        else await machine.handBack({ ...page, authority: 'present_user' });
+
+        await vi.waitFor(() => expect(work.read()).toMatchObject({
+            phase: 'review', hold: null, review: { form: { control: 'Send' } },
+        }));
+        const review = work.read()!.review!;
+        expect(JSON.stringify(review.form)).toContain('updated@example.test');
+        await draft.personSpeaks();
+        expect(await requestSend()).toMatchObject({ status: 'success', output: { result: { artifactId: review.id } } });
+        expect(draft.asksAloud()).toContain(t('voicePresence.browserWork.ready'));
+        expect(machineEffect.mock.calls.filter(([input]) => BrowserAutomationActionRequestV1Schema.parse(input).actionKind === 'queryElements'))
+            .toHaveLength(1);
         expect(sent).toEqual([]);
+    });
+
+    it('reads the form when Hand back reaches the mounted Browser before the refused call returns', async () => {
+        const { machine, page, work } = draft;
+        await draft.fill('#to', 'nora@example.test');
+        await visitByHand();
+        const dispatch = machineEffect.getMockImplementation()!;
+        const refused = createDeferred<void>();
+        const deliver = createDeferred<void>();
+        machineEffect.mockImplementationOnce(async (...args) => {
+            const result = await dispatch(...args);
+            refused.resolve();
+            await deliver.promise;
+            return result;
+        });
+        const send = requestSend();
+        try {
+            await refused.promise;
+            expect(await machine.handBack({ ...page, authority: 'present_user' })).toEqual({ ok: true });
+        } finally {
+            deliver.resolve();
+        }
+        expect(await send).toMatchObject({ status: 'error', errorCode: 'human_interrupted' });
+        await vi.waitFor(() => expect(work.read()).toMatchObject({ phase: 'review', hold: null }));
     });
 
     it('forgets the work when the share ends', async () => {

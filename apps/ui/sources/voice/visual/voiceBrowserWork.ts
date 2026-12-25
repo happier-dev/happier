@@ -1,6 +1,7 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
-    BrowserAutomationActionResultV1Schema, type BrowserInteractionResultV1, type BrowserReviewedFormV1,
+    BrowserAutomationActionResultV1Schema,
+    type BrowserAutomationControllerStateV1, type BrowserInteractionResultV1, type BrowserReviewedFormV1,
 } from '@happier-dev/protocol/browser/automation/v1';
 import type { VoiceVisualSelection } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
@@ -91,6 +92,8 @@ function readInteraction(result: ActionExecuteResult): BrowserInteractionResultV
 export function createVoiceBrowserWork(host: Readonly<{
     signal: AbortSignal;
     control(kind: 'takeControl' | 'handBack', selection: VoiceVisualSelection): Promise<ActionExecuteResult>;
+    readController(selection: VoiceVisualSelection): BrowserAutomationControllerStateV1 | undefined;
+    subscribeController(listener: () => void): () => void;
     readApprovalGuidance(): VoiceApprovalGuidance;
     /** Bring the card in front of the person. False when they can't see it. */
     present(): boolean;
@@ -102,6 +105,9 @@ export function createVoiceBrowserWork(host: Readonly<{
     let current: Readonly<{ selection: VoiceVisualSelection; call: BrowserCall }> | null = null;
     /** The submit under review, or the one to review again after a hold. */
     let submit: Submit | null = null;
+    let interrupted: Extract<ActionExecuteResult, { ok: false }> | null = null;
+    let unsubscribeController: (() => void) | undefined;
+    let recovery: Promise<unknown> | undefined;
     let gateWaiting = false;
     let stopped = false;
     let gate: Readonly<{ opened: Promise<boolean>; open(proceed: boolean): void }> | null = null;
@@ -111,6 +117,8 @@ export function createVoiceBrowserWork(host: Readonly<{
         for (const listener of [...listeners]) listener();
     };
     const patch = (change: Partial<VoiceBrowserWorkState>) => { if (state) publish({ ...state, ...change }); };
+    const readController = () => current && host.readController(current.selection);
+    const humanHasControl = () => readController()?.controller === 'human';
     const openGate = (proceed: boolean) => {
         gate?.open(proceed);
         gate = null;
@@ -129,6 +137,10 @@ export function createVoiceBrowserWork(host: Readonly<{
     const clear = () => {
         stopped = false;
         submit = null;
+        interrupted = null;
+        recovery = undefined;
+        unsubscribeController?.();
+        unsubscribeController = undefined;
         current = null;
         openGate(false);
         if (state) publish(null);
@@ -159,12 +171,16 @@ export function createVoiceBrowserWork(host: Readonly<{
     /** A new step continues the work on this tab, or starts it again after it ended or another tab was shared. */
     function enter(selection: VoiceVisualSelection, call: BrowserCall): void {
         submit = null;
+        interrupted = null;
         const continues = state && current?.selection === selection && state.phase !== 'accepted' && state.phase !== 'cancelled';
         if (current?.selection !== selection) {
+            unsubscribeController?.();
+            unsubscribeController = host.subscribeController(controllerChanged);
             selection.signal.addEventListener('abort', () => { if (current?.selection === selection) clear(); }, { once: true });
         }
         current = { selection, call };
-        publish({ steps: continues ? state!.steps : [], phase: 'working', hold: null, review: null, messages: [] });
+        publish({ steps: continues ? state!.steps : [], phase: 'working',
+            hold: humanHasControl() ? 'taken' : null, review: null, messages: [] });
         if (!continues) host.present();
     }
 
@@ -189,24 +205,50 @@ export function createVoiceBrowserWork(host: Readonly<{
         };
     }
 
-    /** The person took the page by using it. Once it is handed back, the draft is read and asked again. */
-    function waitForPerson(): void {
-        holdNextStep();
-        patch({ phase: 'working', hold: 'taken', review: null, messages: [] });
+    function interruptSubmit(next: Submit, failure: Extract<ActionExecuteResult, { ok: false }>): VoiceBrowserActionResult {
+        submit = next;
+        interrupted = failure;
+        const controller = readController();
+        patch({ phase: 'working', hold: controller?.controller === 'human' ? 'taken' : null, review: null, messages: [] });
+        const refused = BrowserAutomationActionResultV1Schema.safeParse(failure.details);
+        // Hand back can reach the mounted view before this refusal reaches Voice.
+        if (controller && controller.controller !== 'human' && refused.success && controller.controlEpoch > refused.data.controlEpochAfter) {
+            resumeBrowserWork();
+        }
+        return { ...failure, details: { explanation: t('voicePresence.browserWork.youHaveControl') } };
+    }
+
+    /** The mounted Browser publishes every way the Machine hands back control. A form read also refreshes the Machine's view. */
+    function controllerChanged(): void {
+        if (!state || !current || state.phase !== 'working') return;
+        const controller = readController();
+        if (controller?.controller === 'human') {
+            if (state.hold === null) patch({ hold: 'taken' });
+            return;
+        }
+        if (controller && (state.hold === 'taken' || interrupted && state.hold === null)) resumeBrowserWork();
+    }
+
+    function resumeBrowserWork(): void {
+        if (!current) return;
+        const waiting = submit;
+        interrupted = null;
+        patch({ hold: null, messages: [] });
+        const resumed = waiting ? readAndAsk(waiting, false, false) : current.call('browser.automation.semanticSnapshot', {});
+        recovery = resumed;
+        const settled = () => { if (recovery === resumed) recovery = undefined; };
+        void resumed.then(settled, settled);
     }
 
     /** Ask with what the page holds now, never with what was proposed. */
     async function readAndAsk(next: Submit, changed: boolean, spoken: boolean): Promise<VoiceBrowserActionResult> {
+        const started = current;
         const read = await next.call('browser.automation.queryElements', { locator: next.proposal.locator, form: true });
         const interaction = readInteraction(read);
-        if (!state || !current || state.phase === 'cancelled') return cancelled;
+        if (!state || !started || current !== started || state.phase === 'cancelled') return cancelled;
         if (interaction?.kind === 'form') return ask(next, interaction.form, changed, spoken);
         const failure = read.ok ? { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } as const : read;
-        if (failure.errorCode === 'human_interrupted') {
-            submit = next;
-            waitForPerson();
-            return { ...failure, details: { explanation: t('voicePresence.browserWork.youHaveControl') } };
-        }
+        if (failure.errorCode === 'human_interrupted') return interruptSubmit(next, failure);
         // Only a form that was read before has a draft that was not sent.
         if (submit) patch({ phase: 'refused', review: null, messages: describeFailure(failure) });
         else if (failure.errorCode === 'unsupported_action') return NOT_A_FORM;
@@ -227,10 +269,7 @@ export function createVoiceBrowserWork(host: Readonly<{
                 details: { status: 'not_sent', pageMessages: interaction.messages } };
         }
         if (allowReview && !result.ok && PAGE_CHANGED.has(result.errorCode)) return readAndAsk(next, true, by === 'voice');
-        if (allowReview && !result.ok && result.errorCode === 'human_interrupted') {
-            waitForPerson();
-            return result;
-        }
+        if (allowReview && !result.ok && result.errorCode === 'human_interrupted') return interruptSubmit(next, result);
         if (!result.ok && NOT_CLICKED.has(result.errorCode)) {
             patch({ phase: 'refused', review: null, messages: describeFailure(result) });
             return result;
@@ -261,7 +300,7 @@ export function createVoiceBrowserWork(host: Readonly<{
         },
         async resume() {
             if (state?.hold === 'paused') await proceed();
-            else if (state?.hold === 'taken') await work.handBack();
+            else if (humanHasControl()) await work.handBack();
         },
         canStop() {
             return state?.phase === 'working' || state?.phase === 'review' || state?.phase === 'refused' || state?.phase === 'sending';
@@ -274,6 +313,7 @@ export function createVoiceBrowserWork(host: Readonly<{
                 return;
             }
             submit = null;
+            interrupted = null;
             // Voice may be between two steps; its next call learns that the person stopped the work.
             stopped = !withdrawAsked() && state.phase === 'working' && !gateWaiting;
             openGate(false);
@@ -282,26 +322,26 @@ export function createVoiceBrowserWork(host: Readonly<{
         startTurn() { stopped = false; },
         async takeOver() {
             const held = current;
-            if (!state || !held || state.phase === 'sending' || state.hold === 'taken') return;
+            if (!state || !held || state.phase === 'sending' || humanHasControl()) return;
             holdNextStep();
             withdrawAsked();
             patch({ phase: 'working', hold: 'paused', review: null, messages: [] });
             const result = await host.control('takeControl', held.selection);
             if (current !== held || !gate) return;
-            patch(result.ok ? { hold: 'taken' } : { messages: describeFailure(result) });
-        },
-        async handBack() {
-            const held = current;
-            if (!held || state?.hold !== 'taken') return;
-            const result = await host.control('handBack', held.selection);
-            if (current !== held || !gate) return;
             if (!result.ok) {
                 patch({ messages: describeFailure(result) });
                 return;
             }
-            // The Machine admits Voice's next input only after it has looked at the page again.
-            await (submit ?? held).call('browser.automation.semanticSnapshot', {});
-            if (current === held && gate) await proceed();
+            openGate(true);
+            patch({ hold: humanHasControl() ? 'taken' : null });
+        },
+        async handBack() {
+            const held = current;
+            if (!held || !humanHasControl()) return;
+            const result = await host.control('handBack', held.selection);
+            if (current !== held) return;
+            if (!result.ok) patch({ messages: describeFailure(result) });
+            else await recovery;
         },
         async decide(reviewId, decision, by) {
             const next = submit;
@@ -352,6 +392,11 @@ export function createVoiceBrowserWork(host: Readonly<{
             isWanted(): boolean;
         }>, run: (onAsked: (artifactId: string) => void, onAnswered: () => void) => Promise<ActionExecuteResult>): Promise<VoiceBrowserActionResult> {
             if (!await mayProceed(input.signal)) return cancelled;
+            if (current?.selection === input.selection) {
+                if (recovery) await recovery;
+                if (input.signal?.aborted || input.selection.signal.aborted) return cancelled;
+                if (interrupted && humanHasControl()) return interrupted;
+            }
             enter(input.selection, input.call);
             const running: VoiceBrowserStep = { id: input.id, actionId: input.actionId, input: input.input, status: 'running' };
             let shown = running;
@@ -376,6 +421,15 @@ export function createVoiceBrowserWork(host: Readonly<{
         },
         async reviewSubmit(input: Readonly<{ selection: VoiceVisualSelection; signal?: AbortSignal }> & Submit): Promise<VoiceBrowserActionResult> {
             if (!await mayProceed(input.signal)) return cancelled;
+            if (current?.selection === input.selection) {
+                if (recovery) await recovery;
+                if (input.signal?.aborted || input.selection.signal.aborted) return cancelled;
+                if (interrupted && humanHasControl()) return interrupted;
+                const review = state?.phase === 'review' ? state.review : null;
+                if (review && !review.spoken && submit?.proposal.locator === input.proposal.locator && !humanHasControl()) {
+                    return handReviewToVoice(review);
+                }
+            }
             enter(input.selection, input.call);
             return readAndAsk({ proposal: input.proposal, call: input.call }, false, true);
         },

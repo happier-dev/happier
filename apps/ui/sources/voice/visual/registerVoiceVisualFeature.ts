@@ -8,6 +8,7 @@ import type { DirectedVoicePlaybackControl } from '@/voice/runtime/input/resolve
 import { prepareVoicePicture } from './prepareVoicePicture';
 import { readVoiceVisualPreferences } from './readVoiceVisualPreferences';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { subscribeRegisteredBrowserViews } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { readRegisteredBrowserContextAnnotationAdapter } from '@/sync/domains/browser/context/runtimeAnnotationRegistry';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -375,6 +376,8 @@ export async function registerVoiceVisualFeature(
     const browserWork = createVoiceBrowserWork({
         signal: attempt.signal,
         control: controlBrowser,
+        readController: selection => readSharedBrowserView(selection)?.automationController,
+        subscribeController: subscribeRegisteredBrowserViews,
         readApprovalGuidance: () => selectVoiceCanApproveRequests(getStorage().getState().settings) ? 'spoken_decision' : 'tap_required',
         present: presentVoiceCard,
         withdraw: artifactId => { waitingRequests.withdraw(artifactId); },
@@ -626,8 +629,8 @@ export async function registerVoiceVisualFeature(
             if (!computer) {
                 const browser = registered.readVoiceVisualSelection(attempt.attemptId);
                 if (!browser) return 'Nothing is shared with Voice now, so there is no window, display or Browser tab to look at, click, type or send a form in, no marked picture and no recording to send. When asked for one, also as "this page" or "this form", say so and that it can be shared from the Voice card; ask for no Session and start none for it. Never send a message about a picture or recording without it.';
-                const asks = browser.access === 'see' ? ' Happier asks the person before each step you take on the page, unless they allowed that Action, so make the call and let them answer.' : '';
-                return `A Browser tab is shared in ${browser.access} mode. Read the page through action_execute with browser.automation.semanticSnapshot; it returns the name and selector of every field and button. getActionSpec gives each Action's payload. Fill each field with its own browser.automation.setValue. To send, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}; the person reviews the draft before it is sent. That review ends when the tab is shared anew: to ask again, make the same call. Say a field is filled only after its call succeeded.${asks} Handle requests about this tab here with those Actions, without delegating to a coding session.`;
+                const asks = browser.access === 'see' ? ' Make the call and let Happier ask for each step unless the person allowed that Action.' : '';
+                return `A Browser tab is shared in ${browser.access} mode. Through action_execute, read field and button names and selectors with browser.automation.semanticSnapshot. getActionSpec gives each Action's payload. Use browser.automation.tap for links and ordinary buttons. Fill fields one at a time with browser.automation.setValue and report success only after it succeeds. To send a form, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}. The person reviews it before Send. Re-sharing ends the review. Repeat the call to ask again.${asks} Use these Actions for this tab without delegating to a coding session.`;
             }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
             const observe = textOnly
