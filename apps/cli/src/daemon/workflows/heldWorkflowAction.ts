@@ -19,6 +19,9 @@ import { signAsThisComputer } from './heldWorkflowSessionStart';
 const failed = (errorCode: string, failureCause?: ActionExecuteFailure['failureCause']): ActionExecuteFailure => (
   { ok: false, errorCode, error: errorCode, effectAttempted: false, ...(failureCause ? { failureCause } : {}) });
 
+/** What this computer's worker holds for the one Run it was made for: who acts here, and whether that still holds. */
+export type EnrolledRunAdmission = Required<Pick<ActionExecutorContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'>>;
+
 /**
  * Another built-in Action of the one Run this cold computer was enrolled for. Its own sign-in does nothing for the
  * person, so the Home signs each such step: only for this Run, and only for an Action the person's saved start holds.
@@ -31,6 +34,7 @@ export async function prepareEnrolledRunAction(deps: Readonly<{
   serverIdentityId?: string;
   serverHttpBaseUrl: string;
   machineId: string;
+  admission?: EnrolledRunAdmission;
   /** Whether the definition this computer opened for the Run has this Action as the step with this name. */
   isAcceptedStep: (creationKey: string, actionId: ActionId) => boolean;
   /** The ordinary Action host, with the choices from the saved start. */
@@ -41,7 +45,8 @@ export async function prepareEnrolledRunAction(deps: Readonly<{
   if (!scope || !actionId) return null;
   const { actionKeySeed, actionChoices } = deps.credentials.heldWorkflowRun?.birth.launchFacts ?? {};
   if (!actionKeySeed || !actionChoices) return { kind: 'settled', result: failed('automation_rearm_required') };
-  // Off and Ask end the step before it is recorded as started, as in every other Run.
+  // Off and a missing Action key end the step before it is recorded as started. A step that must ask ends when it runs,
+  // before it does anything: nobody can answer a question of this Run.
   const chosen = await deps.prepare(context);
   if (chosen.kind === 'settled') return chosen;
   return { kind: 'ready', invocation: { run: async () => {
@@ -80,10 +85,18 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
     const installation = await readOrCreateInstallationIdentity();
     if (binding.actionId !== actionId || binding.requestId !== requestId || binding.accountId !== accountId
       || binding.enrolledWorkflowRunStep?.runId !== runId || binding.machineId !== machineId) return failed('credential_scope_denied');
+    // Only a command needs the computer's own admission: it runs here, not at the Home. It goes with this one signed step.
+    const admission = actionId === 'machines.command.run' ? deps.admission : undefined;
+    if (admission && (admission.machineAdmission.actorAccountId !== binding.accountId
+      || admission.machineAdmission.machineId !== binding.machineId)) return failed('credential_scope_denied');
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization, serverId: deps.serverId,
       serverIdentityId, serverHttpBaseUrl, target, installationId: installation.installationId, privateKey: installation.privateKey,
       rootAdmitted: true, ...(signal ? { signal } : {}) });
-    return authorization ? { ...context, externalActionExecutionAuthorization: authorization, externalActionTarget: target }
+    // The signed target names only this computer. The step's folder is the one this computer read from the Run it opened,
+    // so it is always written here, over anything that came with the context, and never taken from the Home's answer.
+    const accepted = context.externalActionTarget;
+    return authorization ? { ...context, ...admission, externalActionExecutionAuthorization: authorization, externalActionTarget: target,
+      workflowStartProject: accepted?.kind === 'machine' ? accepted.project : undefined }
       : failed('credential_scope_denied');
   } finally {
     seed.fill(0);

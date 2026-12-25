@@ -363,6 +363,7 @@ export function createDaemonMachineBootstrapRuntime(
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
       runActionOperation?: import('@happier-dev/protocol').ActionExecutorDeps['runActionOperation'];
       resolveActionRequesterContext?: ReturnType<typeof createWorkflowRunMachineTransport>['resolveActionRequesterContext'];
+      enrolledRunAdmission?: import('../workflows/heldWorkflowAction').EnrolledRunAdmission;
     }>) => ReturnType<typeof createProductionWorkflowRunCoordinator> | Promise<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
     createWorkflowRecoveryForMachine?: (input: Readonly<{
       machineId: string;
@@ -912,8 +913,10 @@ export function createDaemonMachineBootstrapRuntime(
             if (!await canStart()) throw new Error('restricted_run_placement_unavailable');
             const requesterWorkAttributionV1 = Object.freeze({ serverId: automationHomeId, accountId: automationAccountId,
               machineId: runtimeMachineId, installationId: installation.installationId });
+            const restrictedAdmission = { actorAccountId: automationAccountId, custodianAccountId: automationAccountId, machineId: runtimeMachineId, installationId: installation.installationId, role: 'manage' as const, encryptionMode: claim.accountCurrentness.mode };
+            const enrolledRunAdmission = { machineAdmission: restrictedAdmission, verifyMachineAdmissionCurrent: canStart };
             const coordinate = await createCoordinator({
-              machineId: runtimeMachineId, requesterWorkAttributionV1,
+              machineId: runtimeMachineId, requesterWorkAttributionV1, enrolledRunAdmission,
               ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home' ? { homeMadeOwnComputer: true as const } : {}),
               // The sealed start is the person's part in this Run. Its steps run as for a guest, never as this computer's Account.
               runCredentials: { kind: 'requester', attribution: requesterWorkAttributionV1,
@@ -921,14 +924,11 @@ export function createDaemonMachineBootstrapRuntime(
               machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
               machineActionDirectTargetTransport: {
                 machineId: runtimeMachineId,
-                invoke: (method, request, options) => {
-                  const restrictedAdmission = { actorAccountId: automationAccountId, custodianAccountId: automationAccountId, machineId: runtimeMachineId, installationId: installation.installationId, role: 'manage' as const, encryptionMode: claim.accountCurrentness.mode };
-                  return automationApiMachine.invokeLocalMachineAction(method, request, {
-                    ...options,
-                    rpcContext: options?.rpcContext ?? { machineAdmission: restrictedAdmission, callerAuthority: 'account_automation' as const, verifyMachineAdmissionCurrent: async () => await canStart() },
-                    admissionResult: options?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: restrictedAdmission },
-                  });
-                },
+                invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, {
+                  ...options,
+                  rpcContext: options?.rpcContext ?? { ...enrolledRunAdmission, callerAuthority: 'account_automation' as const },
+                  admissionResult: options?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: restrictedAdmission },
+                }),
               },
             });
             return await coordinate(claim);

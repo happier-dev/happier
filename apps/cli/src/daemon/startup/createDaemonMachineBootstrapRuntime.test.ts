@@ -41,6 +41,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { commitMachineContentRootToCredentials, readStoredCredentials, updateSettings, writeCredentialsDataKey, writeStoredCredentialsForServerId } from '@/persistence';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import * as restrictedFirstStart from '@/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
 import { createRetainedArmedWorkflowFixture } from '@/daemon/workflows/retainedArmedWorkflow.testkit';
 import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
 import { createMachineRoleActivationRuntime } from '../roles/machineRoleActivation';
@@ -1569,12 +1570,15 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       v: 1, homeId, accountId: 'account', machineId: 'machine_1', installationId, managedId: 'managed', runId: 'run', automationRunId: 'run', automationId: 'automation',
       templateVersion: 1, armingGrantId: 'arming', sealedContent: 'sealed', originProof: { v: 1, accountSignature: Buffer.alloc(3309).toString('base64url') } } }));
     let enabled = false;
+    const firstStart = vi.spyOn(restrictedFirstStart, 'createInstalledRestrictedWorkflowFirstStartWorker');
+    const createCoordinator = vi.fn((_input: { enrolledRunAdmission?: { verifyMachineAdmissionCurrent: () => Promise<boolean> } }) =>
+      async () => ({ state: 'succeeded' as const }));
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
       credentials: { token: `e30.${Buffer.from(JSON.stringify(claimsOfToken)).toString('base64url')}.fixture`, encryption: null },
       api: { machineSyncClient: () => ({}) } as never, resolveCurrentServerIdentityId: () => homeId,
       // The Home answered, and said no.
       getServerFeaturesSnapshot: () => ({ status: 'ready' }) as never, isWorkflowFeatureEnabled: () => enabled,
-      createWorkflowRunCoordinatorForMachine: () => async () => ({ state: 'succeeded' }),
+      createWorkflowRunCoordinatorForMachine: createCoordinator,
     }));
     await runtime.createConnectedApiMachine({ id: 'machine_1', encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
     worker = await runtime.startAutomationWorkerForMachine('machine_1');
@@ -1584,6 +1588,15 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     expect(claims).not.toHaveBeenCalled();
     enabled = true;
     await vi.waitFor(() => expect(claims).toHaveBeenCalled(), { timeout: 15_000, interval: 100 });
+    // The Run's steps get this computer's own admission for this Account, as long as the computer may work.
+    await firstStart.mock.calls[0]![0].coordinate({ runId: 'run', accountCurrentness: { mode: 'e2ee' } } as never,
+      { runDataKey: new Uint8Array(32), recipientKeyEnvelopes: [{ encryptedDataKey: 'key' }], ownerWriteRecipient: { publicKey: 'AA==' }, launchFacts: {} } as never);
+    const { enrolledRunAdmission } = createCoordinator.mock.calls[0]![0];
+    expect(enrolledRunAdmission).toMatchObject({ machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account',
+      machineId: 'machine_1', installationId, encryptionMode: 'e2ee' } });
+    expect(await enrolledRunAdmission!.verifyMachineAdmissionCurrent()).toBe(true);
+    enabled = false;
+    expect(await enrolledRunAdmission!.verifyMachineAdmissionCurrent()).toBe(false);
   }, 30_000);
 
   it('cancels a pending recovery storage request when the daemon shuts down', async () => {

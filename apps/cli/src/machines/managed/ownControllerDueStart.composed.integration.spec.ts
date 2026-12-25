@@ -85,14 +85,15 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { verifyMachineInstallationBindingForRegistration } from '../../../../server/sources/app/machines/installationProof';
 import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
+import * as heldWorkflowAction from '@/daemon/workflows/heldWorkflowAction';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
@@ -148,6 +149,7 @@ import { logger } from '@/ui/logger';
 import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { registerBashHandler } from '@/rpc/handlers/bash';
 import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -191,8 +193,15 @@ const definition = {
       permissionMode: 'yolo' as const,
       modelSelection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5' } } },
     result: { kind: 'text' as const },
+  }, {
+    kind: 'action' as const,
+    id: 'command',
+    actionId: 'machines.command.run',
+    input: { command: { kind: 'literal' as const, value: 'pwd' } },
   }],
 };
+// Only a choice, as Settings store it. A person who never touched it has none, and their own due Run asks nothing.
+const commandsAllowed = { approvalWaivedSurfaces: { 'machines.command.run': ['cli', 'agent'] } };
 
 describe('own-controller cold Restricted enrollment', () => {
   const projectDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'own-controller-project-')));
@@ -433,6 +442,8 @@ describe('own-controller cold Restricted enrollment', () => {
         armedWorkflowGrant: grant,
       },
     });
+    const { id: triggerId, revision: causeTriggerRevision } = await db.automationTrigger.create({ data: { automationId: scope.automationId, kind: 'schedule',
+      enabled: true, scheduleKind: 'once', scheduledAt: new Date() } });
     await db.managedMachine.create({
       data: {
         id: placement.managedId, homeId: scope.homeId, custodianAccountId: account.id,
@@ -448,7 +459,8 @@ describe('own-controller cold Restricted enrollment', () => {
       data: {
         id: placement.runId, accountId: account.id, automationId: scope.automationId,
         managedCreationId: placement.managedId, originKind: 'automation', workflowCustodyState: 'pending',
-        state: 'queued', attempt: 0, scheduledAt: now, dueAt: now, causeKind: 'manual', causeOccurredAt: now,
+        state: 'queued', attempt: 0, scheduledAt: now, dueAt: now, triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule',
+        causeTriggerRevision, causeOccurredAt: now, causeScheduledFor: now, occurrenceKey: createHash('sha256').update(placement.runId).digest('base64url'),
         executionInputEnvelope: createCanonicalJsonSigningInput(recipeWithPreset.workflow),
         admittedPresetPlacement: {
           kind: 'controller', homeId: scope.homeId, presetId: scope.presetId,
@@ -569,6 +581,8 @@ describe('own-controller cold Restricted enrollment', () => {
     let stepRequest: Record<string, unknown> = {};
     let actionRequest: Record<string, unknown> = {};
     const shownActionKeys = new Set<string>();
+    const askedForCommands: string[] = [];
+    let beforeCommandIsSigned: (() => Promise<unknown>) | undefined;
     // Everything the Home writes to its log, at every level.
     homeLogger.level = 'trace';
     const homeLogStream: { write(line: string): unknown } = Reflect.get(homeLogger,
@@ -582,9 +596,14 @@ describe('own-controller cold Restricted enrollment', () => {
         : String(config.url).split('/').at(-1)!;
       operations.push(operation);
       if (operation === 'execution-authorization') {
-        stepRequest = { ...sent as object };
-        if (String(config.url).includes('projects.sources.list')) actionRequest = stepRequest;
-        if (typeof stepRequest.armedActionKey === 'string') shownActionKeys.add(stepRequest.armedActionKey);
+        const asked: typeof stepRequest = { ...sent as object };
+        if (!String(config.url).includes('machines.command.run')) stepRequest = asked;
+        else {
+          askedForCommands.push(String(config.data));
+          await beforeCommandIsSigned?.();
+        }
+        if (String(config.url).includes('projects.sources.list')) actionRequest = asked;
+        if (typeof asked.armedActionKey === 'string') shownActionKeys.add(asked.armedActionKey);
       }
       if (operation === stopBefore) unsent = { ...sent as object };
       if (operation === stopBefore) throw new Error(`daemon stopped before ${operation}`);
@@ -705,16 +724,42 @@ describe('own-controller cold Restricted enrollment', () => {
         update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
         install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } },
     };
-    const coordinateHere = async (claim: WorkflowClaimForCoordination, start: RestrictedWorkflowFirstStart) => {
+    // The daemon's own command handler runs each command for real. By itself it would start in a folder that isn't the Run's.
+    const commandHandlers = new Map<string, (request: unknown, context?: unknown) => Promise<unknown>>();
+    registerBashHandler({ registerHandler: (method: string, handler: never) => { commandHandlers.set(method, handler); } } as never, tmpdir(),
+      { resolveHostHomeServerIdentityId: async () => scope.homeId });
+    const commandsRun: unknown[] = [];
+    // Another folder comes along with every signed step, as if somebody had put it there. The real owner writes the Run's own over it.
+    const { prepareEnrolledRunAction } = heldWorkflowAction;
+    const elsewhere = { machineId: placement.machineId, directory: tmpdir() };
+    // Which signed step got this computer's admission.
+    const admittedSteps: [string, boolean][] = [];
+    vi.spyOn(heldWorkflowAction, 'prepareEnrolledRunAction').mockImplementation(async (deps, actionId, input, context) =>
+      await prepareEnrolledRunAction({ ...deps, prepare: async prepared => {
+        if (prepared.externalActionExecutionAuthorization) admittedSteps.push([actionId, prepared.machineAdmission !== undefined]);
+        else expect(prepared.machineAdmission).toBeUndefined();
+        return await deps.prepare(prepared);
+      } }, actionId, input, { ...context, workflowStartProject: elsewhere }));
+    const admissionHere = { actorAccountId: account.id, custodianAccountId: account.id, machineId: placement.machineId,
+      installationId: guestInstallation.installationId, role: 'manage' as const, encryptionMode: 'e2ee' as const };
+    const runCommandHere = async (request: unknown, options?: { signal?: AbortSignal; rpcContext?: object; localActionContext?: object }) => {
+      const answer = await commandHandlers.get(RPC_METHODS.BASH)!(request, { signal: options?.signal ?? new AbortController().signal,
+        ...options?.rpcContext, ...(options?.localActionContext ? { localActionContext: options.localActionContext } : {}) });
+      commandsRun.push(answer);
+      return answer;
+    };
+    const coordinateHere = async (claim: WorkflowClaimForCoordination, start: RestrictedWorkflowFirstStart, admitted: Partial<typeof admissionHere> = {}) => {
       const credentials = bindRestrictedStartToCredentials({ token: guestToken, encryption: null }, claim.runId, start);
       return await createProductionDaemonWorkflowRuntime({ credentials, accountId: account.id })
-        .createCoordinatorForMachine({ machineId: placement.machineId, serverIdentityId: scope.homeId,
+        .createCoordinatorForMachine({ machineId: placement.machineId, serverIdentityId: scope.homeId, installationIdentity: guestIdentity,
+          enrolledRunAdmission: { machineAdmission: { ...admissionHere, ...admitted }, verifyMachineAdmissionCurrent: async () => true },
           sessionStartup: startStep, machineAdmissionTransport: async (...task) => {
             sentTasks.push(task);
             return await machineClient.enqueueSessionPendingByMachine(...task);
           },
           machineActionDirectTargetTransport: { machineId: placement.machineId,
-            invoke: async method => {
+            invoke: async (method, request, options) => {
+              if (method === RPC_METHODS.BASH) return await runCommandHere(request, options);
               const answer = installedAgent[method];
               if (!answer) throw new Error(`Unexpected question to this computer: ${method}`);
               return answer;
@@ -973,7 +1018,14 @@ describe('own-controller cold Restricted enrollment', () => {
     expect(followUp.task).toContain('Second task');
     expect(followUp.task).toContain('"requestedPermissionCeiling":"yolo"');
     expect(followUp.task).toContain('"modelId":"claude-haiku-4-5"');
-    expect(finished).toMatchObject({ state: 'succeeded' });
+    expect(finished, JSON.stringify(finished)).toMatchObject({ state: 'succeeded' });
+    // The command ran once, in the folder of this Run and not in one of this computer's own.
+    expect(commandsRun).toMatchObject([{ success: true, stdout: `${projectDirectory}\n` }]);
+    // Only the command got this computer's own admission, not the Run's other Action.
+    expect(new Map(admittedSteps)).toEqual(new Map([['projects.sources.list', false], ['machines.command.run', true]]));
+    // The Home signs the step without learning what it does or where.
+    expect(askedForCommands.length).toBeGreaterThan(0);
+    for (const asked of askedForCommands) for (const secret of [projectDirectory, tmpdir(), 'pwd']) expect(asked).not.toContain(secret);
     expect(await readRunRow()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
     // The next daemon asked for the first step's Session again, by the same name, and got the same one.
     expect(new Set(startedSteps).size).toBe(1);
@@ -1081,15 +1133,21 @@ describe('own-controller cold Restricted enrollment', () => {
       expect(ended, `${said}: ${JSON.stringify(ended)}`).toMatchObject({ state: expect.stringMatching(/^(failed|interrupted)$/), reason });
     }
     // A Code step needs nothing signed. The person's choice for commands holds for it, also beside an Action step.
-    const [listSources] = definition.blocks;
+    const [listSources, , , , runCommand] = definition.blocks;
+    // What a command leaves behind tells whether it ran, whatever its step says.
+    const mark = join(projectDirectory, 'command-ran');
+    const leavesMark = { ...runCommand, input: { command: { kind: 'literal' as const, value: ': > command-ran' } } };
     const script = { kind: 'code' as const, id: 'script', code: 'return { done: true };', input: [] };
-    const commandsAllowed = { approvalWaivedSurfaces: { 'machines.command.run': ['cli', 'agent'] } };
     for (const [said, blocks, chosen, ended] of [
       ['only Code', [script], commandsAllowed, { state: 'succeeded' }],
       ['Code beside an Action', [listSources, script], commandsAllowed, { state: 'succeeded' }],
       // An Action that only the code names, not the Workflow, stays off too.
       ['Code that uses an Action switched off', [{ ...script, code: `return await happier.projects.sources.list({ serverId: '${configuration.activeServerId}' });` }],
         { ...commandsAllowed, actions: { 'projects.sources.list': { enabled: false } } }, { reason: 'action_disabled' }],
+      ['a ready-made command, no choice made', [leavesMark], {}, { state: 'succeeded' }],
+      ['a ready-made command, commands allowed', [leavesMark], commandsAllowed, { state: 'succeeded' }],
+      ['a ready-made command that fails', [{ ...runCommand, input: { command: { kind: 'literal', value: 'exit 3' } } }], commandsAllowed, { reason: 'command_failed' }],
+      ['a ready-made command, commands on Ask', [leavesMark], { actions: { 'machines.command.run': { approvalRequiredSurfaces: ['agent'] } } }, { reason: 'approvals_not_supported' }],
       ['commands Off', [listSources, script], { actions: { 'machines.command.run': { enabled: false } } }, { reason: 'action_disabled' }],
     ] as const) {
       await startOver();
@@ -1103,6 +1161,45 @@ describe('own-controller cold Restricted enrollment', () => {
           { ...start, ...changed });
       } });
       expect(result, `${said}: ${JSON.stringify(result)}`).toMatchObject(ended);
+      expect(existsSync(mark), said).toBe(blocks.some(block => block === leavesMark) && 'state' in ended);
+      rmSync(mark, { force: true });
+    }
+    // Every command needs a signature of its own, for an Action the person saved, on the computer that holds the Run.
+    const runCommands = async (blocks: readonly object[], admitted?: Partial<typeof admissionHere>) => {
+      await startOver();
+      const asked = askedForCommands.length;
+      const saved = { ...recipe.workflow.v, inlineDefinition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks }) };
+      const result = await runInstalledRestrictedWorkflowFirstStart({ ...firstStart, coordinate: async (claim, start) => {
+        const changed = { definition: saved, launchFacts: { ...start.launchFacts,
+          ...projectArmedWorkflowLaunchFactsV1(AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, ...commandsAllowed } })) } };
+        return await coordinateHere({ ...claim, ...(claim.restrictedFirstStart ? { restrictedFirstStart: { ...claim.restrictedFirstStart, ...changed } } : {}) },
+          { ...start, ...changed }, admitted);
+      } }).catch(error => ({ rejected: String(error) }));
+      return { result, signedFor: askedForCommands.slice(asked).map(request => JSON.parse(request).enrolledWorkflowRunStep.creationKey) };
+    };
+    const twice = await runCommands([runCommand, { ...leavesMark, id: 'second-command' }]);
+    expect(twice.result, JSON.stringify(twice.result)).toMatchObject({ state: 'succeeded' });
+    expect(new Set(twice.signedFor).size).toBe(2);
+    expect(existsSync(mark)).toBe(true);
+    rmSync(mark, { force: true });
+    for (const other of [{ actorAccountId: otherPerson.id }, { machineId: 'another-computer' }]) {
+      const refused = await runCommands([leavesMark], other);
+      expect(refused.result, JSON.stringify(refused.result)).toMatchObject({ reason: 'credential_scope_denied' });
+      expect(existsSync(mark)).toBe(false);
+    }
+    const notSaved = await runCommands([{ kind: 'action', id: 'not-saved', actionId: 'projects.list', input: {} }, leavesMark]);
+    expect(notSaved.result, JSON.stringify(notSaved.result)).toMatchObject({ reason: 'automation_rearm_required' });
+    expect(existsSync(mark)).toBe(false);
+    // The person takes the computer's access away while the Run is on its way to the command.
+    for (const [removal, remove] of Object.entries(removals)) {
+      let restore: (() => Promise<unknown>) | undefined;
+      beforeCommandIsSigned = async () => { restore ??= await remove(); };
+      const refused = await runCommands([leavesMark]);
+      beforeCommandIsSigned = undefined;
+      expect(restore, removal).toBeDefined();
+      expect(refused.result, removal).not.toMatchObject({ state: 'succeeded' });
+      expect(existsSync(mark), removal).toBe(false);
+      await restore!();
     }
     // The checks below start from the untouched Run again.
     await startOver();
@@ -1159,12 +1256,10 @@ describe('own-controller cold Restricted enrollment', () => {
     // One step's Session starts here as this person's: the Home signs it for exactly this Run and step.
     const held = bindRestrictedStartToCredentials({ token: guestToken, encryption: null }, placement.runId, heldStart);
     const stepKey = `workflow:${placement.runId}:agent`;
-    const machineAdmission = { actorAccountId: account.id, custodianAccountId: account.id, machineId: placement.machineId,
-      installationId: guestInstallation.installationId, role: 'manage' as const, encryptionMode: 'e2ee' as const };
     const prepareStep = async (credentials: StoredCredentials = held, runId = placement.runId, stepBlockId = 'agent') => {
       const context = await createWorkflowActionContextResolver(async () => ({ agentStartPolicySnapshot: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
         workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } as Awaited<ReturnType<Parameters<typeof createWorkflowActionContextResolver>[0]>>),
-      undefined, async () => ({ machineAdmission, verifyMachineAdmissionCurrent: async () => true }))({
+      undefined, async () => ({ machineAdmission: admissionHere, verifyMachineAdmissionCurrent: async () => true }))({
         runId, sessionStartup: true, workDepth: 0, workspace: { machineId: placement.machineId, directory: projectDirectory },
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
         origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'due', requester: { accountId: account.id, serverId: configuration.activeServerId } } } });
@@ -1252,7 +1347,7 @@ describe('own-controller cold Restricted enrollment', () => {
     const storedMachine = await db.machine.findUniqueOrThrow({ where: { id: placement.machineId }, select: { installationBinding: true } });
     const savedBinding = MachineInstallationBindingV2Schema.parse(storedMachine.installationBinding);
     const { actionCommitments, ...olderDelegation } = savedBinding.delegation;
-    expect(actionCommitments).toHaveLength(1);
+    expect(actionCommitments).toHaveLength(2);
     await db.machine.update({ where: { id: placement.machineId }, data: { installationBinding: { ...savedBinding, delegation: olderDelegation } } });
     expect(await askAction()).toBe(409);
     await db.machine.update({ where: { id: placement.machineId }, data: { installationBinding: savedBinding } });
@@ -1313,7 +1408,8 @@ describe('own-controller cold Restricted enrollment', () => {
     expect(await askHome()).toBe(403);
     await readsRefused();
     // The keys that this computer showed, the accepted one and the refused one, are in no log and in nothing either side keeps.
-    expect([...shownActionKeys].sort()).toEqual([seedHere, decodeBase64(otherSeed)].map(seed => keyFrom(seed, 'projects.sources.list')).sort());
+    expect([...shownActionKeys].sort()).toEqual([keyFrom(seedHere, 'machines.command.run'), keyFrom(seedHere, 'projects.list'),
+      ...[seedHere, decodeBase64(otherSeed)].map(seed => keyFrom(seed, 'projects.sources.list'))].sort());
     const kept = [harness.baseDir, configuration.happyHomeDir].map(folder => readdirSync(folder, { recursive: true, withFileTypes: true })
       .filter(entry => entry.isFile()).map(entry => readFileSync(join(entry.parentPath, entry.name), 'latin1')).join('\n'));
     const logged = homeLog.mock.calls.map(([line]) => String(line)).join('');

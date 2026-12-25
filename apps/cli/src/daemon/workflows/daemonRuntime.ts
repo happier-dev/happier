@@ -371,6 +371,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
       runActionOperation?: import('@happier-dev/protocol').ActionExecutorDeps['runActionOperation'];
       resolveActionRequesterContext?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['resolveActionRequesterContext'];
+      enrolledRunAdmission?: import('./heldWorkflowAction').EnrolledRunAdmission;
       managedMachineAction?: import('@happier-dev/protocol').ActionExecutorDeps['managedMachineAction'];
       openManagedProjectWorkspace?: Parameters<typeof ensureAcceptedManagedWorkspaceTarget>[0]['openTarget'];
       resolveRequesterFolder?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveRequesterFolder'];
@@ -735,6 +736,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           ...(input.sessionStartup ? { sessionStartup: input.sessionStartup } : {}),
           machineAdmissionTransport: input.machineAdmissionTransport,
           resolveExistingSessionConversation: resolveConversation,
+          ...(input.enrolledRunAdmission ? { enrolledRunAdmission: input.enrolledRunAdmission } : {}),
           originSessionInput: {
             withdraw: async ({ sessionId, localInputId }) => await withdrawWorkflowOriginSessionInput({
               credentials: params.credentials, machineId: input.machineId, sessionId, localInputId,

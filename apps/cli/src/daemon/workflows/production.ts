@@ -2099,6 +2099,7 @@ export type WorkflowProductionExecutionDeps = Readonly<{
   sessionInput?: Parameters<typeof createProductionWorkflowSessionStepExecutor>[0]['sessionInput'];
   postWorkflowMessage?: Parameters<typeof createDiscussionReplyReturnPublisher>[0]['postWorkflowMessage'];
   installationIdentity?: Parameters<typeof createDiscussionReplyReturnPublisher>[0]['installationIdentity'];
+  enrolledRunAdmission?: import('./heldWorkflowAction').EnrolledRunAdmission;
   originSessionInput?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['originSessionInput'];
   detachedRun: Omit<WorkflowDetachedExecutionRunStepExecutorDeps, 'resolveSharedRunConversation' | 'resolveProducerConversation' | 'workDepth' | 'resolveRoleInstructions'> & Readonly<{
     actionExecutor: WorkflowDetachedExecutionRunStepExecutorDeps['actionExecutor'] & Readonly<{
@@ -3660,6 +3661,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ? await (await import('./heldWorkflowAction')).prepareEnrolledRunAction({
             credentials: params.execution.credentials, runId: claim.runId, serverId: params.execution.serverId,
             serverIdentityId: params.execution.serverIdentityId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), machineId: params.machineId,
+            ...(params.execution.enrolledRunAdmission ? { admission: params.execution.enrolledRunAdmission } : {}),
             isAcceptedStep: (creationKey, stepActionId) => isAcceptedWorkflowStep({ runId: claim.runId, creationKey, actionId: stepActionId,
               materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow }),
             prepare: signed => params.execution.action!.executor.prepare(actionId, input, signed, options) }, actionId, input, context) : null)

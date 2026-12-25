@@ -163,6 +163,46 @@ describe('CLI command Action host', () => {
         })).resolves.toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
     });
 
+    it.each([
+        ['a caller without a signature', undefined],
+        ['a signed call that isn\'t a step of a Run made for this computer', {}],
+    ])('runs nothing in a start folder that came with %s', async (_, signed) => {
+        const { deps, context, machineId } = await createLocalCommandDeps();
+        // Only the signature's kind is read before the refusal; nothing here reaches the Home.
+        const authorization = signed && { binding: { authentication: { kind: 'account', tokenEpoch: 0 }, ...signed } } as never;
+        await expect(deps.machineCommandRun!({ command: 'unused' }, { ...context,
+            ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}),
+            externalActionTarget: { kind: 'machine', machineId }, workflowStartProject: { machineId, directory: process.cwd() },
+        })).resolves.toMatchObject({ ok: false, errorCode: 'command_target_required' });
+    });
+
+    it('runs a step of a Run made for this computer only in a folder of this computer that its host added', async () => {
+        const { deps, context, machineId } = await createLocalCommandDeps();
+        const step = { ...context, externalActionExecutionAuthorization: { binding: { authentication: { kind: 'account', tokenEpoch: 0 },
+            enrolledWorkflowRunStep: { runId: 'run', creationKey: 'workflow:run:step' } } } as never };
+        const here = { machineId, directory: process.cwd() };
+        for (const [target, workflowStartProject] of [
+            [{ kind: 'machine' as const, machineId }, undefined],
+            [{ kind: 'machine' as const, machineId }, { ...here, machineId: 'other' }],
+            // A folder in the target didn't come from the Run.
+            [{ kind: 'machine' as const, machineId, project: here }, undefined],
+        ] as const) {
+            await expect(deps.machineCommandRun!({ command: 'unused' }, { ...step, externalActionTarget: target, workflowStartProject }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'command_target_required' });
+        }
+    });
+
+    it('runs nothing on a signature for another Action, although the computer admitted the step', async () => {
+        const { deps, context, machineId } = await createLocalCommandDeps();
+        const admitted = context.machineAdmission;
+        await expect(deps.machineCommandRun!({ command: 'unused' }, { ...context,
+            externalActionExecutionAuthorization: { token: 'signed', binding: { actionId: 'projects.sources.list', authentication: { kind: 'account', tokenEpoch: 0 },
+                accountId: admitted.actorAccountId, custodianAccountId: admitted.custodianAccountId, machineId, installationId: admitted.installationId,
+                target: { kind: 'machine', machineId }, enrolledWorkflowRunStep: { runId: 'run', creationKey: 'workflow:run:step' } } } as never,
+            externalActionTarget: { kind: 'machine', machineId }, workflowStartProject: { machineId, directory: process.cwd() },
+        })).rejects.toMatchObject({ code: 'not_authenticated' });
+    });
+
     it('refuses an unauthenticated foreign machine rather than executing on the local machine', async () => {
         const { deps, context } = await createLocalCommandDeps();
         await expect(deps.machineCommandRun!({ command: 'unused' }, { ...context,

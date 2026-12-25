@@ -917,6 +917,14 @@ describe('External Action API envelope v1', () => {
       selectedMachineId: 'machine-1' })).toBe(false);
   });
 
+  it('refuses a folder that was added to a request signed for a computer alone', () => {
+    const signed = { kind: 'machine' as const, machineId: 'machine-1' };
+    const withFolder = { ...signed, project: { machineId: 'machine-1', directory: '/repo' } };
+    expect(externalActionApi.externalActionTargetsEqualV1(signed, withFolder)).toBe(false);
+    expect(isExternalActionResolvedTargetAllowedV1({ authorizedTarget: signed, resolvedTarget: withFolder,
+      selectedMachineId: 'machine-1' })).toBe(false);
+  });
+
   it('allows only the selected relay Machine to resolve its exact invocation target', () => {
     const relayTarget = { kind: 'machine' as const, machineId: 'machine-1' };
     expect(isExternalActionResolvedTargetAllowedV1({

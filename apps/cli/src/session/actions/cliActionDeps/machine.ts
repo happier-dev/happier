@@ -51,7 +51,12 @@ export function createCliMachineActionDeps(
     machineCommandRun: async (input, context) => {
       context.signal?.throwIfAborted();
       const target = context.externalActionTarget;
-      if (target?.kind !== 'machine' || !target.project || target.project.machineId !== target.machineId) {
+      // A step of the one Run this computer was made for: its signed target has no folder, its host adds the Run's own.
+      // Every other caller names the folder in its target.
+      const signed = context.externalActionExecutionAuthorization?.binding;
+      const project = signed && 'authentication' in signed && signed.enrolledWorkflowRunStep ? context.workflowStartProject
+        : target?.kind === 'machine' ? target.project : undefined;
+      if (target?.kind !== 'machine' || !project || project.machineId !== target.machineId) {
         return { ok: false, errorCode: 'command_target_required', error: 'Command machine and workspace are required' };
       }
       if (!await isMachineActionServerScopeCurrent({ serverId: context.serverId, machineId: target.machineId, context, signal: context.signal })) {
@@ -69,7 +74,7 @@ export function createCliMachineActionDeps(
         request: { command: input.command, ...(input.env ? { env: input.env } : {}),
           ...(input.stdin === undefined ? {} : { stdin: JSON.stringify(input.stdin) }),
           ...(input.successExitCodes !== undefined ? { successExitCodes: input.successExitCodes } : {}),
-          cwd: target.project.directory, cwdMode: 'explicit', timeout: 0,
+          cwd: project.directory, cwdMode: 'explicit', timeout: 0,
           ...(context.actionCaller?.kind === 'workflowRun'
             ? { outputTailMaxBytes: MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } : {}) },
         timeoutMs: null,
