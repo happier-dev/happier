@@ -12,6 +12,7 @@ import {
   WorkflowMaterializedLeafV1Schema,
 } from '../workflows/workflowDefinitionV1.js';
 import { WorkflowDefinitionV1Schema, WorkflowStepSchema } from '../workflows/workflowV1.js';
+import { ArmedWorkflowVersionsV1Schema } from '../workflows/armedWorkflowCopyV1.js';
 import { WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflows/workflowDefinitionRefV1.js';
 import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
@@ -161,6 +162,8 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     workflowDefinitionId: WorkflowAutomationDefinitionRefV1StringSchema,
     owner: z.nullable(ArtifactOwnerV1Schema),
   })),
+  /** The versions of the named Workflow, and of those inside it, that this Trigger's sealed start holds. */
+  armedWorkflow: z.optional(ArmedWorkflowVersionsV1Schema),
   /** Preset selected when this Trigger was saved, including whose it is. */
   presetTarget: z.optional(z.strictObject({
     homeId: z.string().check(z.minLength(1)),

@@ -36,6 +36,7 @@ import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBr
   type PrivateProvisionBrokerArmV1, type PrivateProvisionBrokerPublicKeyV1 } from '../machines/managed/privateProvisionBrokerV1.js';
 import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey,
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { ArmedWorkflowCopyV1Schema } from '../workflows/armedWorkflowCopyV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
@@ -91,6 +92,8 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
   v: z.literal(1),
   scope: armMaterialScopeSchema,
   definition: AutomationStoredWorkflowDefinitionV2ReadSchema,
+  /** The Workflow this start runs, for a computer that can't open the person's Library. */
+  workflowCopy: z.optional(ArmedWorkflowCopyV1Schema),
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
   runKeyCensus: runKeyCensusProjectionSchema,
   scopedPreset: z.optional(z.extend(ManagedMachinePresetRevisionV1Schema, {
@@ -120,6 +123,7 @@ export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{
     presetTarget: Readonly<{ homeId: string; presetId: string }>;
     content: ArmedWorkflowRunMaterialV1['definition'];
   }>;
+  workflowCopy?: ArmedWorkflowRunMaterialV1['workflowCopy'];
   /**
    * The Home's preset row. A Home from before the Setup counter omits `setupRevision`; a device arm doesn't
    * need it, but a scoped copy must match an exact pin, so such a row never projects one.
@@ -143,6 +147,7 @@ export function projectArmedWorkflowRunMaterialV1(input: ProjectArmedWorkflowRun
     scope: { homeId, presetId, accountId: input.accountId, armingGrantId: input.armingGrantId,
       automationId: definition.automationId, templateVersion: definition.templateVersion },
     definition: definition.content,
+    ...(input.workflowCopy ? { workflowCopy: input.workflowCopy } : {}),
     launchFacts: projectWorkflowMaterializationLaunchFacts(input.settings),
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId,
       ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness, ownerWriteRecipient: runKeyCensus.ownerWriteRecipient },
@@ -430,6 +435,7 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   automationRunId: z.string().check(z.minLength(1)),
   accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
   definition: AutomationStoredWorkflowDefinitionV2ReadSchema,
+  workflowCopy: z.optional(ArmedWorkflowCopyV1Schema),
   triggerEvidence: z.nullable(StrictJsonValueSchema),
   triggerDefinition: z.nullable(StrictJsonValueSchema),
   resources: z.array(selectedResourceSchema),
@@ -499,6 +505,7 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
     return await input.use({
       v: 1, accountId, automationId, templateVersion, armingGrantId, runId, automationRunId: runId, accountCurrentness,
       definition: material.definition, launchFacts: material.launchFacts,
+      ...(material.workflowCopy ? { workflowCopy: material.workflowCopy } : {}),
       triggerEvidence: trigger?.evidence ?? null, triggerDefinition: trigger?.triggerApproval ?? null,
       resources: [], runDataKey, recipientKeyEnvelopes: [owner], ownerWriteRecipient,
       ...(setsUp ? { creationSetup: { setup, preset: { id: scopedPreset!.id, revision: scopedPreset!.revision,

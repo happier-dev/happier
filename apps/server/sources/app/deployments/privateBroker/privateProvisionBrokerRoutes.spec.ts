@@ -13,6 +13,7 @@ import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automati
 import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { openMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import {
     createPrivateProvisionBrokerArmSigningInputV1, signPrivateProvisionBrokerArmWithdrawalV1, PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
@@ -464,7 +465,15 @@ describe('private provision broker arm route', () => {
             }
             const owner = home ? await createRotatedE2eeAccount({ seed: 82 }) : undefined;
             const accountId = owner?.accountId ?? 'account-a';
-            const { arm, reference, scheduledFor, runId, operationId, managedId } = await createSignedArm({
+            // A saved Workflow with another one inside, as the person's device opened both.
+            const [savedRef, insideRef] = [randomUUID(), randomUUID()];
+            const version = (blocks: readonly unknown[]) => ({ definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks }),
+                revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person' as const, accountId } });
+            const workflowCopy = {
+                target: { ref: savedRef, metadata: { title: 'Nightly' }, ...version([{ kind: 'workflow', id: 'inside', workflowRef: insideRef, input: {} }]) },
+                children: { [insideRef]: version([{ kind: 'wait', id: 'inner', document: { text: 'Wait', references: [], attachments: [] } }]) },
+            };
+            const { arm, reference, scheduledFor, runId, operationId, managedId } = await createSignedArm({ workflowCopy,
                 brokerId, homeId, accountId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey,
                 privateKey: brokerKey.secretKey, recoverySecret, scheduledAt: Date.now() - 1_000,
             });
@@ -1038,7 +1047,7 @@ describe('private provision broker arm route', () => {
             const opened = await openMachineSecretGrantBoxV1({ sealedContent: delivery.sealedContent,
                 recipientXWingSeed: installationRecipient.secretKey, context: automationRunGrantXWingContextV1(delivery) });
             expect(opened && readRestrictedWorkflowRunClaimPlaintext(opened, delivery)).toMatchObject({
-                accountId, runId, automationRunId: runId, definition: { inlineDefinition: { blocks: [{ id: 'wait' }] } },
+                accountId, runId, automationRunId: runId, definition: { inlineDefinition: { blocks: [{ id: 'wait' }] } }, workflowCopy,
                 recipientKeyEnvelopes: [{ recipientAccountId: accountId }],
             });
             expect(receipt.expiresAt).toBeLessThan(request.leaseExpiresAt);

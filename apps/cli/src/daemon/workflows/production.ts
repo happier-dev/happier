@@ -61,6 +61,8 @@ import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/wo
 import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import type { ArmedWorkflowCopyV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readTriggerTargetV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -2116,7 +2118,8 @@ export type WorkflowTriggerClaimSource =
   | Readonly<{ kind: 'inline'; definition: WorkflowDefinitionV1 }>
   | Readonly<{ kind: 'catalog'; definition: WorkflowDefinitionV1; ref: string; version: number | string;
     metadata?: WorkflowDefinitionMetadataV1 }>
-  | Readonly<{ kind: 'saved' } & Awaited<ReturnType<ReturnType<typeof createWorkflowDefinitionActions>['get']>>>;
+  | Readonly<{ kind: 'saved' } & Pick<Awaited<ReturnType<ReturnType<typeof createWorkflowDefinitionActions>['get']>>,
+    'definitionId' | 'revision' | 'definition' | 'metadata' | 'savedBy'>>;
 
 export type WorkflowTriggerAdmissionRefusal = Readonly<{
   state: 'failed' | 'skipped';
@@ -2148,6 +2151,18 @@ const openTriggerArtifactStore = (credentials: StoredCredentials, encryption: Wo
   resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }),
   getAccountEncryptionMode: async () => encryption.witness.mode,
 });
+
+/** On a computer that can't open the person's Library: the version their device put into the sealed start, and no other. */
+function readArmedWorkflowClaimSource(target: TriggerTargetV1, copy: ArmedWorkflowCopyV1 | undefined): WorkflowTriggerClaimSource | null {
+  if (target.kind === 'inline') return { kind: 'inline', definition: target.definition };
+  if (copy?.target?.ref !== target.ref) return null;
+  const { definition, metadata, revision, savedBy, version } = copy.target;
+  const ref = parseWorkflowDefinitionRefV1(target.ref);
+  if (ref?.kind === 'artifact') return revision && metadata
+    ? { kind: 'saved', definitionId: ref.artifactId, revision, definition, metadata, ...(savedBy ? { savedBy } : {}) } : null;
+  return version === undefined ? null
+    : { kind: 'catalog', ref: target.ref, version, definition, ...(metadata ? { metadata } : {}) };
+}
 
 /** Resolves current source bytes through the existing Artifact/definition owner; E7 owns materialization. */
 export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
@@ -2624,8 +2639,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let source: WorkflowTriggerClaimSource | null;
       try {
         if (restricted) {
-          if (target.target.kind !== 'inline' || savedPreview) return refuse('source', 'source_unavailable');
-          source = { kind: 'inline', definition: target.target.definition };
+          if (savedPreview) return refuse('source', 'source_unavailable');
+          source = readArmedWorkflowClaimSource(target.target, restricted.workflowCopy);
+          if (!source) return refuse('source', WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1);
         } else if (savedPreview) {
           const encrypted = accountEncryption?.witness.mode !== 'plain';
           if (encrypted && !savedPreview.owner) return refuse('preview_source', WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1);
@@ -2821,9 +2837,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         created = await materializeWorkflowAcceptedSnapshotV1({
           definition: source.definition,
           ...host,
-          ...(restricted ? { sessionContentPlacement: 'restricted' as const } : {}),
-          // A Run that only ends with its setup's failure starts nothing on this computer.
-          ...(claim.creationSetupFailure === undefined ? {} : { effects: { ...host.effects, resolveTargetAvailability: async () => true } }),
+          ...(restricted ? { sessionContentPlacement: 'restricted' as const, effects: { ...host.effects,
+            readWorkflowDefinition: async ref => {
+              const sourceKey = formatWorkflowDefinitionRefV1(ref);
+              const child = restricted.workflowCopy?.children[sourceKey];
+              return child ? { ...child, sourceKey } : null;
+            },
+            // A Run that only ends with its setup's failure starts nothing on this computer.
+            ...(claim.creationSetupFailure === undefined ? {} : { resolveTargetAvailability: async () => true }) } } : {}),
           roleOverrides: storedDefinition.data.roleOverrides,
           admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf,
             ...(eventOccurrence ? { eventOccurrence } : {}) },

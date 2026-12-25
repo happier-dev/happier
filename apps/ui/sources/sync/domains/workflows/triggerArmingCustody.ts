@@ -15,11 +15,14 @@ import { WorkflowActionError } from './workflowActionError';
 export type TriggerArmingPreset = Pick<ManagedMachinePresetV1, 'owner' | 'controller' | 'controllerPoolId' | 'contentEncryptionMode'>;
 
 /** The sealed projection from one save's admitted preset read, bound to the reading Account. */
-export type WorkflowTriggerArmingPreset = Readonly<{
+type ObservedTriggerArmingPreset = Readonly<{
     accountId: string;
     custody: 'hosted' | 'device';
     preset: PrepareHostedWorkflowAutomationArmV1Input['preset'];
 }>;
+
+/** How a save seals its start: with the preset it has just read, or as a renewal this device does by itself. */
+export type WorkflowTriggerArmingPreset = ObservedTriggerArmingPreset | Readonly<{ renewal: true }>;
 
 /** A preset with a controller, before the save: the captured Account decides own or Team when it verifies that controller. */
 export type PendingDeviceArmingPlacement = Readonly<{ kind: 'device' }>;
@@ -46,7 +49,7 @@ export async function readWorkflowTriggerArmingPreset(
     project: WorkflowRunsOnTargetV1 | undefined,
     scope: ServerAccountScope | null,
     signal?: AbortSignal,
-): Promise<WorkflowTriggerArmingPreset | undefined> {
+): Promise<ObservedTriggerArmingPreset | undefined> {
     const placement = project?.sessionPlacement;
     // A preset on another Home has no arm here; the arm adapter signs only for the saving Home.
     if (placement?.kind !== 'preset' || !scope

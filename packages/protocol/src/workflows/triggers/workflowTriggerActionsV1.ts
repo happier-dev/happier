@@ -530,6 +530,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   scheduleHolds: z.ZodMiniOptional<z.ZodMiniArray<typeof AutomationScheduleHoldV1Schema>>;
   sourceSavedBy: z.ZodMiniOptional<typeof WorkflowDefinitionSavedByV1Schema>;
   sourceSavedAt: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+  armedWorkflowOutdated: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   automationId: ProtocolZodSchema<string, string>;
   revision: typeof Revision;
   enabled: z.ZodMiniBoolean<boolean>;
@@ -587,6 +588,8 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   /** Current saved definition provenance, never an occurrence's accepted source. Display only. */
   sourceSavedBy: z.optional(WorkflowDefinitionSavedByV1Schema),
   sourceSavedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  /** The sealed start holds an older version of the Workflow, or of one inside it, than this device just opened. */
+  armedWorkflowOutdated: z.optional(z.literal(true)),
   automationId: asProtocolZod(AutomationIdV1Schema), revision: Revision, enabled: z.boolean(),
   scopeSessionId: zMini.optional(zMini.nullable(asProtocolZod(SessionIdSchema))),
   health: z.enum(['available', 'source_unavailable']),

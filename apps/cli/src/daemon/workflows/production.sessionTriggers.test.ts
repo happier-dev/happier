@@ -312,19 +312,29 @@ describe('scoped workflow claim admission', () => {
   it.each([
     { mode: 'controller', step: 'wait' }, { mode: 'hosted', step: 'wait' },
     { mode: 'hosted', step: 'readsSession' }, { mode: 'hosted', step: 'action' }, { mode: 'hosted', step: 'workflow' },
-    { mode: 'hosted', step: 'savedWorkflow' },
+    { mode: 'hosted', step: 'savedWorkflow' }, { mode: 'hosted', step: 'savedElsewhere' }, { mode: 'hosted', step: 'workflowWithAction' },
   ] as const)('admits only content-free Restricted routing with its scoped key ($mode, $step)', async ({ mode, step }) => {
-    const refused = { wait: undefined, savedWorkflow: { reason: 'source_unavailable' },
+    const refused = { wait: undefined, workflow: undefined, savedWorkflow: undefined,
+      savedElsewhere: { reason: 'workflow_trigger_target_save_required' },
       readsSession: { reason: 'placement_requires_session_machine', blockId: 'read-session' },
       action: { reason: 'placement_cannot_run_step', blockId: 'list-projects' },
-      workflow: { reason: 'placement_cannot_run_step', blockId: 'child' } }[step];
+      workflowWithAction: { reason: 'placement_cannot_run_step', blockId: 'list-projects' } }[step];
+    const wait = [{ kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } }];
+    const action = [{ kind: 'action', id: 'list-projects', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }];
+    const savedRef = '11111111-1111-4111-8111-111111111111';
+    const child = [{ kind: 'workflow', id: 'child', workflowRef: savedRef, input: {} }];
+    const savedWorkflow = step === 'savedWorkflow' || step === 'savedElsewhere';
+    // What the person's device put into the sealed start. This computer has no other way to read a saved Workflow.
+    const savedVersion = { definition: { version: 1, inputs: savedWorkflow ? [{ name: 'sourceSessionId', valueType: 'string', required: true }] : [],
+      defaults: {}, blocks: step === 'workflowWithAction' ? action : wait }, revision: { headerVersion: 3, bodyVersion: 2 },
+    savedBy: { kind: 'person', accountId } };
+    const workflowCopy = step === 'savedWorkflow' ? { target: { ref: savedRef, metadata: { title: 'Nightly check' }, ...savedVersion }, children: {} }
+      : step === 'workflow' || step === 'workflowWithAction' ? { children: { [savedRef]: savedVersion } } : undefined;
     const blocks = {
-      wait: [{ kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } }],
+      wait,
       readsSession: [{ kind: 'action', id: 'read-session', actionId: 'session.status.get',
         input: { sessionId: { kind: 'origin_session_id' }, live: { kind: 'literal', value: true } } }],
-      action: [{ kind: 'action', id: 'list-projects', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }],
-      workflow: [{ kind: 'workflow', id: 'child', workflowRef: '11111111-1111-4111-8111-111111111111', input: {} }],
-      savedWorkflow: [],
+      action, workflow: child, workflowWithAction: child, savedWorkflow: [], savedElsewhere: [],
     }[step];
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
     const runDataKey = new Uint8Array(32).fill(5);
@@ -340,9 +350,9 @@ describe('scoped workflow claim admission', () => {
         evidence: { ...evidence, v: 1, kind: 'sessionLifecycle', occurredAt, facts: { attentionKind } } }),
     });
     const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
-      ...(step === 'savedWorkflow' ? { workflowTarget: { workflowDefinitionId: 'builtin:review-and-converge', owner: null } }
+      ...(savedWorkflow ? { workflowTarget: { workflowDefinitionId: savedRef, owner: { kind: 'account', accountId } } }
         : { inlineDefinition: { version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks } }),
-      workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+      workspace: { directory: tmpdir() }, executionTarget: { kind: 'session' },
     });
     const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId, installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
       managedId: 'allocation', runId, automationRunId: runId, automationId: 'automation-1',
@@ -365,7 +375,7 @@ describe('scoped workflow claim admission', () => {
       randomBytes: getRandomBytes, context: automationRunGrantXWingContextV1(scope),
       plaintext: new TextEncoder().encode(JSON.stringify({ v: 1, accountId, runId, automationRunId: runId,
         automationId: scope.automationId, templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId,
-        accountCurrentness: witness, definition, triggerEvidence: null, triggerDefinition: null,
+        accountCurrentness: witness, definition, ...(workflowCopy ? { workflowCopy } : {}), triggerEvidence: null, triggerDefinition: null,
         resources: [], runDataKey: encodeBase64(runDataKey), recipientKeyEnvelopes,
         ownerWriteRecipient,
         launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
@@ -386,7 +396,7 @@ describe('scoped workflow claim admission', () => {
         });
         if (!delegation) throw new Error('Expected the Home arming delegation');
         const delivery = await useArmedWorkflowRunClaimV1({
-          material: { v: 1, scope: { homeId, accountId, automationId, templateVersion, armingGrantId, presetId: 'preset' }, definition,
+          material: { v: 1, scope: { homeId, accountId, automationId, templateVersion, armingGrantId, presetId: 'preset' }, definition, ...(workflowCopy ? { workflowCopy } : {}),
             launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
             runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: witness, ownerWriteRecipient } },
           runId, accountCurrentness: witness, runDataKey: runDataKey.slice(), randomBytes: getRandomBytes,
@@ -424,7 +434,9 @@ describe('scoped workflow claim admission', () => {
           envelope: parseWorkflowStoredContentEnvelopeV1(operation.acceptedEnvelope),
         });
         expect(opened).toMatchObject({ kind: 'available', content: {
-          definition: definition.inlineDefinition, source: { kind: 'automation', automationId: scope.automationId },
+          ...(step === 'savedWorkflow' ? { definition: { blocks: [{ id: 'approval' }] }, source: { kind: 'automation', automationId: scope.automationId,
+              definitionId: savedRef, revision: savedVersion.revision, savedBy: savedVersion.savedBy } }
+            : { definition: definition.inlineDefinition, source: { kind: 'automation', automationId: scope.automationId } }),
           inputs: { sourceSessionId: evidence.sourceSessionId }, origin: { originSessionId: evidence.sourceSessionId },
         } });
       }
@@ -445,10 +457,17 @@ describe('scoped workflow claim admission', () => {
         };
       },
       prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
-        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        workspaceTarget: { project: { machineId, directory: tmpdir(), checkoutRootPath: tmpdir() } },
       }),
       storage: { execute, observeChanges: storage.observeChanges },
     });
+    if (step === 'workflow') {
+      // A child looks at its folder again before its first step.
+      const scm = await pluginReloadController.acquireRuntimeRegistry({
+        resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ pluginIds: ['happier.scm.backend.git'] }),
+      });
+      onTestFinished(() => scm.release());
+    }
     const { createInstalledRestrictedWorkflowFirstStartWorker, runInstalledRestrictedWorkflowFirstStart } =
       await import('./runInstalledRestrictedWorkflowFirstStart');
     const loadInstallationXWingSeed = vi.fn(async () => seed.slice());
@@ -458,7 +477,7 @@ describe('scoped workflow claim admission', () => {
         leaseExpiresAt: Date.now() + 30_000, triggerId, causeWorkDepth: 0, cause,
         executionInputEnvelope: '{"t":"encrypted","c":"admitted-definition"}', resultDelivery: { kind: 'none' as const } },
       automation: { id: scope.automationId, name: 'Restricted fixture', enabled: true,
-        ...(step === 'savedWorkflow' ? { workflowDefinitionId: 'builtin:review-and-converge' } : {}) },
+        ...(savedWorkflow ? { workflowDefinitionId: savedRef } : {}) },
       ...(hostedGrant ? { restrictedRunGrant: hostedGrant } : {}),
     }));
     const start = { serverId: 'server-1', homeId: scope.homeId, accountId, machineId, installationId: scope.installationId,

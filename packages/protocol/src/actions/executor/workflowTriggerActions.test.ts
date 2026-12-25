@@ -536,7 +536,6 @@ it.each([
     execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } }],
   ['create', 'an Action', 'placement_cannot_run_step', { kind: 'action', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }],
   ['rearm', 'an Action', 'placement_cannot_run_step', { kind: 'action', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }],
-  ['create', 'another Workflow', 'placement_cannot_run_step', { kind: 'workflow', workflowRef: '11111111-1111-4111-8111-111111111111', input: {} }],
 ] as const)('refuses to %s a Restricted Automation with a step that needs %s', async (operation, _needs, code, step) => {
   const f = fixture();
   const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({
@@ -560,6 +559,81 @@ it.each([
   expect(refusal).toMatchObject({ ok: false, errorCode: code, details: { blockId: 'cannot-run' } });
   expect(prepareArm).not.toHaveBeenCalled();
   expect([...f.rows.entries()]).toEqual(before);
+});
+
+it('seals the Workflows a trigger runs as this save opened them, and says when one has a newer version', async () => {
+  const f = fixture();
+  const savedBy = { kind: 'person', accountId: 'owner' } as const;
+  f.saveSourceAs(savedBy, 100);
+  const prepareArm = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>();
+  const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const hosted = { homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'preset' };
+  // The arm's own checks belong to its signer; here it answers for the exact trigger it was asked to seal.
+  prepareArm.mockImplementation(async input => ({ issuerMode: 'hosted_escrow', automationId: input.automationId,
+    templateVersion: input.templateVersion, homeId: hosted.homeId } as unknown as Awaited<ReturnType<typeof prepareArm>>));
+  const { set } = await actions.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+    blocks: [{ kind: 'workflow', id: 'child', workflowRef: workflow, input: {} }] }) }, trigger, armingCustody: 'hosted',
+  project: { directory: '~', sessionPlacement: { kind: 'preset', ...hosted } } }, caller);
+  expect(prepareArm.mock.calls[0]![0]).toMatchObject({ workflowCopy: {
+    children: { [workflow]: { definition, revision: { bodyVersion: 2 }, savedBy } } } });
+
+  // The Home reads a sealed start back beside the trigger that has one.
+  const read = async () => {
+    f.rows.set(set.automationId, { ...f.rows.get(set.automationId)!, arming: { kind: 'hosted', scope: 'own' } });
+    return (await actions.list({ automationId: set.automationId })).sets[0]!;
+  };
+  expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+  f.saveSourceAs(savedBy, 200);
+  const outdated = await read();
+  expect(outdated).toMatchObject({ armedWorkflowOutdated: true });
+  await actions.update({ automationId: set.automationId, expectedRevision: outdated.revision, patch: {}, armingCustody: 'hosted' }, caller);
+  expect(prepareArm.mock.calls[1]![0]).toMatchObject({ workflowCopy: { children: { [workflow]: { revision: { bodyVersion: 3 } } } },
+    replacedWorkflow: { bodyVersions: { [workflow]: 2 } } });
+  expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+});
+
+it('renews a sealed start by itself only for whoever held it when the person saved it', async () => {
+  const f = fixture();
+  const savedBy = { kind: 'person', accountId: 'owner' } as const;
+  f.saveSourceAs(savedBy, 100);
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const preset = { homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'preset' };
+  const computer = (machineId: string, installationId = `${machineId}-installation`, accountId = 'owner') => ({
+    armingDelegation: { delegate: { kind: 'teamController', accountId, machineId, installationId } } });
+  let holder: object = computer('first');
+  // Signing is the boundary: the preset, as the Home shows it now, decides whom a start would be sealed for.
+  const prepareArm: NonNullable<WorkflowTriggerActionsDependencies['prepareArm']> = async input => ({ automationId: input.automationId,
+    templateVersion: input.templateVersion, homeId: preset.homeId, ...holder } as unknown as Awaited<ReturnType<typeof prepareArm>>);
+  const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm });
+  const renewal = createWorkflowTriggerActions({ ...f.deps, prepareArm, automaticRenewal: { accountId: 'owner' } });
+  const { set } = await actions.add({ target: { kind: 'workflow', ref: workflow }, trigger, armingCustody: 'device',
+    project: { directory: '~', sessionPlacement: { kind: 'preset', ...preset } } }, caller);
+  const read = () => f.rows.get(set.automationId)!;
+  const save = (by: typeof actions, armingCustody: 'device' | 'hosted') =>
+    by.update({ automationId: set.automationId, expectedRevision: read().templateVersion, patch: {}, armingCustody }, caller);
+
+  f.saveSourceAs(savedBy, 200);
+  await save(renewal, 'device');
+  for (const [other, custody] of [[computer('second'), 'device'], [computer('first', 'reinstalled'), 'device'],
+    [computer('first', undefined, 'stranger'), 'device'],
+    [{ issuerMode: 'hosted_escrow' }, 'hosted']] as const) {
+    holder = other;
+    const before = read();
+    await expect(save(renewal, custody)).rejects.toMatchObject({ code: 'automation_rearm_required' });
+    expect(read()).toBe(before);
+  }
+  // The person themselves may move it, and from then on it is renewed there.
+  holder = computer('second');
+  await save(actions, 'device');
+  await save(renewal, 'device');
+  holder = computer('first');
+  await expect(save(renewal, 'device')).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  // Only the Home says whose keys belong to another Account's computer, so there the person's own save is needed each time.
+  holder = computer('shared', undefined, 'teammate');
+  await save(actions, 'device');
+  await expect(save(renewal, 'device')).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  await save(actions, 'device');
 });
 
 describe('a Workflow a Broker may start while every device is off', () => {
@@ -629,6 +703,28 @@ describe('a Workflow a Broker may start while every device is off', () => {
     expect(broker.off).toEqual(['arm-1']);
     expect(reference()).toMatchObject({ armId: 'arm-2' });
   });
+
+  it.each([['never arrived', false], ['arrived but its answer was lost', true]] as const)(
+    'leaves a Workflow on and unchanged when it renews by itself and the withdrawal %s, and renews it at the next try', async (_case, arrived) => {
+      const { f, actions: _actions, broker, prepareArm, read, reference, saved } = await signed({ workflow });
+      let answered = false;
+      const renewal = createWorkflowTriggerActions({ ...f.deps, prepareArm, automaticRenewal: { accountId: 'owner' }, withdrawPrivateProvisionArm: async arm => {
+        if (answered || arrived) broker.off.push(arm.armId);
+        if (!answered) throw new Error('broker_unavailable');
+      } });
+      const before = read();
+      const renew = () => renewal.update({ automationId: saved.set.automationId, expectedRevision: read()!.templateVersion, patch: {}, armingCustody: 'hosted' }, caller);
+      await expect(renew()).rejects.toMatchObject({ code: 'automation_not_turned_off' });
+      expect(read()).toBe(before);
+      expect(read()!.enabled).toBe(true);
+
+      answered = true;
+      await renew();
+      expect(new Set(broker.off)).toEqual(new Set(['arm-1']));
+      expect(reference()).toMatchObject({ armId: 'arm-3' });
+      expect(prepareArm.mock.lastCall![0]).toMatchObject({ armingIssuer: 'private_provision_broker', workflowCopy: { target: { ref: workflow } } });
+      expect(read()!.enabled).toBe(true);
+    });
 
   it.each(['switched off', 'edited', 'deleted', 'deleted with its saved Workflow', 'no longer allowed'] as const)(
     'stays marked as not turned off while the Broker cannot answer after it was %s, and ends at the next try', async change => {

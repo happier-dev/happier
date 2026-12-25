@@ -1177,6 +1177,29 @@ when either cannot be read or opened it refuses with
 An encrypted settings copy doesn't prove it is the newest one: a Home could
 answer with an older copy from while the person had it on.
 
+On an encrypted Account the arm's material carries `workflowCopy`
+(`ArmedWorkflowCopyV1`): the saved Workflow the trigger names and every Workflow
+inside it, each with its revision and who saved it. The computer that starts the
+Run can't open the person's Library, so it runs exactly these versions. Paired
+controller, Home and Broker pass the copy on through
+`useArmedWorkflowRunClaimV1`; it can't be changed apart from the signed arm.
+The App renews the copy when it reads the triggers after a Workflow changed. A
+renewal without the person takes only versions their Account or their own Agent
+saved (`isWorkflowVersionOfOwnerV1`, with `readArtifactSavedByV1` deciding whom a
+version may name). A device never replaces a version with one whose number is
+older; the number itself is the Home's word, so a Home could show an older body
+of the person's own under a newer number. The renewed arm goes only to whoever
+held the last one the person saved: the same computer and installation of the
+person's own Account, whose keys are checked with the person's own key, the Home
+or the same Broker. That holder (`armedWorkflow.holder`) is kept in the trigger's
+own encrypted content, so a changed preset doesn't move the start. The keys of
+another Account's computer, such as a Team's, come from the Home, so an arm held
+there is never renewed without the person. Two limits remain: a dishonest Home can
+show an older trigger of the person's own, and somebody holding a replaced recovery
+key could, together with the Home, still write trigger content that a renewal takes.
+If anything doesn't qualify, the arm keeps its version and the trigger list
+reports `armedWorkflowOutdated` until the person saves it.
+
 `account.encryption.hostedWorkflows.set` changes both. The Allow is written
 after the Home's setting and cleared before it. If only one write succeeds, the
 app says the change is half saved, refuses new arms and offers both answers

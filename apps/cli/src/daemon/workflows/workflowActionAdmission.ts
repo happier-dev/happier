@@ -6,6 +6,7 @@ import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
   type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { admitHeldWorkflowRunEncryptionV1, resolveWorkflowRunDataKeyV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
@@ -137,8 +138,8 @@ export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1,
   if (source.kind === 'repo' || accepted.origin?.triggerAsks) return false;
   const savedBy = source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
     : source.kind === 'inline' && source.sourceArtifactId !== undefined ? source.sourceSavedBy ?? null : undefined;
-  return (savedBy === undefined || savedBy?.accountId === ownerAccountId) && (sourceKey === '$root'
-    || frozenChildrenSavedBy !== undefined && Object.values(frozenChildrenSavedBy).every(child => child?.accountId === ownerAccountId));
+  const children = sourceKey === '$root' ? [] : frozenChildrenSavedBy === undefined ? [null] : Object.values(frozenChildrenSavedBy);
+  return isWorkflowVersionOfOwnerV1([...(savedBy === undefined ? [] : [savedBy]), ...children], ownerAccountId);
 }
 
 /**

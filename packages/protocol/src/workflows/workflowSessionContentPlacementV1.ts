@@ -44,9 +44,9 @@ export function readWorkflowSessionContentPlacementRefusalV1(
     const blockId = readWorkflowContextConsumerV1(definition, 'session_content');
     if (blockId !== undefined) return { code: 'placement_requires_session_machine', blockId };
     if (placement !== 'restricted') continue;
-    // Restricted first runs have no Session Preset catalog reader, no contract of a built-in Action and no other Workflow.
+    // Restricted first runs have no Session Preset catalog reader, and no contract of a built-in Action.
     for (const leaf of collectWorkflowLeavesV1(definition)) {
-      if (leaf.kind === 'workflow' || leaf.kind === 'action' && ActionIdSchema.safeParse(leaf.actionId).success)
+      if (leaf.kind === 'action' && ActionIdSchema.safeParse(leaf.actionId).success)
         return { code: 'placement_cannot_run_step', blockId: leaf.id };
       if (leaf.kind !== 'step') continue;
       const { selection } = resolveWorkflowStepSelectionV1({ defaults: definition.defaults, step: leaf.execution, purpose: 'authoring' });

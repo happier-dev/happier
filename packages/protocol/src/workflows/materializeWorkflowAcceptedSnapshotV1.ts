@@ -43,6 +43,8 @@ import { listWorkflowActionFieldReferencesV1, listWorkflowActionTextInputIndexes
   renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from './workflowActionTextV1.js';
 import { collectWorkflowLeavesV1 as leavesOf, deriveWorkflowDestinationsV1, readWorkflowLeafTargetSessionIdsV1 } from './workflowDestinationsV1.js';
 import type { WorkflowSessionContentPlacementRefusalV1, WorkflowTargetUnavailableDetailsV1 } from './workflowProgressV1.js';
+import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
+import type { WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 import { readWorkflowContextConsumerV1, readWorkflowSessionContentPlacementRefusalV1, type WorkflowSessionContentPlacementV1 } from './workflowSessionContentPlacementV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { mergeSessionStartAutomationsV1, prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1 } from '../sessions/creation/resolveSessionStartV1.js';
@@ -553,6 +555,32 @@ type WorkflowDefinitionForestInput = Readonly<{
   readChild?: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown; savedBy?: WorkflowDefinitionSavedByV1 | null }> | null>;
 }>;
 
+/**
+ * The copy of a Workflow and every Workflow inside it that a trigger's sealed start carries. Reads the same source graph as the
+ * start itself, so a child the device can't open is named by the step that uses it.
+ */
+export async function readArmedWorkflowCopyV1(input: Readonly<{
+  definition: WorkflowDefinitionV1;
+  target?: Omit<NonNullable<ArmedWorkflowCopyV1['target']>, 'definition'>;
+  readChild: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<Omit<ArmedWorkflowCopyV1['children'][string], 'definition'> & { definition: unknown }> | null>;
+}>): Promise<Readonly<{ ok: true; copy: ArmedWorkflowCopyV1 }> | WorkflowMaterializationFailure> {
+  const revisions = new Map<string, WorkflowArtifactRevisionV1 | undefined>();
+  const forest = await readWorkflowDefinitionForest({ root: input.definition, sourceRef: input.target?.ref,
+    readChild: async ref => {
+      const child = await input.readChild(ref);
+      revisions.set(formatWorkflowDefinitionRefV1(ref), child?.revision);
+      return child;
+    } });
+  if (!forest.ok) return forest;
+  const children: ArmedWorkflowCopyV1['children'] = {};
+  for (const [ref, definition] of forest.definitions) {
+    if (ref === '$root') continue;
+    const revision = revisions.get(ref);
+    children[ref] = { definition, ...(revision ? { revision, savedBy: forest.childSavedBy.get(ref) ?? null } : {}) };
+  }
+  return { ok: true, copy: { ...(input.target ? { target: { ...input.target, definition: input.definition } } : {}), children } };
+}
+
 async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, readChild }: WorkflowDefinitionForestInput):
   Promise<Readonly<{ ok: true; definitions: ReadonlyMap<string, WorkflowDefinitionV1>;
     /** Who saved each child that anyone with write access can change, null when unknown. Builtin and plugin children have none. */
@@ -591,8 +619,6 @@ async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, r
 /** Trigger Save validates the same source graph before persisting a placement without Session access. */
 export async function validateWorkflowSessionContentPlacementV1(input: WorkflowDefinitionForestInput, placement: WorkflowSessionContentPlacementV1):
   Promise<WorkflowMaterializationErrorV1 | undefined> {
-  // A Restricted start reads no child, so its own steps decide.
-  if (placement === 'restricted') return readWorkflowSessionContentPlacementRefusalV1([input.root], placement);
   const forest = await readWorkflowDefinitionForest(input);
   return forest.ok ? readWorkflowSessionContentPlacementRefusalV1(forest.definitions.values(), placement) : forest.error;
 }
@@ -674,10 +700,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     : input.context.source.kind === 'catalog' ? input.context.source.ref
       : input.context.source.kind === 'repo' ? input.context.source.workflow
       : input.context.source.kind === 'automation' ? input.context.source.definitionId : undefined;
-  if (!replay && input.sessionContentPlacement === 'restricted') {
-    const refusal = readWorkflowSessionContentPlacementRefusalV1([root], input.sessionContentPlacement);
-    if (refusal) return { ok: false, error: refusal };
-  }
   const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext,
     readChild: replay ? async ref => {
       const key = formatWorkflowDefinitionRefV1(ref);
@@ -687,7 +709,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   });
   if (!forest.ok) return forest;
   const { definitions } = forest;
-  if (!replay && input.sessionContentPlacement === 'unavailable') {
+  if (!replay && input.sessionContentPlacement) {
     const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions.values(), input.sessionContentPlacement);
     if (refusal) return { ok: false, error: refusal };
   }

@@ -132,21 +132,23 @@ it('admits content-free attention routing but refuses a Session content read wit
   expect(await materialize({ definition: draft, context: shared.context, effects })).toMatchObject({ ok: true });
 });
 
-it('names the step a Restricted start cannot run before it reads any child Workflow', async () => {
+it('names the step a Restricted start cannot run, also inside the Workflow another one runs', async () => {
   const action = { kind: 'action', id: 'open-pr', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } };
   const child = { kind: 'workflow', id: 'child', workflowRef: '11111111-1111-4111-8111-111111111111', input: {} };
-  const readWorkflowDefinition = vi.fn(async () => null);
+  let childBlocks: readonly unknown[] = [definition.blocks[0], action];
+  const readWorkflowDefinition = async () => ({ definition: { ...definition, blocks: childBlocks } });
   const start = (blocks: readonly unknown[]) => ({ definition: { ...definition, blocks }, sessionContentPlacement: 'restricted' as const,
     effects: { resolveTargetAvailability: available, readWorkflowDefinition } });
   for (const [blocks, blockId] of [
     [[definition.blocks[0], action], 'open-pr'],
     [[{ kind: 'loop', id: 'twice', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [action] }], 'open-pr'],
-    [[child], 'child'],
+    [[child], 'open-pr'],
   ] as const) {
     expect(await materialize(start(blocks))).toEqual({ ok: false, error: { code: 'placement_cannot_run_step', blockId } });
   }
-  expect(readWorkflowDefinition).not.toHaveBeenCalled();
+  childBlocks = [definition.blocks[0]];
   await expect(materialize(start([definition.blocks[0]]))).resolves.toMatchObject({ ok: true });
+  await expect(materialize(start([child]))).resolves.toMatchObject({ ok: true });
 });
 
 it('admits a managed fresh Session without borrowing the Workflow Run directory', async () => {

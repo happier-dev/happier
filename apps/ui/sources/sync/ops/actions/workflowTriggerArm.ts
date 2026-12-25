@@ -7,6 +7,8 @@ import {
     selectAdmittedMachinePresetReadProjectionV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
+import { listArmedSavedWorkflowsV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
@@ -28,6 +30,7 @@ import { readHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCus
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 type PrepareArm = NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>;
+type WorkflowArmInput = Extract<Parameters<PrepareArm>[0], { presetTarget: object }>;
 type CustodyReadAccount = Parameters<typeof readHostedWorkflowCustody>[0] & {
     assertCurrent: LazyActionAccountContext['assertCurrent'];
 };
@@ -84,12 +87,20 @@ async function readHomeSealedArmingSettings(account: LazyActionAccountContext, s
  * An armed Workflow runs on a computer made for it, which opens only the Sessions its own Run starts. A step that
  * continues another Session would stop there with this same reason, so the person hears it while saving.
  */
-function requireStepsStartTheirSessions({ inlineDefinition, inputs }: Extract<Parameters<PrepareArm>[0], { presetTarget: object }>['context']): void {
-    const ids = inlineDefinition ? deriveWorkflowDestinationsV1({ definition: inlineDefinition, inputs }).targetSessionIds : [];
+function requireStepsStartTheirSessions({ workflowCopy, context: { inlineDefinition, inputs } }: WorkflowArmInput): void {
+    const definition = workflowCopy.target?.definition ?? inlineDefinition;
+    const ids = definition ? deriveWorkflowDestinationsV1({ definition, inputs }).targetSessionIds : [];
     if (ids.length === 0) return;
     const details: WorkflowConversationUnavailableDetailsV1 = { code: 'workflow_conversation_unavailable', reason: 'machine_mismatch',
         expected: { kind: 'session', ids }, observed: { kind: 'unavailable' } };
     throw Object.assign(new Error(details.code), { code: details.code, details });
+}
+
+/** Nobody pressed Save, so only versions the owner or their own Agent saved go along, and never an older one than the start holds. */
+function mayRenew({ workflowCopy, replacedWorkflow }: WorkflowArmInput, ownerAccountId: string): boolean {
+    const saved = listArmedSavedWorkflowsV1(workflowCopy);
+    return isWorkflowVersionOfOwnerV1(saved.map(({ savedBy }) => savedBy), ownerAccountId)
+        && saved.every(({ ref, bodyVersion }) => bodyVersion >= (replacedWorkflow?.bodyVersions[ref] ?? 0));
 }
 
 /**
@@ -109,9 +120,12 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     prepareBrokerArm: PrepareArm;
     observedPreset?: WorkflowTriggerArmingPreset;
 }>): PrepareArm {
-    const { account, runStorage, prepareBrokerArm, observedPreset } = params;
+    const { account, runStorage, prepareBrokerArm } = params;
+    const observedPreset = params.observedPreset && 'preset' in params.observedPreset ? params.observedPreset : undefined;
+    const renewal = params.observedPreset !== undefined && observedPreset === undefined;
     return async (input, signal) => {
-        if (input.presetTarget) requireStepsStartTheirSessions(input.context);
+        if (input.presetTarget) requireStepsStartTheirSessions(input);
+        if (renewal && (!input.presetTarget || !mayRenew(input, account.accountId))) return null;
         if (input.presetTarget && input.armingIssuer === 'private_provision_broker') {
             if (!canArmWorkflowAwayFromOwnComputers()) refuse('automation_hosted_escrow_not_supported');
             // The Broker's keys are held by Happier too: the same Allow decides before anything is sealed to them.
@@ -169,6 +183,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
             armingGrantId: randomUUID(),
             definition: { automationId: input.automationId, templateVersion: input.templateVersion,
                 presetTarget: { homeId, presetId }, content: input.context },
+            workflowCopy: input.workflowCopy,
             settings,
             runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
         };

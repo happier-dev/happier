@@ -299,6 +299,9 @@ export function createArtifactStoreBoundary(params: Readonly<{
         // semantic E2EE access alone never substitutes the owner's key bytes.
         return access && (access === 'owner' || row.encryptionMode === 'plain') ? { ...row, access } : null;
     };
+    /** An exact read also names the owner while nobody else wrote the content; a seeded row may say otherwise. */
+    const exactRow = (row: Artifact): Artifact => writtenByOthers.has(row.id) || Object.hasOwn(row, 'bodyWrittenBy') ? row
+        : { ...row, bodyWrittenBy: row.ownerAccountId };
     const writableRow = (row: Artifact | undefined, accountId: string): boolean => {
         const readable = row ? readableRow(row, accountId) : null;
         return readable !== null && readable.access !== 'view';
@@ -459,7 +462,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
                     if (!readable) return {
                         artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false,
                     };
-                    return { artifactId, ok: true, artifact: readable,
+                    return { artifactId, ok: true, artifact: exactRow(readable),
                         recipientCensus: readable.encryptionMode === 'plain' ? null : recipientCensus(readable, readable.access) };
                 }));
             }
@@ -580,7 +583,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
                 if (signInTeamId !== undefined) return Promise.resolve(json({ error: 'Artifact not found', signInTeamId }, 404));
                 if (!row || !accessFor(row, callerAccountId)) return Promise.resolve(json({ error: 'Artifact not found' }, 404));
                 const readable = readableRow(row, callerAccountId);
-                return Promise.resolve(readable ? json(readable) : json({ error: 'artifact_content_unavailable' }, 409));
+                return Promise.resolve(readable ? json(exactRow(readable)) : json({ error: 'artifact_content_unavailable' }, 409));
             }
             if (method === 'POST') return update(callerAccountId, artifactId, parseBody(init));
             return null;

@@ -2,9 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions";
-import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema, type AutomationArmingReadbackV1 } from "@happier-dev/protocol/automations/automationApiV3";
+import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionReconcileRequestSchema, type AutomationArmingReadbackV1 } from "@happier-dev/protocol/automations/automationApiV3";
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { WorkflowTriggerListResultV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
+import { reconcileAutomationDefinition } from "@/app/automations/automationCrudService";
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
@@ -13,10 +14,11 @@ import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { automationRoutes } from "./automationRoutes";
 
 const ARM_BYTES = "arm-bytes-never-read-back";
-const recipe = JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
-    v: 2, templateVersion: 1, triggerEvidence: null,
-    workflow: { t: "plain", v: { workspace: { directory: "/repo" }, executionTarget: { kind: "detached_run" } } },
-}));
+const recipeIn = (directory: string, templateVersion: number) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+    v: 2, templateVersion, triggerEvidence: null,
+    workflow: { t: "plain", v: { workspace: { directory }, executionTarget: { kind: "detached_run" } } },
+});
+const recipe = JSON.stringify(recipeIn("/repo", 1));
 
 /** Stored arm shapes reduced to the fields the readback distinguishes, each carrying bytes that must not come back. */
 function storedArm(kind: "hosted" | "broker" | "own" | "team", accountId: string) {
@@ -123,6 +125,25 @@ describe("saved arm readback", () => {
         const { armReads, sets } = await readArmings(accountId);
         expect([...ids.keys()].map(id => sets.get(id))).toEqual(Array.from({ length: count }, () => undefined));
         expect(armReads).toBe(1);
+    });
+
+    it.each(["switched off", "moved to another computer"] as const)("keeps nothing of a saved start once its trigger is %s", async (change) => {
+        const { accountId, ids } = await createAccountWithDefinitions(["hosted", "broker", "own", "team"]);
+        const other = await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), metadata: "{}" } });
+        for (const [automationId, arm] of ids) {
+            const { assignments, triggers } = await db.automation.findUniqueOrThrow({ where: { id: automationId },
+                include: { assignments: true, triggers: true } });
+            const moved = change === "moved to another computer";
+            await reconcileAutomationDefinition({ accountId, automationId, input: AutomationDefinitionReconcileRequestSchema.parse({
+                expectedTemplateVersion: 1, name: `Workflow ${arm}`, description: null, enabled: moved,
+                ...(moved ? { executionRecipe: recipeIn("/elsewhere", 2) } : {}),
+                assignments: [{ machineId: moved ? other.id : assignments[0]!.machineId, enabled: true }],
+                triggers: [{ kind: "existing", triggerId: triggers[0]!.id, expectedRevision: triggers[0]!.revision }], removedTriggers: [],
+            }) });
+            const row = await db.automation.findUniqueOrThrow({ where: { id: automationId } });
+            expect(row, arm).toMatchObject({ enabled: moved, templateVersion: 2, armedWorkflowGrant: null });
+            expect(JSON.stringify(row)).not.toContain(ARM_BYTES);
+        }
     });
 
     it("withdraws the signed-out Account's Home and Broker arms while keeping device and other Accounts' arms", async () => {

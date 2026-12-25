@@ -67,7 +67,7 @@ describe('Artifact store HTTP boundary', () => {
             const { created: wasCreated, ...readRow } = served;
             expect(wasCreated).toBe(true);
             expect(projectArtifactBoundaryReadRow(boundary.read(input.id)!)).toEqual(readRow);
-            expect(await (await boundary.handle(`/v1/artifacts/${input.id}`))!.json()).toEqual(boundary.read(input.id));
+            expect(await (await boundary.handle(`/v1/artifacts/${input.id}`))!.json()).toEqual({ ...boundary.read(input.id), bodyWrittenBy: 'owner' });
             if (mode === 'e2ee') {
                 const legacy = await boundary.handle('/v1/artifacts', { method: 'POST',
                     body: JSON.stringify({ ...input, id: 'legacy-prompt', kind: 'prompt' }) });
@@ -104,7 +104,7 @@ describe('Artifact store HTTP boundary', () => {
                 const item = result.items[index];
                 expect(item?.ok).toBe(true);
                 if (!item?.ok) throw new Error('Expected an authorized selected Artifact read');
-                expect(item.artifact).toEqual(projectArtifactBoundaryReadRow(boundary.read(id)!));
+                expect(item.artifact).toEqual({ ...projectArtifactBoundaryReadRow(boundary.read(id)!), bodyWrittenBy: 'owner' });
                 if (mode === 'plain') expect(item.recipientCensus).toBeNull();
                 else expect(item.recipientCensus).toMatchObject({ artifactId: id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee' });
             }
@@ -117,7 +117,7 @@ describe('Artifact store HTTP boundary', () => {
             boundary.seedAccountGrant('first', 'foreign', 'view');
             const granted = ArtifactReadBatchResponseV1Schema.parse(await (await read(['first']))!.json());
             if (mode === 'plain') expect(granted.items).toEqual([{ artifactId: 'first', ok: true,
-                artifact: { ...projectArtifactBoundaryReadRow(boundary.read('first')!), access: 'view' }, recipientCensus: null }]);
+                artifact: { ...projectArtifactBoundaryReadRow(boundary.read('first')!), access: 'view', bodyWrittenBy: 'owner' }, recipientCensus: null }]);
             else expect(granted.items).toEqual([{ artifactId: 'first', ok: false,
                 error: 'artifact_content_unavailable', status: 409, retryable: false }]);
             accountId = null;
@@ -224,7 +224,7 @@ describe('Artifact store HTTP boundary', () => {
         }
         accountId = 'account-a';
         expect(await (await boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify(createInput) }))!.json()).toEqual({ ...projectArtifactBoundaryReadRow(before!), created: false });
-        expect(await (await boundary.handle('/v1/artifacts/artifact-a'))!.json()).toEqual(before);
+        expect(await (await boundary.handle('/v1/artifacts/artifact-a'))!.json()).toEqual({ ...before, bodyWrittenBy: 'account-a' });
         expect((await boundary.handle('/v1/artifacts/artifact-a/revision/1/1', { method: 'DELETE' }))?.status).toBe(409);
         expect(boundary.read('artifact-a')).toEqual(before);
         expect(await (await boundary.handle('/v1/artifacts/artifact-a/revision/5/9', { method: 'DELETE' }))!.json()).toEqual({ success: true });

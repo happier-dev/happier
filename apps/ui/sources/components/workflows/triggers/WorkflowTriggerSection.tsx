@@ -331,6 +331,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         // A save arms only a set that is on; a set that is off says nothing keeps its access.
         off: props.set?.enabled === false || !rows.some(row => row.enabled),
         arming: props.draft.context?.project === undefined ? props.set?.arming : undefined,
+        outdated: props.set?.armedWorkflowOutdated,
         definition: props.definition,
         definitionSource: props.definitionSource,
     });

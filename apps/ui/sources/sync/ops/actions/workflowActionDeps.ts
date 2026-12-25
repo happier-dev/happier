@@ -537,6 +537,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         randomBytes: getRandomBytes,
     });
     const turnOffPrivateProvisionWorkflows = (signal?: AbortSignal) => triggers.turnOffPrivateProvisionWorkflows(signal ? { signal } : undefined);
+    const renewsTrigger = params.workflowTriggerArmingPreset !== undefined && 'renewal' in params.workflowTriggerArmingPreset;
     const triggers: ReturnType<typeof createAccountWorkflowTriggerActions> = createAccountWorkflowTriggerActions({
         preparePrivateGscSchedule: async ({ cloudGrowth, automationId, triggerId, triggerRevision, schedule, enrollment: suppliedEnrollment }, signal) => {
             account.assertCurrent();
@@ -587,6 +588,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             if ('cleanup' in result && result.cleanup) throw new Error(result.cleanup);
         },
         withdrawPrivateProvisionArm: (arm, signal) => withdrawProvisionArm(account, arm, signal),
+        ...(renewsTrigger ? { automaticRenewal: { accountId: account.accountId } } : {}),
         listContributedActionDefinitions: async (selection, caller, placement) => {
             const machineId = placement?.machineId
                 ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined);
@@ -609,7 +611,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             if (Platform.OS === 'web' || input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
                 || input.presetTarget.homeId !== account.serverIdentityId || input.context.visibleTeamId != null) return null;
             const { homeId, presetId } = input.presetTarget;
-            const { triggerId, trigger, definition, withdrawalPublicKey } = input.scheduled;
+            const { triggerId, trigger, withdrawalPublicKey } = input.scheduled;
             const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
             account.assertCurrent();
             if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });
@@ -644,7 +646,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return await prepareHostedWorkflowAutomationArmV1({ account, preset: { ...preset, recipientProjection }, signal,
                 material: { accountId: account.accountId, armingGrantId: randomUUID(),
                     definition: { automationId: input.automationId, templateVersion: input.templateVersion,
-                        presetTarget: input.presetTarget, content: { ...input.context, inlineDefinition: definition } },
+                        presetTarget: input.presetTarget, content: input.context },
+                    workflowCopy: input.workflowCopy,
                     settings,
                     runKeyCensus: { ownerAccountId: account.accountId, ownerAccountCurrentness: current.witness,
                         ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(owner.recipient.publicKey),

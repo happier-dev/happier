@@ -215,6 +215,8 @@ export function useTriggerPresetCustody(props: Readonly<{
   accountLifetime?: ServerAccountScopeLifetime | null;
   /** The saved set's arm, when the shown target is the saved one. */
   arming?: AutomationArmingReadbackV1;
+  /** The saved start holds an older version of the Workflow, or of one inside it. */
+  outdated?: boolean;
   /** Every trigger in the set is off, so a save withdraws the arm instead of requesting one. */
   off?: boolean;
   /** The steps the trigger starts: a draft source while they are being edited, else the saved ones. */
@@ -247,8 +249,9 @@ export function useTriggerPresetCustody(props: Readonly<{
     : setupRefusal ? t(SETUP_REFUSAL_KEYS[setupRefusal])
       : readStepRefusal(props.definitionSource?.get() ?? props.definition);
   const refusal = React.useSyncExternalStore(props.definitionSource?.subscribe ?? subscribeToNothing, readRefusal, readRefusal);
-  return refusal === null ? custody
-    : { value: t(readCustodyCopy('hosted-workflow', homeServerUrl).value), description: refusal, cannotStart: true, action: null };
+  if (refusal === null) return custody && savedArm && props.outdated
+    ? { ...custody, description: `${custody.description}\n${t('workflows.triggers.custody.olderVersion')}` } : custody;
+  return { value: t(readCustodyCopy('hosted-workflow', homeServerUrl).value), description: refusal, cannotStart: true, action: null };
 }
 
 /** The custody row for a trigger set that runs on a preset. */

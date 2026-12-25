@@ -42,9 +42,11 @@ import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflow
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { randomUUID } from '@/platform/randomUUID';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 
 const harness = createHomeGovernanceHarness();
@@ -65,6 +67,7 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
     await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { addWorkflowTrigger, listWorkflowTriggerSets, updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+const { createWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const { useSavedSecretCatalog } = await import('@/components/secrets/useSavedSecretCatalog');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
@@ -272,6 +275,23 @@ function storeHostedEscrow(serverId: string, enabled: boolean) {
         return { status: 204, body: null };
     } });
     return stored;
+}
+/** The person's Workflow library on this Home, with every version sealed by the App itself. */
+function serveSavedWorkflows(serverId: string) {
+    const store = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'e2ee' });
+    const answer = async (_input: unknown, request: Readonly<{ url: string; init: RequestInit | undefined }>) => {
+        const { pathname, search } = new URL(request.url);
+        const response = await store.handle(`${pathname}${search}`, request.init);
+        return { status: response?.status ?? 404, body: await response?.json() };
+    };
+    harness.answer(serverId, 'POST /v1/artifacts/read', { select: answer });
+    harness.answer(serverId, 'POST /v1/artifacts', { select: async (input, request) => {
+        const { id } = input as { id: string };
+        for (const path of [`GET /v1/artifacts/${id}`, `POST /v1/artifacts/${id}`, `GET /v1/artifacts/${id}/access/grants`,
+            `GET /v1/artifacts/${id}/access/recipients`]) harness.answer(serverId, path, { select: answer });
+        return answer(input, request);
+    } });
+    return store;
 }
 function answerHostedEscrow(serverId: string, answer: Parameters<typeof harness.answer>[2]) {
     harness.answer(serverId, `GET ${hostedEscrowPath}`, answer);
@@ -904,6 +924,159 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(alert).toHaveBeenCalledOnce();
         } finally {
             account.dispose();
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('gives the start the saved Workflows it runs, and renews it by itself only with versions of the owner', async () => {
+        const home = await createArmingHome();
+        const definitions = serveSavedWorkflows(home.serverId);
+        const steps = (text: string) => createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent',
+            identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }, blocks: [{ kind: 'step', id: 'ask',
+            document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
+        const [parentId, childId] = [randomUUID(), randomUUID()];
+        const metadata = (title: string) => ({ title });
+        const save = async (text: string) => {
+            const { bodyVersion, headerVersion } = definitions.read(childId)!;
+            await updateWorkflowDefinition({ definitionId: childId, expectedRevision: { bodyVersion: bodyVersion!, headerVersion },
+                definition: steps(text), metadata: metadata('Inside') });
+        };
+        const readTrigger = async () => (await listWorkflowTriggerSets({ scope: 'account_all' }))[0]!;
+        let automationId = '';
+        const renew = (expectedRevision: number) => updateWorkflowTrigger({ automationId, expectedRevision, armingCustody: 'hosted', patch: {} },
+            { confirmed: true, renewal: true });
+        const copyIn = (write: number) => readHostedArm(home.writes[write]!.input).material.workflowCopy;
+        try {
+            await createWorkflowDefinition({ definitionId: childId, definition: steps('first'), metadata: metadata('Inside') });
+            await createWorkflowDefinition({ definitionId: parentId, metadata: metadata('Nightly check'), definition: { ...steps('unused'),
+                blocks: [{ kind: 'workflow', id: 'child', workflowRef: childId, input: {} }] } });
+            const added = await addWorkflowTrigger({ target: { kind: 'workflow', ref: parentId },
+                project: { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset', homeId, presetId } }, trigger: schedule });
+            automationId = added.set.automationId;
+            home.rows.set(automationId, { ...home.rows.get(automationId)!, arming: { kind: 'hosted', scope: 'own' } });
+            expect(copyIn(0)).toMatchObject({ target: { ref: parentId, metadata: { title: 'Nightly check' }, savedBy: { accountId } },
+                children: { [childId]: { definition: steps('first'), revision: { bodyVersion: 1 }, savedBy: { accountId } } } });
+
+            const armedWithFirst = home.rows.get(automationId)!;
+
+            // The person saves the Workflow inside: the trigger follows, and nobody is asked.
+            const first = definitions.read(childId)!;
+            await save('second');
+            await vi.waitFor(() => expect(home.writes).toHaveLength(2));
+            expect(copyIn(1)?.children[childId]).toMatchObject({ definition: steps('second'), revision: { bodyVersion: 2 } });
+            expect((await readTrigger()).armedWorkflowOutdated).toBeUndefined();
+            const armedWithSecond = home.rows.get(automationId)!;
+            const second = definitions.read(childId)!;
+
+            // A newer version that isn't surely the owner's: the start keeps the old one, and the trigger says so.
+            home.rows.set(automationId, armedWithFirst);
+            const dataKey = await home.encryption.decryptEncryptionKey(second.dataEncryptionKey!, { dataKeyPurpose: 'artifact' });
+            // The same key and content, in an envelope the Home could have made too.
+            const foreignKey = await encryptDataKeyForRecipientV0(dataKey!, encodeBase64(home.encryption.contentDataKey, 'base64'));
+            // The last one says the owner saved it, under their own key, but an editor may have written it: the Home names nobody.
+            for (const row of [{ ...second, provenance: null, provenanceDataEncryptionKey: null }, { ...second, dataEncryptionKey: foreignKey },
+                { ...second, bodyWrittenBy: undefined }]) {
+                definitions.replaceStoredRow(row);
+                expect(await readTrigger()).toMatchObject({ enabled: true, armedWorkflowOutdated: true });
+                await expect(renew(armedWithFirst.templateVersion)).rejects.toMatchObject({ rawCode: 'automation_rearm_required' });
+                expect(home.writes).toHaveLength(2);
+            }
+            // With the owner's own version back, reading the triggers is enough.
+            definitions.replaceStoredRow(second);
+            await readTrigger();
+            await vi.waitFor(() => expect(home.writes).toHaveLength(3));
+
+            // The Home shows an older version than the start holds: it never replaces the newer one.
+            home.rows.set(automationId, armedWithSecond);
+            definitions.replaceStoredRow(first);
+            await expect(renew(armedWithSecond.templateVersion)).rejects.toMatchObject({ rawCode: 'automation_rearm_required' });
+            expect(home.writes).toHaveLength(3);
+
+            // The person may save any version themselves. One that isn't surely theirs names nobody in the start.
+            definitions.replaceStoredRow({ ...second, dataEncryptionKey: foreignKey });
+            await updateWorkflowTrigger({ automationId, expectedRevision: armedWithSecond.templateVersion, armingCustody: 'hosted', patch: {} },
+                { confirmed: true });
+            expect(copyIn(3)).toMatchObject({ target: { savedBy: { accountId } }, children: { [childId]: { revision: { bodyVersion: 2 }, savedBy: null } } });
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('renews a start by itself only on the computer the person saved it for', async () => {
+        const controllers = ['a', 'b'].map(name => ({ machineId: `computer-${name}`, installationId: `installation-${name}` }));
+        // Its own Home: the connection to another case's computers may still be open.
+        const serverUrl = 'https://renewed-trigger-arm.example';
+        const home = await createArmingHome('e2ee', controllers[0], 'e2ee', serverUrl);
+        serveSavedWorkflows(home.serverId);
+        const ownFacts = { signedXWingRecipient: home.signedXWingRecipient, recipientEd25519Pk: home.binding.ed25519Pk };
+        const computers = new Map(await Promise.all(controllers.map(async (controller, index) => {
+            const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49 + index));
+            const opener = await createXWingDraft11Recipient(new Uint8Array(32).fill(60 + index));
+            const installation = await signMachineInstallationBindingV1({ payload: { v: 1, homeId, accountId, ...controller,
+                installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'), installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
+            recoverySecret: home.recoverySecret, accountMlDsa65Pk: home.binding.mlDsa65Pk, randomBytes: getRandomBytes });
+            if (!installation) throw new Error('Expected the installation binding fixture');
+            return [`${controller.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`, { signer, installation, facts: ownFacts }] as const;
+        })));
+        const socket = installDisconnectedServerSocketBoundary(peer => {
+            configureConnectedServerSocketBoundary(peer);
+            peer.emitWithAck = vi.fn<typeof peer.emitWithAck>(async (event, packet) => {
+                if (event !== SOCKET_RPC_EVENTS.CALL) return {};
+                const call = packet as { method: string; params: { method: string; params: TeamControllerArmingScopeV1 } };
+                const computer = computers.get(call.method);
+                if (!computer) throw new Error(`Unexpected computer ${call.method}`);
+                const { signer, installation, facts } = computer;
+                return { ok: true, result: { ok: true, result: call.params.method === 'readAutomationArmingInstallation'
+                    ? { installation, ...facts }
+                    : { installation, ...await attestTeamControllerArmingKeyV1({ scope: call.params.params, installationSecretKey: signer.secretKey }) } } };
+            });
+        }, { serverUrl, token: home.credentials.token });
+        const showComputer = (controller: typeof controllers[number]) => harness.answer(home.serverId,
+            machinePresetActionEndpointPathV1('machines.presets.get'), { body: { kind: 'found', preset: { ...home.preset, controller } } });
+        const definitionId = randomUUID();
+        const definition = createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent',
+            identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } });
+        let automationId = '';
+        const save = (options: Parameters<typeof updateWorkflowTrigger>[1]) => updateWorkflowTrigger({ automationId,
+            expectedRevision: home.rows.get(automationId)!.templateVersion, armingCustody: 'device', patch: {} }, { confirmed: true, ...options });
+        try {
+            await createWorkflowDefinition({ definitionId, definition, metadata: { title: 'Mine' } });
+            automationId = (await addWorkflowTrigger({ target: { kind: 'workflow', ref: definitionId },
+                project: { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset', homeId, presetId } }, trigger: schedule })).set.automationId;
+            await save({ renewal: true });
+            expect(home.writes).toHaveLength(2);
+
+            // The Home answers under the same two ids with a computer of another Account, signed with that Account's own keys.
+            const strangerSecret = new Uint8Array(32).fill(99);
+            const strangerSeed = deriveAccountSigningSeedV2(strangerSecret);
+            const strangerBinding = { ...home.binding, accountId: 'stranger',
+                ed25519Pk: encodeBase64(deriveEd25519KeyPair(strangerSecret).publicKey, 'base64url'),
+                mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(strangerSeed), 'base64url'),
+                xWingDraft11Pk: encodeBase64(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(strangerSecret)), 'base64url') };
+            const strangerSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(77));
+            const strangerOpener = await createXWingDraft11Recipient(new Uint8Array(32).fill(78));
+            const strangerInstallation = await signMachineInstallationBindingV1({ payload: { v: 1, homeId, accountId: 'stranger', ...controllers[0]!,
+                installationEd25519Pk: encodeBase64(strangerSigner.publicKey, 'base64url'),
+                installationXWingPk: encodeBase64(strangerOpener.publicKey, 'base64url') },
+            recoverySecret: strangerSecret, accountMlDsa65Pk: strangerBinding.mlDsa65Pk, randomBytes: getRandomBytes });
+            if (!strangerInstallation) throw new Error('Expected the installation binding fixture');
+            const address = `${controllers[0]!.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}` as const;
+            const ownComputer = computers.get(address)!;
+            computers.set(address, { signer: strangerSigner, installation: strangerInstallation, facts: {
+                signedXWingRecipient: { binding: strangerBinding, possessionSignature: encodeBase64(await signAccountMlDsa65(
+                    createAccountRecoveryRotationPossessionSigningInputV1(strangerBinding), strangerSeed, getRandomBytes), 'base64url') },
+                recipientEd25519Pk: strangerBinding.ed25519Pk } });
+            await expect(save({ renewal: true })).rejects.toMatchObject({ rawCode: 'automation_rearm_required' });
+            computers.set(address, ownComputer);
+
+            showComputer(controllers[1]!);
+            await expect(save({ renewal: true })).rejects.toMatchObject({ rawCode: 'automation_rearm_required' });
+            expect(home.writes).toHaveLength(2);
+            // The person's own save moves it.
+            await save({});
+            expect(home.writes[2]!.input.restrictedArmingGrant).toMatchObject({ armingDelegation: { delegate: controllers[1] } });
+        } finally {
+            socket.dispose();
             home.encryption.retireAccountMaterial();
         }
     });

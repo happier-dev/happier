@@ -236,11 +236,17 @@ stored copy with its server keyring. Self-hosted Homes hold it the same way,
 and the Home's operator can read it. Happier Cloud asks you to accept its Terms
 when you first use this option. Self-hosted servers skip the Terms step.
 
-Such a Workflow can't run Actions, other Workflows or a private Session preset
-yet. The trigger names the step that can't run and stays off there. Choose
-another computer to turn it on. The same holds for a preset whose setup uses saved
-secrets, also as an input of a setup recipe, or installs an app: that computer can't
-open the secrets, and it can't install apps yet.
+Such a Workflow can't run Actions or a private Session preset yet. The trigger
+names the step that can't run and stays off there. Choose another computer to
+turn it on. The same holds for a preset whose setup uses saved secrets, also as
+an input of a setup recipe, or installs an app: that computer can't open the
+secrets, and it can't install apps yet.
+
+The trigger keeps its own copy of the Workflow and of every Workflow inside it.
+When you save a newer version, the App updates that copy. If it can't do that by
+itself, for example because somebody else changed a shared Workflow or the
+trigger runs on another person's computer, it keeps running the version it has
+and asks you to save it again.
 
 This is off for an end-to-end encrypted Account until you allow it. Choose
 **Allow** where you set the trigger, or turn on **Let Happier run encrypted

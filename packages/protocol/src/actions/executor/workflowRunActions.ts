@@ -97,6 +97,7 @@ import { readOtherPersonRecordRefusal, resolveActionCurrentSessionScopeFailure }
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '../../sessions/follow/sessionFollowPolicyV1.js';
+import { isWorkflowVersionOfOwnerV1 } from '../../workflows/workflowVersionOwnerV1.js';
 import { readWorkflowCurrentInvocationAncestryV1, readWorkflowInvocationMembersV1 } from '../../workflows/workflowInvocationMembersV1.js';
 
 export type WorkflowAccountRunEncryption = WorkflowRunAccountEncryptionV1;
@@ -565,8 +566,8 @@ function assertRunTextFromItsPerson(context: ActionExecutorContext, accepted: Wo
 function readWorkflowStepPlacement(context: ActionExecutorContext, source: WorkflowAcceptedSnapshotV1['source'],
   frozenChildrenSavedBy: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'] = {}) {
   const owner = readActionPrincipalAccountIdV1(context);
-  return { placedByOwner: source.kind === 'saved' && Boolean(owner)
-    && [source.savedBy, ...Object.values(frozenChildrenSavedBy)].every(savedBy => savedBy?.accountId === owner) };
+  return { placedByOwner: source.kind === 'saved'
+    && isWorkflowVersionOfOwnerV1([source.savedBy, ...Object.values(frozenChildrenSavedBy)], owner) };
 }
 
 async function assertAcceptedAuthorizationCurrent(

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
-import { ArmedWorkflowRunMaterialV1Schema, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { ArmedWorkflowRunMaterialV1Schema, projectWorkflowMaterializationLaunchFacts, type ArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -41,6 +41,8 @@ export async function createSignedArm(input: Readonly<{
     startsAt?: number;
     funding?: PrivateProvisionBrokerArmV1['funding'];
     maxLeaseSeconds?: number;
+    /** The saved Workflows the person's device put into the start. */
+    workflowCopy?: ArmedWorkflowRunMaterialV1['workflowCopy'];
     change?: Partial<Pick<PrivateProvisionBrokerArmV1, 'funding' | 'maxLeaseSeconds' | 'setupDigest'>>;
 }>) {
     const signingSeed = deriveAccountSigningSeedV2(input.recoverySecret);
@@ -90,7 +92,7 @@ export async function createSignedArm(input: Readonly<{
                     ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'test-content-key' },
                     ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(ownerRecipient.publicKey),
                         bindingFingerprint: computeContentPublicKeyFingerprint(ownerRecipient.publicKey) } },
-                scopedPreset,
+                scopedPreset, ...(input.workflowCopy ? { workflowCopy: input.workflowCopy } : {}),
             };
             const parsedMaterial = ArmedWorkflowRunMaterialV1Schema.safeParse(material);
             if (!parsedMaterial.success) throw new Error(`Invalid signed-arm material fixture: ${parsedMaterial.error.message}`);

@@ -1,5 +1,7 @@
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+
 import { Modal } from '@/modal';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { doesPresetArmHoldCloudKeyV1, type ChangedCloudKeyV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
@@ -7,6 +9,41 @@ import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
 import { listWorkflowTriggerSets, updateWorkflowTrigger } from './workflowTriggerActions';
+
+const renewing = new Set<string>();
+
+/** Saves a trigger as it is, so its sealed start holds what this device opens now. Nobody is asked and nobody gets more. */
+async function renewTrigger(set: WorkflowTriggerSetV1, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+    if (!set.arming) return;
+    await updateWorkflowTrigger({ automationId: set.automationId, expectedRevision: set.revision,
+        armingCustody: set.arming.kind, patch: {} }, { accountLifetime, confirmed: true, renewal: true });
+}
+
+/**
+ * Renews the triggers whose sealed start holds an older version of their Workflow than this device just opened. One that
+ * can't be renewed keeps running the older version, which its trigger says, and the next read tries again.
+ */
+export async function renewOutdatedTriggers(sets: readonly WorkflowTriggerSetV1[], accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+    await Promise.all(sets.map(async set => {
+        const key = `${accountLifetime.scope.serverId}:${set.automationId}`;
+        if (!set.enabled || !set.arming || !set.armedWorkflowOutdated || renewing.has(key)) return;
+        renewing.add(key);
+        await renewTrigger(set, accountLifetime).catch(() => undefined).finally(() => { renewing.delete(key); });
+    }));
+}
+
+/** After a Workflow was saved: reading the triggers finds the ones that start it, also from inside another Workflow. */
+export async function renewTriggersAfterWorkflowSave(scope: ServerAccountScope): Promise<void> {
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    try {
+        // A Plain Account seals no start: its Home reads the saved Workflow itself.
+        if (account.accountId !== scope.accountId || (await account.resolveAccountEncryption()).accountMode === 'plain') return;
+        const options = { accountLifetime: account.accountLifetime };
+        await renewOutdatedTriggers(await listWorkflowTriggerSets({ scope: 'account_all' }, { ...options, renewal: true }), account.accountLifetime);
+    } finally {
+        account.dispose();
+    }
+}
 
 /**
  * On an encrypted Account a trigger held by Happier keeps its own sealed copy of the cloud key it starts a computer
@@ -29,7 +66,7 @@ async function renewTriggers(scope: ServerAccountScope, changed: ChangedCloudKey
         // Without the person's Allow no trigger of theirs is held by Happier, and none may be saved that way.
         if ((await account.readRawSettings()).hostedWorkflowCustodyAllowed !== true) return { stale: [], unread: false };
         const options = { accountLifetime: account.accountLifetime };
-        const sets = await listWorkflowTriggerSets({ scope: 'account_all' }, options);
+        const sets = await listWorkflowTriggerSets({ scope: 'account_all' }, { ...options, renewal: true });
         const holders = new Map<string, Promise<boolean>>();
         const holdsKey = async (homeId: string, presetId: string) => {
             const result = await createMachinePresetCollectionClient(scope, homeId)
@@ -44,8 +81,7 @@ async function renewTriggers(scope: ServerAccountScope, changed: ChangedCloudKey
             const holder = holders.get(presetId) ?? holdsKey(homeId, presetId);
             holders.set(presetId, holder);
             if (!await holder) return null;
-            return updateWorkflowTrigger({ automationId: set.automationId, expectedRevision: set.revision,
-                armingCustody: 'hosted', patch: {} }, { ...options, confirmed: true })
+            return renewTrigger(set, account.accountLifetime)
                 .then(() => null, () => set.name ?? t('workflows.page.untitled'));
         }));
         return {

@@ -63,6 +63,8 @@ type CallOptions = Readonly<{
     context?: Omit<ActionExecutorContext, 'signal'>;
     /** A press takes back what it has just saved itself, so there is nothing to ask the person. */
     confirmed?: true;
+    /** This device renews sealed starts by itself: a save follows stricter rules than a person's own, and a read starts no other renewal. */
+    renewal?: true;
     /** The captured list observation still owns publication after awaiting its transport. */
     isTriggerListCurrent?: () => boolean;
     focusedAccountRead?: ReturnType<AutomationsDomain['beginFocusedAccountTriggerRead']>;
@@ -226,6 +228,9 @@ export async function listWorkflowTriggerPage(
                 isTriggerListCurrent: () => publication.current && !options.signal?.aborted
                     && options.isTriggerListCurrent?.() !== false });
         throwIfAborted(options.signal);
+        if (lifetime && !options.renewal && result.sets.some(set => set.armedWorkflowOutdated)) {
+            void import('./renewTriggersAfterKeyChange').then(({ renewOutdatedTriggers }) => renewOutdatedTriggers(result.sets, lifetime));
+        }
         return result;
     } finally {
         readers?.delete(publication);
@@ -255,7 +260,7 @@ async function writeTrigger<TRequest extends TriggerWriteRequest>(
         request,
         (value) => WorkflowTriggerWriteResultV1Schema.parse(value),
         accountLifetime ? { ...options, accountLifetime } : options,
-        observedPreset,
+        observedPreset ?? (options.renewal ? { renewal: true } : undefined),
     );
 }
 

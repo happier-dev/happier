@@ -201,7 +201,8 @@ export async function updateWorkflowDefinition(params: Readonly<{
         metadata: params.metadata,
         ...(params.intendedTriggers === undefined ? {} : { intendedTriggers: params.intendedTriggers }),
     });
-    return callDefinitionAction({
+    const scope = (params.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : params.accountLifetime)?.scope;
+    const saved = await callDefinitionAction({
         actionId: 'workflow.definition.update',
         input,
         parseResult: (value) => WorkflowDefinitionUpdateResultV1Schema.parse(value),
@@ -210,6 +211,10 @@ export async function updateWorkflowDefinition(params: Readonly<{
         ...signalOption(params.signal),
         ...(params.operationProgress === undefined ? {} : { operationProgress: params.operationProgress }),
     });
+    // A trigger that runs without the person's devices holds its own copy. What isn't renewed now is on the next read.
+    if (scope) void import('./renewTriggersAfterKeyChange').then(({ renewTriggersAfterWorkflowSave }) =>
+        renewTriggersAfterWorkflowSave(scope)).catch(() => undefined);
+    return saved;
 }
 
 /**
