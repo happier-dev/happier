@@ -1797,9 +1797,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     );
   }
   const nextProposal = props.proposals?.[0];
+  const proposalNote = nextProposal && say('plugins.design.ui.proposedAChangeReview', '{proposer} proposed a change · Review', { proposer: nextProposal.proposer });
   const proposalChip = nextProposal && !reviewing ? (
-    <button ref={proposalChipRef} type="button" className="dce-propchip" onClick={() => setReviewId(nextProposal.id)}>
-      <i />{say('plugins.design.ui.proposedAChangeReview', '{proposer} proposed a change · Review', { proposer: nextProposal.proposer })}
+    <button ref={proposalChipRef} type="button" className="dce-propchip" aria-label={proposalNote} title={proposalNote} onClick={() => setReviewId(nextProposal.id)}>
+      <i /><span className="full">{proposalNote}</span><span className="short">{say('plugins.design.ui.review', 'Review')}</span>
     </button>
   ) : null;
   const proposalReview = reviewing ? (

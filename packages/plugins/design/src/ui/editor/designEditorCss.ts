@@ -180,6 +180,11 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 @container (width < 1540px){
   .dce-band:has(.dce-propchip) .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
 }
+/* Beside an open chat the notice keeps only its action. */
+@container (width < 860px){
+  .dce-band .dce-propchip .full{display:none}
+  .dce-band .dce-propchip .short{display:inline}
+}
 /* A repository design adds its Project chip, save state and Commit, so its glyph actions drop their words with the first fold. */
 @container (width < 1240px){
   .dce-band:has(.dce-checkout-group) .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
