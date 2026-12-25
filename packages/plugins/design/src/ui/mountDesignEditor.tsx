@@ -2539,7 +2539,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               });
             } } : {}),
           } : {})}
-          {...(editable() ? { onSendMarkup: sendMarkup, onSettleMarkupApproval: settleMarkupApproval } : {})}
+          {...(input.hostApi && !input.frozenPreview ? { onSendMarkup: sendMarkup, onSettleMarkupApproval: settleMarkupApproval } : {})}
         />
       </DesignDiscussionDemand.Provider>
     );
@@ -2839,11 +2839,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  /** Draw → Send: the note and the marked areas go to the person's Session through the one Session handoff. */
+  /** Draw → Send: the note and the marked areas go to the Session this is open in, else to the one the person set. */
   async function sendMarkup(...[strokes, note, image]: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onSendMarkup']>>) {
-    const settings = await input.executeAction(DESIGN_ACTION_IDS.settings, {}, options);
+    const settings = input.sessionId ? undefined : await input.executeAction(DESIGN_ACTION_IDS.settings, {}, options);
     input.signal.throwIfAborted();
-    const { redesignSessionId } = DesignPreferencesSchema.parse(isRecord(settings) ? settings.preferences : undefined);
+    const redesignSessionId = input.sessionId
+      ?? DesignPreferencesSchema.parse(isRecord(settings) ? settings.preferences : undefined).redesignSessionId;
     const handoff = designMarkupHandoff({ title: image.title, artifactId: recordId, reference: workRef, note, strokes, image, redesignSessionId });
     let result: DesignHandoff;
     try {

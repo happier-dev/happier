@@ -483,7 +483,6 @@ const VIEWER_TOOLS = new Set<DesignCanvasTool>(['select', 'hand', 'comment']);
 const VIEWER_DRAWING_TOOLS = new Set<DesignCanvasTool>([...VIEWER_TOOLS, 'draw']);
 /** A frozen preview is looked at, never changed: select to inspect, hand to move around. */
 const FROZEN_TOOLS = new Set<DesignCanvasTool>(['select', 'hand']);
-const FROZEN_PILL: ReadonlySet<string> = new Set(['select', 'tokens', 'layers']);
 const REPO_TOOLS = new Set<DesignCanvasTool>(TOOLS.map(([tool]) => tool).filter(tool => tool !== 'comment' && tool !== 'draw'));
 const NO_EDIT = () => undefined;
 const SURFACES: ReadonlyArray<readonly ['fill' | 'design', string]> = [['fill', say('plugins.design.ui.fill', 'Fill')], ['design', say('plugin.design.name', 'Design')]];
@@ -1917,7 +1916,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         ) : null}
           <DesignTouchPill
             active={pillActive}
-            {...(collaboration ? {} : { only: FROZEN_PILL })}
+            {...(tools ? { only: new Set<string>([...tools, 'tokens', 'layers']) } : {})}
             canInsert={canvasInsert !== undefined}
             onPress={(id) => {
               if (id === 'layers') setSheet('layers');

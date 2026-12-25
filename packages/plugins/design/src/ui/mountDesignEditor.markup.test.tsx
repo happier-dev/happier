@@ -284,4 +284,62 @@ describe('Draw → Send', () => {
       context.mockRestore(); encode.mockRestore(); vi.unstubAllGlobals();
     }
   }, 60_000);
+
+  it('takes a drawing on a fixed revision in Details to the composer of the Session it is open in', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const host = document.createElement('div');
+    document.body.append(host);
+    const lifetime = new AbortController();
+    const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
+    const previousDecode = image.decode;
+    image.decode = async () => undefined;
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      fillRect: () => {}, drawImage: () => {},
+    } as unknown as CanvasRenderingContext2D);
+    const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (done, mime) {
+      done(Object.assign(new Blob([new Uint8Array([1])], { type: mime }), { arrayBuffer: async () => new Uint8Array([1]).buffer }));
+    });
+    const requests: unknown[] = [];
+    const button = (name: string) => Array.from(host.querySelectorAll('button')).find(
+      item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name,
+    );
+    let detach: (() => void) | undefined;
+    try {
+      await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', sessionId: 'open-session',
+        chrome: 'details', readOnly: true, onStatus: () => {},
+        opened: { artifactId: 'work-markup', revision: { headerVersion: 1, bodyVersion: 7 }, title: 'Pricing review', work: createPricingWork(), canEdit: true },
+        hostApi: { openSideChat: async () => { throw new Error('Unexpected Side Chat'); },
+          publishCurrentUiContext() {}, watchCurrentUiAction: async () => ({ dispose() {} }) },
+        async executeAction(id, value) {
+          if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+          if (id === DESIGN_ACTION_IDS.settings) return { preferences: { redesignSessionId: 'another-session' } };
+          if (id !== 'session.input.handoff') throw new Error(id);
+          requests.push(value);
+          return { kind: 'composed', receipt: { ok: true, result: 'composed' } };
+        },
+      }); });
+      await act(async () => button('Draw')!.click());
+      const svg = host.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
+      Object.defineProperty(svg, 'setPointerCapture', { configurable: true, value: () => {} });
+      const transform = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([-\d.]+)\)/u.exec(svg.querySelector('g')!.getAttribute('transform')!)!;
+      const [tx, ty, zoom] = transform.slice(1).map(Number) as [number, number, number];
+      const placement = designFramePlacements(createPricingWork(), 'pricing')[0]!;
+      await act(async () => {
+        for (const [type, dx] of [['pointerdown', 10], ['pointermove', 80], ['pointerup', 80]] as const) {
+          const event = new MouseEvent(type, { bubbles: true, clientX: tx + (placement.x + dx) * zoom, clientY: ty + (placement.y + dx) * zoom, button: 0 });
+          Object.defineProperty(event, 'pointerId', { value: 1 });
+          svg.dispatchEvent(event);
+        }
+      });
+      expect(button('Tell the agent')?.disabled).toBe(false);
+      await act(async () => button('Tell the agent')!.click());
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      expect(requests[0]).toMatchObject({ defaults: { destination: { kind: 'existing', session: 'open-session' }, delivery: 'compose' } });
+    } finally {
+      await act(async () => detach?.());
+      lifetime.abort(); host.remove();
+      if (previousDecode) image.decode = previousDecode; else delete image.decode;
+      context.mockRestore(); encode.mockRestore(); vi.unstubAllGlobals();
+    }
+  }, 60_000);
 });
