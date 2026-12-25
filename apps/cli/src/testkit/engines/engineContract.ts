@@ -30,19 +30,11 @@ const COMPLETED = { status: 'completed', reason: '' };
 const TOOL = { name: 'Bash', input: { command: 'ls' } };
 const OTHER_TOOL = { name: 'Write', input: { filePath: 'other.txt', command: 'rm other.txt' } };
 
-/** The scenarios in which a message has to reach the running turn. */
-const ADDS = ['adds a message', 'never stops the work for a message sent without a choice', 'takes "Steer now"'];
-
 /**
  * Faults these scenarios found and their fix has not landed yet, by their row in the engine plan; * is every Agent. Such a
  * scenario must fail; once its fault is fixed it turns that Agent's test red until its line is deleted here.
  */
 const OPEN_FAULTS: Readonly<Record<string, string>> = {
-  ...Object.fromEntries(['Session', 'background Run'].map(surface => [`OpenCode, ${surface}: says why the vendor refused`,
-    'A6: OpenCode refuses in the turn, not at the start; the person reads that the provider refused, not its own words'])),
-  ...Object.fromEntries(['Session', 'background Run'].flatMap(surface => ADDS.map(scenario =>
-    [`Custom ACP, ${surface}: ${scenario}`, 'a configured Agent declares steering, but its ACP definition has none, so the message waits for the end of the turn']))),
-  'Copilot, Session: shows the model and effort': 'B1c: the Session picker hides the effort the native model reports when its request override is absent',
 };
 
 /** The processes that were started for this conversation's folder: the Agent and what holds it. */
@@ -76,8 +68,8 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     };
     /** Starts the conversation with one message and waits until the vendor runs it. */
     const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation) => Promise<void>,
-      whyNot: (engine: SimulatedEngine) => string | false = () => false) => check(name, async (engine, notApplicable) => {
-      const reason = whyNot(engine);
+      whyNot: (engine: SimulatedEngine) => string | false | Promise<string | false> = () => false) => check(name, async (engine, notApplicable) => {
+      const reason = await whyNot(engine);
       if (reason) return notApplicable(reason);
       const conversation = await start(engine, 'First message');
       try {
@@ -204,15 +196,15 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     };
 
     scenario('adds a message to the running turn', (engine, conversation) => joinsTurn(engine, conversation, 'add to turn'),
-      engine => !canSteer(engine) && 'this Agent takes nothing into a running turn');
+      async engine => !(await canSteer(engine)) && 'this Agent takes nothing into a running turn');
 
     scenario('lets a message wait for the end of the turn when the Agent takes nothing into it', (engine, conversation) => waitsForTurn(engine, conversation, 'add to turn'),
-      engine => canSteer(engine) && 'this Agent takes messages into a running turn');
+      async engine => await canSteer(engine) && 'this Agent takes messages into a running turn');
 
     scenario('lets a message wait when the person chose "Wait for turn"', (engine, conversation) => waitsForTurn(engine, conversation, 'wait for turn'));
 
-    scenario('never stops the work for a message sent without a choice, as Agents and Workflows do', (engine, conversation) =>
-      (canSteer(engine) ? joinsTurn : waitsForTurn)(engine, conversation, null));
+    scenario('never stops the work for a message sent without a choice, as Agents and Workflows do', async (engine, conversation) =>
+      (await canSteer(engine) ? joinsTurn : waitsForTurn)(engine, conversation, null));
 
     scenario('shows the Agent at work before it has said anything', (_engine, conversation) => vi.waitFor(() => expect(conversation.working).toBe(true)));
 
@@ -245,7 +237,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     });
 
     scenario('takes "Steer now" into the turn or refuses it with a reason', async (engine, conversation) => {
-      if (canSteer(engine)) return await joinsTurn(engine, conversation, 'steer now');
+      if (await canSteer(engine)) return await joinsTurn(engine, conversation, 'steer now');
       const { vendor } = engine;
       await vendor.say('Working');
       await vi.waitFor(() => expect(conversation.working).toBe(true));
@@ -301,7 +293,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       void sent.catch(() => undefined);
       await engine.vendor.hitUsageLimit();
       await expect(sent).rejects.toThrow(/limit/i);
-    }, engine => (start === openSession && 'a Session keeps the message in its queue') || (canSteer(engine) && 'the message joins the running turn'));
+    }, async engine => (start === openSession && 'a Session keeps the message in its queue') || (await canSteer(engine) && 'the message joins the running turn'));
 
     for (const reason of ['Your plan does not include this model.', 'Requests for this workspace are under review.']) {
       check(`says why the vendor refused to start (${reason})`, async engine => {

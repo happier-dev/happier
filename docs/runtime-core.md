@@ -4057,6 +4057,9 @@ accepted turn; a lost response after dispatch remains outcome-unknown. The
 failure owner logs one redacted cause record for each settlement or refused
 preparation. These facts describe 0.3 development source; they do not establish
 the cause of a historical failure whose underlying evidence was not recorded.
+When a Session replays a model option supplied at launch, the native host
+accepts it as already applied if the running model publishes that same value.
+This preserves the person's stored choice for Agents without live configuration.
 Live ACP configuration refusals retain their request diagnostic at the native
 adapter. The model transition coordinator uses the primary Session issue
 projector to carry its closed `failureCause`, with `turn_start` as the fallback

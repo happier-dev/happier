@@ -2521,7 +2521,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 const { permissionMode, configOption, ...otherUpdates } = update;
                 const permissionIntent = parsePermissionIntentAlias(permissionMode);
                 // The successful native open already received this permission intent.
-                if (configuration && !configOption && permissionIntent !== null && configuration.permissionIntent.value === permissionIntent
+                if (configuration && !('configOption' in update) && permissionIntent !== null && configuration.permissionIntent.value === permissionIntent
                     && Object.keys(otherUpdates).length === 0
                     && (!directFacets?.getWorkspaceWrites || directFacets.getWorkspaceWrites() === configuration.workspaceWrites)) {
                     return reportOutcome({ status: 'applied', timing: 'current_window' });

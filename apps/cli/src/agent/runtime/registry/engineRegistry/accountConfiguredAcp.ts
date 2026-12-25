@@ -208,7 +208,7 @@ function composeConfiguredAcpLaunch(definitionId: string, backend: ConfiguredAcp
   }) : undefined;
   const sessionCapabilities: AgentSessionCapabilities = {
     open: ['create', ...(backend.capabilities.supportsLoadSession ? ['resume' as const] : [])],
-    delivery: ['newTurn', 'steer', 'followUp'], cancel: true, configuration: true,
+    delivery: ['newTurn', ...(runtimeDefinition.delivery?.steerByPrompt ? ['steer' as const] : []), 'followUp'], cancel: true, configuration: true,
     executionRunContext: { versions: [1] },
   };
   const sessionProjection = Object.freeze({

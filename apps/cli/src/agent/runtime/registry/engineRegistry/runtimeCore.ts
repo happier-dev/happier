@@ -874,10 +874,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             session: null,
                                             signal,
                                             isCurrent: nativeIdentity.isCurrent,
-                                            supportsInFlightSteer: readAgentSessionCapabilities(
-                                                params.agent.richDefinition?.definition,
-                                            )?.delivery.includes('steer') === true
-                                                || effectiveSessionCapabilities?.delivery.includes('steer') === true,
+                                            supportsInFlightSteer: effectiveSessionCapabilities?.delivery.includes('steer') === true,
                                         });
                                         const sourceCustody = nativeIdentity.sourceCustody;
                                         const nativeSessionServiceParams = {

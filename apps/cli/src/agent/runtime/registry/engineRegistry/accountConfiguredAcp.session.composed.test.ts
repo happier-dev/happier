@@ -441,6 +441,19 @@ describe('Account-configured ACP composed Session journey', () => {
     });
   });
 
+  it.each([undefined, false, true])('only declares steering when the saved definition selects it (%s)', (supportsInFlightSteer) => {
+    const selection = buildConfiguredAcpAgentSelectionV1('alpha');
+    const launch = resolveAdmittedConfiguredAcpLaunchForAgent({
+      identity: selection.agentTarget.identity, agentTarget: selection.agentTarget,
+      facts: { definitionId: 'alpha', backendId: 'alpha', name: 'alpha', title: 'Alpha',
+        capabilities: { supportsLoadSession: true, supportsModes: 'unknown', supportsModels: 'unknown',
+          supportsConfigOptions: 'unknown', promptImageSupport: 'no',
+          ...(supportsInFlightSteer === undefined ? {} : { supportsInFlightSteer }) } },
+      readMaterial: async () => { throw new Error('Capability projection needs no launch material'); },
+    });
+    expect(launch?.sessionCapabilities.delivery.includes('steer')).toBe(supportsInFlightSteer === true);
+  });
+
   it('composes a daemon-admitted definition from its facts, reads launch material only at Open, and refuses another definition', async () => {
     const selection = buildConfiguredAcpAgentSelectionV1('alpha');
     const facts = { definitionId: 'alpha', backendId: 'alpha', name: 'alpha', title: 'Alpha', defaultModel: 'requester/model',

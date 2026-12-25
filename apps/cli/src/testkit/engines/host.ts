@@ -597,5 +597,8 @@ function withConversationCall(engine: SimulatedEngine, name: string, replace: (c
 }
 
 /** Whether the Agent's own declaration says that a message can join its running turn. */
-export const canSteer = (engine: SimulatedEngine) =>
-  readAgentSessionCapabilities(readAgent(engine).agent.richDefinition!.definition as never)!.delivery.includes('steer');
+export const canSteer = async (engine: SimulatedEngine) => {
+  const configured = await readConfigured(engine);
+  const capabilities = configured?.sessionCapabilities ?? readAgentSessionCapabilities(readAgent(engine).agent.richDefinition?.definition);
+  return capabilities?.delivery.includes('steer') === true;
+};

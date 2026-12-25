@@ -30,7 +30,7 @@ export const CUSTOM_ACP_PLUGIN = definePlugin({
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported' },
           sessions: {
-            open: ['create', 'resume'], delivery: ['newTurn', 'steer', 'followUp'],
+            open: ['create', 'resume'], delivery: ['newTurn', 'followUp'],
             cancel: true, configuration: true, executionRunContext: { versions: [1] },
           },
         }),

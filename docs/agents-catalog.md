@@ -668,6 +668,10 @@ Account's existing namespace. CLI dispatch resolves the declared routing id
 separately; a local `custom-acp` routing or retained descriptor does not become
 the current published instance identity.
 
+A configured definition offers in-turn steering only when its saved
+`capabilities.supportsInFlightSteer` switch is enabled. Sessions and background
+Runs use the capability projected from that definition.
+
 Configured definitions can declare `runtime.permissionModeMapping`, using the
 same strict permission-intent mapping schema as authored ACP contributions.
 Each value may be a native mode id, `null`, or an ordered nonempty list of
