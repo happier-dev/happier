@@ -116,9 +116,11 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
     const banner = (id: string) => screen.findAllByType(AttentionBanner).find(entry => entry.props.testID === id);
     const row = (rowId: string) => [stored().lead, ...stored().members].find(candidate => candidate?.rowId === rowId);
     const setupLabel = (rowId: string) => find(`crew.row.${rowId}.setup.trigger`)?.props.accessibilityLabel as string | undefined;
+    const agentRows = (): readonly AgentInputChipPickerOption[] => screen.findAllByType(AgentInputChipPickerPopover)
+        .flatMap(picker => picker.props.open ? picker.props.options : []);
     return {
         presets, state, serverId: served.homes.home!.id, text: () => screen.getTextContent(), find, banner, press,
-        agentChoices: () => screen.findAllByType(AgentInputChipPickerPopover).flatMap(picker => picker.props.open ? picker.props.options.map((option: AgentInputChipPickerOption) => option.id) : []), row, setupLabel, stored,
+        agentChoices: () => agentRows().filter(option => !option.disabled).map(option => option.id), agentRows, row, setupLabel, stored,
         presetWrites: () => served.requests
             .filter(request => request.method === 'POST' && request.path === PROFILE_RECORDS_ROUTE_V1)
             .map(({ home, accountId }) => ({ home, accountId })),
@@ -240,7 +242,7 @@ it('applies a Custom agent to the row as each choice is made, and writes nothing
     expect(f.setupLabel('build')).toMatch(/^Setup: Custom agent/);
 });
 
-it('offers a read-only Role only the Agents that can be kept from changing files', async () => {
+it('offers a read-only Role only the Agents that can be kept from changing files, and says so on the others', async () => {
     const f = await openCrew();
     const openChoices = async (rowId: string) => {
         await f.openRow(rowId);
@@ -253,6 +255,7 @@ it('offers a read-only Role only the Agents that can be kept from changing files
     // The Roles arrive from the Home after the row opens.
     await vi.waitFor(() => expect(f.agentChoices()).not.toContain('agent:happier.agent.kilo/kilo'), { timeout: 10_000 });
     expect(f.agentChoices()).toContain('agent:happier.agent.claude/claude');
+    expect(f.agentRows().find(option => option.id === 'agent:happier.agent.kilo/kilo')?.subtitle).toBe(t('errors.rolePolicyUnenforceable'));
     await openChoices('build');
     expect(f.agentChoices()).toContain('agent:happier.agent.kilo/kilo');
 });

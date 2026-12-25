@@ -193,6 +193,8 @@ export type SessionAuthoringAgentTargetOption = Readonly<{
     id: string;
     label: string;
     subtitle?: string;
+    /** Why a row that is only shown can’t be chosen; without it the row says just that it is unavailable. */
+    unavailableReason?: string;
     target: AgentExecutionTargetV1;
     /** The catalog's capability-probe identity, consumed by the shared engine detail. */
     backendTarget?: PersistedBackendTargetRefV2;
@@ -247,7 +249,7 @@ export type SessionAuthoringAgentTargetOption = Readonly<{
 export type SessionAuthoringControlFacts = Readonly<{
     teamCredentialUsePrimaryTeamId?: string | null;
     agentTargets?: readonly SessionAuthoringAgentTargetOption[];
-    /** Last-known rows for display. Only agentTargets is eligible for selection. */
+    /** Rows for display only: last-known ones, and Agents this work can’t use. Only agentTargets is eligible for selection. */
     retainedAgentTargets?: readonly SessionAuthoringAgentTargetOption[];
     retryAgentCatalog?: () => void;
     agentPickerContext?: Readonly<{
@@ -513,7 +515,7 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
                     ...targets.map(({ id, label, subtitle }) => ({
                         id, label, ...(subtitle === undefined ? {} : { subtitle }),
                     })),
-                    ...retainedTargets.map(({ id, label }) => ({ id, label, disabled: true, subtitle: t('common.unavailable') })),
+                    ...retainedTargets.map(({ id, label, unavailableReason }) => ({ id, label, disabled: true, subtitle: unavailableReason ?? t('common.unavailable') })),
                 ],
                 selectedOptionId: selectedOption?.id ?? SESSION_AUTHORING_NONE_OPTION_ID,
                 // Nothing selected, or an authored Agent this Machine does not

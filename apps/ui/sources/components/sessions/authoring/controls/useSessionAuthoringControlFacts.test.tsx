@@ -5,8 +5,10 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { t } from '@/text';
 
 import { useSessionAuthoringControlFacts } from './useSessionAuthoringControlFacts';
+import { useSessionAuthoringEnginePicker } from './useSessionAuthoringEnginePicker';
 
 const readProfileCatalog = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
 const machineRpc = vi.hoisted(() => vi.fn());
@@ -77,6 +79,15 @@ describe('useSessionAuthoringControlFacts', () => {
         await hook.unmount();
         expect(ordinary.agentTargets?.map(option => option.agentId)).toEqual(expect.arrayContaining(['pi', 'codex']));
         expect(restricted.agentTargets?.map(option => option.agentId)).toEqual(['codex']);
+        // Named with the reason instead of missing, and never among the choices.
+        expect(ordinary.retainedAgentTargets ?? []).toEqual([]);
+        expect(restricted.retainedAgentTargets).toEqual([expect.objectContaining({
+            agentId: 'pi', unavailableReason: t('errors.rolePolicyUnenforceable') })]);
+        const picker = await renderHook(() => useSessionAuthoringEnginePicker({ values: {}, facts: restricted, onChangeFields: () => {} }));
+        const options = picker.getCurrent().options;
+        await picker.unmount();
+        expect(options.find(option => option.label === 'Pi')).toMatchObject({ disabled: true, subtitle: t('errors.rolePolicyUnenforceable') });
+        expect(options.find(option => option.label === 'Codex')?.disabled).not.toBe(true);
     });
 
     it('keeps the Agents of the project computer while models are chosen for a computer that is not known yet', async () => {

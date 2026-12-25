@@ -26,7 +26,7 @@ import { useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgent
 import { findMachineAgentInventoryItemForTargetV1, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { getPreferredLanguage } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { resolveWindowsTerminalAvailable } from '@/capabilities/windowsTerminalAvailability';
 
 import type {
@@ -155,11 +155,14 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     const { agentTargets, retainedAgentTargets } = React.useMemo(() => {
         const agentTargets: SessionAuthoringAgentTargetOption[] = [];
         const retainedEntries = [...backendEntries.retained];
+        const writeDenialMissing = new Set<string>();
         for (const entry of backendEntries.current) {
             const capabilities = projectionInputs?.pluginProjectionV2?.agentsById[entry.agentId]?.capabilities;
             // Without a Machine the Agent's own declaration answers.
             if (requireWorkspaceWriteDenial && !supportsAgentWorkspaceWriteDenial((capabilities ?? entry.agentCatalogEntry.capabilities)?.sessions)) {
-                if (entry.backendTargetKey === savedAgentTargetKey) retainedEntries.push(entry);
+                // Shown with its reason, never offered.
+                retainedEntries.push(entry);
+                writeDenialMissing.add(entry.backendTargetKey);
                 continue;
             }
             // A configured backend with no machine projection has no resolvable
@@ -242,7 +245,8 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         const retainedAgentTargets: SessionAuthoringAgentTargetOption[] = [];
         for (const entry of retainedEntries) {
             const capabilities = catalogInputs?.pluginProjectionV2?.agentsById[entry.agentId]?.capabilities;
-            if (requireWorkspaceWriteDenial && entry.backendTargetKey !== savedAgentTargetKey && !supportsAgentWorkspaceWriteDenial(capabilities?.sessions)) continue;
+            if (requireWorkspaceWriteDenial && entry.backendTargetKey !== savedAgentTargetKey && !writeDenialMissing.has(entry.backendTargetKey)
+                && !supportsAgentWorkspaceWriteDenial(capabilities?.sessions)) continue;
             const target = resolveAgentExecutionTargetForBackendTarget({
                 backendTarget: stripBackendTargetSourceKind(entry.backendTarget),
                 daemonMergedProjectionInputs: catalogInputs,
@@ -251,6 +255,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
             retainedAgentTargets.push({
                 id: entry.backendTargetKey, label: entry.title, target, agentId: entry.agentId,
                 pickerEntry: entry,
+                ...(writeDenialMissing.has(entry.backendTargetKey) ? { unavailableReason: t('errors.rolePolicyUnenforceable') } : {}),
             });
         }
         return { agentTargets, retainedAgentTargets };

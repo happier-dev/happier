@@ -117,8 +117,9 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
             resolvePresentation: entry => {
                 const option = engineOptions?.get(entry.backendTargetKey);
                 if (option?.disabled) return { subtitle: option.subtitle, disabled: true, muted: false };
-                if (retainedTargets.some(target => target.id === entry.backendTargetKey)) {
-                    return { subtitle: t('common.unavailable'), disabled: true, muted: false };
+                const retained = retainedTargets.find(target => target.id === entry.backendTargetKey);
+                if (retained) {
+                    return { subtitle: retained.unavailableReason ?? t('common.unavailable'), disabled: true, muted: false };
                 }
                 // New Session's executable selection rule precedes the selected credentials' admission.
                 const setup = readSetupRow(entry.backendTargetKey);
