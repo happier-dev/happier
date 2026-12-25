@@ -32,11 +32,11 @@ function readComputerStartProgress(machine: ManagedMachineReadSnapshotV1): Manag
         : { kind: 'ready', managedId, machineId };
 }
 
-/** The step a computer that a Run waits for is at ("Starting Always on · Install Happier"). Null once it is no longer on its way. */
+/** The step a computer that a Run waits for is at ("Starting Always on · Install Happier"); being made is what starting says already. Null once it is no longer on its way. */
 export function describeComputerStart(machine: ManagedMachineReadSnapshotV1): string | null {
     const progress = readComputerStartProgress(machine);
     const start = progress && presentManagedCreationRun(readManagedLaunchName(machine) ?? t('common.machine'), progress);
-    return start ? joinHappierFacts(start.title, start.steps.find(step => step.state === 'running')?.label) : null;
+    return start ? joinHappierFacts(start.title, start.steps.find(step => step.state === 'running' && step.id !== 'create')?.label) : null;
 }
 
 /**

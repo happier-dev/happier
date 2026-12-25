@@ -12,12 +12,12 @@ import { publishPresentationNotice } from '@/components/sessions/presentation/pr
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useStorage } from '@/sync/domains/state/storage';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
-import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { useWorkflowRunsStartingComputer } from '../presentation/useWorkflowRunsStartingComputer';
 import type { WorkflowRunCollection, WorkflowRunCollectionRow } from './useWorkflowRunCollection';
 import {
@@ -159,8 +159,8 @@ export function WorkflowRunsNowForCollection(props: Readonly<{ model: WorkflowRu
   }, [complete, model.rows]);
   const serverId = model.runs.serverId ?? null;
   return <>
-    <WorkflowRunsStartingComputerSection serverId={serverId} />
     <WorkflowRunsNowSections now={now} serverId={serverId} />
+    <WorkflowRunsStartingComputerSection serverId={serverId} />
   </>;
 }
 
@@ -179,9 +179,9 @@ function WorkflowRunsStartingComputerSection(props: Readonly<{ serverId: string 
         <Item
           key={run.runId}
           testID={`workflow-runs:now:starting-computer:${run.runId}`}
-          icon={<WorkflowRunStateMark presentation={describeWorkflowRunState(run.state)} size={ICON_SIZE.sm} />}
+          icon={<WorkflowRunStateMark presentation={run.mark} size={ICON_SIZE.sm} />}
           title={run.title}
-          subtitle={run.line}
+          subtitle={joinHappierFacts(run.line, run.detail)}
           subtitleLines={0}
           onPress={() => router.push(run.route as never)}
           {...(run.cancel ? {
@@ -189,10 +189,18 @@ function WorkflowRunsStartingComputerSection(props: Readonly<{ serverId: string 
             rightElement: (
               <SectionActionButton
                 testID={`workflow-runs:now:starting-computer:${run.runId}:stop`}
-                icon="stop"
                 title={t('workflows.run.stop')}
                 loading={run.cancelling}
                 onPress={run.cancel}
+              />
+            ),
+          } : run.state === 'asks' ? {
+            showChevron: false,
+            rightElement: (
+              <SectionActionButton
+                testID={`workflow-runs:now:starting-computer:${run.runId}:inbox`}
+                title={t('inbox.openInbox')}
+                onPress={() => router.push(run.route as never)}
               />
             ),
           } : {})}

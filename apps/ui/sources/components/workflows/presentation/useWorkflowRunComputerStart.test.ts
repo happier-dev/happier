@@ -66,7 +66,7 @@ it('follows the computer made for a waiting Run through each step as the Home pu
         const shown = await renderHook(() => useWorkflowRunComputerStart(serverId, waiting, true));
         const other = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...waiting, id: 'run-2' }, true));
         const running = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...waiting, state: 'running' }, true));
-        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(joinHappierFacts(starting, t('managedMachines.creation.create'))));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(starting));
         await push(row({ allocation: 'bound', resource }));
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(joinHappierFacts(starting, t('managedMachines.creation.install'))));
         await push(row({ allocation: 'bound', resource, enrolledMachineId: 'guest', preset,

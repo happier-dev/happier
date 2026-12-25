@@ -1,6 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
 import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
@@ -57,7 +56,7 @@ it('shows a Run from the press until it exists, with its reason when its compute
         const itsPage = await renderHook(() => useWorkflowRunsStartingComputer(serverId, 'workflow-1'));
         const otherPage = await renderHook(() => useWorkflowRunsStartingComputer(serverId, 'workflow-2'));
         const waiting = { runId: RUN_ID, title: 'Nightly checks', state: 'queued', cancel: expect.any(Function),
-            line: joinHappierFacts(t('managedMachines.creation.starting', { name: 'Always on' }), t('managedMachines.creation.create')),
+            line: t('managedMachines.creation.starting', { name: 'Always on' }),
             route: `/settings/machines/managed/managed-one?serverId=${encodeURIComponent(serverId)}` };
         await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([waiting]));
         expect(itsPage.getCurrent()).toMatchObject([waiting]);
@@ -77,10 +76,11 @@ it('shows a Run from the press until it exists, with its reason when its compute
         expect(failed!.line).not.toContain('provider_quota_exceeded');
         expect(failed!.cancel).toBeUndefined();
 
-        // The person's settings ask first. Whatever they answer, the row leads to the computer that is there.
+        // The person's settings ask first. That is no failure, and the row leads to where the question is answered.
         await push(row({ homeCreation: { errorCode: 'approval_required', run } }));
-        await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ state: 'failed',
-            line: t('workflows.destination.now.newComputerAsks'), route: waiting.route }]));
+        await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ state: 'asks',
+            line: t('workflows.destination.now.newComputerAsks'), detail: t('workflows.destination.now.newComputerAsksWhere'), route: '/inbox?view=needs_you' }]));
+        expect(all.getCurrent()[0]!.mark.variant).toBe('attention');
 
         // Somebody saved the Workflow between the press and its computer: neither version runs, and the person starts it again.
         await push(row({ homeCreation: { errorCode: 'currentness_conflict', run } }));

@@ -110,8 +110,8 @@ export const WorkflowRunsColumnRows = React.memo(
             href={run.route}
             title={run.title}
             subtitle={run.line}
-            status={<WorkflowRunStateMark presentation={describeWorkflowRunState(run.state)} size={ICON_SIZE.xs} />}
-            accessibilityLabel={[run.title, describeWorkflowRunState(run.state).label].join(', ')}
+            status={<WorkflowRunStateMark presentation={run.mark} size={ICON_SIZE.xs} />}
+            accessibilityLabel={[run.title, run.line].join(', ')}
             selected={false}
             onPress={() => router.push(run.route as never)}
           />

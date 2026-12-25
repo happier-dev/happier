@@ -16,7 +16,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { describeComputerStart } from './useWorkflowRunComputerStart';
-import { describeWorkflowRunState } from './workflowLifecyclePresentation';
+import { describeWorkflowRunState, type WorkflowRunStatePresentation } from './workflowLifecyclePresentation';
 import { formatWorkflowProblemMessage } from './workflowProblemPresentation';
 import { useWorkflowReferenceTitles } from './workflowReferenceOptions';
 
@@ -24,10 +24,15 @@ import { useWorkflowReferenceTitles } from './workflowReferenceOptions';
 export type WorkflowRunStartingComputer = Readonly<{
     runId: string;
     title: string;
-    state: 'queued' | 'failed';
+    /** `asks`: the person's settings ask before the Run starts, which is no failure. */
+    state: 'queued' | 'asks' | 'failed';
+    /** Its state's mark, the same wherever the Run is listed. */
+    mark: WorkflowRunStatePresentation;
     /** What happens to the computer, or why it or the Run did not start. */
     line: string;
-    /** The computer's page, which also retries, deletes and removes it. */
+    /** Where the person goes on, when the line alone does not say it. */
+    detail?: string;
+    /** The computer's page, which also retries, deletes and removes it; the Inbox while the settings ask. */
     route: string;
     /** Ends the start: a computer still being made is given up, one that is there is turned off again and stays. */
     cancel?: () => void;
@@ -78,10 +83,13 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
         const shown = new Set(known.split(' '));
         return starting.flatMap(({ machine, run }, index): WorkflowRunStartingComputer[] => shown.has(keys[index]!) ? [] : [{
             runId: run.runId, title: run.title ?? (run.workflow ? readTitle(run.workflow) : null) ?? t('workflows.run.untitled'),
-            ...(run.errorCode ? { state: 'failed', line: describeFailure(run.errorCode, 'start') }
-                : { state: 'queued', line: (isManagedMachineAsleep(machine) ? t('managedWake.starting', { machine: readManagedLaunchName(machine) ?? t('common.machine') }) : null)
+            // Nobody tells the computer the answer, so this stays true after a no as well.
+            ...(run.errorCode === 'approval_required' ? { state: 'asks', mark: describeWorkflowRunState('waiting_for_review'),
+                line: t('workflows.destination.now.newComputerAsks'), detail: t('workflows.destination.now.newComputerAsksWhere') }
+                : run.errorCode ? { state: 'failed', mark: describeWorkflowRunState('failed'), line: describeFailure(run.errorCode, 'start') }
+                : { state: 'queued', mark: describeWorkflowRunState('claimed'), line: (isManagedMachineAsleep(machine) ? t('managedWake.starting', { machine: readManagedLaunchName(machine) ?? t('common.machine') }) : null)
                     ?? describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
-            route: `/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId!)}`,
+            route: run.errorCode === 'approval_required' ? '/inbox?view=needs_you' : `/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId!)}`,
             ...(run.errorCode ? {} : { cancel: () => fireAndForget(cancel(machine), { tag: 'workflowRunComputer.cancel' }) }),
             cancelling: cancelling === machine.id,
         }]);
@@ -89,7 +97,5 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
 }
 
 function describeFailure(rawCode: string, scope?: 'start'): string {
-    // Nobody tells the computer the answer, so this stays true after a no as well.
-    if (rawCode === 'approval_required') return t('workflows.destination.now.newComputerAsks');
     return formatWorkflowProblemMessage(new WorkflowActionError({ message: rawCode, rawCode }), scope);
 }

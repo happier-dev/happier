@@ -1938,14 +1938,13 @@ describe('editor workflow composer', () => {
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         // While the start waits, the panel says what happens to the computer it waits for, as the Home pushes it.
-        const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const push = () => act(async () => publishHomeAccountChange(appliedHome.serverId, [machine.id], { changeKinds: ['account'],
             managedMachineChangedIds: [machine.id], managedMachineInventoryAffect: true }));
         await vi.waitFor(() => expect(current).not.toBe(machine));
         await push();
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-starting')?.props.children)
-            .toBe(joinHappierFacts('managedMachines.creation.starting', 'managedMachines.creation.create')));
+            .toBe('managedMachines.creation.starting'));
         expect(runStart).not.toHaveBeenCalled();
         current = machine;
         await push();
