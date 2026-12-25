@@ -432,7 +432,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
         const source = teamCredentialSourceCandidateFixture().source;
         expect(source.kind).toBe('connected_pool');
         if (source.kind !== 'connected_pool') throw new Error('pool_fixture_required');
-        const candidate = teamCredentialSourceCandidateFixture({ label: 'Replacement key',
+        const candidate = teamCredentialSourceCandidateFixture({ label: 'Fallbacks',
             source: { ...source, poolIncarnation: 'replacement-source' },
         });
         harness.answer(serverId, '/v1/teams/credential-resources/sources/list', {
@@ -441,18 +441,19 @@ describe('TeamCredentialEditScreen broker placement', () => {
         await screen.pressByTestIdAsync('team-credential-edit-source-retry');
         await vi.waitFor(() => expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.disabled).toBe(false));
         const originalLabel = findDeclaredRow(screen, 'team-credential-create-source')?.props.detail;
+        expect(originalLabel).not.toBe('Fallbacks');
         await screen.pressByTestIdAsync('team-credential-create-source');
         const { Modal } = await import('@/modal');
         // Modal is the system presentation boundary; the picker and draft owners remain real.
         const picker = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as unknown as Readonly<{
             props: { rootStep: { sections: readonly { options: readonly { id: string; label: string }[] }[] }; onSelect: (id: string) => void };
         }>;
-        const option = picker.props.rootStep.sections.flatMap(section => section.options).find(row => row.label === 'Replacement key');
+        const option = picker.props.rootStep.sections.flatMap(section => section.options).find(row => row.label === 'Fallbacks');
         expect(option).toBeDefined();
         vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(confirmed);
         await act(async () => picker.props.onSelect(option!.id));
         expect(Modal.confirm).toHaveBeenCalledOnce();
-        expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.detail).toBe(confirmed ? 'Replacement key' : originalLabel);
+        expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.detail).toBe(confirmed ? 'Fallbacks' : originalLabel);
         if (!confirmed) {
             expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(0);
             expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
@@ -497,7 +498,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
         const { screen, serverId, resource } = await renderEditor({ sourceReadFails: true });
         act(() => screen.changeTextByTestId('team-credential-edit-name', 'Keep this draft'));
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-source-retry')).not.toBeNull());
-        const candidate = teamCredentialSourceCandidateFixture({ label: 'Recovered pool' });
+        const candidate = teamCredentialSourceCandidateFixture({ label: 'Fallbacks' });
         harness.answer(serverId, '/v1/teams/credential-resources/sources/list', {
             body: { candidates: [candidate], supportedKinds: ['connected_pool'], brokerPresentation: resource.brokerPresentation },
         });
@@ -514,10 +515,10 @@ describe('TeamCredentialEditScreen broker placement', () => {
                 onSelect: (id: string) => void;
             };
         }>;
-        const option = picker.props.rootStep.sections.flatMap((section) => section.options).find((row) => row.label === 'Recovered pool');
+        const option = picker.props.rootStep.sections.flatMap((section) => section.options).find((row) => row.label === 'Fallbacks');
         expect(option).toBeDefined();
         await act(async () => picker.props.onSelect(option!.id));
-        expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.detail).toBe('Recovered pool');
+        expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.detail).toBe('Fallbacks');
         expect(screen.findByTestId('team-credential-edit-name')?.props.value).toBe('Keep this draft');
     });
 

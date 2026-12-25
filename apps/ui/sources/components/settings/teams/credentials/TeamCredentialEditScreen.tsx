@@ -49,6 +49,7 @@ import {
     useTeamCredentialResourceDraft,
 } from './teamCredentialEditorDraft';
 import { useTeamCredentialPoolAccounts } from '@/hooks/teams/useTeamCredentialPoolAccounts';
+import { useTeamCredentialSourceNames } from '@/hooks/teams/useTeamCredentialSourceNames';
 import { useTeamCredentialShareStates } from '@/hooks/teams/useTeamCredentialShares';
 import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
 import { teamCredentialDetailPath } from '../teamsRoutes';
@@ -141,6 +142,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         enabled: showFull && resource?.source != null,
         providerSourceOffers: providerSources.offers,
     });
+    const nameOf = useTeamCredentialSourceNames(context.scope.serverId, sourceCandidates.candidates);
     const brokerPoolDisplayNames = useOpenedTeamCredentialBrokerPoolNames({
         scope: context.scope,
         brokerPresentation: resource?.brokerPresentation ?? sourceCandidates.brokerPresentation,
@@ -429,6 +431,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         ? <TeamCredentialSourceMachinePicker offers={providerSources} disabled={busy} /> : null}
                     <TeamCredentialSourcePicker
                         candidates={sourceCandidates.candidates}
+                        nameOf={nameOf}
                         // Choosing a replacement must be reversible: this
                         // resource's own offer is the source the editor started
                         // from, so it stays pickable while other resources'

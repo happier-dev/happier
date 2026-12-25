@@ -3,6 +3,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import type { TeamCredentialProviderSourceOffersProjection } from '@/hooks/teams/useTeamCredentialProviderSourceOffers';
 import { Item } from '@/components/ui/lists/Item';
 import type { TeamCredentialSourceCandidatePresentationV1 } from '@/hooks/teams/composeTeamCredentialProviderSourceOffer';
+import type { useTeamCredentialSourceNames } from '@/hooks/teams/useTeamCredentialSourceNames';
 import {
     SELECTION_LIST_MODAL_CARD_SCROLL,
     SelectionList,
@@ -61,10 +62,11 @@ function PickerContent(props: Readonly<{
  * for, and removing the row would leave them hunting for a source that is right
  * in front of them.
  */
-function candidateSubtitle(row: TeamCredentialSourceCandidatePresentationV1): string {
+function candidateSubtitle(row: TeamCredentialSourceCandidatePresentationV1, accountDetail: string | null): string {
     const candidate = row.candidate;
     return [
         sourceKindLabel(candidate.source),
+        accountDetail,
         row.providerPurposeLabel ?? null,
         row.providerSourceOffer?.machineDisplayName ?? null,
         candidate.memberCount === null
@@ -116,6 +118,7 @@ export function TeamCredentialSourceMachinePicker({ offers, disabled }: Readonly
 
 export const TeamCredentialSourcePicker = React.memo(function TeamCredentialSourcePicker(props: Readonly<{
     candidates: readonly TeamCredentialSourceCandidatePresentationV1[];
+    nameOf: ReturnType<typeof useTeamCredentialSourceNames>;
     /** The credential being edited, whose own offer stays selectable. */
     reselectableResourceId?: string | null;
     selected: TeamCredentialSourceCandidatePresentationV1 | null;
@@ -124,7 +127,7 @@ export const TeamCredentialSourcePicker = React.memo(function TeamCredentialSour
     unavailableReason: string | null;
     onSelect: (candidate: TeamCredentialSourceCandidatePresentationV1) => void;
 }>) {
-    const { candidates, selected, disabled, unavailableReason, onSelect } = props;
+    const { candidates, nameOf, selected, disabled, unavailableReason, onSelect } = props;
     const reselectableResourceId = props.reselectableResourceId ?? null;
     const modalIdRef = React.useRef<string | null>(null);
     const locale = getPreferredLanguage();
@@ -135,14 +138,18 @@ export const TeamCredentialSourcePicker = React.memo(function TeamCredentialSour
             id: 'sources',
             // SelectionList owns search and virtualizes past its own threshold;
             // this chooser keeps no second limit of its own.
-            options: candidates.map((row) => ({
-                id: row.selectionId,
-                testID: `team-credential-source:${row.selectionId}`,
-                label: row.candidate.label,
-                subtitle: candidateSubtitle(row),
-                accessibilityLabel: [row.candidate.label, candidateSubtitle(row)].join(', '),
-                disabled: !candidateSelectable(row, reselectableResourceId),
-            })),
+            options: candidates.map((row) => {
+                const { label, detail } = nameOf(row);
+                const subtitle = candidateSubtitle(row, detail);
+                return {
+                    id: row.selectionId,
+                    testID: `team-credential-source:${row.selectionId}`,
+                    label,
+                    subtitle,
+                    accessibilityLabel: [label, subtitle].join(', '),
+                    disabled: !candidateSelectable(row, reselectableResourceId),
+                };
+            }),
         }];
         return {
             id: 'team-credential-sources',
@@ -150,7 +157,7 @@ export const TeamCredentialSourcePicker = React.memo(function TeamCredentialSour
             emptyStateLabel: t('teams.credentials.create.sourceEmpty'),
             sections,
         };
-    }, [candidates, locale, reselectableResourceId]);
+    }, [candidates, locale, nameOf, reselectableResourceId]);
 
     const close = React.useCallback(() => {
         if (!modalIdRef.current) return;
@@ -186,15 +193,17 @@ export const TeamCredentialSourcePicker = React.memo(function TeamCredentialSour
     // while this picker remains portaled; unmount closes it with the screen.
     React.useEffect(() => close, [close]);
 
+    const selectedName = selected ? nameOf(selected) : null;
+    const selectedLabel = selectedName?.label ?? unavailableReason ?? t('teams.credentials.create.sourceChoose');
     return (
         <Item
             testID="team-credential-create-source"
             title={t('teams.credentials.detail.sourceLabel')}
-            detail={selected?.candidate.label ?? unavailableReason ?? t('teams.credentials.create.sourceChoose')}
-            subtitle={selected === null ? undefined : candidateSubtitle(selected)}
+            detail={selectedLabel}
+            subtitle={selected && selectedName ? candidateSubtitle(selected, selectedName.detail) : undefined}
             accessibilityLabel={[
                 t('teams.credentials.detail.sourceLabel'),
-                selected?.candidate.label ?? unavailableReason ?? t('teams.credentials.create.sourceChoose'),
+                selectedLabel,
             ].join(', ')}
             disabled={disabled || unavailableReason !== null}
             onPress={open}

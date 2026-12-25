@@ -15,6 +15,7 @@ import {
     useTeamCredentialSourceCandidates,
 } from '@/hooks/teams/useTeamCredentialResources';
 import { useTeamCredentialPoolAccounts } from '@/hooks/teams/useTeamCredentialPoolAccounts';
+import { useTeamCredentialSourceNames } from '@/hooks/teams/useTeamCredentialSourceNames';
 import { useTeamCredentialShareAvailability } from '@/hooks/teams/useTeamCredentialShares';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
@@ -149,6 +150,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     const requestId = React.useRef(randomUUID());
     const selected = React.useMemo(() => sources.candidates.find(candidate => candidate.selectionId === candidateId) ?? null, [candidateId, sources.candidates]);
     const selectedSource = selected?.candidate.source ?? null;
+    const nameOf = useTeamCredentialSourceNames(context.scope.serverId, sources.candidates);
     const { availability, reload: reloadAvailability } = useTeamCredentialShareAvailability(context.scope, featureEnabled && mayOffer);
     const poolAccounts = useTeamCredentialPoolAccounts(context.scope.serverId, selectedSource);
     const [poolChanged, setPoolChanged] = React.useState(false);
@@ -374,6 +376,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
                 ? <TeamCredentialSourceMachinePicker offers={providerConnections} disabled={busy} /> : null}
             <TeamCredentialSourcePicker
                 candidates={sources.candidates}
+                nameOf={nameOf}
                 selected={selected}
                 disabled={busy || sources.status === 'loading'}
                 unavailableReason={sourcePickerLoading ? t('common.loading')
@@ -462,7 +465,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
             <Item title={t('teams.credentials.limits.empty')} disabled showChevron={false} />
         </ItemGroup> : null}
         <ItemGroup title={t('teams.credentials.create.reviewLabel')} description={reviewDescription}>
-            <Item testID="team-credential-create-review-source" title={t('teams.credentials.detail.sourceLabel')} detail={selected ? `${selected.candidate.label} · ${sourceKindLabel(selectedSource)}` : t('teams.credentials.create.sourceChoose')} showChevron={false} />
+            <Item testID="team-credential-create-review-source" title={t('teams.credentials.detail.sourceLabel')} detail={selected ? `${nameOf(selected).label} · ${sourceKindLabel(selectedSource)}` : t('teams.credentials.create.sourceChoose')} showChevron={false} />
             <Item testID="team-credential-create-review-ceiling" title={t('teams.credentials.edit.ceilingLabel')} detail={ceiling === 'brokered_only' ? t('teams.credentials.edit.ceilingBrokeredOnly') : t('teams.credentials.edit.ceilingDirectAllowed')} showChevron={false} />
             {managesResources ? <><Item testID="team-credential-create-review-broker" title={t('teams.credentials.detail.brokerLabel')} detail={teamCredentialBrokerPlacementDraftLabel({ serverId: context.scope.serverId, placement, brokerPresentation: sources.brokerPresentation, pickerRows: machineAdministrationRows, poolDisplayNames: brokerPoolDisplayNames })} showChevron={false} />
             <Item testID="team-credential-create-review-use-policy" title={t('teams.credentials.usePolicy.label')} detail={sessionUsePolicyLabel(usePolicy)} showChevron={false} />

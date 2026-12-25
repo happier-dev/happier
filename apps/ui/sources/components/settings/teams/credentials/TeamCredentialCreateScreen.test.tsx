@@ -185,6 +185,10 @@ async function chooseFirstSource(screen: Awaited<ReturnType<typeof renderCreate>
     await act(async () => { (picker?.props?.onSelect as (id: string) => void)(step.sections[0]!.options[0]!.id); });
 }
 
+function sourceOptions(): readonly { id: string; label: string }[] {
+    return (shownModals[0]?.props?.rootStep as { sections: { options: { id: string; label: string }[] }[] } | undefined)?.sections[0]?.options ?? [];
+}
+
 async function waitForTestId(
     screen: Awaited<ReturnType<typeof renderCreate>>,
     testID: string,
@@ -523,6 +527,39 @@ describe('TeamCredentialCreateScreen', () => {
         const picker = shownModals.find((modal) => modal.chrome?.testID === 'team-credential-source-picker:modal');
         const step = picker?.props?.rootStep as { sections: { options: { label: string }[] }[] };
         expect(step.sections[0]?.options.map((option) => option.label)).toContain('Connected Codex');
+    });
+
+    it('names two unnamed accounts of one service apart, and still suggests a name without that number to the Team', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const service = { pluginId: 'happier.agent.droid', localId: 'factory-cloud' };
+        const { t } = await import('@/text');
+        const second = t('connectedServicesCollection.accountLabelNumbered', { service: 'Factory Cloud', number: 2 });
+        // The Home knows only the name each account was stored with.
+        harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: 'account-ada', service,
+            accounts: [{ accountId: 'first', name: 'Factory Cloud' }, { accountId: 'second', name: 'Factory Cloud' }] }) });
+        harness.answer(serverId, SOURCES_PATH, { body: {
+            candidates: ['first', 'second'].map(accountId => teamCredentialSourceCandidateFixture({
+                source: { v: 1, kind: 'connected_account', target: { kind: 'account', account: { service, accountId } }, credentialIncarnation: `life-${accountId}` },
+                candidateId: `candidate-${accountId}`, label: 'Factory Cloud', memberCount: null,
+            })),
+            supportedKinds: ['connected_account'],
+            brokerPresentation: emptyBrokerPresentation(),
+        } });
+
+        const screen = await renderCreate(serverId);
+        await waitForTestId(screen, 'team-credential-create-source');
+        await vi.waitFor(async () => {
+            shownModals.length = 0;
+            await screen.pressByTestIdAsync('team-credential-create-source');
+            expect(sourceOptions().map(option => option.label)).toEqual([
+                t('connectedServicesCollection.accountLabel', { service: 'Factory Cloud' }), second]);
+        });
+        await act(async () => { (shownModals[0]!.props!.onSelect as (id: string) => void)(sourceOptions()[1]!.id); });
+
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-source')?.props.accessibilityLabel).toContain(second));
+        expect(screen.getTextContent().split(second).length - 1, 'the source row and the review').toBe(2);
+        expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe('Factory Cloud');
     });
 
     it('discovers Provider offers without a route hint and authors policy from the selected source catalog', async () => {
