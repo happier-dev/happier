@@ -2961,6 +2961,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1',
     '@happier-dev/protocol/sessions/creation/resolveSessionStartV1',
     '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1',
+    '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1',
     '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1',
     '@happier-dev/protocol/sessions/creation/sessionAttestedContextV1',
     '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1',
