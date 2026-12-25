@@ -412,7 +412,7 @@ function organizationRequestsFor(kind: 'pin' | 'tags' | 'folder') {
 function expectSessionStoppedAt(serverId: string) {
     expect(network.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION)).toEqual([
         expect.objectContaining({ serverUrl: `https://${serverId}.example`, token: credentials.token,
-            targetId: 'machine-1', payload: { sessionId: 'session-1' } }),
+            targetId: 'machine-1', payload: { sessionId: 'session-1', stopIntent: 'explicit_stop' } }),
     ]);
 }
 

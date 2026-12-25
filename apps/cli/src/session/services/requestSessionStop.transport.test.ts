@@ -523,7 +523,8 @@ describe('requestSessionStop machine transport', () => {
       const result = await shared.stop('authority' in row ? row.authority : undefined);
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionId, stopped: true } });
       expect(shared.stoppedSessions).toEqual([sessionId]);
-      expect(shared.received).toEqual([{ sessionId }]);
+      // Only a person's Stop says that it is one.
+      expect(shared.received).toEqual([{ sessionId, ...('authority' in row && row.authority === 'account_automation' ? {} : { stopIntent: 'explicit_stop' }) }]);
       expect(shared.signedActions).toEqual([]);
     });
 
@@ -565,7 +566,7 @@ describe('requestSessionStop machine transport', () => {
       const result = await own.stop();
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionId, stopped: true } });
       expect(own.stoppedSessions).toEqual([sessionId]);
-      expect(own.received).toEqual([{ sessionId }]);
+      expect(own.received).toEqual([{ sessionId, stopIntent: 'explicit_stop' }]);
     });
 
     it('says the Stop is unconfirmed when their own Machine is offline', async () => {

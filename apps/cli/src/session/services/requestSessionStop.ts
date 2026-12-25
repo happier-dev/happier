@@ -157,6 +157,8 @@ async function stopSessionOnOwningMachine(params: Readonly<{
   sessionId: string;
   machineId: string;
   requestId: string;
+  /** A person's Stop says so: the computer of a guest's Session can't read the hold. */
+  stopIntent?: 'explicit_stop';
   signal?: AbortSignal;
   externalAction?: Parameters<typeof callMachineRpc>[0]['externalAction'];
   invokeMachineRpc?: typeof callMachineRpc;
@@ -170,7 +172,7 @@ async function stopSessionOnOwningMachine(params: Readonly<{
       // Graceful/forced exit and retirement may exceed the generic client cutoff.
       // Preserve this caller lifetime through the relay; disconnect still makes the effect uncertain.
       timeoutMs: null,
-      request: { sessionId: params.sessionId },
+      request: { sessionId: params.sessionId, ...(params.stopIntent ? { stopIntent: params.stopIntent } : {}) },
       ...(params.externalAction ? { externalAction: params.externalAction } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
       authorization: {
@@ -544,6 +546,9 @@ export async function requestSessionStop(params: Readonly<{
           sessionId: resolved.sessionId,
           machineId,
           requestId: stopRequestId,
+          // A signed Stop is proven for its exact operand, the Session alone.
+          ...(params.stopIntent === 'explicit_stop' && controlIntent !== 'automatic' && !params.externalAction
+            ? { stopIntent: params.stopIntent } : {}),
           ...(params.invokeMachineRpc ? { invokeMachineRpc: params.invokeMachineRpc } : {}),
           ...(signal ? { signal } : {}),
           ...(params.externalAction ? { externalAction: params.externalAction } : {}),

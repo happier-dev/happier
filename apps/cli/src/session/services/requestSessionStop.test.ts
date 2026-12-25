@@ -177,7 +177,7 @@ describe('requestSessionStop', () => {
       requestId: expect.any(String),
       method: 'stop-session',
       timeoutMs: null,
-      request: { sessionId },
+      request: { sessionId, stopIntent: 'explicit_stop' },
       authorization: { kind: 'session.write', sessionId },
     });
     expect(stopDaemonSessionMock).not.toHaveBeenCalled();

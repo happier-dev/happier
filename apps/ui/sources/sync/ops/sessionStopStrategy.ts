@@ -210,6 +210,8 @@ async function observeSessionStopRequest<TResult>(params: Readonly<{
 export async function stopSessionViaDaemonMachineRpc(params: Readonly<{
     machineId: string;
     sessionId: string;
+    /** A person's Stop says so: the computer of a guest's Session can't read the hold. */
+    stopIntent?: 'explicit_stop';
     serverId?: string | null;
     accountId?: string;
     signal?: AbortSignal;
@@ -228,16 +230,18 @@ export async function stopSessionViaDaemonMachineRpc(params: Readonly<{
 async function requestDaemonMachineSessionStop(params: Readonly<{
     machineId: string;
     sessionId: string;
+    /** A person's Stop says so: the computer of a guest's Session can't read the hold. */
+    stopIntent?: 'explicit_stop';
     serverId?: string | null;
     accountId?: string;
     signal?: AbortSignal;
     onIssued?: () => void;
 }>): Promise<DaemonMachineSessionStopAttempt> {
     let issued = false;
-    const request = async (contentFree?: true) => await machineRpcWithServerScope<unknown, { sessionId: string }>({
+    const request = async (contentFree?: true) => await machineRpcWithServerScope<unknown, { sessionId: string; stopIntent?: 'explicit_stop' }>({
         machineId: params.machineId,
         method: RPC_METHODS.STOP_SESSION,
-        payload: { sessionId: params.sessionId },
+        payload: { sessionId: params.sessionId, ...(params.stopIntent && !contentFree ? { stopIntent: params.stopIntent } : {}) },
         authorization: {
             kind: 'session.write',
             sessionId: params.sessionId,
@@ -467,6 +471,7 @@ export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
         const daemonStop = await stopSessionViaDaemonMachineRpc({
             machineId: machineTarget.machineId,
             sessionId: params.sessionId,
+            ...(params.recordStopHold ? { stopIntent: 'explicit_stop' } : {}),
             serverId,
             ...(params.scope ? { accountId: params.scope.accountId } : {}),
             ...(params.signal ? { signal: params.signal } : {}),

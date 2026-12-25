@@ -12,7 +12,7 @@ export function createMachineSessionStopLifecycleActionExecutor(params: Readonly
 }>): RpcActionExecutor {
     const executor = createSessionLifecycleRpcActionExecutor({
         'session.stop': async (rawParams: unknown, context) => {
-            const { sessionId } = (rawParams && typeof rawParams === 'object' ? rawParams : {}) as { sessionId?: unknown };
+            const { sessionId, stopIntent } = (rawParams && typeof rawParams === 'object' ? rawParams : {}) as { sessionId?: unknown; stopIntent?: unknown };
 
             if (typeof sessionId !== 'string' || sessionId.trim().length === 0) {
                 throw new Error('Session ID is required');
@@ -22,6 +22,7 @@ export function createMachineSessionStopLifecycleActionExecutor(params: Readonly
             const rawResult = await params.stopSession(normalizedSessionId, {
                 source: readSessionStopRequestSource(context?.localActionContext),
                 transport: 'machine_rpc',
+                ...(stopIntent === 'explicit_stop' ? { stopIntent } : {}),
             });
             const result: StopSessionResult = typeof rawResult === 'boolean'
                 ? (rawResult ? { status: 'requested' } : { status: 'not_found' })

@@ -106,7 +106,7 @@ describe('sessionStopWithServerScope', () => {
     expect(mockMachineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'machine-1',
       method: 'stop-session',
-      payload: { sessionId: 'sid-daemon' },
+      payload: { sessionId: 'sid-daemon', stopIntent: 'explicit_stop' },
       authorization: {
         kind: 'session.write',
         sessionId: 'sid-daemon',
@@ -186,7 +186,7 @@ describe('sessionStopWithServerScope', () => {
     expect(mockMachineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'machine-1',
       method: 'stop-session',
-      payload: { sessionId: 'sid-old-daemon' },
+      payload: { sessionId: 'sid-old-daemon', stopIntent: 'explicit_stop' },
       serverId: 'server-a',
     }));
     expect(mockSessionRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({

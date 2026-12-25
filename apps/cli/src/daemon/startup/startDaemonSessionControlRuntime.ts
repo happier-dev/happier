@@ -8839,6 +8839,11 @@ export async function startDaemonSessionControlRuntime(
     if (!options?.expectedTrackedRunner && !resumeAdmission && !recordExplicitIntent) {
       sessionRunnerRespawnManager.markStopRequested(sessionId, request);
     }
+    if (options?.stopIntent === 'explicit_stop') {
+      // This computer can't read the hold their person's Stop wrote, so a Resume from before it ends here.
+      const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+      if (startsOnlyByItsPerson(tracked)) await reportGivenUpStart(sessionId, tracked);
+    }
     const result = await disconnectedTerminalHostResumeLifecycle.runStop(
       sessionId,
       async () => {

@@ -1,3 +1,4 @@
+import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { logger } from '@/ui/logger';
@@ -84,6 +85,8 @@ export type StopSessionOptions = SessionStopRequestDiagnostics & Readonly<{
   beforeSignalExactTrackedRunner?: (tracked: TrackedSession) => void | boolean | Promise<void | boolean>;
   /** Nobody asked for this Stop, so what the Session waits for, such as a usage-limit reset, still continues it. */
   keepsAutomaticRecovery?: true;
+  /** `explicit_stop`: the caller says it recorded a person's Stop, not a Stop for a restart or cleanup. */
+  stopIntent?: SessionStopIntent;
 }>;
 
 function isExactTrackedRunner(

@@ -15,6 +15,10 @@ A Stop on the Processes page writes no hold into the Session, and the owner of
 the computer may not write into a guest's Session at all. The daemon therefore
 gives up a start that was asked for before that Stop: its message says that the
 Session wasn't started and can be sent again. Automatic ends by the Guard don't.
+The person's own Stop of such a Session does write a hold, but this computer can't
+read it. Their client therefore says `stopIntent: 'explicit_stop'` in the Stop it
+sends to the computer, and the daemon gives the earlier start up in the same way.
+Without that word (a restart, a cleanup, an older client) the start stays waiting.
 
 The App submits ordinary input for a scoped Session to Home, including input
 that arrives while the Session starts. The Machine holds no sign-in of that
