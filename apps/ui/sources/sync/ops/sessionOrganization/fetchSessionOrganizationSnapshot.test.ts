@@ -88,6 +88,8 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
     it('reads one snapshot for concurrent boot callers of the same Account request, and again after a Home wake', async () => {
         const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
         const { invalidateHomeAccountReadJoins } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        const serverId = (await upsertAndActivateServer({ serverUrl: 'https://organization-home.test', name: 'Home' })).id;
         const snapshot = { schemaVersion: 1, version: 3, pins: [], folders: [], folderAssignments: [], tags: [],
             tagAssignments: [], orderEntries: [], labels: [] };
         mocks.serverFetch.mockImplementation(async () => jsonResponse({ snapshot }));
@@ -95,13 +97,22 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         const request = { includeAllFolderAssignments: true };
         const received: string[] = [];
         const [sync, reminders] = await Promise.all(['sync', 'reminders'].map(caller => fetchAndApplySessionOrganizationSnapshot({
-            credentials, serverId: 'server-a', request, onSnapshotReceived: () => received.push(caller) })));
+            credentials, serverId, request, onSnapshotReceived: () => received.push(caller) })));
         expect({ reads: mocks.serverFetch.mock.calls.length, sync: sync?.version, reminders: reminders?.version, received })
             .toEqual({ reads: 1, sync: 3, reminders: 3, received: ['sync', 'reminders'] });
         // A Home wake separates later demand from the incumbent read.
-        const first = fetchAndApplySessionOrganizationSnapshot({ credentials, serverId: 'server-a', request });
-        invalidateHomeAccountReadJoins('server-a');
-        await Promise.all([first, fetchAndApplySessionOrganizationSnapshot({ credentials, serverId: 'server-a', request })]);
+        let answer!: () => void;
+        mocks.serverFetch.mockImplementationOnce(async () => {
+            await new Promise<void>((resolve) => { answer = resolve; });
+            return jsonResponse({ snapshot });
+        });
+        const first = fetchAndApplySessionOrganizationSnapshot({ credentials, serverId, request });
+        await vi.waitFor(() => expect(mocks.serverFetch).toHaveBeenCalledTimes(2));
+        invalidateHomeAccountReadJoins(serverId);
+        const later = fetchAndApplySessionOrganizationSnapshot({ credentials, serverId, request });
+        await vi.waitFor(() => expect(mocks.serverFetch).toHaveBeenCalledTimes(3));
+        answer();
+        await Promise.all([first, later]);
         expect(mocks.serverFetch).toHaveBeenCalledTimes(3);
     });
 
