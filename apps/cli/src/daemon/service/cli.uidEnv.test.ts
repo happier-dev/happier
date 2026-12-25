@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { withTempDirSync } from '@/testkit/fs/tempDir';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 
 describe('resolveDaemonServiceCliRuntimeFromEnv', () => {
@@ -20,14 +20,14 @@ describe('resolveDaemonServiceCliRuntimeFromEnv', () => {
   });
 
   it('allows an explicit UID 0 from HAPPIER_DAEMON_SERVICE_UID', async () => {
-    withTempDirSync('happier-cli-daemon-service-uid-', (homeDir) => {
+    await withTempDir('happier-cli-daemon-service-uid-', async (homeDir) => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
         HAPPIER_DAEMON_SERVICE_UID: '0',
       });
 
       const output = captureConsoleText();
-      return import('./cli.js')
+      await import('./cli.js')
         .then(({ resolveDaemonServiceCliRuntimeFromEnv }) => {
           const runtime = resolveDaemonServiceCliRuntimeFromEnv();
           expect(runtime.uid).toBe(0);
@@ -39,7 +39,7 @@ describe('resolveDaemonServiceCliRuntimeFromEnv', () => {
   });
 
   it('defaults the daemon service channel to stable when env and argv do not provide one', async () => {
-    withTempDirSync('happier-cli-daemon-service-channel-', (homeDir) => {
+    await withTempDir('happier-cli-daemon-service-channel-', async (homeDir) => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
         HAPPIER_DAEMON_SERVICE_CHANNEL: '',
@@ -50,7 +50,7 @@ describe('resolveDaemonServiceCliRuntimeFromEnv', () => {
       process.argv = [originalArgv[0] ?? 'node', 'happier'];
 
       const output = captureConsoleText();
-      return import('./cli.js')
+      await import('./cli.js')
         .then(({ resolveDaemonServiceCliRuntimeFromEnv }) => {
           const runtime = resolveDaemonServiceCliRuntimeFromEnv({
             processEnv: {

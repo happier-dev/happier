@@ -35,7 +35,10 @@ describe('plugin module failure publication in the native module host', () => {
         // The host composition itself remains in the canonical source harness.
         await build({ entryPoints: [join(repoRoot, 'apps/cli/src/plugins/runtime/loadPluginModule.ts')],
             outfile: loaderPath, bundle: true, platform: 'node', format: 'esm',
-            conditions: ['happier-source'], external: ['jiti'],
+            conditions: ['happier-source'],
+            // The sign-in screen's QR printer is only imported lazily; its octal
+            // escapes cannot be compiled into an ES module, so it stays native.
+            external: ['jiti', 'qrcode-terminal'],
             tsconfig: join(repoRoot, 'apps/cli/tsconfig.json'),
         });
         loaderUrl = pathToFileURL(loaderPath).href;

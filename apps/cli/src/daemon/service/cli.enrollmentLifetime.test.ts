@@ -264,7 +264,9 @@ it.each([
                 vi.spyOn(performance, 'now').mockImplementation(() => elapsedMs);
                 const realSetTimeout = globalThis.setTimeout;
                 // Accelerate the clock boundary without mocking the polling/ownership logic.
-                vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>
+                // The command-deadline cases never wait: their only timer guards the stop, and
+                // jumping to its end would race the real file reads against the whole deadline.
+                if (scenario !== 'command-deadline') vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>
                     realSetTimeout(() => { elapsedMs += Number(delay ?? 0); callback(...args); }, 0));
                 const priorExitCode = process.exitCode;
                 const output = captureStdoutJsonOutput<{ ok: boolean }>();

@@ -1,6 +1,7 @@
-import { appendFile, readFile } from 'node:fs/promises';
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PluginInstallationReviewCompatibilityDiagnosticSchema } from '@happier-dev/protocol/marketplace/internal';
 import { PluginDevelopmentControlResultV1Schema } from '@happier-dev/protocol/capabilities';
 
@@ -34,13 +35,20 @@ export async function observeFailure(input: Readonly<{ root: string; entryPath: 
         ...(name === 'TypeScript syntax error' ? { devEntryPath: entryPath, useDevelopmentEntry: true } : {}),
         ...(generationScope ? { generationScope } : {}),
         committedAuthorization: { pluginId, immutableGenerationId: root } };
-    const source = name === 'CommonJS missing module' ? {
+    // The test workers preload a source transform that turns a required ES module into CommonJS.
+    // Its links are then never checked, so a failing link must come from Node's own import.
+    const failsWhileLinking = name === 'missing module' || name === 'missing export';
+    const nativeImportPath = join(root, 'native-import.cjs');
+    if (failsWhileLinking) await writeFile(nativeImportPath, 'module.exports = (specifier) => import(specifier);');
+    const source = name === 'CommonJS missing module' || failsWhileLinking ? {
         kind: 'bundled' as const, moduleId: root,
-        load: () => {
-            // Node's CommonJS loader is the genuine untyped module boundary.
-            const exported: unknown = createRequire(import.meta.url)(entryPath);
+        load: async () => {
+            // Node's module loader is the genuine untyped module boundary.
+            const nodeRequire = createRequire(import.meta.url);
+            const exported: unknown = failsWhileLinking
+                ? await nodeRequire(nativeImportPath)(pathToFileURL(entryPath).href) : nodeRequire(entryPath);
             if (!exported || typeof exported !== 'object') throw new TypeError('Expected fixture module exports');
-            return Promise.resolve(exported as PluginModuleNamespace);
+            return exported as PluginModuleNamespace;
         },
     } : fileSource;
     const registry = await activatePluginRuntimeRegistry({

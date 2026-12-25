@@ -131,9 +131,11 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             activeTransportGeneration: number;
         };
         const settle = async () => {
-            // Advance the retry owner's real backoff boundary until it is idle.
-            for (let step = 0; step < 20 && internals.connectedServicesProjectionRetry.hasPendingWork(); step += 1) {
+            // Advance the retry owner's real backoff boundary until it is idle. An
+            // attempt also reads files, so give the real event loop its turn.
+            while (internals.connectedServicesProjectionRetry.hasPendingWork()) {
                 await vi.advanceTimersByTimeAsync(30_000);
+                await new Promise<void>(resolve => setImmediate(resolve));
             }
         };
         try {

@@ -1641,6 +1641,8 @@ describe('production workflow coordinator', () => {
     let releaseNative!: () => void;
     const nativeOpen = new Promise<void>(resolve => { releaseNative = resolve; });
     let nativeEntered = false;
+    let reachNative!: () => void;
+    const nativeReached = new Promise<void>(resolve => { reachNative = resolve; });
     let currentnessEntered = false;
     const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
@@ -1659,6 +1661,7 @@ describe('production workflow coordinator', () => {
     const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
     const enqueue = vi.fn(async (request: Parameters<NonNullable<WorkflowProductionExecutionDeps['sessionInput']>['enqueue']>[0]) => {
       nativeEntered = true;
+      reachNative();
       await nativeOpen;
       return { status: 'accepted' as const, localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) };
     });
@@ -1705,7 +1708,8 @@ describe('production workflow coordinator', () => {
     });
     try {
       // The actual coordinator reaches the machine input boundary before time advances.
-      for (let turn = 0; turn < 500 && !nativeEntered; turn += 1) await new Promise<void>(resolve => setImmediate(resolve));
+      // A Run that settles first reports its own outcome instead of a hang.
+      await Promise.race([nativeReached, running]);
       expect(nativeEntered).toBe(true);
       if (scenario !== 'healthy') {
         await vi.advanceTimersByTimeAsync(polling.leaseDurationMs);

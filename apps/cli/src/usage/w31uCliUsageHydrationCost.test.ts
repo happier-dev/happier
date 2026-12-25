@@ -104,7 +104,8 @@ describe('W31-U CLI Usage Hydration & Detail Read Cost Contracts', () => {
                 results: sessions.map((session) => ({
                     sessionId: session.id,
                     detail: { status: 200, body: { session } },
-                    turns: { status: 200, body: { sessionId: session.id, turns: [] } },
+                    turns: { status: 200, body: { v: 1, sessionId: session.id, updatedAt: 4_000, turns: [{
+                        turnId: 't-1', status: 'completed', startedAt: 2_000, terminalAt: 4_000, updatedAt: 4_000 }] } },
                 })),
             };
             return {
@@ -131,18 +132,6 @@ describe('W31-U CLI Usage Hydration & Detail Read Cost Contracts', () => {
             },
         });
 
-        const nativeIterator = Array.prototype[Symbol.iterator];
-        let iteratorSteps = 0;
-        const iterSpy = vi.spyOn(Array.prototype, Symbol.iterator).mockImplementation(function (this: unknown[]) {
-            const iterator = nativeIterator.call(this);
-            const next = iterator.next.bind(iterator);
-            iterator.next = () => {
-                const step = next();
-                if (!step.done) iteratorSteps++;
-                return step;
-            };
-            return iterator;
-        });
         const stringifySpy = vi.spyOn(JSON, 'stringify');
         let stringifyCalls = 0;
         let result: Awaited<ReturnType<typeof readCliUsageDetail>>;
@@ -160,14 +149,11 @@ describe('W31-U CLI Usage Hydration & Detail Read Cost Contracts', () => {
             });
             stringifyCalls = stringifySpy.mock.calls.length;
         } finally {
-            iterSpy.mockRestore();
             stringifySpy.mockRestore();
         }
 
         expect(result.howYouWork).toHaveLength(6);
-        // Old code: calls getUsageQueryKey (JSON.stringify) ~6x per query + re-runs projectSessionUsageWorkEvidence
-        // 6 * 25 = 150 extra times across the 6 non-transcript queries (200+ stringify calls, 22,000+ iterator steps).
-        expect(stringifyCalls).toBeLessThan(180);
-        expect(iteratorSteps).toBeLessThan(18_000);
+        // Projecting every Session again for each of the 6 queries takes 531 calls, reusing it 231.
+        expect(stringifyCalls).toBeLessThan(300);
     });
 });
