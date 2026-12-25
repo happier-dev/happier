@@ -153,12 +153,15 @@ export class PluginRegistryProfileRequiredError extends Error {
   }
 }
 
+/** `awaitingApproval`: the earlier change is not running, somebody still has to answer it. */
+export type PluginChangeBusyResult = Readonly<{ kind: 'busy'; pluginId: string; awaitingApproval?: true }>;
+
 export type PluginChangeRequestResult =
   | PluginChangePendingReviewResult
   | PluginChangeApplyResult
   | PluginRegistryProfileRequiredResult
   | Readonly<{ kind: 'cancelled' }>
-  | Readonly<{ kind: 'busy'; pluginId: string }>;
+  | PluginChangeBusyResult;
 
 /** The request the install itself would send, so a preview answers for exactly that install. */
 export type PluginInstallPreviewRequest = Extract<PluginChangeRequest, Readonly<{ kind: 'installPath' | 'development' }>>;
@@ -192,7 +195,7 @@ export type PluginChangeDecision =
 export type PluginChangeDecisionResult =
   | PluginChangeRequestResult
   | Readonly<{ kind: 'expired' }>
-  | Readonly<{ kind: 'busy'; pluginId: string }>;
+  | PluginChangeBusyResult;
 
 /**
  * A reconnect carries only the daemon-issued pending id. It never recreates a

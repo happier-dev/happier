@@ -4,11 +4,24 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
+import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 
-import { handlePluginsCommand } from './plugins';
+import { handlePluginsCliCommand, handlePluginsCommand } from './plugins';
 
 describe('plugins create template', () => {
+  it.each([
+    { name: 'names the missing theme file', args: ['create', 'unwritten', '--template', 'themes'], says: '--themes-file' },
+    { name: 'names the mistake and where the help is', args: ['registry', 'unknown'], says: 'plugins help' },
+  ])('$name instead of printing a raw list or the whole help', async ({ args, says }) => {
+    const previousExitCode = process.exitCode;
+    const output = captureConsoleText();
+    try {
+      await handlePluginsCliCommand({ args: ['plugins', ...args], rawArgv: [], terminalRuntime: null });
+      expect(output.text()).toContain(says);
+      expect(output.text().split('\n').length).toBeLessThan(6);
+      expect(process.exitCode).toBe(1);
+    } finally { output.restore(); process.exitCode = previousExitCode; }
+  });
   it.each([1, 2])('reads a portable theme batch from %i exported files for the themes template', async (count) => {
     const parentDir = await mkdtemp(join(tmpdir(), 'happier-plugin-create-themes-'));
     const previousExitCode = process.exitCode;

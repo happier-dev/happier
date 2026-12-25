@@ -496,7 +496,7 @@ describe('createDaemonPluginChangeService', () => {
     await expect(service.requestPluginChange({ kind: 'installPath', locator: '/tmp/one', development: false }))
       .resolves.toEqual(expect.objectContaining({ kind: 'reviewRequired' }));
     await expect(service.requestPluginChange({ kind: 'installPath', locator: '/tmp/two', development: false }))
-      .resolves.toEqual({ kind: 'busy', pluginId: 'acme.example' });
+      .resolves.toEqual({ kind: 'busy', pluginId: 'acme.example', awaitingApproval: true });
     expect(cleanupFirst).not.toHaveBeenCalled();
     expect(cleanupSecond).toHaveBeenCalledTimes(1);
 

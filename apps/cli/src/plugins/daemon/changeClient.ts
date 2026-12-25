@@ -70,7 +70,7 @@ export function describeUserPluginChangeFailure(result: Exclude<UserPluginChange
     case 'expired':
       return { code: 'expired', message: 'The plugin review expired; run the command again to review the current candidate.' };
     case 'busy': {
-      const failure = describePluginChangeBusyFailure(result.pluginId);
+      const failure = describePluginChangeBusyFailure(result.pluginId, result.awaitingApproval);
       return { code: failure.errorCode, message: failure.error, details: { pluginId: result.pluginId } };
     }
     case 'unavailable':

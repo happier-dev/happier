@@ -75,8 +75,11 @@ describe('executePluginDevLoopAction', () => {
     daemonControl.development.mockReset();
   });
 
-  it('carries the daemon busy reason through uninstall and the public approval result projection', async () => {
-    daemonControl.request.mockResolvedValue({ kind: 'busy', pluginId: 'acme.dev-loop' });
+  it.each([
+    [false, /already in progress for acme\.dev-loop/u],
+    [true, /acme\.dev-loop.*waits for approval.*Inbox/u],
+  ])('carries the daemon busy reason through uninstall and the public approval result projection (awaiting approval: %s)', async (awaitingApproval, reason) => {
+    daemonControl.request.mockResolvedValue({ kind: 'busy', pluginId: 'acme.dev-loop', ...(awaitingApproval ? { awaitingApproval } : {}) });
     const result = await executePluginDevLoopAction({ actionId: 'plugins.uninstall', input: { pluginId: 'acme.dev-loop' } });
     const request = ApprovalRequestV2Schema.parse({ v: 2, actionId: 'plugins.uninstall',
       actionArgs: { pluginId: 'acme.dev-loop' }, status: 'executed', summary: 'Remove plugin',
@@ -88,7 +91,7 @@ describe('executePluginDevLoopAction', () => {
       execution: { executedAtMs: 3, ok: true, result },
     });
     expect(readApprovalExecutionFailure(request)).toMatchObject({ ok: false, errorCode: 'busy',
-      error: expect.stringContaining('acme.dev-loop') });
+      error: expect.stringMatching(reason) });
   });
 
   it('unregisters the exact development root through the daemon owner and reports failures', async () => {

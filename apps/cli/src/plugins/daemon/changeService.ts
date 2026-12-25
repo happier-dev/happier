@@ -554,7 +554,8 @@ export function createDaemonPluginChangeService(params: Readonly<{
           || applyingByPluginId.has(prepared.pluginId)
         ) {
           await cleanupPrepared(prepared);
-          return { kind: 'busy', pluginId: prepared.pluginId };
+          const waiting = pendingById.get(pendingIdByPluginId.get(key) ?? '')?.state === 'awaitingDecision';
+          return { kind: 'busy', pluginId: prepared.pluginId, ...(waiting ? { awaitingApproval: true as const } : {}) };
         }
         if (prepared.requiresReview === false && options?.retainReview !== true) {
           const result = await tryApply(prepared);

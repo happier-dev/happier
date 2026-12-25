@@ -638,8 +638,10 @@ export function matchesAdmittedApprovalFailureReceiptV1(request: ApprovalRequest
 }
 
 /** Live plugin callers and retained approval receipts use the same busy reason. */
-export function describePluginChangeBusyFailure(pluginId: string): ActionExecuteFailure {
-  return { ok: false, errorCode: 'busy', error: `Another plugin change is already in progress for ${pluginId}.` };
+export function describePluginChangeBusyFailure(pluginId: string, awaitingApproval = false): ActionExecuteFailure {
+  return { ok: false, errorCode: 'busy', error: awaitingApproval
+    ? `An earlier change to ${pluginId} still waits for approval. Approve or decline it first, in the Inbox or in the terminal that asked, then try again.`
+    : `Another plugin change is already in progress for ${pluginId}.` };
 }
 
 /**
@@ -717,7 +719,7 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
     const change: unknown = 'change' in result ? result.change : null;
     if (!diagnostic && change && typeof change === 'object' && 'kind' in change && change.kind === 'busy') {
       const pluginId = PluginIdSchema.safeParse('pluginId' in change ? change.pluginId : undefined);
-      if (pluginId.success) return describePluginChangeBusyFailure(pluginId.data);
+      if (pluginId.success) return describePluginChangeBusyFailure(pluginId.data, 'awaitingApproval' in change && change.awaitingApproval === true);
     }
     const errorCode = diagnostic && typeof diagnostic === 'object' && 'code' in diagnostic
       && typeof diagnostic.code === 'string' && diagnostic.code.trim()

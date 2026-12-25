@@ -65,7 +65,7 @@ describe('plugin change cancellation through real path preparation', () => {
             const manifestPath = join(fixture.pluginRoot, '.happier-plugin', 'plugin.json');
             const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
             await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, version: '1.1.0' }));
-            await expect(fixture.service.requestPluginChange(request, { retainReview: true })).resolves.toEqual({ kind: 'busy', pluginId: 'acme.cancellation' });
+            await expect(fixture.service.requestPluginChange(request, { retainReview: true })).resolves.toEqual({ kind: 'busy', pluginId: 'acme.cancellation', awaitingApproval: true });
             const decline = () => executePluginDevLoopAction({ actionId: 'plugins.change.decline',
                 input: { pendingChangeId: review.pendingChangeId }, happyHomeDir: fixture.happyHomeDir }, {
                 decideUserPluginChange: input => decideUserPluginChange(input, { ensureDaemon: async () => undefined,
@@ -98,7 +98,7 @@ describe('plugin change cancellation through real path preparation', () => {
                 await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, version: '1.1.0' }));
             }
             const retried = await fixture.service.requestPluginChange(request, { retainReview: true });
-            expect(retried).toEqual(changed ? { kind: 'busy', pluginId: 'acme.cancellation' } : first);
+            expect(retried).toEqual(changed ? { kind: 'busy', pluginId: 'acme.cancellation', awaitingApproval: true } : first);
             await expect(fixture.service.decidePluginChange({ pendingChangeId: first.pendingChangeId, decision: 'cancel' }))
                 .resolves.toEqual({ kind: 'cancelled' });
             const next = await fixture.service.requestPluginChange(request, { retainReview: true });

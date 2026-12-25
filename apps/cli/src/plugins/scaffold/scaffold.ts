@@ -907,10 +907,17 @@ export async function scaffoldLocalPlugin(params: Readonly<{
       diagnostics: [createDiagnostic('plugin_scaffold_invalid_input', 'The session-agent template does not include a UI surface; omit --ui')],
     };
   }
+  if (template === 'themes' && (!Array.isArray(params.themes) || params.themes.length === 0)) {
+    return {
+      ok: false,
+      diagnostics: [createDiagnostic('plugin_scaffold_invalid_input', 'The themes template needs at least one exported theme; pass --themes-file <export.json>')],
+    };
+  }
   const admitted = PluginScaffoldActionInputSchema.safeParse({ targetDir: rawTargetDir, id: pluginId,
     name: displayName, template, ui: params.ui, themes: params.themes });
   if (!admitted.success) {
-    return { ok: false, diagnostics: [createDiagnostic('plugin_scaffold_invalid_input', admitted.error.message)] };
+    return { ok: false, diagnostics: [createDiagnostic('plugin_scaffold_invalid_input',
+      admitted.error.issues.map(issue => [issue.path.join('.'), issue.message].filter(Boolean).join(': ')).join('\n'))] };
   }
 
   const targetDir = resolve(expandHomeDirPath(rawTargetDir));
