@@ -13,11 +13,13 @@ import { CrewArtifactV1Schema } from '@happier-dev/protocol/sessions';
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { useSetting } from '@/sync/domains/state/storage';
+import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { roleActions } from '@/sync/ops/roles/roleActions';
@@ -63,6 +65,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
     const depthLimit = useSetting('workDepthLimit');
     const { result: opened, retry } = useCrewDetail(api, crewId, ready);
     useCrewChanges({ binding, ready: ready && crewId !== null }, retry, crewId);
+    const locked = useLockedReference(scope, opened?.ok === false ? crewId : null);
     const storeUpdate = useCrewStoreUpdate(opened?.ok && readCrewOwnership(opened.value).yours ? opened.value.storeCopy : undefined, scope);
     const [seed] = React.useState(() => crewDraftId && scope ? readCrewDraft(crewDraftId, scope) : null);
     // A copied crew brings Roles that are saved with it; until then they are listed beside the saved ones.
@@ -123,10 +126,11 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
         onCreated={createdId => {
             router.replace(crewSettingsHref(crewRoute(createdId), serverId));
         }} onClose={close} />;
-    const failure = opened && !opened.ok ? presentActionExecutionFailure(opened, t('crews.loadFailed')) : null;
+    const failure = opened && !opened.ok && locked !== undefined ? presentActionExecutionFailure(opened, t('crews.loadFailed')) : null;
     return <ItemList testID="settings.crews.detail">
-        <SurfaceStateCard kind={failure ? 'error' : 'loading'} testID="settings.crews.detail.state"
-            title={failure?.reason ?? t('common.loading')}
+        {locked ? <PageHeader title={t('artifacts.teamReferences.kinds.crew')} alwaysShowTitle /> : null}
+        <SurfaceStateCard kind={locked ? 'warning' : failure ? 'error' : 'loading'} testID="settings.crews.detail.state"
+            title={locked?.title ?? failure?.reason ?? t('common.loading')} reason={locked?.body}
             action={failure ? { label: t('common.retry'), onPress: retry } : undefined} />
     </ItemList>;
 }

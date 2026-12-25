@@ -10,6 +10,8 @@ export function createLockedArtifactHttpHandler(item: Readonly<{ id: string; kin
         publicAudience: 'retained', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
     return {
+        /** What the Home lists for it. */
+        row,
         /** How often this item's content was asked for. */
         reads: () => reads,
         handle: (path: string, init?: RequestInit): Response | null => {

@@ -66,6 +66,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
@@ -163,37 +164,57 @@ async function reportFailure(
 export const RoleDetailScreen = React.memo(function RoleDetailScreen(
   props: Readonly<{ target: RoleDetailTarget }>,
 ) {
-  const catalog = useRoleCatalogEntry(
-    props.target.kind === 'role' ? props.target.roleId : null,
-  );
+  const roleId = props.target.kind === 'role' ? props.target.roleId : null;
+  const catalog = useRoleCatalogEntry(roleId);
+  const scope = useActiveServerAccountScope();
+  const locked = useLockedReference(scope, catalog.status === 'ready' && !catalog.entry ? roleId : null);
   if (props.target.kind === 'draft') return <ScopedRoleDraft fromTeam={props.target.fromTeam} />;
   const entry = catalog.entry;
-  if (!entry) {
+  if (locked) {
     return (
       <ItemList>
-        {catalog.status === 'ready' ? null : <PageHeader title={t('roles.rail.label')} alwaysShowTitle />}
+        <PageHeader title={t('artifacts.teamReferences.kinds.role')} alwaysShowTitle />
+        <SurfaceStateCard
+          testID="settings.roles.detail.locked"
+          kind="warning"
+          size="page"
+          title={locked.title}
+          reason={locked.body}
+          action={{ label: t('common.retry'), onPress: catalog.refresh }}
+        />
+      </ItemList>
+    );
+  }
+  if (!entry) {
+    // A role is only called missing once the Home has said it isn't waiting for its key.
+    const status = locked === undefined ? 'loading' : catalog.status;
+    return (
+      <ItemList>
+        {status === 'ready' ? null : <PageHeader title={t('roles.rail.label')} alwaysShowTitle />}
         <SurfaceStateCard
           testID="settings.roles.detail.unavailable"
           kind={
-            catalog.status === 'failed'
+            status === 'failed'
               ? 'error'
-              : catalog.status === 'loading'
+              : status === 'loading'
                 ? 'loading'
                 : 'empty'
           }
-          {...(catalog.status === 'ready' ? { iconName: 'flag' as const } : {})}
+          {...(status === 'ready' ? { iconName: 'flag' as const } : {})}
           title={
-            catalog.status === 'failed'
+            status === 'failed'
               ? t('roles.settings.loadFailed')
-              : t('roles.settings.emptyDetailTitle')
+              : status === 'loading'
+                ? t('common.loading')
+                : t('roles.settings.emptyDetailTitle')
           }
           reason={
-            catalog.status === 'failed'
-              ? undefined
-              : t('roles.settings.emptyDetailBody')
+            status === 'ready'
+              ? t('roles.settings.emptyDetailBody')
+              : undefined
           }
           action={
-            catalog.status === 'failed'
+            status === 'failed'
               ? { label: t('common.retry'), onPress: catalog.refresh }
               : undefined
           }

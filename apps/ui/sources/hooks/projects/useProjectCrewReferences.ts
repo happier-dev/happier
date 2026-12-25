@@ -92,17 +92,24 @@ export function useProjectCrewReferences(scope: ServerAccountScope | null, ids: 
     return snapshot?.key === key ? snapshot.values : EMPTY;
 }
 
-/** A Role or Crew missing from this Account's own lists: the words for it while its key is on its way, else null. */
-export function useLockedReference(scope: ServerAccountScope | null, artifactId: string | null): LockedArtifactPresentation | null {
-    const reference = useProjectCrewReferences(artifactId === null ? null : scope, artifactId === null ? NO_IDS : [artifactId]).get(artifactId ?? '');
-    return reference?.kind === 'locked' ? reference : null;
+/** Undefined until the Home has answered, so a page can wait instead of first calling the item missing. */
+function readLockedReference(references: ReadonlyMap<string, CrewReference>, scope: ServerAccountScope | null, id: string | null): LockedArtifactPresentation | null | undefined {
+    if (scope === null || id === null) return null;
+    const reference = references.get(id);
+    return reference && (reference.kind === 'locked' ? reference : null);
+}
+
+/** A Role or Crew this Account couldn't open: the words for it while its key is on its way, else null. */
+export function useLockedReference(scope: ServerAccountScope | null, artifactId: string | null): LockedArtifactPresentation | null | undefined {
+    const references = useProjectCrewReferences(artifactId === null ? null : scope, artifactId === null ? NO_IDS : [artifactId]);
+    return readLockedReference(references, scope, artifactId);
 }
 
 /**
  * The words for a Preset that is missing while a key is on its way, else null. A Preset is referred to by a name its own
  * encrypted content holds, so any Preset still locked for this Account may be the missing one.
  */
-export function useLockedPresetReference(scope: ServerAccountScope | null, missing: boolean): LockedArtifactPresentation | null {
-    const reference = useProjectCrewReferences(missing ? scope : null, missing ? ANY_LOCKED_PRESET : NO_IDS).get(LAUNCH_PROFILE_ARTIFACT_KIND_V1);
-    return reference?.kind === 'locked' ? reference : null;
+export function useLockedPresetReference(scope: ServerAccountScope | null, missing: boolean): LockedArtifactPresentation | null | undefined {
+    const references = useProjectCrewReferences(missing ? scope : null, missing ? ANY_LOCKED_PRESET : NO_IDS);
+    return readLockedReference(references, scope, missing ? LAUNCH_PROFILE_ARTIFACT_KIND_V1 : null);
 }

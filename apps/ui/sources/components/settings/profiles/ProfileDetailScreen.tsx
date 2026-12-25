@@ -56,6 +56,7 @@ import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { useProfileCatalogSelection } from '@/sync/store/useProfileCatalog';
+import { useLockedPresetReference } from '@/hooks/projects/useProjectCrewReferences';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
 import { randomUUID } from '@/platform/randomUUID';
@@ -176,11 +177,13 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     const sourceId = target.kind === 'draft' ? target.cloneFrom : target.profileId;
     const { draft, discard } = useLaunchProfileEditorDraft({ enabled: true, fromDraftId, scope,
         cloneFrom: sourceId, saveAsBuiltin: target.kind === 'profile' });
+    const saved = target.kind === 'profile' ? collection.resolveProfile(target.profileId) : null;
+    const profile = draft.status === 'ready' ? draft.profile : saved;
+    const reading = draft.status === 'loading' || (target.kind === 'profile' && collection.isInitialLoading);
+    const locked = useLockedPresetReference(scope, sourceId !== null && !profile && !reading && draft.status !== 'migration');
     if ((fromDraftId || fromTeam) && !credentialLifetime && (!addressedServerId || resolution.kind !== 'resolving')) {
         return <ProfileReadRefusal reason="action_account_scope_changed" backHref={teamReturnHref} />;
     }
-    const saved = target.kind === 'profile' ? collection.resolveProfile(target.profileId) : null;
-    const profile = draft.status === 'ready' ? draft.profile : saved;
     if (draft.status === 'migration') {
         return <View style={styles.migration}><LaunchProfileEditorMigration key={JSON.stringify([scope, sourceId])}
             profile={draft.profile} onCancel={() => openProfileCollectionHref(router, teamReturnHref ?? PROFILES_COLLECTION_ROOT, true, 'ProfileDetail.cancelMigration')} /></View>;
@@ -190,10 +193,14 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     }
 
     if (!profile) {
-        if (draft.status === 'loading' || (target.kind === 'profile' && collection.isInitialLoading)) {
+        if (reading || locked === undefined) {
             return <ItemList><SurfaceStateCard testID="settings.profiles.detail.loading"
                 kind="loading" title={t('common.loading')} /></ItemList>;
         }
+        if (locked) return <ItemList><PageHeader title={t('artifacts.teamReferences.kinds.preset')} alwaysShowTitle />
+            <SurfaceStateCard testID="settings.profiles.detail.locked" kind="warning" size="page"
+            title={locked.title} reason={locked.body}
+            action={scope ? { label: t('common.retry'), onPress: () => refreshProfileCatalog(scope) } : undefined} /></ItemList>;
         return <ProfileReadRefusal reason={draft.status === 'unavailable' ? draft.reason : undefined}
             backHref={teamReturnHref} onRetry={scope ? () => refreshProfileCatalog(scope) : undefined} />;
     }

@@ -6,8 +6,10 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createLockedArtifactHttpHandler } from '@/dev/testkit/harness/lockedArtifactBoundary';
 
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { t } from '@/text';
 
 import { CrewDetailScreen } from './CrewDetailScreen';
 
@@ -121,4 +123,39 @@ it('rereads an open Crew after its own or a coarse wake, and skips a different C
     await act(async () => { publishHomeAccountChange(serverId, undefined, { source: 'snapshot' }); });
     await vi.waitFor(() => expect(name()).toBe('Delivery recovered'));
     expect(detailReads()).toBe(3);
+});
+
+it('says a Team Crew waits for its key, and opens it when the Home says the key has come', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const accountId = 'new-member';
+    const crewId = 'delivery';
+    const kind = deriveArtifactStoredKindV1({ kind: CREW_ARTIFACT_KIND_V1 });
+    const crew = { name: 'Delivery', members: [] };
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    boundary.replaceStoredRow({
+        id: crewId, ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kindHint: kind,
+        header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    let locked: ReturnType<typeof createLockedArtifactHttpHandler> | null = createLockedArtifactHttpHandler({ id: crewId, kindHint: CREW_ARTIFACT_KIND_V1 });
+    const served = await serveActionHomes({
+        homes: [{ key: 'current', serverUrl: 'https://crew-waiting-for-key.test', accountId, currentAccount: true }],
+        route: request => {
+            const init = { method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) };
+            return locked?.handle(request.path, init) ?? boundary.handle(request.path, init) ?? undefined;
+        },
+    });
+    onTestFinished(served.dispose);
+    const { id: serverId } = served.homes.current!;
+    const screen = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={crewId} />);
+
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.title')));
+    expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.body'));
+
+    locked = null;
+    await act(async () => { publishHomeAccountChange(serverId, [crewId], { changeKinds: ['artifact'] }); });
+    await vi.waitFor(() => expect(screen.findByTestId('crew.name')?.props.value).toBe('Delivery'));
+    expect(screen.getTextContent()).not.toContain(t('artifacts.browser.locked.title'));
 });

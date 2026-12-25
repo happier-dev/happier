@@ -9,6 +9,7 @@ import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness'
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createArtifactListHttpResponse, createArtifactStoreBoundary, createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createLockedArtifactHttpHandler } from '@/dev/testkit/harness/lockedArtifactBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import {
@@ -74,6 +75,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { refreshProfileCatalog, resetProfileCatalogEngineForTests } = await import('@/sync/engine/settings/profileCatalogEngine');
 const { getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } = await import('@/sync/store/settings/profileCatalogSnapshot');
 const { ProfileDetailScreen } = await import('./ProfileDetailScreen');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { discardMountedProfileDraft } = await import('./profileEditorActionRuntime');
 const { ProfileCollectionRail } = await import('./ProfileCollectionList');
 const { ProfileSettingsIndex } = await import('./ProfileSettingsIndex');
@@ -839,6 +841,37 @@ describe('Profile editor acknowledged save', () => {
         expect(screen.findHostByTestId('settings.profiles.detail.save')).toBeNull();
         expect(screen.findHostByTestId('profile-slim-name')).toBeNull();
         expect(screen.findHostByTestId('settings.profiles.detail.menu.trigger')).not.toBeNull();
+    });
+
+    it('says a Team Preset waits for its key, and opens it when the Home says the key has come', async () => {
+        const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team' });
+        const artifacts = teamPresetArtifactBoundary(team, []);
+        const shared = { ...createEmptyCustomProfile(), name: 'Team setup' };
+        const content = { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: shared, secretBindings: {} } as const;
+        const header = buildLaunchProfileArtifactHeaderV1(content);
+        const { ownerAccountId: _ownerAccountId, ...stored } = createPlainArtifactHttpFixture({
+            id: 'release-team-preset', header, rawHeader: header, title: shared.name,
+            body: JSON.stringify(content), isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'alice');
+        artifacts.replaceStoredRow({ ...stored, owner: { kind: 'team', teamId: team.id }, ownerDisplayName: team.name,
+            access: 'view', canManageGrants: false, canDelete: false, sharedTeamIds: [team.id], sharedWithTeamScope: 'team' });
+        artifacts.seedAccountGrant(stored.id, 'alice', 'view');
+        // The page's address holds the Preset's own id; the Home only knows the item that contains it.
+        let locked: ReturnType<typeof createLockedArtifactHttpHandler> | null = createLockedArtifactHttpHandler({ id: stored.id, kindHint: LAUNCH_PROFILE_ARTIFACT_KIND_V1 });
+        const { scope } = await setupAcknowledgedSave({ teams: true, artifacts: { handle: (path, init) => {
+            if (locked && path.split('?')[0] === '/v1/artifacts') return Response.json({ items: [locked.row], hasUnclassified: false,
+                coverage: { status: 'complete', unclassifiedCount: 0 } });
+            return locked?.handle(path, init) ?? artifacts.handle(path, init);
+        } } });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: shared.id }} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.title')));
+        expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.body'));
+        expect(screen.findByTestId('settings.profiles.detail.notFound')).toBeNull();
+
+        locked = null;
+        await act(async () => { publishHomeAccountChange(scope.serverId, [stored.id], { changeKinds: ['artifact'] }); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(shared.name));
+        expect(screen.getTextContent()).not.toContain(t('artifacts.browser.locked.title'));
     });
 
     it('offers only whole-Team Roles and Crews in Starts as when creating a Team Preset', async () => {

@@ -24,6 +24,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createArtifactListHttpResponse, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createLockedArtifactHttpHandler } from '@/dev/testkit/harness/lockedArtifactBoundary';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 
@@ -67,6 +68,7 @@ installDisconnectedServerSocketBoundary(socket => {
     });
 });
 
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { RoleDetailScreen } = await import('./RoleDetailScreen');
 const { RoleCollectionRail } = await import('./RoleCollectionRail');
 const { RoleSettingsIndex } = await import('./RoleSettingsIndex');
@@ -85,6 +87,7 @@ let roleId: string;
 let initialState = storage.getState();
 let disposeExecutor: (() => void) | undefined;
 let roleListReads = 0;
+let lockedRole: ReturnType<typeof createLockedArtifactHttpHandler> | null = null;
 const teamOwner = { kind: 'team', teamId: 'release-team' } as const;
 
 async function createRole(role: RoleArtifactV1 = ownRole): Promise<string> {
@@ -155,6 +158,9 @@ async function restoreRoleHome(accountId = 'account-a') {
         }),
         handleRequest: async (path, init) => {
             const url = new URL(path, 'https://role-fixture.test');
+            const waiting = lockedRole?.handle(url.pathname, init);
+            if (waiting) return waiting;
+            if (lockedRole && url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') return createArtifactListHttpResponse(url, []);
             if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') {
                 roleListReads += 1;
                 if (url.searchParams.get('sharedWithTeamId') === teamOwner.teamId) {
@@ -191,6 +197,7 @@ async function restoreRoleHome(accountId = 'account-a') {
 beforeEach(async () => {
     initialState = storage.getState();
     roleListReads = 0;
+    lockedRole = null;
     clearActiveUnsavedChangesGuard();
     await act(async () => {
         await restoreRoleHome();
@@ -233,6 +240,21 @@ describe('Settings › Roles detail', () => {
         await screen.pressByTestIdAsync(`settings.roles.row.${teamRole}`);
         expect(router.push).toHaveBeenLastCalledWith(`/settings/roles/${teamRole}`);
         expect((await renderRole(teamRole)).findByTestId('settings.roles.detail.title')).toBeNull();
+    });
+
+    it('says a Team role waits for its key, and opens it when the Home says the key has come', async () => {
+        const teamRole = await sharedRole('view');
+        lockedRole = createLockedArtifactHttpHandler({ id: teamRole, kindHint: 'role.v1' });
+        invalidateRoleCatalog();
+        const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'role', roleId: teamRole }} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.title'));
+        expect(screen.getTextContent()).toContain('artifacts.browser.locked.body');
+        expect(screen.getTextContent()).not.toContain('roles.settings.emptyDetailTitle');
+
+        lockedRole = null;
+        await act(async () => { publishHomeAccountChange(home.scope.serverId, [teamRole], { changeKinds: ['artifact'] }); });
+        await vi.waitFor(() => expect(screen.findByTestId(`settings.roles.detail.${teamRole}`)).toBeTruthy());
+        expect(screen.getTextContent()).not.toContain('artifacts.browser.locked.title');
     });
 
     it.each([true, false])('says which Team a role comes from and lets only its managers delete it (manager: %s)', async (manager) => {
