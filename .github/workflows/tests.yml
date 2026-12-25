@@ -2539,7 +2539,10 @@ jobs:
           -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
 
       - name: Run unit tests
+        # Some parts lost their hosted machine without a reason in the log, so it says what used the memory.
         run: |
+          (while sleep 20; do free -m | awk 'NR==2{printf "[memory] %d MB free, ", $7} NR==3{print $3 " MB swapped"}'; ps -eo rss=,etimes=,args= --sort=-rss | head -3 | cut -c1-160; done) &
+          trap "kill $!" EXIT
           if [ "${{ matrix.part }}" = "1" ]; then
             pnpm --filter @happier-dev/cli run test:unit
           else
@@ -2548,7 +2551,10 @@ jobs:
 
       - name: Run integration tests
         if: ${{ !cancelled() }}
-        run: pnpm --filter @happier-dev/cli run test:integration
+        run: |
+          (while sleep 20; do free -m | awk 'NR==2{printf "[memory] %d MB free, ", $7} NR==3{print $3 " MB swapped"}'; ps -eo rss=,etimes=,args= --sort=-rss | head -3 | cut -c1-160; done) &
+          trap "kill $!" EXIT
+          pnpm --filter @happier-dev/cli run test:integration
 
       - name: Run slow tests
         if: ${{ !cancelled() && matrix.part == 1 }}
