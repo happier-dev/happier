@@ -1,4 +1,4 @@
-import { createAcpAgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { join } from 'node:path';
 import type { AgentAcpRuntimeOptions, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { KIMI_ACP_COMMAND, resolveKimiSessionModeIds } from '../acp/preflight.js';
@@ -58,7 +58,23 @@ function kimiAcpOptions(request: Pick<AgentSessionOpenRequest, 'providerBinding'
   };
 }
 
+// Kimi runs these two without asking, so a tool list that leaves them out holds only when they are off.
+const KIMI_UNASKED_TOOLS = { WebFetch: 'FetchURL', WebSearch: 'WebSearch' };
+const KIMI_DISABLED_TOOLS_ENV = 'KIMI_CODE_TOOLS_DISABLED';
+
+function limitKimiTools({ configuration, launchEnvironment }: Pick<AgentSessionOpenRequest, 'configuration' | 'launchEnvironment'>) {
+  const listed = new Set(configuration?.allowedTools?.map(tool => tool.toLowerCase()));
+  const disabled = configuration?.unlistedTools !== 'deny' ? []
+    : Object.entries(KIMI_UNASKED_TOOLS).flatMap(([name, native]) => listed.has(name.toLowerCase()) ? [] : [native]);
+  if (disabled.length === 0) return launchEnvironment;
+  return { values: { ...launchEnvironment?.values, [KIMI_DISABLED_TOOLS_ENV]:
+    [launchEnvironment?.values[KIMI_DISABLED_TOOLS_ENV], ...disabled].filter(Boolean).join(',') },
+    unset: (launchEnvironment?.unset ?? []).filter(name => name !== KIMI_DISABLED_TOOLS_ENV) };
+}
+
 export const createKimiAgentRuntime: AgentRuntimeFactory = () => ({
   surfaces: { terminal: KIMI_TERMINAL_CONTRIBUTION },
-  ...createAcpAgentRuntime((_context, request) => kimiAcpOptions(request)),
+  sessions: { open: createAcpConversationOpener(request => ({
+    options: kimiAcpOptions(request), request: { launchEnvironment: limitKimiTools(request) },
+  })) },
 });
