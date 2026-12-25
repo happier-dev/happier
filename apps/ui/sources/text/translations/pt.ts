@@ -21457,6 +21457,7 @@ settingsSession: {
             untilChanged: "Até mudar",
             consequenceThisTime: "Executa a configuração agora. Na próxima vez, o Happier pergunta de novo.",
             consequenceSkip: "Ignora a configuração nesta execução, sem a marcar como pronta.",
+            consequenceSkipSession: "Ignora a configuração nesta sessão até ela mudar, sem a marcar como pronta.",
             consequenceUntilChanged: "Cobre este projeto em qualquer máquina, inclusive a máquina compartilhada de um colega, até que um comando, as ferramentas ou o arquivo de projeto mudem. Os colegas aprovam por si mesmos.",
             agentAsksRememberedTitle: "Executar a configuração e lembrar dela neste projeto?",
             agentAsksRemembered: "Um agente pede que você lembre desta configuração",

@@ -200,7 +200,7 @@ export const ProjectSetupConsentReviewCard = React.memo(
                 ]}
               >
                 {props.decided === 'untilChanged' ? t('projects.authoring.allowedUntilChanged')
-                  : t(props.decided === 'skip' ? 'projects.scripts.setup.consequenceSkip' : 'projects.scripts.setup.consequenceThisTime')}
+                  : t(props.decided === 'skip' ? 'projects.scripts.setup.consequenceSkipSession' : 'projects.scripts.setup.consequenceThisTime')}
               </Text>
             </View>
           }
@@ -257,7 +257,7 @@ export const ProjectSetupConsentReviewCard = React.memo(
           sharedRunAs={sharedRunAs}
           sharedTrustDetail={sharedTrustDetail}
         />
-        <ProjectSetupScopeChoice testID={testID} scope={decision} onChange={setDecision} />
+        <ProjectSetupScopeChoice testID={testID} scope={decision} onChange={setDecision} skipHoldsForSession />
       </ApprovalPromptChrome>
     );
   },

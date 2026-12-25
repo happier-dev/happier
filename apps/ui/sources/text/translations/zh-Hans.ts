@@ -20985,6 +20985,7 @@ settingsSession: {
             untilChanged: "直到变更",
             consequenceThisTime: "立即运行设置。下次 Happier 会再次询问。",
             consequenceSkip: "仅本次跳过设置，不会标记为就绪。",
+            consequenceSkipSession: "在此会话中跳过设置，直到设置发生更改；不会标记为就绪。",
             consequenceUntilChanged: "在任意机器上（包括队友的共享机器）覆盖此项目，直到命令、工具或项目文件发生变更。队友需自行批准。",
             agentAsksRememberedTitle: "运行设置并为此项目记住它？",
             agentAsksRemembered: "代理请求记住此设置",

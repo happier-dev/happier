@@ -21356,6 +21356,7 @@ settingsSession: {
             untilChanged: "Hasta que cambie",
             consequenceThisTime: "Ejecuta la configuración ahora. La próxima vez, Happier volverá a preguntar.",
             consequenceSkip: "Omite la configuración para esta ejecución, sin marcarla como lista.",
+            consequenceSkipSession: "Omite la configuración en esta sesión hasta que cambie, sin marcarla como lista.",
             consequenceUntilChanged: "Cubre este proyecto en cualquier máquina, incluida la máquina compartida de un compañero, hasta que cambie un comando, las herramientas o el archivo de proyecto. Los compañeros aprueban por sí mismos.",
             agentAsksRememberedTitle: "¿Ejecutar la configuración y recordarla para este proyecto?",
             agentAsksRemembered: "Un agente te pide recordar esta configuración",

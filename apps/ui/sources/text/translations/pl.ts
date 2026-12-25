@@ -21174,6 +21174,7 @@ settingsSession: {
             untilChanged: "Do czasu zmiany",
             consequenceThisTime: "Uruchamia konfigurację teraz. Następnym razem Happier zapyta ponownie.",
             consequenceSkip: "Pomija konfigurację dla tego wywołania, bez oznaczania jej jako gotowej.",
+            consequenceSkipSession: "Pomija konfigurację w tej sesji, dopóki się nie zmieni, bez oznaczania jej jako gotowej.",
             consequenceUntilChanged: "Obejmuje ten projekt na każdej maszynie, także na udostępnionej maszynie członka zespołu, dopóki nie zmieni się polecenie, narzędzia lub plik projektu. Członkowie zespołu zatwierdzają sami za siebie.",
             agentAsksRememberedTitle: "Uruchomić konfigurację i zapamiętać ją dla tego projektu?",
             agentAsksRemembered: "Agent prosi o zapamiętanie tej konfiguracji",

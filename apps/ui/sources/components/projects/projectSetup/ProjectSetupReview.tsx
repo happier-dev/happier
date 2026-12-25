@@ -318,7 +318,9 @@ export const ProjectSetupReviewFacts = React.memo(function ProjectSetupReviewFac
 export const ProjectSetupScopeChoice = React.memo(function ProjectSetupScopeChoice(
   props: Readonly<{ testID: string; scope: ProjectSetupScope; onChange: (scope: ProjectSetupScope) => void;
     /** An update choice has no Skip: Keep current setup is its way out. */
-    allowSkip?: boolean }>,
+    allowSkip?: boolean;
+    /** A Session keeps Skip for all its Runs; elsewhere it counts for one start. */
+    skipHoldsForSession?: boolean }>,
 ) {
   const { theme } = useUnistyles();
   const allowSkip = props.allowSkip !== false;
@@ -347,7 +349,7 @@ export const ProjectSetupScopeChoice = React.memo(function ProjectSetupScopeChoi
         {props.scope === 'thisTime'
           ? t('projects.scripts.setup.consequenceThisTime')
           : props.scope === 'untilChanged' ? t('projects.scripts.setup.consequenceUntilChanged')
-          : t('projects.scripts.setup.consequenceSkip')}
+          : t(props.skipHoldsForSession ? 'projects.scripts.setup.consequenceSkipSession' : 'projects.scripts.setup.consequenceSkip')}
       </Text>
     </View>
   );

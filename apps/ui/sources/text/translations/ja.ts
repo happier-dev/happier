@@ -21274,6 +21274,7 @@ settingsSession: {
             untilChanged: "変更されるまで",
             consequenceThisTime: "今すぐセットアップを実行します。次回は Happier が改めて確認します。",
             consequenceSkip: "今回のセットアップをスキップします。準備完了にはなりません。",
+            consequenceSkipSession: "このセッションでは、変更されるまでセットアップをスキップします。準備完了にはなりません。",
             consequenceUntilChanged: "コマンド、ツール、プロジェクトファイルが変わるまで、チームメイトの共有マシンを含むすべてのマシンでこのプロジェクトに適用されます。チームメイトは各自で承認します。",
             agentAsksRememberedTitle: "セットアップを実行して、このプロジェクトで記憶しますか？",
             agentAsksRemembered: "エージェントがこのセットアップの記憶を求めています",

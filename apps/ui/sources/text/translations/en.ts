@@ -23770,6 +23770,7 @@ const enProjects = {
       untilChanged: "Until it changes",
       consequenceThisTime: "Runs setup now. Next time, Happier asks again.",
       consequenceSkip: "Skips setup for this invocation. It will not be marked ready.",
+      consequenceSkipSession: "Skips setup in this Session until it changes. It will not be marked ready.",
       consequenceUntilChanged: "Covers this project on any machine, including a teammate’s shared machine, until a command, the tools or the project file change. Teammates approve for themselves.",
       agentAsksRememberedTitle: "Run setup and remember it for this project?",
       agentAsksRemembered: "An agent asked you to remember this setup",

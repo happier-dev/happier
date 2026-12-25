@@ -16860,6 +16860,7 @@ settingsSession: {
                 untilChanged: "直到變更",
                 consequenceThisTime: "立即執行設定。下次 Happier 會再次詢問。",
                 consequenceSkip: "僅本次略過設定，不會標記為就緒。",
+                consequenceSkipSession: "在此工作階段中略過設定，直到設定變更；不會標記為就緒。",
                 consequenceUntilChanged: "在任何機器上（包括隊友的共享機器）涵蓋此專案，直到指令、工具或專案檔案變更。隊友需自行核准。",
                 agentAsksRememberedTitle: "執行設定並為此專案記住它？",
                 agentAsksRemembered: "代理請求記住此設定",

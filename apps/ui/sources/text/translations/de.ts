@@ -21468,6 +21468,7 @@ settingsSession: {
                 untilChanged: "Bis sich etwas ändert",
                 consequenceThisTime: "Führt die Einrichtung jetzt aus. Beim nächsten Mal fragt Happier erneut.",
                 consequenceSkip: "Überspringt die Einrichtung für diesen Aufruf, ohne sie als bereit zu markieren.",
+                consequenceSkipSession: "Überspringt die Einrichtung in dieser Sitzung, bis sie sich ändert, ohne sie als bereit zu markieren.",
                 consequenceUntilChanged: "Gilt für dieses Projekt auf jedem Rechner, auch auf dem geteilten Rechner eines Teammitglieds, bis sich ein Befehl, die Werkzeuge oder die Projektdatei ändern. Teammitglieder geben für sich selbst frei.",
                 agentAsksRememberedTitle: "Einrichtung ausführen und für dieses Projekt merken?",
                 agentAsksRemembered: "Ein Agent bittet dich, diese Einrichtung zu merken",
