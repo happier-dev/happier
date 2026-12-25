@@ -1124,6 +1124,15 @@ it("starts an encrypted guest's Run in their own Session on the account they nam
     expect(started).toHaveLength(2);
   }
   expect(unsharedReceived).toEqual([]);
+
+  // A message to that Run waits at Home, sealed, as the App's does. Nobody writes to a Run of the other person.
+  const waiting = async (id: string) => await db.sessionPendingMessage.findMany({ where: { sessionId: id }, select: { authorAccountId: true, targetExecutionRunId: true, content: true } });
+  const sent = await command(['run', 'send', sessionId, 'run-1', 'And the tests']);
+  expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, data: { runId: 'run-1', sent: true } });
+  expect(await command(['run', 'send', unsharedId, 'run-1', 'No'])).toMatchObject({ ok: false });
+  expect(await command(['run', 'send', sessionId, 'run-1', 'No'], ownersCredentials)).toMatchObject({ ok: false });
+  expect(await waiting(sessionId)).toEqual([{ authorAccountId: guest.accountId, targetExecutionRunId: 'run-1', content: { t: 'encrypted', c: expect.any(String) } }]);
+  expect(await waiting(unsharedId)).toEqual([]);
 }, 180_000);
 
 it("starts a Review in an encrypted guest's Session from their own device, with the engines of the owner's computer", async () => {

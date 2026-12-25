@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { derivePluginSessionInputLocalIdV1, SessionInputRequestV1Schema, settleSessionInputRequestV1, type ActionCaller } from '@happier-dev/protocol';
-import { settleSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildTrustedHostSessionInputAdmissionV1, settleSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
@@ -15,7 +16,19 @@ import {
   deriveWorkflowSessionInputLocalIdV2,
   requiresMachineAdmissionForSessionInput,
   resolveSessionInputTargetMachineId,
+  supportsAccountPendingForCliSessionInput,
 } from './sessionInputAdmissionIdentity';
+
+it.each([
+  { whose: "the person's own Session", row: { share: null }, pairedTerminal: true, waits: true },
+  { whose: "somebody else's shared Session", row: { share: { accessLevel: 'edit' } }, pairedTerminal: true, waits: false },
+  { whose: 'a Session whose access the Home did not name', row: { metadataLayoutVersion: 1 }, pairedTerminal: true, waits: false },
+  { whose: "the person's own Session from another sign-in", row: { share: null }, pairedTerminal: false, waits: false },
+])('takes a message to a Run into the Account queue for $whose: $waits', ({ row, pairedTerminal, waits }) => {
+  const request = buildTrustedHostSessionInputAdmissionV1('cli').request;
+  const cliSession = { role: readSessionAccessProjectionRoleV1(row), pairedTerminal };
+  expect(supportsAccountPendingForCliSessionInput({ request, cliSession, recipient: { kind: 'execution_run', runId: 'run-1' } })).toBe(waits);
+});
 
 it.each(['raw', 'metadata'] as const)('targets the resumed Session using its %s Machine rather than its creation recipe', source => {
   const sessionCreationCorrespondenceV1 = buildSessionCreationCorrespondence({
