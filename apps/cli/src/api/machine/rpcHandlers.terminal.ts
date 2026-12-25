@@ -822,7 +822,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       }
       // A reviewed open/restart carries its admitted script child; it spends
       // only that exact launch on this Machine, never another script or target.
-      // An unreviewed (permitted) open lends nothing: the script keeps its own policy.
+      // An open that needed no question was prepared with its script too: that answer runs the script, never a second one.
       const reviewedChild = context.localActionContext?.hostReviewedChild;
       const reviewedParent = readHostAdmittedReviewedParentV1(reviewedChild);
       if (reviewedParent && (!isMachineTerminalOpenOrRestartActionIdV1(reviewedParent.actionId)
@@ -849,7 +849,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       const scriptInput = { workspace: workspaceAddressFromRefV1(accepted.ref), selection: { kind: 'native' as const, source: {
         kind: 'native' as const, tool: 'package_script' as const, file: 'package.json', target: scriptName,
       } } };
-      const result = reviewedChild && reviewedParent
+      const result = reviewedChild
         ? await reviewedChild.invoke({ ...MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1, input: scriptInput })
         : await dispatchProjectAction(runtime, context, 'projects.script.run', scriptInput);
       if (!result.ok) return refused(result.errorCode, result.details);

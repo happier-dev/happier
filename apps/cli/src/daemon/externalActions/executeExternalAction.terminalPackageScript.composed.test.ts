@@ -41,9 +41,23 @@ it('runs the reviewed package script under the terminal open approval, with no s
   } finally { await h.close(); }
 });
 
-it('runs a present person package-script terminal from the app after one in-place review that names the script', async () => {
+it('runs a package script at the press in the app, without a question or a waiting request', async () => {
   resetServerFeaturesClientForTests();
   const h = await createHarness(terminalOpen, 'default', false, undefined, undefined, false, false,
+    { authentication: 'account', acceptedProjectSetup: true, allowedActionIds: [PROJECT_PREPARE_ACTION_ID_V1] });
+  try {
+    await writeFile(join(h.rootPath, 'package.json'), JSON.stringify({ name: 'pkg', scripts: { dev: 'vite' } }));
+    const opened = await finishSetupBeforeTerminal(h, h.run({ serverId: 'srv_n2', machineId: 'machine', terminalKey: 'pkg-dev-press',
+      cwd: h.rootPath, launch: { kind: 'package_script', runTargetId: 'pkg:dev' } }, 'ui', false, 'present_user'));
+    expect(opened, JSON.stringify({ opened, outcomes: h.rpcOutcomes })).toMatchObject({ ok: true, result: { terminalId: expect.any(String) } });
+    expect(h.hasApproval()).toBe(false);
+    expect(h.spawned).toHaveLength(2);
+  } finally { await h.close(); }
+});
+
+it('asks a person who wants to be asked first once, in place, and names the script', async () => {
+  resetServerFeaturesClientForTests();
+  const h = await createHarness(terminalOpen, 'ask', false, undefined, undefined, false, false,
     { authentication: 'account', acceptedProjectSetup: true, allowedActionIds: [PROJECT_PREPARE_ACTION_ID_V1] });
   try {
     await writeFile(join(h.rootPath, 'package.json'), JSON.stringify({ name: 'pkg', scripts: { dev: 'vite' } }));
@@ -83,5 +97,18 @@ it('runs an Allowed package-script terminal from an external MCP agent with no p
     const terminalId = opened && typeof opened === 'object' && 'terminalId' in opened ? String(opened.terminalId) : '';
     expect(await h.readTerminalAs(terminalId, 'account')).toMatchObject({ ok: true });
     expect(await h.readTerminalAs(terminalId, 'another-account')).toMatchObject({ ok: false, code: 'terminal_forbidden' });
+  } finally { await h.close(); }
+});
+
+it('asks once before an external MCP agent runs a script it is not Allowed to run, although it may open terminals', async () => {
+  resetServerFeaturesClientForTests();
+  const h = await createHarness(terminalOpen, 'default', false, undefined, undefined, false, false,
+    { authentication: 'account', acceptedProjectSetup: true, allowedActionIds: [terminalOpen, PROJECT_PREPARE_ACTION_ID_V1] });
+  try {
+    await writeFile(join(h.rootPath, 'package.json'), JSON.stringify({ name: 'pkg', scripts: { dev: 'vite' } }));
+    const waiting = await h.runSavedProfileMcp({ serverId: 'srv_n2', machineId: 'machine', terminalKey: 'pkg-dev-asked',
+      cwd: h.rootPath, launch: { kind: 'package_script', runTargetId: 'pkg:dev' } }, terminalOpen, true);
+    expect(waiting, JSON.stringify({ waiting, outcomes: h.rpcOutcomes })).toMatchObject({ kind: 'approval_request_created', actionId: terminalOpen });
+    expect(h.spawned).toHaveLength(0);
   } finally { await h.close(); }
 });
