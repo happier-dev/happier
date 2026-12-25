@@ -874,6 +874,8 @@ describe('core e2e: same-Session cross-Agent transition', () => {
       fromAgentId: 'claude',
       toAgentId: 'codex',
       sourceCutoffSeqInclusive: expect.any(Number),
+      // Codex comes back to a thread it already knows part of.
+      returningAgentLastSeenSeqInclusive: expect.any(Number),
     });
 
     let codexRequests = await readFakeCodexAppServerRequestLog(requestLogPath);

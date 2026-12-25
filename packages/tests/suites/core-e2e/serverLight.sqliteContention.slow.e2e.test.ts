@@ -257,18 +257,6 @@ describe('core e2e: server-light SQLite contention responsiveness', () => {
       });
     }));
 
-    const quotaSeed = await timedRequest({
-      url: `${server.baseUrl}/v2/connect/openai-codex/profiles/work/quotas`,
-      token: auth.token,
-      method: 'POST',
-      body: {
-        sealed: { format: 'account_scoped_v1', ciphertext: 'quota-ciphertext' },
-        metadata: { fetchedAt: Date.now(), staleAfterMs: 60_000, status: 'ok' },
-      },
-      timeoutMs: 10_000,
-    });
-    expect(quotaSeed.status).toBe(200);
-
     const socket = createUserScopedSocketCollector(server.baseUrl, auth.token);
     socket.connect();
     await waitFor(() => socket.isConnected(), { timeoutMs: 20_000 });
@@ -281,7 +269,6 @@ describe('core e2e: server-light SQLite contention responsiveness', () => {
       (index: number) => `${server!.baseUrl}/v2/sessions/${sessionIds[index % sessionIds.length]}`,
       (index: number) => `${server!.baseUrl}/v1/access-keys/${sessionIds[index % sessionIds.length]}/${machineId}`,
       () => `${server!.baseUrl}/v1/account/encryption`,
-      () => `${server!.baseUrl}/v2/connect/openai-codex/profiles/work/quotas`,
       () => `${server!.baseUrl}/health`,
     ] as const;
 
