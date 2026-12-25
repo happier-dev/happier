@@ -871,7 +871,7 @@ describe('machine contribution registry projection ops', () => {
         }));
         machineRpcWithServerScopeMock.mockImplementation(async ({ payload }) => {
             const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
-            if (request.deferredSections !== true) throw new Error('Expected a framed describe');
+            if (!('deferredSections' in request) || request.deferredSections !== true) throw new Error('Expected a framed describe');
             const read = request.sectionRead;
             return read
                 ? snapshot.read(read.digest, read.offset, read.includeDigests)
