@@ -24,9 +24,10 @@ import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/a
 import { createThemeProfileDraft } from '@/theme/profiles/createThemeProfileDraft';
 import { projectThemeLibraryEntry, projectThemeMiniature, projectThemeMiniaturePalette } from '@/theme/profiles/themeProfilePresentation';
 import { getThemePresetSourceReferenceId } from './themeProfilePresetOptions';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { Modal } from '@/modal';
 import type { createThemePluginShareForm } from './themePluginShareForm';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ActionInputFormModal, type ActionInputFormModalProps } from '@/components/plugins/actions/ActionInputFormModal';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import { useThemePluginShare } from './useThemePluginShare';
@@ -225,6 +226,8 @@ describe('theme profile library Action ingress', () => {
         try {
             await sync.awaitBootstrapForegroundAcquisition();
             await sync.refreshMachines({ serverId: account.scope.serverId });
+            // Only a computer that is on can take the new plugin.
+            await publishMachineInventoryForTest(account.scope, [createMachineFixture({ id: machine.id, active: true, activeAt: Date.now() })]);
             await renderSettingsView(React.createElement(ShareLauncher));
             vi.mocked(Modal.show).mockClear();
             await act(async () => { share?.([{ kind: 'artifact', id: firstId }]); });

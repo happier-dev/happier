@@ -778,7 +778,9 @@ describe('useProviderAccountUsageSnapshots', () => {
         const { SidebarUsagePopoverView, useUsagePopoverData } = await import('@/components/navigation/shell/sidebarFooter/SidebarUsagePopoverContent');
         const { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4: projectQuota } =
             await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
-        const connected = quotaTestProviderUsageSnapshot();
+        // Read a moment ago: a reading dated ahead of this device's clock counts as expired.
+        const readAt = Date.now() - 10_000;
+        const connected = { ...quotaTestProviderUsageSnapshot(), observedAtMs: readAt, fetchedAtMs: readAt };
         const nativeRecordKey = { ...connected.recordKey, providerId: 'openai-codex', accountSubjectId: 'native-user' };
         const native = ProviderAccountUsageSnapshotV1Schema.parse({
             ...connected,
@@ -831,7 +833,7 @@ describe('useProviderAccountUsageSnapshots', () => {
         boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(projectQuota({ snapshot: connected, ref: quotaTestRef }))));
         await act(async () => { wake(); });
         await flushHookEffects({ cycles: 16, turns: 16 });
-        expect(sessionUsage.getCurrent()).toMatchObject({ quotaReadFailed: false, accountUsageSnapshot: native });
+        expect(sessionUsage.getCurrent()).toMatchObject({ quotaReadFailed: false, gauge: { paceReading: native } });
         expect(screen.findByTestId('sidebar-usage-refresh-error')).toBeNull();
 
         const usageReads = (recordId: string) => boundary.usageRead.mock.calls.filter(([id]) => id === recordId).length;
@@ -849,11 +851,11 @@ describe('useProviderAccountUsageSnapshots', () => {
         answerUsage(cold, connectedAt);
         await act(async () => { tick(); });
         await flushHookEffects({ cycles: 16, turns: 16 });
-        expect(sessionUsage.getCurrent().accountUsageSnapshot, 'composer equals a cold opening').toEqual(cold);
+        expect(sessionUsage.getCurrent().gauge?.paceReading, 'composer equals a cold opening').toEqual(cold);
         expect(screen.findAllByType(SurfaceAsOfLabel).find(node => node.props.testID === 'sidebar-usage-as-of')?.props.at, 'sidebar as-of').toBe(nextAsOf);
         await act(async () => { tick(); });
         await flushHookEffects({ cycles: 8, turns: 8 });
-        expect(sessionUsage.getCurrent().accountUsageSnapshot?.fetchedAtMs).toBe(nextAsOf);
+        expect(sessionUsage.getCurrent().gauge?.paceReading?.fetchedAtMs).toBe(nextAsOf);
         expect(usageReads(native.recordId)).toBe(nativeReads + 2);
         expect(usageReads(connected.recordId)).toBe(connectedReads + 2);
 
@@ -863,7 +865,7 @@ describe('useProviderAccountUsageSnapshots', () => {
             meters: changed.meters });
         await act(async () => { tick(); });
         await flushHookEffects({ cycles: 16, turns: 16 });
-        expect(sessionUsage.getCurrent().accountUsageSnapshot).toEqual(changed);
+        expect(sessionUsage.getCurrent().gauge?.paceReading).toEqual(changed);
         expect(screen.findAllByType(SurfaceAsOfLabel).find(node => node.props.testID === 'sidebar-usage-as-of')?.props.at).toBe(changed.fetchedAtMs);
         expect(usageReads(native.recordId)).toBe(nativeReads + 3);
         expect(usageReads(connected.recordId)).toBe(connectedReads + 3);
