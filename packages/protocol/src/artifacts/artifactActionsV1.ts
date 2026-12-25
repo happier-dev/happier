@@ -404,8 +404,9 @@ export const ArtifactActionOutputSchemasV1 = {
       fileName: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()) }),
     z.strictObject({ exported: z.literal(true), fileName: z.string().check(z.minLength(1)) }),
   ])),
-  'artifact.list': z.strictObject({ items: z.array(ArtifactHeaderV1Schema), nextCursor: z.optional(z.string().check(z.minLength(1))),
-    sharedFolder: z.optional(z.strictObject({ id: ArtifactSharedFolderV1Schema.shape.id, coverage: z.enum(['complete', 'partial']) })) }),
+  // Loading the shared folder contract first reaches this module before that contract exists.
+  'artifact.list': lazyZodSchema(() => z.strictObject({ items: z.array(ArtifactHeaderV1Schema), nextCursor: z.optional(z.string().check(z.minLength(1))),
+    sharedFolder: z.optional(z.strictObject({ id: ArtifactSharedFolderV1Schema.shape.id, coverage: z.enum(['complete', 'partial']) })) })),
   'artifact.update': acknowledgement,
   'artifact.delete': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { deleted: z.literal(true) })),
   'artifact.publish_from_file': acknowledgement,
