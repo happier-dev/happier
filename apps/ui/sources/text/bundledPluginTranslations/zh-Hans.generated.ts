@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "导出选中的 1 行…",
   "plugins.database.failure.analytics_view_invalid": "此视图无法按当前设置保存。请检查其设置。",
   "plugins.database.failure.analytics_view_invalid_source_result": "查询结果与此视图不匹配。",
-  "plugins.database.failure.collection_unavailable": "目前无法读取已保存的查询。",
+  "plugins.database.failure.collection_unavailable": "你无法使用此内容。它可能已被删除，或不再与你共享。",
   "plugins.database.failure.database_cancelled": "数据库请求已取消，如仍需要，请重新发起。",
   "plugins.database.failure.database_connection_already_shared": "此连接已共享。再次共享之前，请查看谁可以使用它。",
   "plugins.database.failure.database_connection_refused": "数据库拒绝了连接，请检查此连接的登录信息和数据库名称后再试。",

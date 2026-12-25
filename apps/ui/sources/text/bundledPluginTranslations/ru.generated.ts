@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "Экспорт выбранной строки…",
   "plugins.database.failure.analytics_view_invalid": "Это представление нельзя сохранить в таком виде. Проверьте его настройки.",
   "plugins.database.failure.analytics_view_invalid_source_result": "Результат запроса не подходит для этого представления.",
-  "plugins.database.failure.collection_unavailable": "Сохранённые запросы сейчас не удаётся прочитать.",
+  "plugins.database.failure.collection_unavailable": "Это вам недоступно. Возможно, это удалили или вам закрыли доступ.",
   "plugins.database.failure.database_cancelled": "Запрос отменён, поэтому запустите его снова, если он ещё нужен.",
   "plugins.database.failure.database_connection_already_shared": "Это подключение уже открыто для других. Прежде чем делиться им снова, проверьте, кто может им пользоваться.",
   "plugins.database.failure.database_connection_refused": "База данных отклонила подключение, поэтому проверьте учётные данные и имя базы в этом подключении и повторите попытку.",

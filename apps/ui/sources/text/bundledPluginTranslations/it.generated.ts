@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "Esporta 1 riga selezionata…",
   "plugins.database.failure.analytics_view_invalid": "Questa vista non può essere salvata così. Controllane le impostazioni.",
   "plugins.database.failure.analytics_view_invalid_source_result": "Il risultato della query non è adatto a questa vista.",
-  "plugins.database.failure.collection_unavailable": "Al momento non è possibile leggere le query salvate.",
+  "plugins.database.failure.collection_unavailable": "Questo elemento non è disponibile per te. Potrebbe essere stato eliminato o non essere più condiviso con te.",
   "plugins.database.failure.database_cancelled": "La richiesta è stata annullata, quindi avviala di nuovo se ti serve ancora.",
   "plugins.database.failure.database_connection_already_shared": "Questa connessione è già condivisa. Controlla chi può usarla prima di condividerla di nuovo.",
   "plugins.database.failure.database_connection_refused": "Il database ha rifiutato la connessione, quindi verifica le credenziali e il nome del database di questa connessione prima di riprovare.",

@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "選択した 1 行をエクスポート…",
   "plugins.database.failure.analytics_view_invalid": "このビューはこのままでは保存できません。設定を確認してください。",
   "plugins.database.failure.analytics_view_invalid_source_result": "クエリの結果がこのビューに合いません。",
-  "plugins.database.failure.collection_unavailable": "保存済みクエリを現在読み取れません。",
+  "plugins.database.failure.collection_unavailable": "この項目は利用できません。削除されたか、共有が解除された可能性があります。",
   "plugins.database.failure.database_cancelled": "データベースへのリクエストはキャンセルされたため、必要であれば再度実行してください。",
   "plugins.database.failure.database_connection_already_shared": "この接続はすでに共有されています。もう一度共有する前に、誰が使えるかを確認してください。",
   "plugins.database.failure.database_connection_refused": "データベースが接続を拒否したため、この接続のログイン情報とデータベース名を確認してから再試行してください。",

@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "Exporta 1 fila seleccionada…",
   "plugins.database.failure.analytics_view_invalid": "Aquesta vista no es pot desar així. Revisa’n la configuració.",
   "plugins.database.failure.analytics_view_invalid_source_result": "El resultat de la consulta no encaixa amb aquesta vista.",
-  "plugins.database.failure.collection_unavailable": "Ara mateix no es poden llegir les consultes desades.",
+  "plugins.database.failure.collection_unavailable": "Això no està disponible per a tu. Potser s’ha suprimit o ja no es comparteix amb tu.",
   "plugins.database.failure.database_cancelled": "La sol·licitud s’ha cancel·lat, així que torna-la a iniciar si encara la necessites.",
   "plugins.database.failure.database_connection_already_shared": "Aquesta connexió ja està compartida. Comprova qui la pot fer servir abans de tornar-la a compartir.",
   "plugins.database.failure.database_connection_refused": "La base de dades ha rebutjat la connexió, així que comprova les credencials i el nom de la base de dades d’aquesta connexió abans de tornar-ho a provar.",

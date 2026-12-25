@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "1 ausgewählte Zeile exportieren…",
   "plugins.database.failure.analytics_view_invalid": "Diese Ansicht kann so nicht gespeichert werden. Prüfe ihre Einstellungen.",
   "plugins.database.failure.analytics_view_invalid_source_result": "Das Ergebnis der Abfrage passt nicht zu dieser Ansicht.",
-  "plugins.database.failure.collection_unavailable": "Gespeicherte Abfragen können gerade nicht gelesen werden.",
+  "plugins.database.failure.collection_unavailable": "Das ist für dich nicht verfügbar. Es wurde vielleicht gelöscht oder wird nicht mehr mit dir geteilt.",
   "plugins.database.failure.database_cancelled": "Die Datenbankanfrage wurde abgebrochen, also starte sie bei Bedarf erneut.",
   "plugins.database.failure.database_connection_already_shared": "Diese Verbindung ist bereits geteilt. Prüfe, wer sie nutzen kann, bevor du sie erneut teilst.",
   "plugins.database.failure.database_connection_refused": "Die Datenbank hat die Verbindung abgelehnt, also prüfe vor einem neuen Versuch die Anmeldedaten und den Datenbanknamen der Verbindung.",
