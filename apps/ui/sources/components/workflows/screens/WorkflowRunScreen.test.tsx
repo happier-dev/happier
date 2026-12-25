@@ -13,12 +13,12 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { WorkflowRunStartRequestV1Schema, type WorkflowRunStartResultV1} from '@happier-dev/protocol/workflows/actionsV1';
-import { WorkflowMaterializedLeafV1Schema,
-    WorkflowAcceptedSnapshotV1Schema, type WorkflowRunExecutionSeedV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowAcceptedSnapshotV1Schema,
+    type WorkflowAcceptedSnapshotV1, type WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowProgressEnvelopeV1Schema, WorkflowInvocationDetailV1Schema, WorkflowFinalResultV1Schema, type WorkflowProgressEnvelopeV1} from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+    sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1,
     sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import {
     SOCKET_RPC_EVENTS} from '@happier-dev/protocol/socketRpc';
@@ -240,6 +240,7 @@ let supplementalRecoveryLookupEffect: (() => void | Promise<unknown>) | undefine
 const supplementalRecoveryLookupFailures: number[] = [];
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const storedRunDetails = new Map<string, Record<string, unknown>>();
+const storedRunAcceptedEnvelopes = new Map<string, string>();
 // The persistent storage boundary seals the same seed admission already produced.
 const storedRunExecutionSeeds = new Map<string, WorkflowRunExecutionSeedV1>();
 const keyedInvocationProgress = new Map<string, WorkflowProgressEnvelopeV1>();
@@ -495,6 +496,7 @@ async function renderRunScreen(overrides: Readonly<{
     attentionInvocations?: readonly unknown[];
     attentionNextCursor?: string;
     acceptedContext?: unknown;
+    acceptedSnapshot?: WorkflowAcceptedSnapshotV1;
     invocationListFailure?: Error;
     getRunFailure?: Error;
     canEdit?: boolean;
@@ -538,6 +540,11 @@ async function renderRunScreen(overrides: Readonly<{
     };
     // Home has the Run and its progress before any of the independent reads.
     storedRunDetails.set(run.id, detail);
+    if (overrides.acceptedSnapshot) {
+        const { acceptedEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: run.ownerAccountId,
+            runId: run.id, acceptedSnapshot: overrides.acceptedSnapshot });
+        storedRunAcceptedEnvelopes.set(run.id, acceptedEnvelope);
+    }
     if (overrides.executionSeed) storedRunExecutionSeeds.set(run.id, overrides.executionSeed);
     detailActions.getRun.mockResolvedValue(detail);
     if (overrides.getRunFailure !== undefined) detailActions.getRun.mockRejectedValue(overrides.getRunFailure);
@@ -895,32 +902,29 @@ function runKeyCensus(runId: string, canEdit = true, ownerAccountId = 'account-a
         ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
 }
 
-async function acceptedStorage(value: unknown) {
-    const detail = WorkflowRunGetResultV1Schema.parse(value);
-    const run = detail.run;
-    storedRunDetails.set(run.id, fixtureRecord(detail));
+async function materializeRunFixtureEnvelope(detail: WorkflowRunGetResultV1) {
     const context = detail.acceptedContext;
     if (context.machineId === null) throw new Error('Run fixture requires a Machine');
-    const frozen = context.materializedLeaves.length > 0 ? WorkflowAcceptedSnapshotV1Schema.parse({
-        ...context, definition: detail.definition, authoredDefinition: detail.authoredDefinition,
-        metadata: context.metadata ?? null,
-        workDepth: 0, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
-    }) : undefined;
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
         definition: detail.authoredDefinition ?? detail.definition, admission: { kind: 'user' },
         roleOverrides: context.roleOverrides,
-        ...(frozen ? { replay: { snapshot: frozen } } : {}),
         ingressContext: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
         effects: { resolveTargetAvailability: async () => true },
         context: { ...context, authorization: { principal: { kind: 'host' } } },
     });
     if (!materialized.ok) throw new Error(`Run fixture materialization failed: ${JSON.stringify(materialized.error)}`);
+    const { run } = detail;
     const executionSeed = storedRunExecutionSeeds.get(run.id);
-    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse({ ...materialized.snapshot,
-        ...(executionSeed === undefined ? {} : { executionSeed }),
-    });
-    return { run, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id }, acceptedSnapshot: snapshot })),
+    const acceptedSnapshot = executionSeed === undefined ? materialized.snapshot
+        : WorkflowAcceptedSnapshotV1Schema.parse({ ...materialized.snapshot, executionSeed });
+    return sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot }).acceptedEnvelope;
+}
+
+async function acceptedStorage(value: unknown) {
+    const detail = WorkflowRunGetResultV1Schema.parse(value);
+    const run = detail.run;
+    storedRunDetails.set(run.id, fixtureRecord(detail));
+    return { run, acceptedEnvelope: storedRunAcceptedEnvelopes.get(run.id) ?? await materializeRunFixtureEnvelope(detail),
         checkpointEnvelope: null, resultEnvelope: detail.result === undefined ? null : serializeWorkflowStoredContentEnvelopeV1(
             sealWorkflowFinalResultStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId: run.ownerAccountId, runId: run.id },
                 finalResult: WorkflowFinalResultV1Schema.parse({ kind: 'happier.workflow-final-result.v1', result: { kind: typeof detail.result === 'string' ? 'text' : 'json', value: detail.result },
@@ -1056,6 +1060,7 @@ beforeEach(async (context) => {
     machineRpcSpy.mockResolvedValue({ ok: true });
     socketCancellations.splice(0);
     storedRunDetails.clear();
+    storedRunAcceptedEnvelopes.clear();
     storedRunExecutionSeeds.clear();
     keyedInvocationProgress.clear();
     runStorageHomes.length = 0;
@@ -1345,10 +1350,8 @@ describe('WorkflowRunScreen', () => {
             kind: 'happier.workflow-progress.v1', blockKind: 'if', attempt: condition.attempt, logicalInvocationRecordId: condition.id,
             invocationPath: { blockId: 'second-opinion-disagreed', scope: nested ? [{ kind: 'workflow', blockId: 'open-change' }] : [] },
         })]]));
-        const screen = await renderRunScreen({ run, definition: admitted.snapshot.definition, authoredDefinition, invocations, invocationDetails: [heldDetail],
-            memberInvocationDetails: [opinionDetail],
-            acceptedContext: { ...ACCEPTED_CONTEXT, source, inputs: admitted.snapshot.inputs,
-                materializedLeaves: admitted.snapshot.materializedLeaves, frozenChildren: admitted.snapshot.frozenChildren } });
+        const screen = await renderRunScreen({ run, acceptedSnapshot: admitted.snapshot, invocations,
+            invocationDetails: [heldDetail], memberInvocationDetails: [opinionDetail] });
         await vi.waitFor(() => expect(screen.findAllByType(WorkflowReviewCard)).toHaveLength(1));
         if (sourceKind !== 'inline') {
             if (sourceKind === 'off-page-frame') await vi.waitFor(() => expect(detailActions.getInvocation.mock.calls.map(([input]) => input.invocationId)).toContain(condition.id));
@@ -1932,9 +1935,7 @@ describe('WorkflowRunScreen', () => {
         if (!admitted.ok) throw new Error(`Nested Run fixture admission failed: ${JSON.stringify(admitted.error)}`);
         const failed = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed', sequence: '1' });
         const fromOccurrencePath = { blockId: 'analyze', scope: [{ kind: 'workflow', blockId: 'child-call' }] };
-        const screen = await renderRunScreen({ run, definition: admitted.snapshot.definition, failedInvocation: failed,
-            authoredDefinition: definition, acceptedContext: { ...ACCEPTED_CONTEXT,
-                materializedLeaves: admitted.snapshot.materializedLeaves, frozenChildren: admitted.snapshot.frozenChildren },
+        const screen = await renderRunScreen({ run, acceptedSnapshot: admitted.snapshot, failedInvocation: failed,
             failedInvocationDetails: [{ index: failed, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
                 kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: failed.attempt,
                 logicalInvocationRecordId: failed.id, invocationPath: fromOccurrencePath,
@@ -2219,14 +2220,14 @@ describe('WorkflowRunScreen', () => {
         expect(original.acceptedContext.materializedLeaves).toEqual(expect.arrayContaining([
             expect.objectContaining({ sourceKey: childRef, role: expect.objectContaining({ instructions: acceptedRole.instructions, workspaceWrites: 'deny' }) }),
         ]));
+        storedRunAcceptedEnvelopes.set(originalId, requireDefined(stored.get(originalId), 'Expected saved admission').acceptedEnvelope);
 
         for (const sourceState of ['changed', 'deleted'] as const) {
             liveChild = sourceState === 'changed' ? createWorkflowDefinitionFixture({ blocks: [{ ...child.blocks[0], id: 'replacement' }] }) : null;
             liveRoles = sourceState === 'changed' ? { [roleId]: { ...acceptedRole, instructions: roleInstructionsFromTextV1('New instructions'), workspaceWrites: 'allow' } } : {};
             startResponse.mockImplementation(async (input: unknown) => owner.execute({ actionId: 'workflow.run.start',
                 input: WorkflowRunStartRequestV1Schema.parse(input), context }));
-            const screen = await renderRunScreen({ definition: original.definition, acceptedContext: original.acceptedContext,
-                run: { ...original.run, state: 'succeeded', workflowCustodyState: 'settled' } });
+            const screen = await renderRunScreen({ run: { ...original.run, state: 'succeeded', workflowCustodyState: 'settled' } });
             const startsBeforeRepeat = runStartCalls().length;
             await screen.pressByTestIdAsync('workflow-run-run-again');
             expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
@@ -2264,10 +2265,7 @@ describe('WorkflowRunScreen', () => {
             context: { ...ACCEPTED_CONTEXT, inputs, executionTarget: { kind: 'session' },
                 authorization: { principal: { kind: 'host' } } }, effects: { resolveTargetAvailability: async () => true } });
         if (!admitted.ok) throw new Error(`Participant admission refused: ${JSON.stringify(admitted.error)}`);
-        const screen = await renderRunScreen({ definition: admitted.snapshot.definition, authoredDefinition: admitted.snapshot.authoredDefinition,
-            invocations: [root, step],
-            acceptedContext: { ...ACCEPTED_CONTEXT, inputs, executionTarget: { kind: 'session' },
-                materializedLeaves: admitted.snapshot.materializedLeaves },
+        const screen = await renderRunScreen({ acceptedSnapshot: admitted.snapshot, invocations: [root, step],
             invocationDetails: [{ index: root, parentRevision: 1, progress: WorkflowProgressEnvelopeV1Schema.parse({
                 kind: 'happier.workflow-progress.v1', blockKind: 'root', attempt: root.attempt,
                 logicalInvocationRecordId: root.id, invocationPath: { blockId: '$root', scope: [] },
@@ -2308,9 +2306,7 @@ describe('WorkflowRunScreen', () => {
                     scope: index === frame || index === leaf ? [{ kind: 'iteration', blockId: 'opinions', index: 1 }] : [] },
                 ...(index === frame ? { frame: { ownerBlockId: 'opinions', source: { kind: 'item', index: '1' } } } : {}),
             }) }));
-        await renderRunScreen({ definition: admitted.snapshot.definition, authoredDefinition: admitted.snapshot.authoredDefinition,
-            invocations: [root, loop, frame, leaf], invocationDetails, acceptedContext: { ...ACCEPTED_CONTEXT, inputs,
-                executionTarget: { kind: 'session' }, materializedLeaves: admitted.snapshot.materializedLeaves } });
+        await renderRunScreen({ acceptedSnapshot: admitted.snapshot, invocations: [root, loop, frame, leaf], invocationDetails });
         expect(readContentProps()?.invocationStructure?.get(leaf.id)?.occurrence).toEqual([
             { kind: 'item', blockId: 'opinions', index: 1, displayLabel: 'Bea' },
         ]);
@@ -2409,12 +2405,13 @@ describe('WorkflowRunScreen', () => {
                 blockKind: 'step', reason: code === 'target_unavailable' ? { code }
                     : { code: 'spawn_failed', failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null } } }) };
         detailActions.getInvocation.mockResolvedValue({ invocation });
-        const acceptedLeaf = WorkflowMaterializedLeafV1Schema.parse({
-                sourceKey: '$root', blockId: 'analyze', kind: 'step', selection: {},
-                authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'detached_run' },
-        });
+        const originalAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
+        const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition: DEFINITION, admission: { kind: 'user' },
+            ingressContext: { agentTarget: originalAgent }, effects: { resolveTargetAvailability: async () => true },
+            context: { ...ACCEPTED_CONTEXT, authorization: { principal: { kind: 'host' } } } });
+        if (!admitted.ok) throw new Error(`Original engine admission failed: ${admitted.error.code}`);
         const screen = await renderRunScreen({ run: createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' }),
-            invocations: [root, step], invocationDetails: [invocation], acceptedContext: { ...ACCEPTED_CONTEXT, materializedLeaves: [acceptedLeaf] } });
+            acceptedSnapshot: admitted.snapshot, invocations: [root, step], invocationDetails: [invocation] });
         await act(async () => readContentProps()?.onSelectInvocation('44444444-4444-4444-8444-444444444444'));
         await act(async () => {});
         expect(readContentProps()?.selectedInvocationProgress).toMatchObject({ blockKind: 'step', reason: {
@@ -2443,7 +2440,9 @@ describe('WorkflowRunScreen', () => {
         } } });
         expect(request.executionTarget).toEqual(ACCEPTED_CONTEXT.executionTarget);
         expect(detailActions.retryInvocation).not.toHaveBeenCalled();
-        expect(acceptedLeaf.selection).toEqual({});
+        expect(admitted.snapshot.materializedLeaves).toEqual([expect.objectContaining({
+            blockId: 'analyze', selection: expect.objectContaining({ agentTarget: originalAgent }),
+        })]);
         expect(request.runId).not.toBe('11111111-1111-4111-8111-111111111111');
     });
 
@@ -5960,14 +5959,9 @@ describe('WorkflowRunScreen', () => {
         })]]));
         const interruptedScreen = await renderRunScreen({
             run: interruptedRun,
-            definition: admitted.snapshot.definition,
-            authoredDefinition: openPrDef,
+            acceptedSnapshot: admitted.snapshot,
             invocations: [root, held],
             invocationDetails: [heldDetail],
-            acceptedContext: {
-                ...ACCEPTED_CONTEXT, source, inputs: admitted.snapshot.inputs,
-                materializedLeaves: admitted.snapshot.materializedLeaves, frozenChildren: admitted.snapshot.frozenChildren,
-            },
         });
         await vi.waitFor(() => expect(detailActions.getInvocation.mock.calls.map(([input]) => input.invocationId)).toContain(condition.id));
         expect(homeRequestPaths.filter(pathname => pathname === '/v1/actions/workflow.run.invocations.get')).toHaveLength(2);
