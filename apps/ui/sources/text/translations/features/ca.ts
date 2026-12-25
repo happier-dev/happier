@@ -7060,6 +7060,7 @@ const ca = {
             sourceContractIncompatible: 'Cal actualitzar la font',
             admissionUnavailable: 'Admissió no disponible',
             machine_deleted: 'L’ordinador que fa servir ja no existeix. Tria’n un altre.',
+            plugin_action_form_connected_account_options_unavailable: 'El compte que fa servir ja no està connectat. Torna’l a connectar o tria’n un altre.',
         },
         onlyWhileOn: 'Els esdeveniments només arriben mentre aquest ordinador està encès.',
         onlyWhileOnWebhookWakes: 'Els esdeveniments només arriben mentre aquest ordinador està encès. Un webhook el pot despertar.',

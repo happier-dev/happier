@@ -7054,6 +7054,7 @@ const pt = {
             sourceContractIncompatible: 'A fonte precisa ser atualizada',
             admissionUnavailable: 'Admissão indisponível',
             machine_deleted: 'O computador usado já não existe. Escolha outro.',
+            plugin_action_form_connected_account_options_unavailable: 'A conta usada já não está ligada. Ligue-a de novo ou escolha outra.',
         },
         onlyWhileOn: 'Os eventos só chegam enquanto este computador está ligado.',
         onlyWhileOnWebhookWakes: 'Os eventos só chegam enquanto este computador está ligado. Um webhook pode acordá-lo.',

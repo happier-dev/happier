@@ -6,12 +6,14 @@ import {
     type GithubChecksNowResultV1,
 } from '@happier-dev/protocol/automations/event-setup-result';
 
+import { formatAutomationSourceStatusCode } from '@/components/automations/list/automationListFormatting';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 
@@ -74,7 +76,11 @@ export function TriggerCheckNowRow(props: Readonly<{
                 });
             if (mounted.current && lifetime.isCurrent()) setMessage(describeResult(result));
         } catch (error) {
-            if (mounted.current && lifetime.isCurrent()) setMessage(formatWorkflowProblemMessage(error));
+            if (mounted.current && lifetime.isCurrent()) {
+                const sourceProblem = error instanceof WorkflowActionError && error.rawCode !== null
+                    ? formatAutomationSourceStatusCode(error.rawCode) : null;
+                setMessage(sourceProblem ?? formatWorkflowProblemMessage(error));
+            }
         } finally {
             if (mounted.current) setChecking(false);
         }

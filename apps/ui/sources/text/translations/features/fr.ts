@@ -7095,6 +7095,7 @@ const eventAutomationComposerTranslations = { fr: {
             sourceContractIncompatible: 'La source doit être mise à jour',
             admissionUnavailable: 'Admission indisponible',
             machine_deleted: 'L’ordinateur utilisé n’existe plus. Choisissez-en un autre.',
+            plugin_action_form_connected_account_options_unavailable: 'Le compte utilisé n’est plus connecté. Reconnectez-le ou choisissez-en un autre.',
         },
         onlyWhileOn: 'Les événements n’arrivent que lorsque cet ordinateur est allumé.',
         onlyWhileOnWebhookWakes: 'Les événements n’arrivent que lorsque cet ordinateur est allumé. Un webhook peut le réveiller.',

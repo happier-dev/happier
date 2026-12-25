@@ -60,6 +60,7 @@ export const english = {
             sourceContractIncompatible: 'Source needs updating',
             admissionUnavailable: 'Admission unavailable',
             machine_deleted: 'The computer it uses is gone. Choose another one.',
+            plugin_action_form_connected_account_options_unavailable: 'The account it uses isn’t connected any more. Connect it again or choose another one.',
         },
         onlyWhileOn: 'Events arrive only while this computer is on.',
         onlyWhileOnWebhookWakes: 'Events arrive only while this computer is on. A webhook can wake it.',

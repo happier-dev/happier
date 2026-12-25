@@ -6955,6 +6955,7 @@ const es = {
             sourceContractIncompatible: 'La fuente necesita actualizarse',
             admissionUnavailable: 'Admisión no disponible',
             machine_deleted: 'El ordenador que usa ya no existe. Elige otro.',
+            plugin_action_form_connected_account_options_unavailable: 'La cuenta que usa ya no está conectada. Vuelve a conectarla o elige otra.',
         },
         onlyWhileOn: 'Los eventos solo llegan mientras este ordenador está encendido.',
         onlyWhileOnWebhookWakes: 'Los eventos solo llegan mientras este ordenador está encendido. Un webhook puede despertarlo.',

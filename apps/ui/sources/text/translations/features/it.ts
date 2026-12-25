@@ -7068,6 +7068,7 @@ const it = {
             sourceContractIncompatible: 'La sorgente deve essere aggiornata',
             admissionUnavailable: 'Ammissione non disponibile',
             machine_deleted: 'Il computer che usa non esiste più. Scegline un altro.',
+            plugin_action_form_connected_account_options_unavailable: 'L’account che usa non è più collegato. Ricollegalo o scegline un altro.',
         },
         onlyWhileOn: 'Gli eventi arrivano solo mentre questo computer è acceso.',
         onlyWhileOnWebhookWakes: 'Gli eventi arrivano solo mentre questo computer è acceso. Un webhook può riattivarlo.',

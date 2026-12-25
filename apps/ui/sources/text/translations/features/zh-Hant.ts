@@ -6977,6 +6977,7 @@ const zhHant = {
             sourceContractIncompatible: '來源需要更新',
             admissionUnavailable: '無法接納',
             machine_deleted: '所用的電腦已不存在。請選擇另一台。',
+            plugin_action_form_connected_account_options_unavailable: '所用的帳戶已不再連接。請重新連接或選擇另一個。',
         },
         onlyWhileOn: '僅當此電腦開啟時才會收到事件。',
         onlyWhileOnWebhookWakes: '僅當此電腦開啟時才會收到事件。Webhook 可以喚醒它。',

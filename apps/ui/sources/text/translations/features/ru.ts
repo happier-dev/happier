@@ -7092,6 +7092,7 @@ const ru = {
             sourceContractIncompatible: 'Источник требует обновления',
             admissionUnavailable: 'Приём недоступен',
             machine_deleted: 'Используемого компьютера больше нет. Выберите другой.',
+            plugin_action_form_connected_account_options_unavailable: 'Используемая учётная запись больше не подключена. Подключите её снова или выберите другую.',
         },
         onlyWhileOn: 'События приходят, только пока этот компьютер включён.',
         onlyWhileOnWebhookWakes: 'События приходят, только пока этот компьютер включён. Вебхук может его разбудить.',

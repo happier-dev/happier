@@ -7084,6 +7084,7 @@ const pl = {
             sourceContractIncompatible: 'Źródło wymaga aktualizacji',
             admissionUnavailable: 'Przyjęcie niedostępne',
             machine_deleted: 'Używany komputer już nie istnieje. Wybierz inny.',
+            plugin_action_form_connected_account_options_unavailable: 'Używane konto nie jest już połączone. Połącz je ponownie lub wybierz inne.',
         },
         onlyWhileOn: 'Zdarzenia docierają tylko wtedy, gdy ten komputer jest włączony.',
         onlyWhileOnWebhookWakes: 'Zdarzenia docierają tylko wtedy, gdy ten komputer jest włączony. Webhook może go wybudzić.',

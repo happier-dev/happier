@@ -86,7 +86,7 @@ afterEach(async () => {
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock();
+    return createTextModuleMock({ hasTranslation: key => key.startsWith('settingsPlugins.eventAutomationComposer.sourceStatusCode.plugin_') });
 });
 // The portal is a platform boundary; keep the trigger form and its typed fields real.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -851,6 +851,8 @@ describe('Run a workflow trigger inputs', () => {
         const boundary = await answerExternalActionAccountForHome(home, serverId, {
             machineId: 'watching-machine', actionId: 'action.invoke', tokenEpoch: 0,
             execute: (input) => { requests.push(input); return result; },
+            failure: answer => answer === null ? { errorCode: 'plugin_action_form_connected_account_options_unavailable',
+                error: 'plugin_action_form_connected_account_options_unavailable' } : null,
         });
         await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [createHydratedPlainMachineFixture({
             id: boundary.machine.id, accountId: 'account-a', machine: { activeAt: Date.now() },
@@ -892,6 +894,11 @@ describe('Run a workflow trigger inputs', () => {
         result = { kind: 'started', runId: 'run-1' };
         await screen.pressByTestIdAsync('ci-check-now');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.activity.checkNow.started'));
+        // The GitHub account this trigger uses was removed.
+        result = null;
+        await screen.pressByTestIdAsync('ci-check-now');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+            'settingsPlugins.eventAutomationComposer.sourceStatusCode.plugin_action_form_connected_account_options_unavailable'));
 
         const push = await renderScreen(popover({ ...eventRef, localId: 'automation/repository-pushed-v1' }));
         expect(push.findByTestId('ci-check-now')).toBeNull();

@@ -86,6 +86,12 @@ export function formatAutomationTriggerObservationWarning(
         : formatAutomationSourceStatusWarning(trigger.sourceStatus);
 }
 
+/** What a source's status or failure code means to the person, or null when it has no words of its own. */
+export function formatAutomationSourceStatusCode(code: string): string | null {
+    const key = `settingsPlugins.eventAutomationComposer.sourceStatusCode.${code}`;
+    return hasTranslation(key) ? tLoose(key) : null;
+}
+
 /**
  * An enabled Event trigger's pushed source status, said when it needs the person: backing off or in attention.
  * The one presentation every trigger surface uses (a trigger's History, a resource's Automations rows).
@@ -94,12 +100,9 @@ export function formatAutomationSourceStatusWarning(
     status: Extract<AutomationTriggerListItem, { kind: 'pluginEvent' }>['sourceStatus'] | undefined,
 ): string | null {
     if (!status || (status.state !== 'backingOff' && status.state !== 'attention') || status.code === 'historyGap') return null;
-    const codeKey = `settingsPlugins.eventAutomationComposer.sourceStatusCode.${status.code}`;
     const codeLabel = status.code === null
         ? null
-        : hasTranslation(codeKey)
-            ? tLoose(codeKey)
-            : readDeploymentRefusalRecoveryText(status.code)?.remedy ?? null;
+        : formatAutomationSourceStatusCode(status.code) ?? readDeploymentRefusalRecoveryText(status.code)?.remedy ?? null;
     return [
         t(`settingsPlugins.eventAutomationComposer.sourceStatusState.${status.state}`),
         codeLabel,
