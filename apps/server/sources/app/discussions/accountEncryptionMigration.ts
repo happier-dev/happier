@@ -51,8 +51,10 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
     const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId);
     const taskKeys = await readOwnedTaskMigrationKeysInTx(tx, input.accountId, rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []));
     for (const row of rows) {
-        const mode = row.encryptionMode;
-        if (mode !== 'plain' && mode !== 'e2ee') throw new Error('Discussion content mode unavailable');
+        const storedMode = row.encryptionMode;
+        if (storedMode !== 'plain' && storedMode !== 'e2ee') throw new Error('Discussion content mode unavailable');
+        // Declared, because the narrowed text widens to `string` again inside the attachments below.
+        const mode: 'plain' | 'e2ee' = storedMode;
         const taskRowId = taskRowIdForDiscussion(row.id);
         const common = { discussionId: row.id, dataEncryptionKey: privacyKit.encodeBase64(row.dataEncryptionKey),
             titleContent: StrictSessionStoredMessageContentEnvelopeSchema.parse(row.titleContent),
