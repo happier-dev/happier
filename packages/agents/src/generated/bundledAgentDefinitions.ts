@@ -4247,6 +4247,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       ],
       "loginLaunches": [],
       "machineLoginKey": "oh-my-pi",
+      "missingCredentialState": "unknown",
       "support": "manual_only"
     },
     "displayName": "oh-my-pi CLI",

@@ -14,7 +14,6 @@ export type BundledPluginTranslationKey =
     | 'channels.discord.guide.invite'
     | 'channels.discord.provider.description'
     | 'channels.discord.setup.credential'
-    | 'channels.discord.setup.credential.description'
     | 'channels.discord.setup.description'
     | 'channels.discord.setup.submit'
     | 'channels.discord.setup.title'
@@ -82,7 +81,6 @@ export type BundledPluginTranslationKey =
     | 'channels.telegram.remediation.submit'
     | 'channels.telegram.remediation.title'
     | 'channels.telegram.setup.credential'
-    | 'channels.telegram.setup.credential.description'
     | 'channels.telegram.setup.description'
     | 'channels.telegram.setup.statusNoticeToken'
     | 'channels.telegram.setup.statusNoticeToken.placeholder'
@@ -1069,7 +1067,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channelSlack.text.slackChannels'
     | 'plugins.channelSlack.text.slackConversationMessage'
     | 'plugins.channelSlack.text.slackSocketModeIngressOnThisMachine'
-    | 'plugins.channelSlack.text.theBotTokenAndAppLevelToken'
     | 'plugins.channelSlack.text.theBotTokenForTheSlackApp'
     | 'plugins.channelSlack.text.verifySlackApp'
     | 'plugins.channelSlack.text.watchASlackConversation'
@@ -1346,7 +1343,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.anotherConnectionAction'
     | 'plugins.channels.surface.anotherConnectionDescription'
     | 'plugins.channels.surface.anotherConnectionTitle'
-    | 'plugins.channels.surface.back'
     | 'plugins.channels.surface.bestEffort'
     | 'plugins.channels.surface.bindingApprovalEnabledRequest'
     | 'plugins.channels.surface.bindingApprovalEnabledSession'
@@ -1500,6 +1496,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePrincipalFallback'
     | 'plugins.channels.surface.bindingCreatePrincipalQuery'
     | 'plugins.channels.surface.bindingCreatePrincipalSearch'
+    | 'plugins.channels.surface.bindingCreatePrivacyApp'
     | 'plugins.channels.surface.bindingCreatePrivacyE2ee'
     | 'plugins.channels.surface.bindingCreatePrivacyPlain'
     | 'plugins.channels.surface.bindingCreatePrivacyTransit'
@@ -1679,7 +1676,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionTransfer'
     | 'plugins.channels.surface.connectionTransferArrivalDiffersDescription'
     | 'plugins.channels.surface.connectionTransferArrivalDiffersTitle'
-    | 'plugins.channels.surface.connectionTransferCancel'
     | 'plugins.channels.surface.connectionTransferConfirm'
     | 'plugins.channels.surface.connectionTransferDescription'
     | 'plugins.channels.surface.connectionTransferEndpointEnsureUnknownDescription'
@@ -1687,6 +1683,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionTransferFailedDescription'
     | 'plugins.channels.surface.connectionTransferFailedTitle'
     | 'plugins.channels.surface.connectionTransferResultFailedDescription'
+    | 'plugins.channels.surface.connectionTransferShort'
     | 'plugins.channels.surface.connectionTransferTitle'
     | 'plugins.channels.surface.connectionTransferUnavailableDescription'
     | 'plugins.channels.surface.connectionTransferUnavailableTitle'
@@ -1708,6 +1705,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.deleteFailedTitle'
     | 'plugins.channels.surface.deleteFinalizing'
     | 'plugins.channels.surface.deleteRecoveryRequired'
+    | 'plugins.channels.surface.deleteShort'
     | 'plugins.channels.surface.deleteUnknownDescription'
     | 'plugins.channels.surface.deleteUnknownTitle'
     | 'plugins.channels.surface.deleting'
@@ -2012,6 +2010,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.useChannel'
     | 'plugins.channels.surface.waitingMessagesKept'
     | 'plugins.channels.surface.waitingMessagesNotRead'
+    | 'plugins.channels.surface.webhookAtProviderDescription'
+    | 'plugins.channels.surface.webhookAtProviderTitle'
     | 'plugins.channels.surface.webhookEndpointAwaitingConfirmation'
     | 'plugins.channels.surface.webhookEndpointCredentialDisclosureLost'
     | 'plugins.channels.surface.webhookEndpointSecret'
@@ -11690,7 +11690,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.discord.guide.invite",
   "channels.discord.provider.description",
   "channels.discord.setup.credential",
-  "channels.discord.setup.credential.description",
   "channels.discord.setup.description",
   "channels.discord.setup.submit",
   "channels.discord.setup.title",
@@ -11758,7 +11757,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.telegram.remediation.submit",
   "channels.telegram.remediation.title",
   "channels.telegram.setup.credential",
-  "channels.telegram.setup.credential.description",
   "channels.telegram.setup.description",
   "channels.telegram.setup.statusNoticeToken",
   "channels.telegram.setup.statusNoticeToken.placeholder",
@@ -12745,7 +12743,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channelSlack.text.slackChannels",
   "plugins.channelSlack.text.slackConversationMessage",
   "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine",
-  "plugins.channelSlack.text.theBotTokenAndAppLevelToken",
   "plugins.channelSlack.text.theBotTokenForTheSlackApp",
   "plugins.channelSlack.text.verifySlackApp",
   "plugins.channelSlack.text.watchASlackConversation",
@@ -13022,7 +13019,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.anotherConnectionAction",
   "plugins.channels.surface.anotherConnectionDescription",
   "plugins.channels.surface.anotherConnectionTitle",
-  "plugins.channels.surface.back",
   "plugins.channels.surface.bestEffort",
   "plugins.channels.surface.bindingApprovalEnabledRequest",
   "plugins.channels.surface.bindingApprovalEnabledSession",
@@ -13176,6 +13172,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePrincipalFallback",
   "plugins.channels.surface.bindingCreatePrincipalQuery",
   "plugins.channels.surface.bindingCreatePrincipalSearch",
+  "plugins.channels.surface.bindingCreatePrivacyApp",
   "plugins.channels.surface.bindingCreatePrivacyE2ee",
   "plugins.channels.surface.bindingCreatePrivacyPlain",
   "plugins.channels.surface.bindingCreatePrivacyTransit",
@@ -13355,7 +13352,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionTransfer",
   "plugins.channels.surface.connectionTransferArrivalDiffersDescription",
   "plugins.channels.surface.connectionTransferArrivalDiffersTitle",
-  "plugins.channels.surface.connectionTransferCancel",
   "plugins.channels.surface.connectionTransferConfirm",
   "plugins.channels.surface.connectionTransferDescription",
   "plugins.channels.surface.connectionTransferEndpointEnsureUnknownDescription",
@@ -13363,6 +13359,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionTransferFailedDescription",
   "plugins.channels.surface.connectionTransferFailedTitle",
   "plugins.channels.surface.connectionTransferResultFailedDescription",
+  "plugins.channels.surface.connectionTransferShort",
   "plugins.channels.surface.connectionTransferTitle",
   "plugins.channels.surface.connectionTransferUnavailableDescription",
   "plugins.channels.surface.connectionTransferUnavailableTitle",
@@ -13384,6 +13381,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.deleteFailedTitle",
   "plugins.channels.surface.deleteFinalizing",
   "plugins.channels.surface.deleteRecoveryRequired",
+  "plugins.channels.surface.deleteShort",
   "plugins.channels.surface.deleteUnknownDescription",
   "plugins.channels.surface.deleteUnknownTitle",
   "plugins.channels.surface.deleting",
@@ -13688,6 +13686,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.useChannel",
   "plugins.channels.surface.waitingMessagesKept",
   "plugins.channels.surface.waitingMessagesNotRead",
+  "plugins.channels.surface.webhookAtProviderDescription",
+  "plugins.channels.surface.webhookAtProviderTitle",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation",
   "plugins.channels.surface.webhookEndpointCredentialDisclosureLost",
   "plugins.channels.surface.webhookEndpointSecret",

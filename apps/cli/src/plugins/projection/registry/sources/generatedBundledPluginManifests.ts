@@ -2866,7 +2866,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "gateways",
       "connections",
       "models",
-      "probe",
       "usage",
       "binding",
       "legacy",
