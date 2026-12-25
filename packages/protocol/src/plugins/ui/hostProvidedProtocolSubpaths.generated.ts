@@ -2198,6 +2198,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1',
     '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeKindV1',
     '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1',
+    '@happier-dev/protocol/plugins/data/requestPluginDataV1',
+    '@happier-dev/protocol/plugins/data/requestPluginWorkV1',
     '@happier-dev/protocol/plugins/errorPredicate',
     '@happier-dev/protocol/plugins/errors',
     '@happier-dev/protocol/plugins/events/hostReferencesV1',
