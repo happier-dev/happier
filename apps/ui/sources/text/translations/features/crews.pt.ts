@@ -156,6 +156,7 @@ export const ptCrews = {
     openNamed: ({ name }) => `Abrir ${name}`,
     whoIsIn: 'Quem faz parte',
     worksBestWith: 'Funciona melhor com',
+    worksBestProposed: 'Usado por um agente desta equipe',
     worksBestHint: 'Você pode conectá-los depois que ela for sua.',
     worksBestDraftHint: 'Conecte agora ou depois. Você pode salvar e começar sem eles.',
     setUpLater: 'Configurar mais tarde',

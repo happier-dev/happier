@@ -1,13 +1,15 @@
 import * as React from 'react';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 
 import { emptyNeedAuthoring, type BotTemplateNeedAuthoring } from '@/components/sessions/bots/templates/botTemplateEditorBuffer';
 import { SetupNeedsEditor } from '@/components/sessions/bots/templates/SetupNeedsEditor';
+import { useConnectedServicesAgents } from '@/components/settings/connectedServices/model/useConnectedServicesAgents';
 import { createCrewEditorActions, type CrewActionFailure } from '@/components/settings/crews/crewEditorActions';
 import { useCrewCatalogMachineId } from '@/components/settings/crews/useCrewBrowse';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { t } from '@/text';
@@ -36,6 +38,11 @@ export function StorePublishCrewNeeds({ scope, crew, onRevised, onSettled }: Rea
     const [authoring, setAuthoring] = React.useState<BotTemplateNeedAuthoring>(emptyNeedAuthoring);
     const [failure, setFailure] = React.useState<CrewActionFailure | null>(null);
     const machineId = useCrewCatalogMachineId(scope.serverId) ?? null;
+    // The setups name an Agent's sign-in; the declarations this App already holds say which service that is.
+    const { scope: agentScope, agentEntries } = useConnectedServicesAgents({ agents: 'cached' });
+    const usedServices = areServerAccountScopesEqual(agentScope, scope) ? crew.accountPurposes.flatMap(({ consumer, purpose }) => agentEntries
+        .filter(agent => agent.identity && buildQualifiedPluginContributionKey(agent.identity) === buildQualifiedPluginContributionKey(consumer))
+        .flatMap(agent => agent.connectedAccounts.filter(declaration => declaration.purpose === purpose).map(({ service }) => service))) : [];
     const request = React.useRef(new AbortController());
     React.useEffect(() => {
         request.current = new AbortController();
@@ -81,6 +88,7 @@ export function StorePublishCrewNeeds({ scope, crew, onRevised, onSettled }: Rea
         <SetupNeedsEditor title={t('crews.worksBestWith')} description={t('botTemplates.needsDescription')} needs={needs} scope={scope}
             machine={{ serverId: scope.serverId, machineId }} authoring={authoring}
             onAuthoring={change => setAuthoring(current => ({ ...current, ...change }))} onAuthoringReset={() => setAuthoring(emptyNeedAuthoring)}
+            proposedAccounts={{ services: usedServices, reason: t('crews.worksBestProposed') }}
             onEdit={edit} onCommit={commit} />
         {failure ? <SurfaceStateCard testID="store.publish.needs.failure" kind="error" size="line"
             title={presentActionExecutionFailure(failure, t('common.unavailable')).reason}

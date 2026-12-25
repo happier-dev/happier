@@ -158,6 +158,7 @@ export const enCrews = {
     openNamed: ({ name }: { name: string }) => `Open ${name}`,
     whoIsIn: 'Who’s in it',
     worksBestWith: 'Works best with',
+    worksBestProposed: 'An agent in this crew uses it',
     worksBestHint: 'You can connect these after you make it yours.',
     worksBestDraftHint: 'Connect these now or later. You can save and start without them.',
     setUpLater: 'Set up later',

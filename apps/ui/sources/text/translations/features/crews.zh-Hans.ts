@@ -156,6 +156,7 @@ export const zhHansCrews = {
     openNamed: ({ name }) => `打开 ${name}`,
     whoIsIn: '成员',
     worksBestWith: '搭配使用效果最佳',
+    worksBestProposed: '此小队中的智能体会用到',
     worksBestHint: '创建自己的小队后即可连接。',
     worksBestDraftHint: '现在或稍后连接均可。不连接也能保存和开始。',
     setUpLater: '稍后设置',

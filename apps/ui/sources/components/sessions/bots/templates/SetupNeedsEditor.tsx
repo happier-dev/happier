@@ -4,9 +4,9 @@ import { botTemplateEditorStyles as styles } from './botTemplateEditorStyles';
 import { SetupAccountNeedV1Schema, SetupMcpNeedV1Schema, SetupSoftwareNeedV1Schema, type SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { projectBotTemplateMcpDefinitionV1, type BotTemplateMcpDefinitionV1 } from '@happier-dev/protocol/mcp/servers/portableMcpDefinitionV1';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useAppShellPluginUiDeclarationSources, useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { resolveConnectedServiceRegistryEntryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
+import { resolveConnectedServiceRegistryEntryDisplayName, resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { randomUUID } from '@/platform/randomUUID';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -42,9 +43,12 @@ type AuthoringProps = Readonly<{
     onCommit: () => void;
 }>;
 
+/** Accounts the shared setup already uses, offered until they are listed. `reason` says so on each row. */
+export type ProposedAccountNeeds = Readonly<{ services: readonly PluginContributionIdentityV1[]; reason: string }>;
+
 /** Authors what a shared Bot or Crew works best with. The caller owns the draft and how it is saved. */
-export function SetupNeedsEditor({ needs, title, description, ...props }: AuthoringProps & Readonly<{
-    needs: SetupNeedsV1; title: string; description?: string;
+export function SetupNeedsEditor({ needs, title, description, proposedAccounts, ...props }: AuthoringProps & Readonly<{
+    needs: SetupNeedsV1; title: string; description?: string; proposedAccounts?: ProposedAccountNeeds;
 }>) {
     const adding = props.authoring.open;
     const rows = SETUP_NEED_KINDS.flatMap(({ kind }) => needs[kind].map(need => ({ kind, need })));
@@ -53,8 +57,29 @@ export function SetupNeedsEditor({ needs, title, description, ...props }: Author
             onPress={() => props.onAuthoring({ open: !adding })} />}>
         {rows.map(({ kind, need }) => <NeedEditor key={`${kind}:${need.key}`} kind={kind} need={need} onEdit={props.onEdit} onCommit={props.onCommit} />)}
         {!adding && !rows.length ? <SectionContentRow><Text variant="meta" style={inkStyles.quiet}>{t('botTemplates.noNeeds')}</Text></SectionContentRow> : null}
+        {proposedAccounts ? <ProposedAccounts {...proposedAccounts} listed={needs.connectedAccounts} onEdit={props.onEdit} onCommit={props.onCommit} /> : null}
         {adding ? <AddNeed {...props} /> : null}
     </ItemGroup>;
+}
+
+function ProposedAccounts({ services, reason, listed, onEdit, onCommit }: ProposedAccountNeeds & Readonly<{
+    listed: SetupNeedsV1['connectedAccounts']; onEdit: NeedChange; onCommit: () => void;
+}>) {
+    const registry = useProjectedConnectedServicesRegistry();
+    const localize = useProjectedPluginLocalizedTextResolver();
+    const listedServices = new Set(listed.map(need => resolveQualifiedConnectedAccountServiceKey(need.serviceId) ?? need.serviceId));
+    const proposed = new Map(services.map(service => [buildQualifiedPluginContributionKey(service), service]));
+    return <>{[...proposed].filter(([serviceId]) => !listedServices.has(serviceId)).map(([serviceId, service]) => {
+        const name = resolveQualifiedConnectedServiceRegistryDisplayName(registry, service, t, localize);
+        const testID = `bot-template-need-proposal:${serviceId}`;
+        return <Item key={serviceId} title={name} subtitle={reason} testID={testID} showChevron={false}
+            rightElement={<RoundButton size="small" display="secondary" title={t('common.add')} accessibilityLabel={`${t('common.add')}: ${name}`}
+                testID={`${testID}:add`} onPress={() => {
+                    onEdit(needs => ({ ...needs, connectedAccounts: [...needs.connectedAccounts,
+                        { key: randomUUID(), name, requirement: 'required', purpose: '', skipConsequence: '', serviceId }] }));
+                    onCommit();
+                }} />} />;
+    })}</>;
 }
 
 function changeNeed(needs: SetupNeedsV1, kind: NeedKind, key: string, change: Partial<Pick<Need, 'name' | 'purpose' | 'skipConsequence' | 'requirement'>>): SetupNeedsV1 {

@@ -156,6 +156,7 @@ export const plCrews = {
     openNamed: ({ name }) => `Otwórz ${name}`,
     whoIsIn: 'Kto do niej należy',
     worksBestWith: 'Działa najlepiej z',
+    worksBestProposed: 'Używa tego agent z tej załogi',
     worksBestHint: 'Możesz je połączyć, gdy załoga będzie twoja.',
     worksBestDraftHint: 'Połącz je teraz lub później. Bez nich też możesz zapisać i zacząć.',
     setUpLater: 'Skonfiguruj później',

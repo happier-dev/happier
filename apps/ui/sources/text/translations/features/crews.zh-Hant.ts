@@ -156,6 +156,7 @@ export const zhHantCrews = {
     openNamed: ({ name }) => `開啟 ${name}`,
     whoIsIn: '成員',
     worksBestWith: '搭配使用效果最佳',
+    worksBestProposed: '此小隊中的代理程式會用到',
     worksBestHint: '建立自己的小隊後即可連接。',
     worksBestDraftHint: '現在或稍後連接皆可。不連接也能儲存和開始。',
     setUpLater: '稍後設定',

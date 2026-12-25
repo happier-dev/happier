@@ -156,6 +156,7 @@ export const deCrews = {
     openNamed: ({ name }) => `${name} öffnen`,
     whoIsIn: 'Wer dabei ist',
     worksBestWith: 'Funktioniert am besten mit',
+    worksBestProposed: 'Ein Agent dieser Crew nutzt es',
     worksBestHint: 'Du kannst sie verbinden, sobald die Crew dir gehört.',
     worksBestDraftHint: 'Verbinde sie jetzt oder später. Speichern und Starten geht auch ohne.',
     setUpLater: 'Später einrichten',

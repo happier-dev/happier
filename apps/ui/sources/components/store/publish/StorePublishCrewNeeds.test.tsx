@@ -1,0 +1,104 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
+import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { AppShellPluginUiProjectionValueProvider, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { renderHook, renderScreen } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { CONNECTED_ACCOUNT_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { storage } from '@/sync/domains/state/storageStore';
+import { installConnectedServicesCommonModuleMocks } from '@/components/settings/connectedServices/connectedServicesTestHelpers';
+import type { StorePublication } from './storePublication';
+import { StorePublishCrewNeeds } from './StorePublishCrewNeeds';
+
+installConnectedServicesCommonModuleMocks();
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+// Machine RPC is a genuine boundary; the Agent declarations it answers with go through the real cache.
+const machineRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
+
+const consumer = { pluginId: 'happier.agent.codex', localId: 'codex' } as const;
+const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
+const serviceId = 'happier.agent.codex/openai-codex';
+const proposal = `bot-template-need-proposal:${serviceId}`;
+const runtime = installSessionPaneRuntimeTestHarness({
+    accountCurrentness: () => createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }),
+});
+
+beforeEach(() => {
+    clearDaemonMergedProjectionCacheForTests();
+    machineRpc.mockReset();
+    machineRpc.mockImplementation(async ({ method }: { method: string }) => method.includes('contributionRegistryProjection.describe')
+        ? { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: { codex: {
+            id: 'codex', identity: consumer, isBuiltIn: true, title: 'Codex', connectedAccounts: [{ purpose: 'primary', service }],
+        } } }) } : { error: 'RPC method not found', errorCode: 'METHOD_NOT_FOUND' });
+});
+
+/** A Crew whose setup names Codex's sign-in, opened while the App already holds what Codex declares. */
+async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts']) {
+    const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+    storage.setState({ profileScope: scope, settingsScope: scope, profile: AccountProfileSchema.parse({ id: scope.accountId }) });
+    storage.getState().applyMachines([createMachineFixture({ id: 'm1', activeAt: Date.now() })], true, { sourceServerId: scope.serverId });
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    const value: AppShellPluginUiProjectionValue = { pluginUiProjection: null, pluginBrowserProjection: null,
+        phase: 'unavailable', interactionEnabled: false, machineId: 'm1', serverId: scope.serverId, platform: 'web',
+        accountLifetime, reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {} };
+    const wrapper = ({ children }: React.PropsWithChildren) => <runtime.Wrapper>
+        <AppShellPluginUiProjectionValueProvider value={value}>
+            <ListPresentationProvider value="page">{children}</ListPresentationProvider>
+        </AppShellPluginUiProjectionValueProvider>
+    </runtime.Wrapper>;
+    const held = await renderHook(() => useDaemonMergedProjectionInputs({ machineId: 'm1', serverId: scope.serverId, enabled: true,
+        sections: ['agentsById', ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS] }), { wrapper });
+    await vi.waitFor(() => expect(held.getCurrent().phase).toBe('ready'));
+    machineRpc.mockClear();
+    // Only the author's side of the publication is read here; the public copy is not.
+    const crew = { crewId: 'crew-1', authoredNeeds: { software: [], mcpServers: [], connectedAccounts },
+        accountPurposes: [{ consumer, purpose: 'primary' }], mcpServerIds: ['own-mcp-server'], omissions: [] } as
+        unknown as NonNullable<StorePublication['crew']>;
+    const onSettled = vi.fn();
+    const screen = await renderScreen(<StorePublishCrewNeeds scope={scope} crew={crew} onRevised={() => {}} onSettled={onSettled} />, { wrapper });
+    return { screen, onSettled };
+}
+
+describe('what a published Crew works best with', () => {
+    it('proposes the account its setups use, and lists it only once the author adds it', async () => {
+        const { screen, onSettled } = await openNeeds([]);
+        await vi.waitFor(() => expect(screen.findByTestId(proposal)).not.toBeNull());
+        expect(screen.findAll(node => node.props.testID?.startsWith?.('bot-template-need:'))).toEqual([]);
+        // Nothing is added by itself, so nothing holds publishing back; nothing was asked of a Machine either.
+        expect(onSettled).not.toHaveBeenCalled();
+        expect(machineRpc).not.toHaveBeenCalled();
+        // The id of the author's own MCP server says nothing to anyone else.
+        expect(screen.getTextContent()).not.toContain('own-mcp-server');
+
+        await screen.pressByTestIdAsync(`${proposal}:add`);
+        expect(screen.findByTestId(proposal)).toBeNull();
+        expect(onSettled).toHaveBeenCalledWith(false);
+        const row = screen.find(node => node.props.testID?.startsWith?.('bot-template-need:connectedAccounts:'));
+        const key = row.props.testID.split(':').at(-1);
+        await screen.pressByTestIdAsync(row.props.testID);
+        expect(screen.findAll(node => node.props.subtitle === serviceId)).not.toEqual([]);
+        await act(async () => { screen.changeTextByTestId(`bot-template-need-field:${key}:name`, 'ChatGPT plan'); });
+        expect(screen.find(node => node.props.testID === row.props.testID && 'title' in node.props).props.title).toBe('ChatGPT plan');
+    });
+
+    it('proposes nothing that is already listed, also under the older name of the service', async () => {
+        const { screen } = await openNeeds([{ key: 'codex', name: 'OpenAI', serviceId: 'openai-codex',
+            requirement: 'required', purpose: '', skipConsequence: '' }]);
+        expect(screen.findByTestId('bot-template-need:connectedAccounts:codex')).not.toBeNull();
+        expect(screen.findByTestId(proposal)).toBeNull();
+        await screen.pressByTestIdAsync('bot-template-need:connectedAccounts:codex');
+        await screen.pressByTestIdAsync('bot-template-need-remove:codex');
+        expect(screen.findByTestId(proposal)).not.toBeNull();
+    });
+});

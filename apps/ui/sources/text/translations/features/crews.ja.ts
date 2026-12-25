@@ -156,6 +156,7 @@ export const jaCrews = {
     openNamed: ({ name }) => `${name} を開く`,
     whoIsIn: 'メンバー',
     worksBestWith: '相性のよい接続',
+    worksBestProposed: 'このクルーのエージェントが使用しています',
     worksBestHint: '自分用に作成したあとで接続できます。',
     worksBestDraftHint: '今すぐでも後でも接続できます。接続しなくても保存と開始ができます。',
     setUpLater: '後で設定',
