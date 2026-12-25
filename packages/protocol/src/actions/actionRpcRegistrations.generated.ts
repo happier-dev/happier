@@ -555,7 +555,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["scm.diff.commit",{"rpcMethod":"scm.diff.commit"}],
     ["scm.change.include",{"rpcMethod":"scm.change.include","voiceActionById":"mounted_client"}],
     ["scm.change.exclude",{"rpcMethod":"scm.change.exclude","voiceActionById":"mounted_client"}],
-    ["scm.change.discard",{"rpcMethod":"scm.change.discard","voiceActionById":"mounted_client"}],
+    ["scm.change.discard",{"rpcMethod":"scm.change.discard","voiceClientToolName":"discardChanges","voiceActionById":"mounted_client"}],
     ["scm.commit.create",{"rpcMethod":"scm.commit.create","voiceClientToolName":"commitChanges","voiceActionById":"mounted_client"}],
     ["scm.commit.resolveOutcome",{"rpcMethod":"scm.commit.resolveOutcome","mcpToolName":"scm_commit_resolve_outcome"}],
     ["scm.commit.undoLast",{"rpcMethod":"scm.commit.undoLast","voiceActionById":"mounted_client"}],
