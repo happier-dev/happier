@@ -1518,8 +1518,6 @@ export async function handleUpdateContainer(params: {
                 socketMessageApplyCoalescer.getQueuedMaxSeq(sessionId),
             );
 
-        socketMessageApplyCoalescer.dropQueuedMessageIds(updateData.body.sid, [updateData.body.message.id]);
-
         await trackSessionMessageMaterialization(updateData.body.sid, handleMessageUpdatedSocketUpdate({
             updateData,
             serverId: sourceServerId,
@@ -1554,6 +1552,9 @@ export async function handleUpdateContainer(params: {
             },
             applyMessages: (sessionId, messages) => {
                 if (!shouldContinueMessage()) return;
+                // A pushed row that still waits for its frame goes only here, where the update replaces it.
+                // An update this page cannot apply (a bodyless notice, no consumer) leaves it in the queue.
+                socketMessageApplyCoalescer.dropQueuedMessageIds(sessionId, messages.map(({ id }) => id));
                 applyMessages(sessionId, messages);
             },
             sessionReceivedMessages,

@@ -26,7 +26,7 @@ describe('sync AccountChange catch-up projection · messages changed while the H
     async function openSession() {
         const rows = new Map<number, Row>([1, 2, 3].map(seq => [seq, { seq, text: `row ${seq}`, updatedAt: seq }]));
         const reads: string[] = [];
-        let failReads = false;
+        let failReads: boolean | 'all' = false;
         let feedCursor: number | null = null;
         await restoreTestAccount({ connectedSocket: true, physicalRequest: raw => {
             const url = new URL(raw);
@@ -40,7 +40,7 @@ describe('sync AccountChange catch-up projection · messages changed while the H
             reads.push(url.search);
             const after = Number(url.searchParams.get('afterSeq') ?? 0);
             // Only the read of rows already on the page fails; the read of newer rows still answers.
-            if (failReads && after < 3) return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
+            if (failReads === 'all' || (failReads && after < 3)) return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
             const messages = [...rows.values()].filter(row => row.seq > after).map(wireRow);
             return Promise.resolve(Response.json({ messages, hasMore: false, nextAfterSeq: null }));
         } });
@@ -65,7 +65,7 @@ describe('sync AccountChange catch-up projection · messages changed while the H
             reads, texts, runtime,
             hide: () => markSessionSurfaceHidden(id, serverId),
             show: () => { markSessionSurfaceVisible(id, serverId); runtime.onSessionVisible(id); },
-            failReads: (fail: boolean) => { failReads = fail; },
+            failReads: (fail: boolean | 'all') => { failReads = fail; },
             revise: (seq: number, text: string, updatedAt: number, segment?: Row['segment']) => {
                 rows.set(seq, { ...rows.get(seq), seq, text, updatedAt, ...(segment ? { segment } : {}) });
             },
@@ -88,6 +88,20 @@ describe('sync AccountChange catch-up projection · messages changed while the H
                         content: wireRow(row).content, createdAt: seq, updatedAt: seq } } });
                 await expect.poll(() => texts().at(-1)).toBe(text);
                 reads.length = 0;
+            },
+            /** Messages the Home pushes one after another, faster than the page draws. */
+            push: (seq: number, text: string, fromAgent?: true) => {
+                const row: Row = { seq, text, updatedAt: seq, ...(fromAgent ? { fromAgent } : {}) };
+                rows.set(seq, row);
+                return runtime.handleUpdate({ id: `live-${seq}`, seq, createdAt: seq,
+                    body: { t: 'new-message', sid: id, delivery: 'full', message: wireRow(row) } });
+            },
+            /** A Home sends the changed message, or only that it changed while this page isn't open for it. */
+            pushChange: (seq: number, delivery: 'full' | 'hint') => {
+                const { content, ...row } = wireRow(rows.get(seq)!);
+                const facts = { ...row, attentionImpact: { affectsUnread: true, affectsMeaningfulActivity: true } };
+                return runtime.handleUpdate({ id: `change-${seq}`, seq: 90 + seq, createdAt: 90 + seq,
+                    body: { t: 'message-updated', sid: id, delivery, message: delivery === 'full' ? { ...facts, content } : facts } });
             },
             storeLive: async (seq: number) => {
                 await runtime.handleUpdate({ id: `live-${seq}`, seq, createdAt: seq,
@@ -168,6 +182,34 @@ describe('sync AccountChange catch-up projection · messages changed while the H
             await session.catchUp(9, { transcriptSeq: 4, transcriptRevisedAtCursor: 8 });
             await expect.poll(session.texts).toEqual(['row 1', 'row 2', 'row 3', 'Local turn active. The whole answer.']);
         } finally { session.hide(); }
+    });
+
+    it.each([
+        ['the changed message', 'full', false],
+        ['only that it changed', 'hint', false],
+        ['the changed message while the page is away for a moment', 'full', true],
+        ['only that it changed while the page is away for a moment', 'hint', true],
+    ] as const)('keeps a pushed message the page has not drawn yet when the Home sends %s', async (_what, delivery, away) => {
+        const session = await openSession();
+        const frames: Array<() => void> = [];
+        const draw = () => { while (frames.length) frames.shift()!(); };
+        vi.stubGlobal('requestAnimationFrame', (frame: () => void) => { frames.push(frame); return frames.length; });
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            await session.push(4, 'row 4');
+            await session.push(5, 'the prompt');
+            await session.push(6, 'started', true);
+            expect(session.texts()).not.toContain('the prompt');
+            // What was pushed is there without another read.
+            session.failReads('all');
+            if (away) session.hide();
+            await session.pushChange(5, delivery);
+            if (away) session.show();
+            draw();
+            await session.push(7, 'the answer', true);
+            draw();
+            await expect.poll(session.texts).toEqual(['row 1', 'row 2', 'row 3', 'row 4', 'the prompt', 'started', 'the answer']);
+        } finally { vi.unstubAllGlobals(); consoleError.mockRestore(); session.hide(); }
     });
 
     it('also shows an earlier changed message when the feed names only the last one', async () => {
