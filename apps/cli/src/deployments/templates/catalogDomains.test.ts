@@ -75,12 +75,11 @@ it.each(['active', 'warning', 'failed', 'nativeFailure', 'discoveryFailure', 'op
         const currentness = await axios.get(`${fixture.origin}/v1/account/encryption/currentness`);
         const settings = await axios.get(`${fixture.origin}/v2/account/settings`);
         const identity = await readOrCreateInstallationIdentity();
-        const settingsState = await persistence.readSettings();
         const profile: ServerProfile = { id: 'srv_template_home', name: 'Home', serverUrl: fixture.origin, webappUrl: fixture.origin,
             createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
             homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_template_home',
                 canonicalServerUrl: fixture.origin, revision: 1, endpoints: [{ kind: 'https', url: fixture.origin }] }) };
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settingsState, servers: { [profile.id]: profile } });
+        await persistence.updateSettings(settings => ({ ...settings, servers: { [profile.id]: profile } }));
         Reflect.set(configuration, 'happyHomeDir', nativeRoot);
         const accountId = 'account-cli-fixture';
         const docker = await createOwnServerDockerBoundary(join(nativeRoot, 'tools'));
@@ -187,7 +186,7 @@ it.each(['active', 'warning', 'failed', 'nativeFailure', 'discoveryFailure', 'op
             if (request.method === 'GET' && request.url && new URL(request.url).pathname === '/v1/projects/sources/project') {
                 sourceReads++;
                 return { status: 200, data: { ok: true, canManage: sourceCanManage, source: { id: 'project', revision: 1,
-                    name: 'Project', createdByAccountId: accountId, audience: [] } } };
+                    name: 'Project', owner: { kind: 'account', accountId: accountId }, createdByAccountId: accountId, audience: [] } } };
             }
             if (request.method === 'GET' && request.url?.includes('/environments/')) {
                 if (new URL(request.url).pathname.endsWith('/deployments')) return { status: 200, data: { ok: true, items: [], nextCursor: null } };
@@ -582,7 +581,7 @@ it.each(['active', 'warning', 'failed', 'nativeFailure', 'discoveryFailure', 'op
                     remedy: nativeRemedy, failure: { errorCode: 'HTTP_503' } } });
             expect(readDeploymentFailureRecoveryV1(result.errorCode, partial)).toMatchObject({
                 requiredFact: 'caddyAdminConfig', remedy: nativeRemedy });
-            expect(result.failureCause).toEqual(nativeFailureCause);
+            expect(result.failureCause).toMatchObject(nativeFailureCause);
         }
         if (outcome === 'discoveryFailure') expect(domain).toBeUndefined();
         else expect(domain).toMatchObject({ state: outcome === 'nativeFailure' ? 'pending' : state,

@@ -474,19 +474,17 @@ it.each([
 ] as const)('refuses saving fork opt-in when execution eligibility is unavailable or Production ($case)', async scenario => {
     const { executor, context, template, mutations, native, stored } = fixture(scenario);
     const environment = template.environment;
-    let result = await executor.execute('deployments.environments.update', { serverId: 'home', environmentId: environment.id,
+    // Refused before anyone is asked, so there is no approval to decide.
+    const result = await executor.execute('deployments.environments.update', { serverId: 'home', environmentId: environment.id,
         expectedRevision: environment.revision, contentArtifactId: environment.contentArtifactId,
         contentHeaderVersion: environment.contentHeaderVersion, contentBodyVersion: environment.contentBodyVersion,
         patch: { previewTemplate: template.content.previewTemplate,
             ...('protection' in scenario ? { protection: scenario.protection } : {}) } }, { ...context,
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
             approvalWaivedSurfaces: { 'deployments.environments.update': ['cli'] } }) });
-    if (result.ok) result = await executor.execute('approval.request.decide', {
-        artifactId: 'fork-approval', decision: 'approve',
-    }, { ...context, surface: 'ui' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
     expect(mutations).toEqual([]);
-    expect(stored.get('fork-approval')?.execution, JSON.stringify({ result, mutations,
-        execution: stored.get('fork-approval')?.execution })).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+    expect(stored.has('fork-approval')).toBe(false);
     expect(native).not.toHaveBeenCalled();
 });
 
@@ -546,7 +544,9 @@ it('folds explicit same-repository preview blueprint binding policy into Create 
     const { executor, root, context, approvals, mutations, native } = fixture({
         inventory: 'complete', productionPage: 0, sameRepository: true,
     });
-    const result = await executor.execute('deployments.environments.create', root, context);
+    const result = await executor.execute('deployments.environments.create', root, { ...context,
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'deployments.environments.create': { approvalRequiredSurfaces: ['cli'] } } }) });
     expect(result, JSON.stringify({ result, mutations })).toMatchObject({ ok: true,
         result: { kind: 'approval_request_created', artifactId: 'fork-approval' } });
     expect(approvals[0]?.preview).toMatchObject({ hostReviewedChildren: { children: expect.arrayContaining([
