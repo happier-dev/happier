@@ -75,6 +75,7 @@ import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD
 import { machineUpdateHandler } from '../../../../server/sources/app/api/socket/machineUpdateHandler';
 import { buildRpcMethodRoom } from '../../../../server/sources/app/api/socket/rpc/rpcMethodRoom';
 import { qualifyCurrentAccountStoredContentSocket } from '../../../../server/sources/app/api/testkit/accountStoredContentCompatibility';
+import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { encrypt } from '@/api/encryption';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -599,6 +600,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         // A full token's start checks this computer through Home. Only that hop is replaced; it uses the computer's own sign-in.
         vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async ({ credentials, machineId: calledMachineId, method, request }) => {
           if (credentials.token !== installed.token || calledMachineId !== machineId) throw new Error(`Unexpected Machine call: ${method}`);
+          // The real call seals its content with the caller's Account keys, which a limited token's call doesn't have.
+          assertAccountContentKeysAvailable(credentials);
           // Home admits the owner's own sign-in to their own computer.
           return await machineClient.invokeLocalMachineAction(method, request, { rpcContext: { verifyMachineAdmissionCurrent: async () => true,
             machineAdmission: { machineId, installationId, actorAccountId: account.id, custodianAccountId: account.id, role: 'manage', encryptionMode: 'e2ee' } } });

@@ -1100,12 +1100,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const { workflowTriggers, prepareSessionInitialAutomations, prepareNativeGoalOwner, readWorkflowApprovedOperation, readWorkflowActionStartContext, workflowAction,
     startCombinedWorkflow, waitForCombinedWorkflow, readCombinedWorkflowInvocations } = workflowFamily;
   // A limited token has no Account keys. When its call is proven, this computer's own sign-in opens the Workflow its
-  // person saved and seals the Run. Steps the token sends itself stay without them.
+  // person saved, asks this computer about its Agents and seals the Run. Steps the token sends itself stay without them.
   const workflowStartFamily = ({ actionId, input, context }: Readonly<{ actionId: string; input: unknown; context: ActionExecutorContext }>) => {
     const credentials = params.installedCredentials;
     if (!credentials || !isProvenStartOfSavedWorkflow(context.externalActionExecutionAuthorization, actionId, input)) return workflowFamily;
     return createCliWorkflowFamily({ ...params, credentials, savedSecretOperationContext: undefined },
       { ...workflowFamilyHost, readRoleSources: undefined, sealsWithOwnSignIn: true,
+        callMachineAction: createCliMachineActionTransport({ ...params, credentials }).callMachineAction,
         roleArtifactStore: createCredentialedAccountArtifactStore(credentials,
           params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
       }, workflowRunStorageHost);
