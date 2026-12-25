@@ -569,6 +569,12 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         const { active, presence, latestTurnStatus } = session;
                         return { state, stop: shouldShowAbortButtonForSessionState(state, actionRequiredReason), active, presence, latestTurnStatus, followEnded };
                     },
+                    /** The Agent's questions that the page waits on. */
+                    questions: async () => {
+                        const { listPendingUserActionRequestsFromSession } = await import('@/sync/domains/session/pending/listPendingSessionRequests');
+                        const session = storage.getState().sessions[sessionId];
+                        return session ? listPendingUserActionRequestsFromSession(session) : [];
+                    },
                     /** Pressing a file of the conversation: its text as the file page reads it, or `null` while no message has that file. */
                     openFile: async (name: string) => {
                         const [{ readTranscriptAttachmentsMeta }, { resolveWorkspaceFilePath }, { resolveWorkspaceTargetForSession },

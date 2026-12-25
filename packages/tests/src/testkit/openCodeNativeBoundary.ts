@@ -76,7 +76,6 @@ const ask = async (sessionID, opened) => {
     state: { status: 'running', input, time: { start } } };
   const tell = () => { save(); publish('message.part.updated', { part }); };
   opened.parts.push(part);
-  publish('message.updated', { info: opened.info });
   tell();
   const request = { id: 'que_' + randomUUID(), sessionID, questions: input.questions, tool: { messageID: opened.info.id, callID: part.callID } };
   const answers = await new Promise(resolve => {
@@ -199,7 +198,13 @@ createServer(async (request, response) => {
   };
   try {
     const opened = echo ? begin('fixture', 'echo') : null;
-    if (opened) save();
+    if (opened) {
+      save();
+      // It also tells its listeners at once that it works, long before there is an answer.
+      publish('message.updated', { info: active.messages.find(message => message.info.id === opened.info.parentID).info });
+      publish('session.status', { sessionID: sessionId, status: { type: 'busy' } });
+      publish('message.updated', { info: opened.info });
+    }
     const selectedModelId = prompt.model && prompt.model.providerID + '/' + prompt.model.modelID;
     const rateLimited = rateLimitedModelId !== null && selectedModelId === rateLimitedModelId
       && (rateLimitedPrompt === null || text.includes(rateLimitedPrompt));
@@ -222,8 +227,6 @@ createServer(async (request, response) => {
     if (echo) {
       appendFileSync(new URL('./native-opencode-prompts.log', import.meta.url), JSON.stringify({ sessionId, text }) + '\n');
       save();
-      publish('message.updated', { info: active.messages.find(message => message.info.id === userId).info });
-      publish('message.updated', { info: { ...assistant.info, finish: undefined, time: { created: info.time.created } } });
       publish('message.part.updated', { part: assistant.parts.at(-1) });
       publish('message.updated', { info: assistant.info });
       publish('session.idle', { sessionID: sessionId });
