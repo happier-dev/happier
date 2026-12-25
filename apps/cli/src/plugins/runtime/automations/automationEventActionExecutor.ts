@@ -459,7 +459,9 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         }
         try {
           const notices = await admitNativeActionCompletion(params.nativeCompletion, { ...admissionInput.data,
-            sourceInstanceId: admissionInput.data.sourceInstanceId, machineId: materialization.data.machineId }, { signal });
+            sourceInstanceId: admissionInput.data.sourceInstanceId, machineId: materialization.data.machineId },
+          // A shared trigger runs on the computer that saw the end of the work.
+          { signal, defaultSessionMachineId: materialization.data.machineId });
           return notices.length ? { ...admissionFailure('automation_event_host_evidence_unavailable'),
             automationNotices: notices } : { results: [] };
         } catch {

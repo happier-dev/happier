@@ -1923,7 +1923,8 @@ it('uses saved actor consent for a native After event and applies Only when to t
     posted.push(body);
     return { results: body.triggers.map(({ automationId, triggerId }) => ({ automationId, triggerId, kind: 'admitted', runId: 'run' })) };
   } });
-  const checks = createWorkflowActorConsentPortV1({ actions, accountId: 'actor', resolveProject: unexpected });
+  // The consent names no Project, so it holds only while the computer has none here either (dc4946c793c).
+  const checks = createWorkflowActorConsentPortV1({ actions, accountId: 'actor', resolveProject: async () => undefined });
   const port = { ...http, prepareMatching: checks.prepareMatching,
     select: (args: Parameters<typeof http.select>[0]) => http.select({ ...args, resolveConsent: checks.resolveConsent }) };
   const executor = createAutomationEventActionExecutor({ credentials, revalidateCallerMaterialization: async () => true,
