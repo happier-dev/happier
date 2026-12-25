@@ -1470,6 +1470,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/ephemeralRunner/runnerEnvironment',
     '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial',
     '@happier-dev/protocol/ephemeralRunner/runnerPackageLayout',
+    '@happier-dev/protocol/ephemeralRunner/sealedPacketV1',
     '@happier-dev/protocol/execution/runs/activityV1',
     '@happier-dev/protocol/execution/runs/cancelTurn',
     '@happier-dev/protocol/execution/runs/completionInputV1',

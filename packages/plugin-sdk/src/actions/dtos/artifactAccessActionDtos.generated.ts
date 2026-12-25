@@ -15,6 +15,7 @@ export type ArtifactAccessActionInputById = {
         artifactId: string;
         principal: ActionDtoShape_b72d4ec032684819;
         accessLevel: 'admin' | 'edit' | 'view';
+        projectSourceId?: string | undefined;
     };
     readonly "artifact.access.grants.remove": {
         artifactId: string;

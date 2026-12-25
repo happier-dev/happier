@@ -1472,6 +1472,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/ephemeralRunner/runnerEnvironment': () => import('../../ephemeralRunner/runnerEnvironment.js'),
     '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial': () => import('../../ephemeralRunner/runnerMcpMaterial.js'),
     '@happier-dev/protocol/ephemeralRunner/runnerPackageLayout': () => import('../../ephemeralRunner/runnerPackageLayout.js'),
+    '@happier-dev/protocol/ephemeralRunner/sealedPacketV1': () => import('../../ephemeralRunner/sealedPacketV1.js'),
     '@happier-dev/protocol/execution/runs/activityV1': () => import('../../execution/runs/activityV1.js'),
     '@happier-dev/protocol/execution/runs/cancelTurn': () => import('../../execution/runs/cancelTurn.js'),
     '@happier-dev/protocol/execution/runs/completionInputV1': () => import('../../execution/runs/completionInputV1.js'),
