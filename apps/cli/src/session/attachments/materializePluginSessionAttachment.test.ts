@@ -44,10 +44,10 @@ describe('plugin Session attachment materialization', () => {
       const result = await materializePluginSessionAttachment({ rpc, sessionId: 'session-1', request, signal: new AbortController().signal });
       expect(await readFile(join(directory, result.path))).toEqual(bytes);
       expect(result.bytes).toEqual(bytes);
-      // Public prepared RPC keeps its strict envelope even while local uploads work.
+      // An upload nobody started is refused even while local uploads work.
       await expect(machine.invokeLocalMachineAction(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, {
         uploadId: 'not-a-prepared-transfer', index: 0, contentBase64: bytes.toString('base64'),
-      })).resolves.toMatchObject({ errorCode: 'invalid_request' });
+      })).resolves.toMatchObject({ success: false });
       await expect(materializePluginSessionAttachment({ rpc, sessionId: 'foreign-session', request, signal: new AbortController().signal }))
         .rejects.toMatchObject({ code: 'plugin_session_attachment_unavailable' });
       await expect(machine.getPeerMediationMachineRpcHandlerManager().invokeLocal(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, {

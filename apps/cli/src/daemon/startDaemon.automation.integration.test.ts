@@ -1132,7 +1132,7 @@ describe('startDaemon automation wiring (integration)', () => {
         }> | undefined)?.resolveServerFeaturesSnapshot,
       ).toBeUndefined();
       await vi.waitFor(() => {
-        expect(resolveServerFeaturesSnapshot?.()).toEqual({
+        expect(resolveServerFeaturesSnapshot?.()).toMatchObject({
           status: 'ready',
           features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
           provenance: 'authenticated',

@@ -55,7 +55,7 @@ describe('installed external plugin skills through Account discovery', () => {
       accountId: account.id, key: buildPromptLibraryPhysicalKeyV1(key), version: 1,
       value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: emptyPromptLibraryRecordV1(key) })),
     } });
-    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
     const pluginId = 'com.acme.library-skills';
     const skillId = pluginSkillIdV1({ pluginId, localId: 'check' });
     const author = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },

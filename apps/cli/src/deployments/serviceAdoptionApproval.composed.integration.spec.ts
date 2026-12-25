@@ -23,6 +23,7 @@ import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/acces
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { kvRoutes } from '../../../server/sources/app/api/routes/kv/kvRoutes';
 import { createDeploymentSocketHome } from '../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { db } from '../../../server/sources/storage/db';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
@@ -41,6 +42,8 @@ describe.skipIf(process.platform !== 'linux')('approved native Compose adoption'
         const signedRequests: Array<{ method: string; route: string | undefined; status: number; admitted: boolean }> = [];
         const home = await createDeploymentSocketHome({ encryptionMode, serverId, enrollPqAccount: true,
             configureApp: app => {
+                // The person's own record of whom they shared with.
+                kvRoutes(app);
                 app.addHook('onResponse', async (request, reply) => {
                     if (request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === undefined) return;
                     signedRequests.push({ method: request.method, route: request.routeOptions.url, status: reply.statusCode,
@@ -202,7 +205,8 @@ else process.exit(23);
             expect(DeploymentEnvironmentGetResultV1Schema.parse(read.result)).toMatchObject({ ok: true,
                 environment: { id: adopted.environmentId, revision: adopted.revision } });
             expect(signedRequests).not.toHaveLength(0);
-            expect(signedRequests.filter(request => !request.admitted)).toEqual([]);
+            // The person's own record of shares takes no signed Action; their next save writes it.
+            expect(signedRequests.filter(request => !request.admitted && !request.route?.startsWith('/v1/kv'))).toEqual([]);
             expect(await db.projectSource.count({ where: { name: 'Approved adoption' } })).toBe(1);
         } finally { for (const close of cleanup.reverse()) await close(); }
     });

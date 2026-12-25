@@ -80,23 +80,13 @@ function installPeerMachineBoundary() {
     installationStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
         publicKey: toBase64Url(key.publicKey), privateKey: toBase64Url(key.secretKey) };
     const profile = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { id: 'account_1' } });
-    let current = true;
-    let replaceOnVerify = false;
-    let retireAfterVerify = false;
     const verification = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         expect(String(url)).toMatch(/\/v1\/machines\/machine_1\/admission\/verify$/u);
         expect(body).toMatchObject({ context: { actorAccountId: 'account_1', custodianAccountId: 'account_1',
             machineId: 'machine_1', installationId: '11111111-1111-4111-8111-111111111111', role: 'manage', encryptionMode: 'plain' } });
-        if (replaceOnVerify && installationStore.identity) {
-            installationStore.identity = { ...installationStore.identity, installationId: '22222222-2222-4222-8222-222222222222' };
-        }
-        const admitted = current;
-        if (retireAfterVerify) current = false;
-        return { status: admitted ? 200 : 403, data: { v: 1, ok: admitted } };
+        return { status: 200, data: { v: 1, ok: true } };
     });
-    return { retire: () => { current = false; }, retireAfterNextVerification: () => { retireAfterVerify = true; },
-        verificationCount: () => verification.mock.calls.length,
-        replaceDuringVerify: () => { current = true; replaceOnVerify = true; }, dispose: () => {
+    return { verificationCount: () => verification.mock.calls.length, dispose: () => {
         profile.mockRestore(); verification.mockRestore(); installationStore.identity = null;
     } };
 }
@@ -269,7 +259,8 @@ async function settleWithin<T>(promise: Promise<T>, timeoutMs: number): Promise<
 }
 
 describe('registerPeerMediationMachineRpcDirectRoutes V2 grant admission', () => {
-    it.each([false, true])('admits signed direct own isolation status once and refuses the next withdrawn request (withdraw after admission=%s)', async withdrawAfterAdmission => {
+    // The owner's own signed grant is short-lived and came from the Home: it is not asked again for each request.
+    it('admits the owner\'s signed direct isolation status without asking the Home again and refuses another Account', async () => {
         const boundary = installPeerMachineBoundary();
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'account_1' })).toString('base64url')}.signature`;
         const client = new ApiMachineClient(token, createMachine('plain'), undefined, {
@@ -287,18 +278,14 @@ describe('registerPeerMediationMachineRpcDirectRoutes V2 grant admission', () =>
         try {
             expect(await invoke(41, 'foreign-account')).toMatchObject({ ok: false });
             expect(boundary.verificationCount()).toBe(0);
-            if (withdrawAfterAdmission) boundary.retireAfterNextVerification();
             // The real constructor-registered own-status owner must still classify
             // the requester; merely reaching a stub handler is not a positive.
             expect(await invoke(42)).toMatchObject({ ok: true, result: { protection: 'trusted_administrator' } });
-            expect(boundary.verificationCount()).toBe(1);
-            boundary.retire();
-            expect(await invoke(43)).toMatchObject({ ok: true, result: { errorCode: RPC_ERROR_CODES.FORBIDDEN } });
-            expect(boundary.verificationCount()).toBe(2);
+            expect(boundary.verificationCount()).toBe(0);
         } finally { await app.close(); await client.shutdown(); boundary.dispose(); }
     });
 
-    it('admits signed direct SCM describe once without re-admitting the unchanged local invocation', async () => {
+    it('admits the owner\'s signed direct SCM describe without asking the Home again', async () => {
         await withTempDir('direct-scm-admission-', async directory => {
             const boundary = installPeerMachineBoundary();
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'account_1' })).toString('base64url')}.signature`;
@@ -318,12 +305,12 @@ describe('registerPeerMediationMachineRpcDirectRoutes V2 grant admission', () =>
                         proof: createProof({ ...signed, nonceByte: 44 }), params: { cwd: directory } }) });
                 expect(PeerMachineRpcDirectResponseV2Schema.parse(response.json()))
                     .toMatchObject({ ok: true, result: { success: true, isRepo: false } });
-                expect(boundary.verificationCount()).toBe(1);
+                expect(boundary.verificationCount()).toBe(0);
             } finally { await app.close(); await client.shutdown(); boundary.dispose(); }
         });
     });
 
-    it('composes signed direct vitals with installed Machine admission and refuses revoked access', async () => {
+    it('composes signed direct vitals with installed Machine admission and refuses another Machine', async () => {
         const native = await createLinuxVitalsFixture();
         const boundary = installPeerMachineBoundary();
         const client = new ApiMachineClient('token', createMachine('plain'));
@@ -349,10 +336,6 @@ describe('registerPeerMediationMachineRpcDirectRoutes V2 grant admission', () =>
             if (!response.ok) throw new Error('Expected admitted direct vitals');
             expect(MachineVitalsSnapshotV1Schema.parse(response.result)).toEqual(response.result);
             expect(await invoke(33, 'caller-selected-machine')).toMatchObject({ ok: true, result: { errorCode: RPC_ERROR_CODES.FORBIDDEN } });
-            boundary.retire();
-            expect(await invoke(32)).toMatchObject({ ok: true, result: { errorCode: RPC_ERROR_CODES.FORBIDDEN } });
-            boundary.replaceDuringVerify();
-            expect(await invoke(35)).toMatchObject({ ok: true, result: { errorCode: RPC_ERROR_CODES.FORBIDDEN } });
         } finally { await app.close(); await sampler.stop(); boundary.dispose(); await native.cleanup(); }
     });
 

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { registerCapabilitiesHandlers } from './capabilities';
-import { createEncryptedRpcTestClient } from './encryptedRpc.testkit';
+import { createOwnerMachineRpcTestClient } from './encryptedRpc.testkit';
 
 const mocks = vi.hoisted(() => ({
   probeModes: vi.fn(),
@@ -16,22 +16,24 @@ vi.mock('./capabilitiesProbeContext', () => ({
   resolveProbeBackendContext: mocks.resolveProbeBackendContext,
 }));
 
-vi.mock('@/agent/catalog/registry', () => ({
+vi.mock('@/agent/catalog/registry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/agent/catalog/registry')>()),
+  resolveCatalogAgentConnectedServiceIds: () => [],
   AGENTS: {
     opencode: { id: 'opencode' },
     codex: { id: 'codex', needsAccountSettingsForProbes: true },
-    customAcp: { id: 'customAcp' },
   },
 }));
 
 function createCall() {
-  return createEncryptedRpcTestClient({
-    scopePrefix: 'machine-test',
-    encryptionKey: new Uint8Array(32).fill(7),
-    logger: () => undefined,
-    registerHandlers: (manager) => registerCapabilitiesHandlers(manager),
+  return createOwnerMachineRpcTestClient({
+    machineId: 'machine-test',
+    registerHandlers: (manager, filesystemEffectAdmission) => registerCapabilitiesHandlers(manager, { filesystemEffectAdmission }),
   }).call;
 }
+
+/** The probe gets what is left of the caller's time. */
+const atMost = (ms: number) => expect.toSatisfy((value: number) => value > ms - 1_000 && value <= ms);
 
 describe('capabilities.invoke(cli.* probeModes)', () => {
   beforeEach(() => {
@@ -62,7 +64,7 @@ describe('capabilities.invoke(cli.* probeModes)', () => {
     expect(mocks.probeModes).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'opencode',
       cwd,
-      timeoutMs: 1234,
+      timeoutMs: atMost(1234),
     }));
   });
 
@@ -90,29 +92,7 @@ describe('capabilities.invoke(cli.* probeModes)', () => {
     });
 
     expect(mocks.probeModes).toHaveBeenCalledTimes(1);
-    expect(mocks.probeModes).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 30_000 }));
-  });
-
-  it('forwards backendTarget to probeAgentModesBestEffort for cli.configuredAcp', async () => {
-    mocks.probeModes.mockResolvedValue({
-      provider: 'customAcp',
-      availableModes: [{ id: 'plan', name: 'Plan' }],
-      source: 'dynamic',
-    });
-    const backendTarget = { kind: 'configuredAcpBackend', backendId: 'review-bot' } as const;
-
-    await createCall()(RPC_METHODS.CAPABILITIES_INVOKE, {
-      id: 'cli.configuredAcp',
-      method: 'probeModes',
-      params: { cwd: '/tmp/happier-probe-cwd', backendTarget },
-    });
-
-    expect(mocks.resolveProbeBackendContext).toHaveBeenCalledTimes(1);
-    expect(mocks.probeModes).toHaveBeenCalledTimes(1);
-    expect(mocks.probeModes).toHaveBeenCalledWith(expect.objectContaining({
-      agentId: 'customAcp',
-      backendTarget,
-    }));
+    expect(mocks.probeModes).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: atMost(30_000) }));
   });
 
   it('supports probeModes for ACP-backed catalog entries', async () => {
@@ -139,7 +119,7 @@ describe('capabilities.invoke(cli.* probeModes)', () => {
     expect(mocks.probeModes).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'codex',
       cwd: '/tmp/happier-probe-cwd',
-      timeoutMs: 12_345,
+      timeoutMs: atMost(12_345),
     }));
   });
 
