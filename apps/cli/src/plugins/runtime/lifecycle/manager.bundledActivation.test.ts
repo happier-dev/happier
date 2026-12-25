@@ -296,7 +296,7 @@ describe('bundled PluginApi parity', () => {
             expect(declared, `${pluginId}/${localId}`).toBeDefined();
             expect(activated.targetRegistrations.some(entry => entry.pluginId === pluginId
                 && entry.registration.family === 'actions' && entry.registration.localId === localId), `${pluginId}/${localId}`)
-                .toBe(declared!.definition.execution.target !== 'account');
+                .toBe(declared!.definition.execution?.target !== 'account');
         }
         expect(activated.targetRegistrations).not.toContainEqual(expect.objectContaining({
             pluginId: 'happier.scm.forge.github',
