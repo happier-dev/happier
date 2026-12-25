@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { buildInboxWorkGroups, type InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
 import { en } from '@/text/translations/en';
@@ -105,6 +106,30 @@ describe('Inbox Work row stability', () => {
         expect(screen.findAllByTestId('inbox.run.failed-unreadable.review')).toHaveLength(0);
         expect(screen.findAll(node => node.type === Icon && node.props.name === 'timer')).toHaveLength(1);
         await screen.unmount();
+    });
+
+    it('names a Run that failed before it started by its Workflow', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const definitionId = '10000000-0000-4000-8000-000000000009';
+        const scope = { serverId: 'home', accountId: 'account-1' };
+        const applied = getAppliedActiveServerSnapshot();
+        const available = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot({ ...applied, serverId: scope.serverId });
+        storage.getState().activateProfileScope(scope);
+        storage.setState({ settingsScope: scope, artifacts: { [definitionId]: {
+            id: definitionId, title: 'Nightly check', isDecrypted: true, seq: 1, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1,
+            ownerAccountId: scope.accountId, access: 'owner',
+            rawHeader: { kind: 'workflow-definition.v1', definitionId, metadata: { title: 'Nightly check' },
+                revision: { headerVersion: 1, bodyVersion: 1 }, previewSteps: [] },
+        } as never } });
+        const row = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'never-started', state: 'failed', failureUnseen: true,
+            sourceArtifactId: definitionId, availability: { inspectExecution: false } }), null);
+        const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [row], automationRuns: [], automationServerId: null,
+            openApprovals: [], stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+        const screen = await renderScreen(<InboxWorkItemRow item={groups.flatMap(group => group.items)[0]!} spansHomes={false} workflowServerId="home"
+            identityDisplay="none" presentation="screen" navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
+        try { expect(screen.getTextContent()).toContain('Nightly check'); }
+        finally { await screen.unmount(); storage.setState(storage.getInitialState(), true); publishAppliedActiveServerSnapshot(applied, available); }
     });
 
     it.each(['stalled', 'landing', 'snoozed'] as const)('asks for the content of the unread Session a %s row names', async kind => {

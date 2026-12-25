@@ -22,7 +22,7 @@ const EMPTY_IDS: readonly string[] = Object.freeze([]);
 export function useWorkflowRunSourceTitles(
     rows: readonly WorkflowRunSource[],
     demanded: boolean,
-    lifetime: ServerAccountScopeLifetime | null,
+    lifetime?: ServerAccountScopeLifetime | null,
 ): (row: WorkflowRunSource) => string | null {
     const savedIdsRef = React.useRef(EMPTY_IDS);
     const inlineIdsRef = React.useRef(EMPTY_IDS);

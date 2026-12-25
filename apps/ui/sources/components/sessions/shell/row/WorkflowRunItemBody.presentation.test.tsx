@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { storage } from '@/sync/domains/state/storage';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
@@ -91,6 +92,35 @@ it('identifies a finished history Run by its frozen workflow name and visible ag
     expect(screen.findByTestId(`workflow-run-row:${run.id}:age`)).toBeTruthy();
     expect(screen.getTextContent()).toContain(formatShortRelativeTimeAt(Date.parse(run.updatedAt), Date.now()));
     expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey(run.id, RUN_SCOPE)]).toBeUndefined();
+});
+
+it('names a Run that failed before it started by its Workflow, and leaves every other unread Run alone', async () => {
+    const definitionId = '10000000-0000-4000-8000-000000000009';
+    const failed = createWorkflowRunSummaryFixture({ id: 'failed-before-start', state: 'failed', errorCode: 'pool_no_available_machine',
+        sourceArtifactId: definitionId, availability: { inspectExecution: false } });
+    const started = createWorkflowRunSummaryFixture({ id: 'started-unread', state: 'running', sourceArtifactId: definitionId,
+        availability: { inspectExecution: true } });
+    const applied = getAppliedActiveServerSnapshot();
+    const available = isAppliedActiveServerRuntimeAvailable();
+    publishAppliedActiveServerSnapshot({ ...applied, serverId: RUN_SCOPE.serverId });
+    storage.getState().activateProfileScope(RUN_SCOPE);
+    storage.setState({ settingsScope: RUN_SCOPE, artifacts: { [definitionId]: {
+        id: definitionId, title: 'Nightly check', isDecrypted: true, seq: 1, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1,
+        ownerAccountId: RUN_SCOPE.accountId, access: 'owner',
+        rawHeader: { kind: 'workflow-definition.v1', definitionId, metadata: { title: 'Nightly check' },
+            revision: { headerVersion: 1, bodyVersion: 1 }, previewSteps: [] },
+    } as never } });
+    storage.getState().upsertWorkflowRuns([failed, started].map(run => workflowRunRowFromSummary(run, null)), RUN_SCOPE);
+    const read = async (runId: string) => {
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={runId} serverId="home" />);
+        return screen.getTextContent();
+    };
+    try {
+        const named = await read(failed.id);
+        expect(named).toContain('Nightly check');
+        expect(named).not.toContain(t('workflows.run.untitled'));
+        expect(await read(started.id)).toContain(t('workflows.run.untitled'));
+    } finally { publishAppliedActiveServerSnapshot(applied, available); }
 });
 
 it('shows observed authored-step progress and trigger origin together on the Run context line', async () => {

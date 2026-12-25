@@ -113,7 +113,11 @@ it.each([WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID])('re
     for (const presentation of [describeApprovalActionFields(request), describeApprovalRequestFields(request), admission.presentation]) {
         const rows = presentation.rows.filter(row => row.kind === 'value' && !row.technical);
         expect(rows).toContainEqual(expect.objectContaining({ value: formatTriggerSummary(trigger) }));
-        expect(JSON.stringify(rows)).not.toMatch(/raw-machine-id|raw-automation-id|raw-trigger-id|"label":"Kind"|"label":"Enabled"/);
+        // The place it runs is a reference that the card reads by name; its id is never the drawn text.
+        const runsOn = rows.find(row => row.path === 'project.runsOn');
+        expect(runsOn).toEqual(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? expect.objectContaining({
+            title: t('workflows.triggers.editor.runsOn'), valueFormat: 'unavailable', reference: expect.objectContaining({ kind: 'machine', id: 'raw-machine-id' }) }) : undefined);
+        expect(JSON.stringify(rows.filter(row => row !== runsOn))).not.toMatch(/raw-machine-id|raw-automation-id|raw-trigger-id|"label":"Kind"|"label":"Enabled"/);
     }
 });
 

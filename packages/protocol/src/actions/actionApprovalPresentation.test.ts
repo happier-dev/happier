@@ -13,11 +13,11 @@ import { MACHINE_POOL_ACTION_IDS_V1 } from '../machines/pools/actionsV1.js';
 import { readBuiltInSettingDeclarationV1 } from './settings/settingsDeclarations.js';
 import { skillFileFromBytesV1 } from '../prompts/library/skills/skillZipV1.js';
 import type { ActionId } from './actionIds.js';
-import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { getWorkflowStarterExamplesV1 } from '../workflows/builtins/examples.js';
 import { decideApprovalRequestTransition, settleApprovalRequestActionArgs, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
-import { describeApprovalRequestFields, describeWorkflowApprovalReadText } from './actionApprovalPresentation.js';
+import { describeApprovalRequestFields, describeWorkflowApprovalReadText, describeWorkflowApprovalRequestText } from './actionApprovalPresentation.js';
 import { createPluginInstallationReviewFixture } from '../testing/pluginInstallationReviewFixture.js';
 import { TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
 import { TriageStartEntrySessionInputV1Schema } from '../../../plugins/triage/src/actions/entrySessionProtocol.js';
@@ -74,6 +74,24 @@ describe('approval field presentation', () => {
     });
     expect(text).toMatch(/When: Once at 2026/);
     expect(text).not.toMatch(/raw-automation-id|raw-trigger-id/);
+  });
+  it.each([
+    ['a computer', { machineId: 'raw-machine-id', directory: '/workspace' }, { kind: 'machine', id: 'raw-machine-id' }],
+    ['another chosen computer', { machineId: 'raw-machine-id', directory: '/workspace', sessionPlacement: { kind: 'machine',
+      target: { serverId: 'home', machineId: 'chosen-machine-id' }, projectFiles: { kind: 'none' } } }, { kind: 'machine', id: 'chosen-machine-id' }],
+    ['a saved setup', { directory: '~', sessionPlacement: { kind: 'preset', homeId: 'home', presetId: '0c7b26c5-3f3e-4c55-9b51-0a6b0f8f6a11' } },
+      { kind: 'machinePreset', id: '0c7b26c5-3f3e-4c55-9b51-0a6b0f8f6a11', homeId: 'home' }],
+    ['a Machine Pool', { directory: '~', sessionPlacement: { kind: 'pool', homeId: 'home', poolId: '1c7b26c5-3f3e-4c55-9b51-0a6b0f8f6a11' } },
+      { kind: 'machinePool', id: '1c7b26c5-3f3e-4c55-9b51-0a6b0f8f6a11' }],
+  ])('says that a new trigger runs on %s, and never reads its id out as text', (_where, project, reference) => {
+    const actionArgs = { workflow: 'builtin:review-and-converge', project,
+      trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 1795166538066 } } };
+    const request = { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, actionArgs, status: 'open' as const };
+    const { rows, unrepresentable } = describeApprovalRequestFields(request);
+    expect(unrepresentable).toBeNull();
+    const main = rows.filter(row => row.kind === 'value' && !row.technical);
+    expect(main).toContainEqual(expect.objectContaining({ title: 'Runs on', reference: expect.objectContaining(reference) }));
+    expect(describeWorkflowApprovalRequestText(request)).not.toContain(reference.id);
   });
   it('admits review of the captured named profile creation without an unrelated Action id', () => {
     // QA-C r14b's actual request failed approval with path=actionId even

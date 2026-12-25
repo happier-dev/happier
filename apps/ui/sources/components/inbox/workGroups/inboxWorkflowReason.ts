@@ -4,8 +4,8 @@ import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/c
 import { t } from '@/text';
 
 /** Failed Updates lead with the Run name even when opening its history will show a read problem. */
-export function readInboxWorkflowRunTitle(row: Extract<InboxWorkItem, { kind: 'workflow_run' }>['row']): string {
-    return formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row.metadata), row.summary?.state);
+export function readInboxWorkflowRunTitle(row: Extract<InboxWorkItem, { kind: 'workflow_run' }>['row'], sourceTitle?: string | null): string {
+    return formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row.metadata, undefined, sourceTitle), row.summary?.state);
 }
 
 /** The Run's admitted hold, shared by its Inbox row and Brief; never inferred from its title. */

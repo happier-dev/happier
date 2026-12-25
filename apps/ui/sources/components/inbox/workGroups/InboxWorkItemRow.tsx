@@ -48,6 +48,7 @@ import type { InboxItemFocus } from '../inboxItemFocus';
 import { InboxSessionRowMenu } from './InboxSessionRowMenu';
 import { buildInboxSessionContextLine, readInboxSessionNeed } from './inboxSessionContextLine';
 import { buildInboxWorkflowReasonFacts, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
+import { isWorkflowRunNamedBySource, WorkflowRunSourceName } from '@/components/workflows/presentation/WorkflowRunSourceName';
 import { useOpenResource } from '@/utils/url/openResource';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { type SessionListPresentationSource, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -346,11 +347,12 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
             if (summary?.state === 'failed') {
                 const serverId = props.workflowServerId;
                 const focus: InboxItemFocus | null = serverId ? { kind: 'workflow_run', serverId, id: item.runId } : null;
-                return <InboxRunUpdateRow testID={`inbox.run.${item.runId}`} selected={props.focused === true} showDivider={props.showDivider}
-                    title={readInboxWorkflowRunTitle(item.row)}
+                const draw = (sourceTitle?: string | null) => <InboxRunUpdateRow testID={`inbox.run.${item.runId}`} selected={props.focused === true} showDivider={props.showDivider}
+                    title={readInboxWorkflowRunTitle(item.row, sourceTitle)}
                     facts={[resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }).word]}
                     timestamp={item.row.updatedAt}
                     onPress={() => openItem(focus, createWorkflowRunRoute({ kind: 'managed', runId: item.runId }, serverId))} />;
+                return isWorkflowRunNamedBySource(item.row) ? <WorkflowRunSourceName run={item.row}>{draw}</WorkflowRunSourceName> : draw();
             }
             return <InboxWorkflowRunRow item={item} serverId={props.workflowServerId}
                 // The open item needs no Review: it is already beside the list (lab `inbox-I1`).

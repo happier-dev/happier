@@ -13,6 +13,7 @@ import { resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentati
 import { useWorkflowRunComputerStart } from '@/components/workflows/presentation/useWorkflowRunComputerStart';
 import { WorkflowRunRowMark } from '@/components/workflows/presentation/WorkflowRunRowMark';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { isWorkflowRunNamedBySource, WorkflowRunSourceName } from '@/components/workflows/presentation/WorkflowRunSourceName';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { describeWorkflowRunDestinationProgress, describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
@@ -210,6 +211,10 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     const readablePhone = useTouchCompactRow(props.density === 'minimal');
     const [hovered, setHovered] = React.useState(false);
     if (!summary) return null;
+    if (props.fallbackName === undefined && isWorkflowRunNamedBySource(row)) {
+        return <WorkflowRunSourceName run={row} accountLifetime={props.accountLifetime}>{sourceTitle =>
+            <WorkflowRunItemBody {...props} fallbackName={sourceTitle ?? formatWorkflowRunDisplayName({ kind: 'unknown' })} />}</WorkflowRunSourceName>;
+    }
     const density = props.density ?? 'default';
     const rowDensity = resolveCollectionRowDensity(density);
     // The Run's glyph takes the row's own mark size (a Session row's agent mark), so in a folder both kinds of row share

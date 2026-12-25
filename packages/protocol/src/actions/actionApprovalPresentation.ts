@@ -11,6 +11,7 @@ import { StructuredQuestionAnswersV1Schema } from '../tools/structuredQuestionAn
 import { ActionInvokeInputSchema } from './actionInvokeInput.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { readOfflineAutomationEventName } from '../automations/automationTriggerDefinition.js';
+import { resolveWorkflowProjectTargetMachineV1, type WorkflowRunsOnTargetV1 } from '../workflows/workflowWorkspaceV1.js';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema } from '../workflows/triggers/workflowTriggerActionsV1.js';
 import { ApprovalRequestGetResultV1Schema } from '../approvals/approvalRequestPublicRead.js';
 import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInput.js';
@@ -1389,7 +1390,7 @@ export function readWorkflowTriggerApproval(input: WorkflowTriggerApprovalInput)
 type WorkflowTriggerApproval = NonNullable<ReturnType<typeof readWorkflowTriggerApproval>>;
 type ReviewedWorkflowTrigger = NonNullable<WorkflowTriggerApproval['trigger']>;
 export type WorkflowTriggerApprovalLabels = Readonly<{
-  when: string; folder: string; disabled: string;
+  when: string; folder: string; runsOn: string; disabled: string;
   summarize: (trigger: ReviewedWorkflowTrigger) => string;
 }>;
 
@@ -1427,8 +1428,17 @@ function formatReviewedTrigger(trigger: ReviewedWorkflowTrigger): string {
 }
 
 const defaultWorkflowTriggerApprovalLabels: WorkflowTriggerApprovalLabels = {
-  when: 'When', folder: 'Folder', disabled: 'Disabled', summarize: formatReviewedTrigger,
+  when: 'When', folder: 'Folder', runsOn: 'Runs on', disabled: 'Disabled', summarize: formatReviewedTrigger,
 };
+
+/** Where a new trigger's Runs go, read by its name: a computer, a saved setup or a Machine Pool. */
+function describeWorkflowRunsOnReference(project: WorkflowRunsOnTargetV1): Extract<ApprovalActionReference, { kind: 'machine' | 'machinePool' | 'machinePreset' }> {
+  const { machineId, sessionPlacement: place } = resolveWorkflowProjectTargetMachineV1(project);
+  if (place?.kind === 'pool') return { kind: 'machinePool', id: place.poolId };
+  if (place?.kind === 'preset') return { kind: 'machinePreset', id: place.presetId, homeId: place.homeId };
+  return { kind: 'machine', id: machineId!, unavailableWithoutName: true,
+    ...(place?.kind === 'machine' ? { serverId: place.target.serverId } : {}) };
+}
 
 export function formatWorkflowTriggerApprovalSummary(change: WorkflowTriggerApproval,
   labels = defaultWorkflowTriggerApprovalLabels): string | null {
@@ -1453,8 +1463,10 @@ function presentWorkflowTriggerApproval(
     ...presentation.rows.flatMap((row): typeof presentation.rows => {
       if (row.kind !== 'value') return [row];
       if (row.path === 'project' && added?.project) {
-        return [{ ...row, technical: true }, { kind: 'value', path: 'project.directory',
-          title: labels.folder, value: added.project.directory }];
+        const reference = describeWorkflowRunsOnReference(added.project);
+        return [{ ...row, technical: true },
+          { kind: 'value', path: 'project.runsOn', title: labels.runsOn, value: reference.id, reference, valueFormat: 'unavailable' },
+          { kind: 'value', path: 'project.directory', title: labels.folder, value: added.project.directory }];
       }
       if (row.path === 'observationOnly' && added?.observationOnly
         && Object.keys(added.observationOnly).length === 1) return [];

@@ -74,6 +74,7 @@ function workflowTriggerLabels(environmentName?: string | null): WorkflowTrigger
     return {
         when: t('workflows.sentence.when'),
         folder: t('workflows.sentence.rows.folder'),
+        runsOn: t('workflows.triggers.editor.runsOn'),
         disabled: t('common.disabled'),
         summarize: trigger => formatTriggerSummary(trigger, { eventEnvironmentName: environmentName }),
     };
