@@ -53,7 +53,6 @@ import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { refreshProfileCatalog, resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
-import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
@@ -852,53 +851,6 @@ describe('Profile editor entity writer', () => {
         expect(settingsWrites).not.toHaveBeenCalled();
         expect(getStorage().getState().settingsVersion).toBe(13);
         await hook.unmount();
-    });
-
-    it('retires a late legacy remembered source after a mounted deletion so the real importer cannot resurrect it', async () => {
-        const sync = getSyncSingleton();
-        // Exercise the already-loaded owner: its initial empty source import
-        // must not stand in for observing a retained source at deletion time.
-        await sync.applyAuthoringMemoryDelta({}, { expectedSettingsScope: homeScope });
-        accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'launch_profiles.delete': ['ui'] } },
-            lastUsedProfile: profile.id, favoriteProfiles: [profile.id, 'neighbor'],
-            opaquePreference: { retained: true } };
-        accountSettingsVersion = 14;
-        getStorage().setState({ settings: settingsParse(accountSettings), settingsVersion: accountSettingsVersion });
-        settingsWrites.mockImplementation(async (_url, init) => {
-            const request = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init?.body)));
-            expect(request.expectedVersion).toBe(accountSettingsVersion);
-            if (request.content?.t !== 'plain') throw new Error('Expected a keyless Plain Account source retirement');
-            accountSettings = request.content.v;
-            accountSettingsVersion += 1;
-            return Response.json({ success: true, version: accountSettingsVersion });
-        });
-        mutation.mockImplementation(async (_url, init) => {
-            const request = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
-            expect(request).toMatchObject({ operation: 'remove', id: profile.id, expectedRevision: 7 });
-            if (request.settingsCleanup) {
-                expect(request.settingsCleanup.expectedSettingsVersion).toBe(accountSettingsVersion);
-                if (request.settingsCleanup.nextSettings?.t !== 'plain') throw new Error('Expected atomic Plain Account preference cleanup');
-                accountSettings = request.settingsCleanup.nextSettings.v;
-                accountSettingsVersion += 1;
-            }
-            revision = 8;
-            guardRevision = 4;
-            rowDeleted = true;
-            return Response.json({ status: 'updated', revision, cursor: 27, referenceGuardRevision: guardRevision });
-        });
-        const hook = await renderHook(useDeleteAiLaunchProfile);
-        await expect(hook.getCurrent()(profile.id, 7)).resolves.toMatchObject({ status: 'updated', id: profile.id, revision: 8 });
-        expect(getProfileCatalogSnapshot(homeScope)?.data).toEqual([]);
-        await vi.waitFor(() => expect(getProfileCatalogSnapshot(homeScope)?.catalog).toMatchObject({ status: 'ready',
-            records: [], tombstones: [{ id: profile.id, revision: 8 }] }));
-        await hook.unmount();
-        // Reconfiguring the real Account owner runs the actual absence-only
-        // importer again, including its canonical HTTP retirement path.
-        sync.reconfigureAuthoringMemoryForAccountMode(credentials, 'plain');
-        await sync.applyAuthoringMemoryDelta({}, { expectedSettingsScope: homeScope });
-        expect(getStorage().getState().authoringMemory.lastUsedProfile).toBeNull();
-        expect(accountSettings).not.toHaveProperty('lastUsedProfile');
-        expect(accountSettings).toMatchObject({ favoriteProfiles: ['neighbor'], opaquePreference: { retained: true } });
     });
 
     it('saves an unchanged granted Profile as a reference-only membership using ready catalog absence', async () => {

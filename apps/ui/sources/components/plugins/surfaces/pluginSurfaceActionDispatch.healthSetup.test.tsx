@@ -12,6 +12,8 @@ import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contribut
 import { DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema,
     DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginActionSchemasReadResponseSchema,
     PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import * as healthSetupModule from '@happier-dev/plugins-machine-services/happier-plugin-ui/health-setup';
@@ -80,7 +82,8 @@ it.each(['current', 'wrong-observer'] as const)('runs a saved check through its 
     const sourceConfig = { v: 1, subject, checks: [check], investigation: { mode: 'inbox' },
         alerts: { channels: [], phases: ['open', 'recovered'] } };
     const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, actionsById: Object.fromEntries(
-        admitted.manifest.contributes.actions.map(({ inputSchema: _input, resultSchema: _result, ...action }) =>
+        // The daemon decides Account changes itself and doesn't send that declaration to the App.
+        admitted.manifest.contributes.actions.map(({ inputSchema: _input, resultSchema: _result, changesAccount: _changes, ...action }) =>
             [`${pluginId}/${action.id}`, { ...action, pluginId, occurrenceId, available: true }])) });
     const createPort = (invocationSurface: Parameters<typeof createCurrentUiContextVoiceToolPort>[0]['invocationSurface'],
         hostAction?: Parameters<typeof createCurrentUiContextVoiceToolPort>[0]['hostAction']) => createCurrentUiContextVoiceToolPort({
@@ -232,7 +235,8 @@ it('opens the native setup for the watched subject and preserves cancellation', 
             event: { id: `${pluginId}/${declaration.id}`, identity: routedSeed.eventRef, occurrenceId, sourceCustody,
                 title: 'Health check failed', description: null, payloadSchema: declaration.payloadSchema, automation: declaration.automation },
             setupAction: { id: `${pluginId}/${action.id}`, identity: { pluginId, localId: action.id }, occurrenceId,
-                title: action.title, description: null, inputSchema: action.inputSchema, inputHints: action.inputHints ?? null },
+                title: resolvePluginLocalizedStringV2Text(action.title), description: null, inputSchema: action.inputSchema,
+                inputHints: action.inputHints ? normalizeInputHintsText(action.inputHints, text => resolvePluginLocalizedStringV2Text(text)) : null },
             observationBinding: { executionOrigin: origin, materializationRef: { machineId, pluginId, materializationId: 'health-observer' } },
             setupSurface: { contribution: routedSeed.eventRef, occurrenceId, projectionGeneration: 1,
                 rendererChain: [{ pluginId, localId: renderer }], selectedRenderer: { identity: { pluginId, localId: renderer },
@@ -242,7 +246,7 @@ it('opens the native setup for the watched subject and preserves cancellation', 
                 contributorTargetedContributions: { target: { pluginId, occurrenceId, sourceCustody }, points: [] } },
         });
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
-            installedPackagesById: { [pluginId]: { id: pluginId, displayName: PLUGIN_MANIFEST.displayName,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: resolvePluginLocalizedStringV2Text(PLUGIN_MANIFEST.displayName),
                 version: PLUGIN_MANIFEST.version, enabled: true, source: { kind: 'path', locator: '/sources/health' },
                 occurrenceId, sourceCustody, executionOrigin: origin } },
             actionsById: { [event.setupAction.id]: { id: action.id, pluginId, occurrenceId, title: action.title,
