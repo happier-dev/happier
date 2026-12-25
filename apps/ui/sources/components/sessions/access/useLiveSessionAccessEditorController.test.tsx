@@ -185,6 +185,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         candidatePolicyGate: null as Promise<void> | null,
         envelopePages: sessionEncrypted ? [{ summary: { prepared: 0, pending: 0, invalid: 0, recipientKeyUnavailable: 0 }, items: [] }] as EnvelopePage[] : [],
         envelopeStatus: 200,
+        envelopeReadGate: null as Promise<void> | null,
         uploaded: null as null | { recipientAccountId: string; encryptedDataKey: string },
         directEnvelope: null as null | string,
         sessionSnapshotGates: new Map<string, Promise<void>>(),
@@ -436,6 +437,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         }
         if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
         if (path.endsWith('/data-key/envelopes')) {
+            if (init?.method !== 'PATCH') await state.envelopeReadGate;
             if (state.envelopeStatus !== 200) return new Response(JSON.stringify({ error: 'session_data_key_envelope_request_failed' }), { status: state.envelopeStatus });
             if (!sessionEncrypted) return new Response(JSON.stringify({ status: 'not_required' }));
             if (init?.method === 'PATCH') {
@@ -1125,6 +1127,38 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         expect(controller().model.grants).toHaveLength(1);
         expect(controller().model.grants[0]?.operation).toEqual({ kind: 'idle' });
         expect(controller().model.content.issue).toBeUndefined();
+    });
+
+    it('settles a changed access level and Team with the new list, not with the encryption read after it', async () => {
+        const home = await setupHome({ sharing: true, encrypted: true });
+        home.state.granted = true;
+        home.state.contextMode = 'malformed_after_commit';
+        TEAM_DIRECTORY.items = [{
+            id: 'team-acme',
+            name: 'Acme',
+            policy: { sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed' },
+        }];
+        const summary = { prepared: 0, pending: 0, invalid: 0, recipientKeyUnavailable: 0 };
+        for (let read = 0; read < 4; read += 1) home.state.envelopePages.push({ summary, items: [] });
+        const controller = await mountController(home.profile.id);
+        await vi.waitFor(() => expect(controller().model.grants[0]?.level).toMatchObject({ value: 'view' }));
+        await vi.waitFor(() => expect(controller().model.context?.options).toEqual(expect.arrayContaining([
+            expect.objectContaining({ teamId: 'team-acme' }),
+        ])));
+
+        const encryptionRead = createDeferred<void>();
+        home.state.envelopeReadGate = encryptionRead.promise;
+        try {
+            await act(async () => { controller().actions.setAccessLevel(GRANT_ROW.grant.subject, 'edit'); });
+            await vi.waitFor(() => expect(controller().model.grants[0]).toMatchObject({ level: { value: 'edit' }, operation: { kind: 'idle' } }));
+
+            // The Home's answer was unreadable, but its list proves the Team: no error may stand beside it.
+            await act(async () => { controller().actions.setContext('team-acme'); });
+            await vi.waitFor(() => expect(controller().model.context).toMatchObject({ primaryTeamId: 'team-acme', operation: 'idle' }));
+            expect(controller().model.context?.error).toBeUndefined();
+        } finally {
+            await act(async () => { encryptionRead.resolve(); });
+        }
     });
 
     it('clears the typed search only after an add, never under a level change', async () => {

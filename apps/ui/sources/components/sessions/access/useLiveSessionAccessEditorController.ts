@@ -119,6 +119,8 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     // The newest read in flight. A read overtaken by it (a Home wake during a save) says what the newest one says, so a
     // saved row stays busy until its own new value is drawn instead of showing the old one again.
     const newestRefresh=React.useRef<Promise<SessionAccessGrantsListResponseV1|null>|null>(null);
+    // The encryption read that follows the newest list. It never holds a change that the list already proves.
+    const encryptionDiscovery=React.useRef<Promise<void>|null>(null);
     const readGrants=React.useCallback(async():Promise<SessionAccessGrantsListResponseV1|null>=>{
         if (!lifetime.current || currentScope.current!==scopeKey) return null;
         const revision=++requestRevision.current;
@@ -133,7 +135,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             // grant whose member finished setup on another device is exactly the case
             // a mutation-only trigger could never find.
             if (detailsDemandedRef.current && availability === 'available' && snapshot.effectiveAccess.capabilities.manageAccess) {
-                try {
+                encryptionDiscovery.current = (async () => { try {
                     const page = await readSessionDataKeyEnvelopeCollectionPage({
                         scope: { serverId: input.scope.serverId, accountId: input.scope.accountId }, sessionId: input.sessionId, availability,
                         isCurrent: () => lifetime.current && currentScope.current === scopeKey,
@@ -148,7 +150,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                     if (lifetime.current && currentScope.current === scopeKey && revision === requestRevision.current) {
                         dispatch({type:'preparationFailed',scopeKey,origin:'discovery',error:presentSessionAccessFailure(error)});
                     }
-                }
+                } })();
             }
             return snapshot;
         } catch(error) {
@@ -418,7 +420,11 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         // Removing a grant leaves its stored tuple inert at that owner and needs
         // no pass. This deliberately follows the authoritative refresh: the worklist
         // is only worth fetching once the Home agrees the grant exists.
-        if(mutation&&result.changed)prepareEncryptedAccess(undefined,'pass');
+        if(mutation&&result.changed){
+            // An older read must not land on top of the pass's own result.
+            await encryptionDiscovery.current;
+            prepareEncryptedAccess(undefined,'pass');
+        }
     },[lifetime,prepareEncryptedAccess,refresh,scopeKey]);
     const settleFailedMutation=React.useCallback(async(
         key:string,mutation:SessionGrantMutationV1|null,subject:PrincipalRefV1,failure:SessionAccessUiError,
