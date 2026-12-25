@@ -2071,10 +2071,11 @@ function isTeamCredentialUsageExportReadEffect(rootActionId: string, effectActio
     return rootActionId === 'teams.credentials.usage.export' && effectActionId === 'teams.credentials.usage.query';
 }
 
-/** Doc posting composes C3; proposal decisions and Artifact writes are never children. */
+/** Doc posting composes C3, and reads how its Session may speak there; proposal decisions and Artifact writes are never children. */
 function isDocDiscussionEffect(rootActionId: string, effectActionId: string): boolean {
     return (rootActionId === 'doc.comment.reply' || rootActionId === 'doc.edit.propose')
         && (effectActionId === 'discussion.read' || effectActionId === 'discussion.post' || effectActionId === 'discussion.reply'
+            || effectActionId === 'discussion.participants.list'
             || rootActionId === 'doc.comment.reply' && effectActionId === 'discussion.create');
 }
 

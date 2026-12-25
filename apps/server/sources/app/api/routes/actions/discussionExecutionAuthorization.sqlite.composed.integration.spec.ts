@@ -68,6 +68,8 @@ import { sealSessionStoredContent } from '../../../../../../cli/src/session/tran
 import { buildSessionSpawnNewArgs, materializeSessionCreationActionInput } from '../../../../../../../packages/protocol/src/actions/executor/sessionSpawn';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '../../../../../../cli/src/testkit/actionTransportDeps';
 import { DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { DeploymentPrepareInputV1Schema, buildDeploymentPreparationBriefV1, deriveDeploymentPrepareSessionSpawnInputV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
@@ -93,6 +95,7 @@ const { createDiscussionActionDeps } = await vi.importActual<{
         serverIdentityId: string; externalActionMachineInstallationId: string;
         resolveServerFeaturesSnapshot?: () => Readonly<{ status: 'ready'; features: FeaturesResponse }>;
         externalActionMachineRequestPrivateKey: Uint8Array;
+        postAgentMessage?: (request: unknown) => Promise<Readonly<{ v: 1; ok: false; error: 'discussion_access_forbidden' }>>;
     }>): Pick<ActionExecutorDeps, 'discussionAction'>;
 }>('../../../../../../cli/src/discussions/discussionActionDeps');
 
@@ -1047,6 +1050,7 @@ describe('signed Account Discussion HTTP admission', () => {
             firstMessage: { localId: 'post-retry', content: { t: 'plain', v: content }, authoredContent: content, mentionedAccountIds: [] } });
         const cases = [
             { effect: 'discussion.read', wire: { discussionId, beforeSeq: 12 } },
+            { effect: 'discussion.participants.list', wire: { discussionId } },
             { effect: 'discussion.post', wire: { discussionId, ...post } },
             { effect: 'discussion.reply', wire: { discussionId, ...post,
                 replyTarget: { kind: 'message', messageId: 'parent-1' } } },
@@ -1093,6 +1097,65 @@ describe('signed Account Discussion HTTP admission', () => {
             expect(await f.verify(authorization, { method: 'GET', path: detail }, 'discussion.read')).toBeNull();
         } finally { await f.app.close(); }
     });
+
+    it.each([['when_addressed', false], ['drafts_for_approval', true]] as const)(
+        "an Agent's suggested edit of a document it was asked about, taking part as %s, asks its person first: %s", async (answerPolicy, asks) => {
+        const f = await fixture();
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const agent = await db.session.create({ data: { accountId: f.account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        await db.accessKey.create({ data: { accountId: f.account.id, machineId: f.machine.id, sessionId: agent.id, data: 'source' } });
+        const before = 'Check the log at 04:15.';
+        const text = (value: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text: value }] });
+        const doc = await createArtifact({ actorUserId: f.account.id, artifactId: randomUUID(),
+            header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Runbook' })),
+            body: decodeBase64(encodePlainArtifactStoredContent({ body: before })),
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!doc.ok) throw new Error(doc.error);
+        const serverId = await getOrCreateServerIdentityId();
+        const revision = { headerVersion: doc.artifact.headerVersion, bodyVersion: doc.artifact.bodyVersion };
+        const passage = { ref: { kind: 'doc' as const, artifactId: doc.artifact.id, serverId }, revision,
+            range: { start: 0, end: before.length }, quote: before };
+        const thread = await createDiscussion({ authentication, actorAccountId: f.account.id, request: DiscussionCreateRequestV1Schema.parse({
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Runbook' } }, firstMessage: { localId: randomUUID(),
+                content: { t: 'plain', v: { kind: 'doc_passage_comment', passage, content: text('Please suggest 04:45') } },
+                mentionedAccountIds: [], replyTarget: { kind: 'doc_passage', doc: { ref: passage.ref, revision } } } }) });
+        if (!thread.ok) throw new Error(thread.error);
+        const discussionId = thread.value.discussion.id;
+        expect(await inviteDiscussionParticipant({ authentication, actorAccountId: f.account.id, discussionId,
+            request: { participant: { kind: 'session', sessionId: agent.id }, answerPolicy } })).toMatchObject({ ok: true });
+        const target = { kind: 'machine' as const, machineId: f.machine.id };
+        const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, caller: { kind: 'session', sessionId: agent.id,
+            starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'asked-turn', callerPermissionMode: 'default',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' }, requestId: randomUUID() });
+        const input = { target: passage, discussionRef: { serverId, discussionId }, localId: 'suggested-edit',
+            baseRevision: revision, before, after: 'Check the log at 04:45.', reason: 'Asked for' };
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: origin.requestId, target, input });
+        const source = { machineId: f.machine.id, installationId: f.machine.installationId! };
+        const serverHttpBaseUrl = await f.app.listen({ port: 0, host: '127.0.0.1' });
+        try {
+            const minted = await f.app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('doc.edit.propose'),
+                headers: { authorization: `Bearer ${f.presentUserToken}` }, payload: { v: 1, machineId: f.machine.id, envelope,
+                    sessionActionOrigin: origin, sessionActionSource: source,
+                    installationProof: signMachineInstallationProof({ privateKey: f.keyPair.secretKey, payload: { version: 1,
+                        accountId: f.account.id, ...source, externalActionOrigin: { homeId: serverId, actionId: 'doc.edit.propose',
+                            requestId: origin.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } }) } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const published: unknown[] = [];
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), actionAutomations: createEmptyActionAutomationPort(),
+                ...createDiscussionActionDeps({ credentials: { token: f.presentUserToken, encryption: null }, serverId,
+                    serverHttpBaseUrl, serverIdentityId: serverId, externalActionMachineInstallationId: f.machine.installationId!,
+                    externalActionMachineRequestPrivateKey: f.keyPair.secretKey,
+                    // The Session host's publisher is the next hop; here only whether the suggestion reaches it counts.
+                    postAgentMessage: async request => { published.push(request); return { v: 1, ok: false, error: 'discussion_access_forbidden' }; } }) });
+            const result = await executor.execute('doc.edit.propose', input, { surface: 'agent', serverId, serverIdentityId: serverId,
+                runtimeAccountId: f.account.id, authority: 'account_automation', defaultSessionId: agent.id, defaultSessionMachineId: f.machine.id,
+                actionCaller: origin.caller, actionRequestId: origin.requestId, approvalProfileId: null, callerPermissionMode: 'default',
+                externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()), externalActionTarget: target });
+            expect(published, JSON.stringify(result)).toHaveLength(asks ? 0 : 1);
+            // This host stores no approval request, so asking first ends exactly there.
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: asks ? 'approvals_not_supported' : 'discussion_access_forbidden' });
+        } finally { await f.app.close(); }
+    }, 60_000);
 
     it('spends a signed doc.read root on its read-only Artifact codec without sibling authority', async () => {
         const f = await fixture('doc.read');

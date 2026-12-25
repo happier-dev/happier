@@ -10,6 +10,7 @@ import { DiscussionCreateResultV1Schema } from '../discussions/actions.js';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
+import { ApprovalProfileV1Schema } from './approvalProfiles.js';
 import { getActionSpec } from './actionSpecs.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
@@ -622,6 +623,23 @@ describe('Discussions another person\'s work may write in', () => {
       expect(Boolean(thread.stored())).toBe(asks);
       expect(thread.publications).toHaveLength(asks ? 0 : 1);
     });
+
+  it.each([
+    ['"Require approval" for it', { approvalProfileId: null, actionsSettings: normalizeActionsSettingsV1({ v: 1,
+      actions: { 'doc.edit.propose': { approvalRequiredSurfaces: ['agent'] } } }) }],
+    ['an approval profile that asks', { approvalProfileId: 'careful', approvalProfile: {
+      profile: ApprovalProfileV1Schema.parse({ id: 'careful', name: 'Careful',
+        actions: { 'doc.edit.propose': { approvalRequiredSurfaces: ['agent'] } } }),
+      resolution: { status: 'available' as const, requestedId: 'careful' } } }],
+    ['an approval profile that is gone', { approvalProfileId: 'gone', approvalProfile: {
+      profile: null, resolution: { status: 'missing' as const, requestedId: 'gone' } } }],
+  ])('a suggested edit still asks first under %s', async (_name, chosen) => {
+    const thread = harness('when_addressed');
+    const result = await thread.executor.execute('doc.edit.propose', { target: comment.target, discussionRef: discussion, localId: 'proposal',
+      baseRevision: comment.target.revision, before: 'Text', after: 'New text', reason: 'Asked for' }, { ...asked('alice'), ...chosen });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(thread.publications).toEqual([]);
+  });
 
   it('lets a Workflow step answer the Discussion the request came from', async () => {
     const h = harness();
