@@ -17,6 +17,7 @@ import {
   ErrorState,
   Button,
   Row,
+  ScrollArea,
   Stack,
   Text,
   usePluginTranslation,
@@ -868,15 +869,15 @@ export const renderSurface: RenderSurface = defineUiSurface((context) => {
   const input = context.launchInput as { siteId?: unknown; view?: unknown; listId?: unknown } | undefined;
   if (input?.view === 'keywords') {
     const listId = typeof input.listId === 'string' && input.listId.length > 0 ? input.listId : null;
-    return <SeoKeywordLibrarySurface key={listId ?? 'all'} listId={listId} />;
+    return <ScrollArea><SeoKeywordLibrarySurface key={listId ?? 'all'} listId={listId} /></ScrollArea>;
   }
-  return typeof input?.siteId === 'string' && input.siteId.length > 0 ? (
+  return <ScrollArea>{typeof input?.siteId === 'string' && input.siteId.length > 0 ? (
     <SeoSiteSurface key={input.siteId} siteId={input.siteId} />
   ) : input?.view === 'addSite' ? (
     <SeoGrowthLanding key="add-site" addSite />
   ) : (
     <SeoGrowthLanding />
-  );
+  )}</ScrollArea>;
 });
 
 export default renderSurface;

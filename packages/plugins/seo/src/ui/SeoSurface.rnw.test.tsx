@@ -118,6 +118,15 @@ function changeResearchField(label: string, value: string) {
 }
 
 describe('the site surface', () => {
+  it('scrolls the whole Site page inside the frame the App gives it', async () => {
+    mounted = await mountSeoSurface(renderSeoSurface, handlers(false, []), { siteId: SITES[0]!.id });
+    await settle(mounted, 'Crawl now');
+    let scroller = mounted.byTestId('seo-site-page');
+    expect(scroller).not.toBeNull();
+    while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    expect(scroller?.textContent).toContain('Crawl now');
+  });
+
   it('keeps the open Growth Site and its edit through inventory reorder, then falls back on removal', async () => {
     const [first, second] = SITES;
     function snapshot(items: typeof SITES) {
