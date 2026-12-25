@@ -10,6 +10,7 @@ import {
   CaptureTraces,
   type CaptureListDetail,
 } from '@happier-dev/plugins-telemetry/capture-views';
+import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -54,7 +55,9 @@ import { useLocalServiceActionRunner } from './localServiceActionOutcome';
 import { ServiceOutputDisclosure } from './ServiceOutputDisclosure';
 
 function alertCaptureFailure(error: unknown, reason: string): void {
-  alertActionFailure({ ...telemetryCaptureFailure(error), reason });
+  const failure = telemetryCaptureFailure(error);
+  alertActionFailure({ ...failure, reason: failure.failureCause?.errorCode === MACHINE_MANAGE_REQUIRED
+    ? t('toolView.actionOutcome.cause.machineManageRequired') : reason });
 }
 
 export type LocalServiceCaptureViewId = 'endpoints' | 'traces' | 'logs';

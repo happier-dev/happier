@@ -176,6 +176,27 @@ describe('LocalServiceCaptureView', () => {
       alert.mockRestore();
     }
   });
+  it('tells somebody who can only use the Machine that turning capture on needs Manage', async () => {
+    const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
+      failureCause: { phase: 'execution_authorization', errorClass: 'HttpStatusError', errorCode: 'machine_manage_required', httpStatus: 403 } });
+    const { invoke } = machine(call => call.actionId.endsWith('/capture/configure') ? failure
+      : call.actionId.endsWith('/capture/status') ? { ok: true, source, coverage, enabled: false }
+        : { ok: true, source, items: [] });
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+    const screen = await renderScreen(view(invoke));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('capture-turn-on');
+      await settle();
+      expect(alert.mock.calls[0]?.[1]).toBe(t('toolView.actionOutcome.cause.machineManageRequired'));
+    } finally {
+      screen.unmount();
+      alert.mockRestore();
+    }
+  });
   it('opens an endpoint’s matching requests and their existing Trace detail', async () => {
     const endpoint = { serviceName: 'api', method: 'GET', route: '/invoices/:id', requestCount: 1, errorCount: 0,
       errorRate: 0, totalDurationMs: 40, databaseTimeMs: 0 };
