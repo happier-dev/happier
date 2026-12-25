@@ -1182,12 +1182,61 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(details.props.browserContextState).toBe(browserRuntime?.composerContext.state);
         expect(details.props).not.toHaveProperty('presentation');
     });
-    it.each([false, 0, '', null])('shows a defined latest result %j, and hides it only when absent', async (result) => {
+    it.each([false, 0])('shows a defined latest result %j, and hides it when absent', async (result) => {
         latestToolResult = result;
         await mount(); await loaded();
         expect(screen.findAllHostsByTestId('session-run-details-latest-tool-result')).toHaveLength(1);
         latestToolResult = undefined; await refresh();
         expect(screen.findAllHostsByTestId('session-run-details-latest-tool-result')).toHaveLength(0);
+    });
+    describe('the latest result beside the conversation', () => {
+        const converse = (...answers: string[]) => {
+            getStorage().getState().applyMessages('s1', answers.map((text, index): NormalizedMessage => ({
+                id: `answer-${index}`, localId: null, createdAt: index + 2, seq: index + 2, role: 'agent',
+                isSidechain: true, sidechainId: 'toolu_1',
+                content: [{ type: 'text', text, uuid: `answer-text-${index}`, parentUUID: null }],
+            })));
+            getStorage().getState().applyMessagesLoaded('s1');
+        };
+        const box = () => screen.findAllHostsByTestId('session-run-details-latest-tool-result');
+        it.each([
+            ['the last answer', ['The checks are green.']],
+            ['an earlier answer, after a stopped one', ['The checks are green.', 'Looking at the']],
+        ])('says %s once', async (_name, answers) => {
+            runState = liveRun({ intent: 'agent', turnInFlight: false });
+            latestToolResult = 'The checks are green.\n';
+            converse(...answers);
+            await mount(); await loaded();
+            await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.messages).toHaveLength(answers.length));
+            expect(box()).toHaveLength(0);
+        });
+        it.each(['', ' \n', null])('shows no empty box after a stopped answer (%j)', async (result) => {
+            runState = liveRun({ intent: 'agent', turnInFlight: false });
+            latestToolResult = result;
+            converse('Looking at the');
+            await mount(); await loaded();
+            await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.messages).toHaveLength(1));
+            expect(box()).toHaveLength(0);
+        });
+        it.each([
+            ['a text the conversation does not show', 'The checks are red.'],
+            ['a result with fields', { stdout: 'The checks are green.', exitCode: 0 }],
+        ])('keeps %s', async (_name, result) => {
+            runState = liveRun({ intent: 'agent', turnInFlight: false });
+            latestToolResult = result;
+            converse('The checks are green.');
+            await mount(); await loaded();
+            await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.messages).toHaveLength(1));
+            expect(box()).toHaveLength(1);
+        });
+        it('keeps the answer of a Run whose page shows no conversation', async () => {
+            runState = liveRun({ intent: 'agent', turnInFlight: false });
+            latestToolResult = 'The checks are green.';
+            converse('The checks are green.');
+            await mount({ sessionId: null, workspace: { machineId: 'm1' } }); await loaded();
+            expect(screen.findAllByType(ChainTranscriptList)).toHaveLength(0);
+            expect(box()).toHaveLength(1);
+        });
     });
     it.each([
         { form: 'decision', answer: { decision: 'continue', reason: 'One check is still red.' }, rows: [['Decision', 'continue'], ['Reason', 'One check is still red.']] },

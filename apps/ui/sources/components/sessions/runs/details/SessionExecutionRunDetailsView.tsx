@@ -1020,6 +1020,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     // The failure text a Run also returned as its latest result is that failure, already said above.
     const latestResultIsFailure = (turnIssue !== undefined || runError?.refusedTool !== undefined) && state.status === 'loaded' && typeof state.latestToolResult === 'string'
         && (state.latestToolResult === turnIssue?.sanitizedPreview || state.latestToolResult === state.run.error?.message);
+    const showsConversation = props.sessionId !== null && Boolean(session) && transcriptToolId !== null && !structuredCard
+        && transcriptMessage?.kind !== 'tool-call';
+    // An answer the conversation below already shows is said there, and an empty one (a stopped turn) says nothing.
+    const latestResult = latestToolResultProjection?.result;
+    const latestResultText = typeof latestResult === 'string' ? latestResult.trim() : null;
+    const latestResultSaysNothingNew = latestResult === null || latestResultText === ''
+        || latestResultText !== null && showsConversation && runTranscriptMessages.findLast(message => message.kind === 'agent-text'
+            && message.isThinking !== true && resolveTranscriptMessageDisplayText(message).text.trim() === latestResultText) !== undefined;
 
     const content = state.status === 'loading' || state.status === 'loaded' && loadedRunAddressRef.current !== runAddressKey ? (
         // A named wait (agents lab ST "opening"): what is opening and where it is read from. The
@@ -1223,12 +1231,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 announcement={runAnnouncement}
             />
 
-            {/* Presence, not truthiness: a valid run result may be false, 0,
-                empty string, or null; only absence (undefined) hides the card.
+            {/* Not truthiness: a valid run result may be false or 0. Absent, empty,
+                or already said in the conversation hides the card.
                 The result is presented through the transcript's own structured
                 projection; the exact payload a plugin returned stays reachable
                 under its own disclosure rather than being the primary content. */}
-            {latestToolResultProjection !== null && !hasStructuredResult && transcriptMessage?.kind !== 'tool-call' && !latestResultIsFailure ? answerFields !== null ? (
+            {latestToolResultProjection !== null && !hasStructuredResult && transcriptMessage?.kind !== 'tool-call' && !latestResultIsFailure && !latestResultSaysNothingNew ? answerFields !== null ? (
                 <View testID="session-run-details-answer"><ListPresentationProvider value="page">
                     <ItemGroup title={t('workflows.input.result')}>
                         <WorkflowReviewValue value={answerFields} contract={undefined} testIDPrefix="session-run-details-answer" />
@@ -1296,7 +1304,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ) : null}
             {(session || props.sessionId === null) && (keptDraftClosed || showMachineNotShared || (structuredCard ? hasTargetPending : transcriptMessage?.kind !== 'tool-call')) ? (
                 <View style={{ gap: theme.space.s10 }}>
-                    {props.sessionId !== null && session && transcriptToolId !== null && !structuredCard && transcriptMessage?.kind !== 'tool-call' ? (
+                    {showsConversation && props.sessionId !== null && session ? (
                         // Same container the marker branch gives its transcript
                         // (`SessionMessageDetailsView`'s `toolCallFullViewContainer`), so the
                         // shared list is measured identically on both paths.
