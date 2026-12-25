@@ -39,6 +39,7 @@ describe('resume native startup observation', () => {
         const started = new Promise<void>(resolve => { observationStarted = resolve; });
         let settled = false;
         let nativeOpens = 0;
+        const stops: string[] = [];
         const observing = operations.observeExecution({ actionId: 'session.spawn_new',
             input: createPreparedSessionStart('creation'), execute: async operation => {
                 const spawn = createSessionStartupProjectSpawn({
@@ -65,7 +66,7 @@ describe('resume native startup observation', () => {
                             } });
                         return { type: 'success', sessionId: 'session' };
                     },
-                    stopSession: async () => true,
+                    stopSession: async stopped => { stops.push(stopped); return true; },
                     awaitAgentSessionOpen: input => {
                         observationStarted();
                         return awaitTrackedRunnerAgentSessionOpen({ ...input,
@@ -101,7 +102,8 @@ describe('resume native startup observation', () => {
                 expect(nativeOpens).toBe(decision === 'resume' ? 1 : 0);
             } else {
                 operations.runner.cancel(scope, 'startup');
-                await expect(observing).rejects.toMatchObject({ name: 'AbortError' });
+                await expect(observing).resolves.toMatchObject({ result: { type: 'error', errorCode: 'cancelled', sessionId: 'session' } });
+                expect(stops).toEqual(['session']);
                 await vi.advanceTimersByTimeAsync(0);
                 expect(nativeOpens).toBe(0);
             }

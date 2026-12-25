@@ -1758,6 +1758,13 @@ async function createSpawnedSessionInTransportScope(
       throw error;
     }
   }
+  // A person stopped this start. Its Session is new, so nobody continues it.
+  const archiveCancelledCreation = async (cancelledSessionId: string | undefined): Promise<void> => {
+    if (!cancelledSessionId || params.resumeOnly === true) return;
+    await archiveSessionOnceInactive({ token: params.credentials.token, sessionId: cancelledSessionId,
+      ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
+    }).catch(() => logger.warn('[SESSION SPAWN] Could not archive the cancelled Session', { sessionId: cancelledSessionId }));
+  };
   const spawnResponseRecord = readSpawnResponseRecord(spawnResponse);
   const directSessionId = typeof spawnResponseRecord?.sessionId === 'string'
     ? spawnResponseRecord.sessionId.trim()
@@ -1772,7 +1779,9 @@ async function createSpawnedSessionInTransportScope(
     // the authenticated creation proof; row existence does not admit a runner.
     // A typed launch refusal is terminal even when the physical launch nonce
     // and committed row succeeded before native startup failed.
-    if (normalizeSpawnSessionErrorDetail(spawnResponseRecord?.errorDetail)?.kind !== 'launch_error') {
+    if (spawnResponseRecord?.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED) {
+      await archiveCancelledCreation(directSessionId);
+    } else if (normalizeSpawnSessionErrorDetail(spawnResponseRecord?.errorDetail)?.kind !== 'launch_error') {
       const existingCreation = await rejoinExistingCreation(true);
       if (existingCreation) return existingCreation;
     }
@@ -1806,7 +1815,9 @@ async function createSpawnedSessionInTransportScope(
     ...(params.signal ? { signal: params.signal } : {}),
   });
   if (settledSpawn.type === 'error') {
-    if (settledSpawn.errorDetail?.kind !== 'launch_error') {
+    if (settledSpawn.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED) {
+      await archiveCancelledCreation(settledSpawn.sessionId);
+    } else if (settledSpawn.errorDetail?.kind !== 'launch_error') {
       const existingCreation = await rejoinExistingCreation(true);
       if (existingCreation) return existingCreation;
     }

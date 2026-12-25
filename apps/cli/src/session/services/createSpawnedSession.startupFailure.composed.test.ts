@@ -97,6 +97,9 @@ describe('durable creation after daemon startup refusal', () => {
     ] as const)('preserves the exact native startup outcome (%s, %s) independently of committed progress', async (preparationCode, settlementKind) => {
         await assertStartupFailureThroughCli({ preparationCode, settlementKind });
     });
+    it('ends as cancelled when somebody stops it while the Agent opens', async () => {
+        await assertStartupFailureThroughCli({ preparationCode: 'opened', settlementKind: 'returned', stopWhileOpening: true });
+    });
     it.each([
         ['matched', 'returned'], ['conflicting', 'returned'], ['absent', 'returned'], ['matched', 'nonce'],
         ['archived', 'returned'], ['archived', 'nonce'],

@@ -41,6 +41,16 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
             logger.infoFile('[SESSION STARTUP] Refused runner retirement failed', { sessionId });
         }
     };
+    const stopOpeningRunner = async (sessionId: string) => {
+        try {
+            const stopped = await input.stopSession!(sessionId, { stopIntent: 'lifecycle_control' });
+            if (stopped !== true && (typeof stopped === 'boolean' || stopped.status !== 'stopped')) {
+                logger.infoFile('[SESSION STARTUP] Stop of the opening runner incomplete', { sessionId, stopResult: stopped });
+            }
+        } catch {
+            logger.infoFile('[SESSION STARTUP] Stop of the opening runner failed', { sessionId });
+        }
+    };
     return async options => {
         // Webhook acknowledgement and native open consume one startup budget.
         // Human setup review retains this original operation and pauses that
@@ -90,15 +100,33 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
         }
         const observe = () => input.awaitAgentSessionOpen!({ sessionId: result.sessionId!,
             timeoutMs: remainingStartupMs(), signal: context?.signal });
-        let accountedReviewMs = reviewElapsedMs;
-        let opened = await observe();
-        while (opened.status === 'timeout' && (pendingReview || reviewElapsedMs > accountedReviewMs)) {
-            await pendingReview;
-            context?.signal?.throwIfAborted();
-            accountedReviewMs = reviewElapsedMs;
+        const sessionId = result.sessionId;
+        // Project setup runs in the reported runner. A person's Stop then ends that runner,
+        // so it leaves no failed answer, and the start itself says that it was cancelled.
+        const stop: { ended?: Promise<void> } = {};
+        const stopObservingCancellation = operation?.operationCancellation?.onRequest(() => {
+            stop.ended ??= stopOpeningRunner(sessionId);
+        });
+        let opened: Awaited<ReturnType<typeof observe>> | undefined;
+        try {
+            let accountedReviewMs = reviewElapsedMs;
             opened = await observe();
+            while (opened.status === 'timeout' && (pendingReview || reviewElapsedMs > accountedReviewMs)) {
+                await pendingReview;
+                context?.signal?.throwIfAborted();
+                accountedReviewMs = reviewElapsedMs;
+                opened = await observe();
+            }
+            context?.signal?.throwIfAborted();
+        } catch (error) {
+            if (!stop.ended) throw error;
+        } finally {
+            stopObservingCancellation?.();
         }
-        context?.signal?.throwIfAborted();
+        if (stop.ended || !opened) {
+            await stop.ended;
+            return { type: 'error', sessionId, errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
+        }
         // A native-mode refusal remains terminal after row commitment;
         // creation reconciliation must not reinterpret it as success.
         if (opened.status === 'refused') {

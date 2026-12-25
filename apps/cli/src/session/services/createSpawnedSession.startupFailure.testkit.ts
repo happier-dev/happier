@@ -20,6 +20,7 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
 import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLifecycleActions';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createMachineSessionServerStartSpawnLifecycleTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import * as sessionSockets from '@/api/session/sockets';
@@ -52,6 +53,8 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
     /** The Agent's own sanitized code and sentence, shown after the general one. */
     expectedDiagnostic?: string;
     publishFailure?: (persist: (mutation: SessionTurnMutationV1) => Promise<void>) => Promise<void>;
+    /** Somebody stops the start while its runner still opens the Agent, as during a Project's setup. */
+    stopWhileOpening?: boolean;
 }>) {
     const { preparationCode, settlementKind } = input;
     const agent = input.agent ?? { id: 'codex', title: 'Codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
@@ -61,6 +64,7 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'fixture-account' })).toString('base64url')}.signature`, encryption: null } as const;
     let operationSequence = 0;
     const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'fixture-account',
+        supportsCoreCancellation: () => true,
         generateOperationId: () => `native-startup-${++operationSequence}` });
     let row: ReturnType<typeof createCurrentSessionProjectionRecordFixture> | null = null;
     const runners: ReturnType<typeof spawn>[] = [];
@@ -117,6 +121,13 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
             admittedLocalIds.push(body && typeof body === 'object' ? Reflect.get(body, 'localId') : undefined);
             return { status: 200, data: { didWrite: true } };
         }
+        if (input.stopWhileOpening && row && String(url).endsWith(`/sessions/${sessionId}/archive`)) {
+            if ([...tracked.values()].some(runner => runner.childProcess?.exitCode === null && runner.childProcess.signalCode === null)) {
+                throw new Error('Archived before the runner ended');
+            }
+            row = { ...row, active: false, archivedAt: 1 };
+            return { status: 200, data: { success: true, archivedAt: 1 } };
+        }
         unknownRequests.push(String(url));
         throw new Error(`Unexpected native startup HTTP request ${url}`);
     });
@@ -168,7 +179,15 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
                 organizationPlacement: options.sessionCreationCorrespondence?.recipe.organization ?? { folderId: null, tagIds: [] },
             } } : {}) };
         },
-        stopSession: async () => ({ status: 'not_found' }),
+        stopSession: async stoppedSessionId => {
+            const runner = input.stopWhileOpening && stoppedSessionId === sessionId ? [...tracked.values()][0] : undefined;
+            if (!runner?.childProcess) return { status: 'not_found' };
+            runner.stopRequestedAtMs = Date.now();
+            const exited = once(runner.childProcess, 'exit');
+            runner.childProcess.kill('SIGTERM');
+            await exited;
+            return { status: 'stopped' };
+        },
     }, awaitAgentSessionOpen: openInput => awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener, sessionId), ...openInput, getTrackedSessions: () => [...tracked.values()],
         readStartupFailure: async () => input.publishFailure ? row?.lastRuntimeIssue ?? null : preparationCode && preparationCode !== 'opened' ? classifyPrimarySessionRuntimeIssue({
             cause: 'session_error', ...(preparationCode === 'agent_cli_not_runnable' ? { provider: 'codex' } : {}), error: preparationCode === 'broker_unavailable'
@@ -205,6 +224,7 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
         } });
         return { socket, transport: createSocketTransportAdapter(socket, options) } as unknown as ReturnType<typeof sessionSockets.createUserScopedSocketConnection>;
     });
+    const daemonTransport = createMachineSessionServerStartSpawnLifecycleTransport({ spawnLifecycleHandler: handler });
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
         sessionId: 'cli-global', mode: 'plain', ctx: null, rawSession: {}, serverId: 'fixture-home',
         serverHttpBaseUrl: 'https://fixture.example.test',
@@ -215,7 +235,7 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
             prepare: async () => ({ ok: true, directory: home, directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
             spawnedSession: { spawn: async (request, options) => {
                 try {
-                    const result = await handler(request, options);
+                    const result = await daemonTransport.spawn(request, options);
                     if (settlementKind === 'nonce' && result.type === 'error') {
                         nativeStartupFailure = result;
                         return { success: true, status: 'pending', sessionIdStatus: 'pending', spawnNonce: request.spawnNonce };
@@ -265,6 +285,18 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
                 const terminal = invoke();
                 const runner = [...tracked.values()][0];
                 if (!runner || !creationTag) throw new Error('Missing committed runner identity');
+                if (input.stopWhileOpening) {
+                    expect(await operations.handlers.cancel({ operationId: 'native-startup-1' })).toEqual({ kind: 'requested' });
+                    expect(await terminal).toMatchObject({ ok: false, errorCode: 'cancelled' });
+                    expect(await operations.handlers.getV2({ operationId: 'native-startup-1' }))
+                        .toMatchObject({ kind: 'found', operation: { state: 'cancelled' } });
+                    expect(row).toMatchObject({ id: sessionId, active: false, archivedAt: 1 });
+                    expect(runner).toMatchObject({ stopRequestedAtMs: expect.any(Number) });
+                    expect(admittedInputs).toBe(0);
+                    expect(launches).toBe(1);
+                    expect(unknownRequests).toEqual([]);
+                    return;
+                }
                 if (preparationCode === 'opened') {
                     runner.agentRuntimeDaemonServiceSessionOpenAttestation = {
                         request: { kind: 'create', sessionId, cwd: home }, providerSessionId: 'native-session',

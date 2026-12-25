@@ -599,6 +599,7 @@ describe('Session startup operation custody', () => {
     const trackedSessions = [tracked];
     const startupInput = createPreparedSessionStart('same-creation');
     let captured: SpawnSessionOptions | undefined;
+    const stops: string[] = [];
     // Physical runner launch/webhook is the OS boundary. Its later open is
     // observed by the actual tracked-runner startup owner, not a test promise.
     const handler = createSpawnNewSessionLifecycleActionHandler({ spawnSession: async options => {
@@ -606,22 +607,19 @@ describe('Session startup operation custody', () => {
       tracked.projectSetupOperation = options.projectSetupOperation;
       tracked.spawnOptions = options;
       return { type: 'success', sessionId: 'session-child' };
-    }, stopSession: async () => { throw new Error('Open, cancellation and observed exit do not retire a refused runner'); },
+    }, stopSession: async stopped => {
+      if (outcome !== 'cancel') throw new Error('Open and observed exit do not retire a refused runner');
+      stops.push(stopped);
+      return true;
+    },
     awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener),
       getTrackedSessions: () => trackedSessions, ...input,
     }) });
     try {
       const response = operations.observeExecution({ actionId: 'session.spawn_new',
-        input: startupInput, execute: async operation => {
-          try {
-            return { ok: true, result: await handler({ directory: '/project',
-              agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-            }, { signal: operation.signal, localActionContext: operation }) };
-          } catch (error) {
-            if (operation.signal.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-            throw error;
-          }
-        } });
+        input: startupInput, execute: async operation => ({ ok: true, result: await handler({ directory: '/project',
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }, { signal: operation.signal, localActionContext: operation }) }) });
       await vi.waitFor(() => expect(captured).toBeDefined());
       const rejoined = operations.observeExecution({ actionId: 'session.spawn_new', input: startupInput,
         execute: async () => { throw new Error('An existing startup must not spawn again'); } });
@@ -660,14 +658,16 @@ describe('Session startup operation custody', () => {
         await vi.advanceTimersByTimeAsync(25);
       }
       await vi.waitFor(() => expect(operations.store.get(scope, 'original-startup')).toMatchObject({
-        state: outcome === 'cancel' ? 'cancelled' : 'succeeded',
+        state: 'succeeded',
       }));
       const settled = await response;
       expect(await rejoined).toEqual(settled);
       if (outcome === 'open') {
         expect(settled).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'session-child' } });
       } else if (outcome === 'cancel') {
-        expect(settled).toMatchObject({ ok: false, errorCode: 'cancelled' });
+        // The Session creator projects this answer onto the operation.
+        expect(settled).toMatchObject({ ok: true, result: { type: 'error', errorCode: 'cancelled', sessionId: 'session-child' } });
+        expect(stops).toEqual(['session-child']);
       } else {
         expect(settled).toMatchObject({ ok: true, result: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED } });
       }

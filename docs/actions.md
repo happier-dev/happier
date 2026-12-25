@@ -1856,8 +1856,9 @@ uncertain and its typed refusal settles failure. After a launch that succeeded o
 is no longer known, an authenticated Session, including an archived or inactive
 one, settles creation successfully; a missing row remains uncertain. When a
 person stops the creation, the operation waits for the launch's end, settles
-with it and answers its caller with it: cancelled, unless the launch had already
-succeeded. Observation does not restore, relaunch or
+with it and answers its caller with it: cancelled, unless the Agent had already
+opened. A runner that is still opening, for example during Project setup, is
+stopped first, and the new Session is archived. Observation does not restore, relaunch or
 send input. A later failed turn cannot undo birth. Initial input may remain
 unconfirmed: the person can open the created Session and resend it. Explicit
 same-key resume retains its launch/input completion behavior.

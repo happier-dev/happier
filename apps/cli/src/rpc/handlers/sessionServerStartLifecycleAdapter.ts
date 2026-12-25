@@ -7,7 +7,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { MachineWorkspaceSyncRpcService } from '@/api/machine/rpcHandlers.workspaceSync';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import type { MultiProviderPoolLaunchPort } from '@/session/creation/admitMultiProviderPoolLaunchRoute';
-import { projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
+import { SPAWN_SESSION_ERROR_CODES, projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
 
 export type MachineSessionServerStartSpawnLifecycleTransportOptions = Readonly<{
@@ -60,7 +60,9 @@ export function createMachineSessionServerStartSpawnLifecycleTransport(
                 transferred = committed || Boolean(result && typeof result === 'object' && Reflect.get(result, 'type') === 'pending');
                 // Cancellation before commitment remains authoritative. A
                 // committed Session keeps its identity and settles input below it.
-                if (!committed) spawnOptions?.signal?.throwIfAborted();
+                // The launch owner's own answer to a Stop passes through.
+                if (!committed && !(result && typeof result === 'object'
+                    && Reflect.get(result, 'errorCode') === SPAWN_SESSION_ERROR_CODES.CANCELLED)) spawnOptions?.signal?.throwIfAborted();
                 return result;
             } finally {
                 if (!transferred) await custody?.cleanupOnFailure().catch(() =>
