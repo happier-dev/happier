@@ -157,4 +157,19 @@ describe('Session-scoped Machine secret grants', () => {
         await expect(sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, subject: subjectFor('session-a', savedSecret),
             installationXWingPublicKey: installation.publicKey, content, randomBytes: random })).rejects.toThrow();
     });
+
+    it('carries the files of the chosen Skills in a grant of their own, once per Session', async () => {
+        const installation = await recipientKeys();
+        const startSkills = { kind: 'startSkills' as const };
+        const content = { ...startSkills, skills: [{ skillId: 'library', files: [
+            { path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: 'LS0t' }] }] };
+        const subject = subjectFor('session-a', startSkills);
+        const grant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, subject,
+            installationXWingPublicKey: installation.publicKey, content, randomBytes: random });
+        const open = (sessionId: string) => openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...recipientIds, sessionId,
+            installationXWingSeed: installation.seed, grant });
+        expect(await open('session-a')).toEqual(content);
+        expect(await open('session-b')).toBeNull();
+        expect(machineSecretGrantSubjectKey(subject)).not.toBe(machineSecretGrantSubjectKey(subjectFor('session-a', { kind: 'startEnvironment' })));
+    });
 });

@@ -5,15 +5,16 @@ import type { ResolveSessionCapabilitiesV1Result } from '@happier-dev/protocol/r
 import { FIRST_PARTY_SKILLS_V1, type ReadOnlySkillV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { readReadOnlySkillContentV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { resolveSessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
-import { readSkillArtifactContent, type SkillArtifactStore, type SkillLibraryContent } from '../library/readSkillLibraryContent';
+import { readSkillArtifactContent, type SkillContentSource, type SkillLibraryContent } from '../library/readSkillLibraryContent';
 import { scanNativeSkillRoots } from '../native/scanNativeSkillRoots';
 import { traceSkillPreparationPhase } from './traceSkillPreparationPhase';
 
 /** Read-only preparation shared by machine previews and the runner's folder producer. */
 export async function prepareSessionSkillPlan(input: Readonly<{
   inventory?: readonly AccountArtifactHeader[];
+  /** Absent when no plugin content can be read here; a chosen plugin Skill then counts as unreadable. */
   pluginSkills?: readonly ReadOnlySkillV1[];
-  artifacts: SkillArtifactStore;
+  artifacts: SkillContentSource;
   selected: ResolveSessionCapabilitiesV1Result['skills'];
   agentSkills: PluginAgentSkillsCapabilityV2;
   agentHasActionChannel: boolean;
@@ -33,7 +34,7 @@ export async function prepareSessionSkillPlan(input: Readonly<{
   // demand from Reach/Session selection and open those exact references.
   const artifactItems = input.inventory?.map(artifact => ({ skillId: artifact.artifactId,
     name: String(artifact.header.title), updatedAt: artifact.updatedAt }))
-    ?? input.selected.items.filter(item => !isPluginSkillIdV1(item.id)
+    ?? input.selected.items.filter(item => (!input.pluginSkills || !isPluginSkillIdV1(item.id))
       && !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === item.id))
       .map(item => ({ skillId: item.id, name: item.name, updatedAt: undefined }));
   // Only an admitted fresh start with no consumer can omit native facts. Previews

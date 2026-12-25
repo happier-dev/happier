@@ -31,6 +31,11 @@ export function readSkillArtifactContent(artifact: Pick<AccountArtifact, 'artifa
     skillId: artifact.artifactId, digest: content.digest, updatedAt: artifact.updatedAt }, body: content.body };
 }
 
+/** The one read a launch needs: an Account's library, or the copies a start on another person's Machine brought. */
+export type SkillContentSource = Partial<Pick<SkillArtifactStore, 'readBodies' | 'readMany'>> & Readonly<{
+  read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<Pick<AccountArtifact, 'artifactId' | 'header' | 'body' | 'updatedAt'> | null>;
+}>;
+
 /** Header-only inventory lets P2 select ids before any skill's content is opened. */
 export async function readSkillLibraryInventory(store: SkillArtifactStore, signal?: AbortSignal): Promise<readonly AccountArtifactHeader[]> {
   return readCompleteSkillLibraryInventoryV1(store, { includeBody: false, signal });

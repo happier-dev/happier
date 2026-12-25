@@ -5,13 +5,32 @@ import { SkillReadResultV1Schema } from '@happier-dev/protocol/prompts/library/s
 
 import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SelectedSkillsFactsSchema } from '@/agent/runtime/session/process/selectedSessionCapabilityProtocol';
-import { readRequiredRunSkillFailure, resolveRunnerSkills } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { readRequiredRunSkillFailure, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { readSkillInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
+import { createStartSkillSource, type StartSkills } from '@/prompts/skills/runtime/startSkills';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 
 import { readAdmittedSessionCapabilitySource, type AdmittedSessionCapabilitySource } from './readAdmittedSessionCapabilitySource';
 
 type SelectedSkillsFacts = Extract<RunnerAdmittedFacts, { kind: 'selected_skills' }>;
+
+/** A failed preparation, or a skill a Run was asked for by name and can't have, is refused by its own reason. */
+function admitSkillsFacts(skills: RunnerSkillsResult, { runId, capabilitySelection }: Pick<Parameters<typeof prepareAdmittedSessionSkills>[0], 'runId' | 'capabilitySelection'>): SelectedSkillsFacts | null {
+  if (skills.unavailableReason === 'scope-retired' || skills.unavailableReason === 'requester_account_context_unavailable') return null;
+  const failure = skills.unavailable ? skills.unavailableReason ?? 'skill_plan_unavailable'
+    : readRequiredRunSkillFailure(skills, capabilitySelection);
+  if (failure) throw new PluginError({ code: failure, message: 'Selected skill preparation was refused' });
+  return SelectedSkillsFactsSchema.parse({
+    kind: 'selected_skills',
+    plan: skills.plan,
+    ...(runId === undefined && skills.selectedIds ? { selectedIds: skills.selectedIds } : {}),
+    ...(runId === undefined && skills.appliedSelection ? { appliedSelection: skills.appliedSelection } : {}),
+    ...(skills.delivery ? { delivery: skills.delivery } : {}),
+    indexItems: skills.indexItems,
+    ...(skills.reach?.inheritedProject ? { inheritedProject: skills.reach.inheritedProject } : {}),
+  });
+}
 
 /**
  * Prepares a Session or attached Run's selected skills under the Session requester's
@@ -34,17 +53,22 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
   skillStore?: Pick<SkillStore, 'ensureSkillSessionDir'>;
   capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
+  /** The Skills that came with this Session's start, whose person's Account is closed here. */
+  startSkills?: StartSkills;
 }>): Promise<SelectedSkillsFacts | null> {
   if (input.bootstrap.settingsWithheld) {
-    // The Session tells its person that their skills are missing here. A Run in it starts without them,
+    // Without them the Session tells its person that their skills are missing here. A Run in it starts without them,
     // unless it was asked for with a skill or Project of its own.
-    if (input.runId === undefined) return null;
-    const { plan, indexItems, unavailable } = await resolveRunnerSkills({ ownerKey: `${input.sessionId}/runs/${input.runId}`, agentId: input.agentId,
-      machineId: input.machineId, directory: input.directory, sessionMetadata: null, run: { kind: 'sealed' },
+    const { startSkills, runId } = input;
+    if (runId === undefined && !startSkills) return null;
+    const skills = await resolveRunnerSkills({ ownerKey: runId === undefined ? input.sessionId : `${input.sessionId}/runs/${runId}`,
+      agentId: input.agentId, machineId: input.machineId, directory: input.directory, sessionMetadata: null,
+      run: { kind: 'sealed', ...(startSkills ? { startSkills } : {}) }, lifecycle: input.lifecycle, contributes: input.contributes,
       ...(input.capabilitySelection ? { capabilitySelection: input.capabilitySelection } : {}),
       ...(input.projectContext ? { projectContext: input.projectContext } : {}),
-      agentHasActionChannel: input.agentHasActionChannel, isCurrent: input.isCurrent });
-    return unavailable ? null : SelectedSkillsFactsSchema.parse({ kind: 'selected_skills', plan, indexItems });
+      agentHasActionChannel: input.agentHasActionChannel, isCurrent: input.isCurrent,
+    }, input.skillStore ? { ensureSessionDir: input.skillStore.ensureSkillSessionDir } : undefined);
+    return admitSkillsFacts(skills, input);
   }
   const source = input.admittedSource ?? await readAdmittedSessionCapabilitySource(input);
   if (!source || (!input.admittedSource && !await input.bootstrap.ensureAccountSettingsCurrent(input.signal))) return null;
@@ -71,19 +95,7 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
     ...(input.projectContext ? { projectContext: input.projectContext } : {}),
     isCurrent: async () => await input.isCurrent() && await input.bootstrap.isCurrent(input.signal),
   }, input.skillStore ? { ensureSessionDir: input.skillStore.ensureSkillSessionDir } : undefined);
-  if (skills.unavailableReason === 'scope-retired' || skills.unavailableReason === 'requester_account_context_unavailable') return null;
-  const failure = skills.unavailable ? skills.unavailableReason ?? 'skill_plan_unavailable'
-    : readRequiredRunSkillFailure(skills, input.capabilitySelection);
-  if (failure) throw new PluginError({ code: failure, message: 'Selected skill preparation was refused' });
-  return SelectedSkillsFactsSchema.parse({
-    kind: 'selected_skills',
-    plan: skills.plan,
-    ...(input.runId === undefined && skills.selectedIds ? { selectedIds: skills.selectedIds } : {}),
-    ...(input.runId === undefined && skills.appliedSelection ? { appliedSelection: skills.appliedSelection } : {}),
-    ...(skills.delivery ? { delivery: skills.delivery } : {}),
-    indexItems: skills.indexItems,
-    ...(skills.reach?.inheritedProject ? { inheritedProject: skills.reach.inheritedProject } : {}),
-  });
+  return admitSkillsFacts(skills, input);
 }
 
 /** Opens only the selected entry using the captured requester’s Account. */
@@ -92,8 +104,18 @@ export async function readAdmittedSessionSkillBody(input: Readonly<{
   bootstrap: Parameters<typeof readAdmittedSessionCapabilitySource>[0]['bootstrap'];
   demand: Extract<RunnerAdmittedFactsDemand, { kind: 'selected_skill_body' }>;
   signal: AbortSignal;
+  startSkills?: StartSkills;
 }>): Promise<ActionExecuteResult> {
-  const { sessionId, bootstrap, demand, signal } = input;
+  const { sessionId, bootstrap, demand, signal, startSkills } = input;
+  if (startSkills) {
+    // The files the start brought are all there is of these Skills on this Machine: no library revision and no usage row.
+    const read = await readSkillInLibrary({ request: demand.request, sessionItems: [demand.item], signal, store: { read: async skillId => {
+      if (!startSkills.contents.has(skillId)) return null;
+      const stored = await createStartSkillSource(startSkills).read(skillId);
+      return stored && { ...stored, id: skillId, revision: { headerVersion: 1, bodyVersion: 1 } };
+    } } });
+    return 'skillId' in read ? { ok: true, result: read } : read;
+  }
   const { credentials, serverHttpBaseUrl, savedSecretOperationContext } = bootstrap;
   const { skillsRead } = createCliActionDeps({
     token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,

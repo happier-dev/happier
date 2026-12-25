@@ -2954,6 +2954,13 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           content: { v: 1, name: resourceId, kind: 'token', value: `fixture-value:${resourceId}` } }),
       })),
     });
+    const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const skillFiles = [{ path: 'SKILL.md', contentKind: 'utf8',
+      contentBase64: Buffer.from('---\nname: release-notes\ndescription: Writes them\n---\nSteps of the own Skill').toString('base64') }];
+    const skillRow = { id: 'own-skill', ownerAccountId: 'bob', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Release notes', bundleSchemaId: 'skills.skill_md_v1' }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: skillFiles }) }) };
     const postBirthReads: string[][] = [];
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
@@ -2967,6 +2974,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           if (url.pathname === PROFILE_TRANSFER_ROUTE_V1) return transfer;
           if (url.pathname === PROFILE_ROWS_ROUTE_V1) return rows;
           if (url.pathname === '/v1/artifacts') return artifactListResponse(url.toString(), []);
+          if (url.pathname === `/v1/artifacts/${skillRow.id}`) return skillRow;
           if (url.pathname !== '/v1/account/saved-secrets/resources/materials') return undefined;
           const ids = url.searchParams.getAll('resourceIds').sort();
           if (accepted) postBirthReads.push(ids);
@@ -2979,13 +2987,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           expect(request).toMatchObject({ sessionId: 'created-session', machineId: 'alice-machine' });
           expect(request.grants.map(({ credential }) => credential)).toEqual([...secrets.map(({ resourceId, revision }) => ({
             kind: 'savedSecret', resourceId, resourceRevision: revision,
-          })), { kind: 'startEnvironment' }]);
+          })), { kind: 'startEnvironment' }, { kind: 'startSkills' }]);
           const opened = await Promise.all(request.grants.map(grant => openMachineSessionSecretGrantV1({ sessionCipher: null,
             issuer: { homeId: homeIdentityId, accountId: 'bob' }, grant, machineId: 'alice-machine',
             installationId: 'alice-installation', sessionId: 'created-session', installationXWingSeed,
           })));
           expect(opened).toEqual([...secrets.map(({ resourceId }) => ({ kind: 'savedSecret', value: `fixture-value:${resourceId}` })),
-            { kind: 'startEnvironment', values: { TYPED_TOKEN: 'typed-into-the-preset' } }]);
+            { kind: 'startEnvironment', values: { TYPED_TOKEN: 'typed-into-the-preset' } },
+            { kind: 'startSkills', skills: [{ skillId: skillRow.id, files: skillFiles }] }]);
         },
       },
     });
@@ -2994,6 +3003,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       input: { creationKey: 'foreign-placed-session', executionTarget: placement,
         sessionPlacement: { kind: 'machine', target: placement }, directory: { kind: 'path', path: '/tmp' },
         permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: [skillRow.id], forceExcludeSkillIds: [], excludeNativeSkillNames: [] } },
         profileId: id, observeSessionCommit: true },
       target: { kind: 'machine', machineId: placement.machineId },
       credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
@@ -3006,8 +3016,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(events).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-selected-grants']);
     }
     expect(postBirthReads).toEqual([['first-resource', 'second-resource']]);
-    // Home and the other computer's start input never see the typed value.
+    // Home and the other computer's start input never see the typed value or a Skill's files.
     expect(JSON.stringify(target.readReceived())).not.toContain('typed-into-the-preset');
+    expect(JSON.stringify(target.readReceived())).not.toContain(skillFiles[0]!.contentBase64);
   });
   it.each(['picked for this start', 'chosen for the Agent'] as const)('starts on another person\'s Machine with an account of their own (%s)', async choice => {
     const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');

@@ -439,7 +439,16 @@ describe('commitDaemonLaunchSession', () => {
         }
         // Secret values the start itself brought: the encrypted start names them, the grant carries them.
         const startSecret = mode === 'e2ee' && fixture === 'exact grant' ? { PRESET_KEY: 'typed-into-the-preset' } : undefined;
-        const startValues = startSecret ? { secretEnvironmentNames: Object.keys(startSecret) } : undefined;
+        // The Skills chosen for the Session: the start names all of them, a grant of its own carries the files that could be read.
+        const chosenSkills = [{ skillId: 'library', name: 'release-notes', digest: 'version' }, { skillId: 'deleted', name: 'deleted' }];
+        const startSkill = { skillId: 'library', files: [{ path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: 'cHJpdmF0ZS1za2lsbC10ZXh0' }] };
+        const startValues = startSecret ? { secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills } : undefined;
+        const startSkillsGrant = startSecret && await sealMachineSessionSecretGrantV1({
+          issuer: { homeId, accountId }, sessionCipher,
+          subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startSkills' } },
+          installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
+          content: { kind: 'startSkills', skills: [startSkill] }, randomBytes,
+        });
         const startEnvironmentGrant = startSecret && await sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId }, sessionCipher,
           subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startEnvironment' } },
@@ -556,7 +565,7 @@ describe('commitDaemonLaunchSession', () => {
           expect(body).toMatchObject({ operation: 'read', sessionId, machineId, installationId });
           order.push('grant read');
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
-            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : [])] } };
+            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : [])] } };
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
@@ -645,6 +654,8 @@ describe('commitDaemonLaunchSession', () => {
             } });
             if (!result.ok) throw new Error('Expected the committed Session');
             expect(result.session.options.secretReferenceOverlay).toBeUndefined();
+            const broughtSkills = startSecret && { chosen: chosenSkills, contents: new Map([['library', startSkill]]) };
+            expect(result.session.restrictedStartSkills).toEqual(broughtSkills);
             const settings = await runnerSettings(result.session.attachPayload);
             expect(settings).toMatchObject(startLimits);
             expect(settings).not.toHaveProperty('sessionCreationCorrespondenceV1');
@@ -667,6 +678,7 @@ describe('commitDaemonLaunchSession', () => {
                 secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } }, ...startLimits } });
               if (!requester) throw new Error('Expected the kept start');
               expect(JSON.stringify(requester)).not.toContain('typed-into-the-preset');
+              expect(JSON.stringify(requester)).not.toContain(startSkill.files[0]!.contentBase64);
               const trackingKey = legacyPidSessionTrackingKey(12_351);
               await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
                 respawn: { version: 1, directory: '/repo' }, scopedSessionRequester: requester });
@@ -686,7 +698,7 @@ describe('commitDaemonLaunchSession', () => {
                 expect(failedStarts).toHaveLength(5);
                 const reopened = await reopen(seal(ownKey));
                 expect(reopened).toMatchObject({ ok: true, session: { sessionId, created: false,
-                  restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value', ...startSecret } } });
+                  restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value', ...startSecret }, restrictedStartSkills: broughtSkills } });
                 if (reopened?.ok) expect(await runnerSettings(reopened.session.attachPayload)).toMatchObject(startLimits);
                 // Their Resume without a message starts it the same way.
                 expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({ ok: true, session: { sessionId, created: false } });

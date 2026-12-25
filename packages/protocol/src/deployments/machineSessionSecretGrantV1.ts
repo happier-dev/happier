@@ -7,6 +7,8 @@ import { MachineInstallationStoredBindingSchema, MachineInstallationProofV1Schem
 import { MachineAccessClassV1Schema } from '../machines/machineAccessV1.js';
 import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
 import type { SessionDataKeyCipher } from '../crypto/sessionDataKeyBundleV0.js';
+import { PromptBundleActionEntryV1Schema } from '../prompts/library/promptBundleShapeV1.js';
+import { SkillSourceFolderNameV1Schema } from '../prompts/library/skills/skillLibraryItemV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '../connect/qualifiedConnectedAccountContentEnvelope.js';
@@ -32,6 +34,14 @@ export const RestrictedSessionBirthPublishedSchema = z.strictObject({
 });
 export type RestrictedSessionBirthPublished = Readonly<z.infer<typeof RestrictedSessionBirthPublishedSchema>>;
 
+/** One chosen Skill of the requester's own library, copied for one Session: its files and nothing else about it. */
+export const StartSkillV1Schema = lazyZodSchema(() => z.strictObject({
+    skillId: z.string().check(z.minLength(1)),
+    sourceFolderName: z.optional(SkillSourceFolderNameV1Schema),
+    files: z.array(PromptBundleActionEntryV1Schema).check(z.minLength(1)),
+}));
+export type StartSkillV1 = Readonly<z.infer<typeof StartSkillV1Schema>>;
+
 export const ConnectedServiceSessionGrantContentV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('connectedService'),
     authenticationModeId: z.string().check(z.minLength(1), z.maxLength(256)),
@@ -55,6 +65,7 @@ export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.di
     z.strictObject({ kind: z.literal('teamCredential'), payload: TeamCredentialDirectMaterialPayloadV1Schema }),
     /** Secret values with no resource of their own: typed into the Preset or Agent, or inside a longer value. */
     z.strictObject({ kind: z.literal('startEnvironment'), values: z.record(z.string().check(z.minLength(1)), z.string()) }),
+    z.strictObject({ kind: z.literal('startSkills'), skills: z.array(StartSkillV1Schema).check(z.minLength(1)) }),
 ]));
 export type MachineSessionSecretGrantContentV1 = z.infer<typeof MachineSessionSecretGrantContentV1Schema>;
 const envelopeSchema = z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema, content: MachineSessionSecretGrantContentV1Schema });

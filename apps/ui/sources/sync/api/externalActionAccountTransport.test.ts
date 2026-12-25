@@ -2429,6 +2429,16 @@ describe('captured Account Action response decoding', () => {
             transferControl: { status: 'present', revision: 1, content: { t: 'plain', v: {
                 v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [] } } } } });
         const selectedReference = 'happier:shared-secret:v1:selected-for-session';
+        const skillFiles = [{ path: 'SKILL.md', contentKind: 'utf8',
+            contentBase64: encodeBase64(new TextEncoder().encode('---\nname: release-notes\ndescription: Writes them\n---\nSteps of the own Skill')) }];
+        if (recipient === 'shared') {
+            const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+            const seeded = await homes.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: 'own-skill',
+                header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Release notes', bundleSchemaId: 'skills.skill_md_v1' }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: skillFiles }) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+            expect(seeded?.status).toBe(200);
+        }
         const grantPath = '/v1/sessions/created-session/machine-secret-grants';
         homes.answer(serverId, '/v1/account/saved-secrets/resources/materials?resourceId=selected-for-session&expectedRevision=2', {
             body: { resources: [{ resourceId: 'selected-for-session', encryptionMode: 'plain', recipientEnvelope: null,
@@ -2442,12 +2452,13 @@ describe('captured Account Action response decoding', () => {
             expect(grantRequest).toMatchObject({ operation: 'set', machineId: row.id, installationId: row.installationId, sessionId: 'created-session' });
             if (grantRequest.operation !== 'set') throw new Error('Expected requester grant publication');
             expect(grantRequest.grants.map(({ credential }) => credential)).toEqual([
-                { kind: 'savedSecret', resourceId: 'selected-for-session', resourceRevision: 2 }, { kind: 'startEnvironment' }]);
+                { kind: 'savedSecret', resourceId: 'selected-for-session', resourceRevision: 2 }, { kind: 'startEnvironment' }, { kind: 'startSkills' }]);
             await expect(Promise.all(grantRequest.grants.map(grant => openMachineSessionSecretGrantV1({ sessionCipher: null,
                 issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
                 grant, machineId: row.id, installationId: row.installationId, sessionId: 'created-session', installationXWingSeed: guestSeed,
             })))).resolves.toEqual([{ kind: 'savedSecret', value: 'launch-only-value' },
-                { kind: 'startEnvironment', values: { TYPED_TOKEN: 'typed-into-the-preset' } }]);
+                { kind: 'startEnvironment', values: { TYPED_TOKEN: 'typed-into-the-preset' } },
+                { kind: 'startSkills', skills: [{ skillId: 'own-skill', files: skillFiles }] }]);
             return { body: { ok: true, grants: [] } };
         } });
         const run = () => executeOriginalAccountMachineAction({ account: account!, actionId, requestId: binding.requestId,
@@ -2463,6 +2474,7 @@ describe('captured Account Action response decoding', () => {
                 creationKey: 'shared-guest-spawn', executionTarget: { serverId, machineId: row.id },
                 ...(recipient === 'shared' ? { sessionPlacement: { kind: 'machine', target: { serverId, machineId: row.id } },
                     profileId: presetId,
+                    capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: ['own-skill'], forceExcludeSkillIds: [], excludeNativeSkillNames: [] } },
                     secretReferenceOverlay: { v: 1, bindings: { LAUNCH_SECRET: { ref: selectedReference, revision: 2 } } } } : {}),
                 ...(recipient === 'preset' ? { sessionPlacement: { kind: 'preset', homeId: binding.serverIdentityId, presetId: 'selected-preset' } } : {}),
                 directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
@@ -2504,6 +2516,7 @@ describe('captured Account Action response decoding', () => {
                 expect(authorization).not.toHaveProperty('requesterAccountContext');
                 expect(authorization).not.toHaveProperty('managedFiniteWake');
                 expect(JSON.stringify(effect?.input)).not.toContain('typed-into-the-preset');
+                expect(JSON.stringify(effect?.input)).not.toContain(skillFiles[0]!.contentBase64);
                 expect(result).toMatchObject({ ok: true, result: { sessionId: 'created-session' } });
                 expect(homes.requestsFor(accessKeyPath)).toHaveLength(1);
                 expect(homes.requestsFor(grantPath)).toHaveLength(1);

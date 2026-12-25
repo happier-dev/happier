@@ -8,6 +8,7 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { readConfirmedRestrictedMachineInstallation, readUnsignedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
+import type { StartSkills } from '@/prompts/skills/runtime/startSkills';
 import { readInstalledRestrictedSessionGrants } from '@/session/transport/http/restrictedSessionGrantRead';
 
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
@@ -27,11 +28,12 @@ export type RestrictedDaemonSessionTeamGrant = Readonly<{
   content: Extract<MachineSessionSecretGrantContentV1, { kind: 'teamCredential' }>;
 }>;
 
-/** What a Restricted birth's own grants carry: secret values by name, each picked connected account's credential by service, and each direct Team pick's material. */
+/** What a Restricted birth's own grants carry: secret values by name, each picked connected account's credential by service, each direct Team pick's material, and the Skills chosen for the Session. */
 export type RestrictedDaemonSessionGrants = Readonly<{
   environment: Readonly<Record<string, string>>;
   connectedServices: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
   teamCredentials: readonly RestrictedDaemonSessionTeamGrant[];
+  startSkills?: StartSkills;
 }>;
 
 /** One read of the new Session's grants: every selected Saved Secret and connected account, or `null` when any is missing. */
@@ -47,17 +49,21 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   teamSelection: readonly TeamDirectSelection[];
   /** The variables whose values the start itself brought, delivered as this Session's own grant. */
   suppliedSecretNames: readonly string[];
+  /** The Skills the start names; those with a version bring their files in one grant. */
+  chosenSkills: StartSkills['chosen'];
   /** Opens this Session with the key its grants were made with. */
   openSession: () => ReturnType<typeof openRestrictedDaemonSession>;
   onReadiness?: ApiMachineClient['onRestrictedSessionBirthReadiness'];
   remainingStartupMs?: () => number;
   signal?: AbortSignal;
 }>): Promise<RestrictedDaemonSessionGrants | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }> | null> {
-  const { binding, token, authority, sessionId, selection, connectedSelection, teamSelection, suppliedSecretNames, signal } = input;
+  const { binding, token, authority, sessionId, selection, connectedSelection, teamSelection, suppliedSecretNames, chosenSkills, signal } = input;
   const { custodianAccountId, machineId, installationId, serverIdentityId: homeId } = binding;
   const startEnvironment = { kind: 'startEnvironment' as const };
+  const startSkills = { kind: 'startSkills' as const };
+  const bringsSkills = chosenSkills.some(skill => skill.digest !== undefined);
   const credentials = [...[...selection, ...connectedSelection, ...teamSelection].map(({ credential }) => credential),
-    ...(suppliedSecretNames.length > 0 ? [startEnvironment] : [])];
+    ...(suppliedSecretNames.length > 0 ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : [])];
   const readSelectedGrants = (grants: ReadonlyMap<string, MachineSessionSecretGrantContentV1>): RestrictedDaemonSessionGrants | null => {
     const open = (credential: (typeof credentials)[number]) =>
       grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential }));
@@ -89,7 +95,11 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       if (content?.kind !== 'teamCredential') return null;
       teamCredentials.push(Object.freeze({ pick, disclosedMember, content }));
     }
-    return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials) });
+    const skills = bringsSkills ? open(startSkills) : undefined;
+    if (bringsSkills && skills?.kind !== 'startSkills') return null;
+    return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials),
+      ...(chosenSkills.length > 0 ? { startSkills: { chosen: chosenSkills,
+        contents: new Map(skills?.kind === 'startSkills' ? skills.skills.map(skill => [skill.skillId, skill]) : []) } } : {}) });
   };
   const signIn = { scope: { v: 1 as const, homeId, machineId, installationId }, token, serverId: authority.projection.serverId };
   const confirmed = await readConfirmedRestrictedMachineInstallation(signIn)

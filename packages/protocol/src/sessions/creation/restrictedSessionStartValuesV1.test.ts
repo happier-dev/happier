@@ -5,7 +5,7 @@ import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceB
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
-import { prepareRestrictedSessionStartV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
+import { prepareRestrictedSessionStartV1, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
 const shared = formatSharedSavedSecretRefV1('resource-1');
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent' };
@@ -19,6 +19,7 @@ const profile = (fields: Record<string, unknown> = {}, source: Partial<AiLaunchP
 
 function prepare(input: Readonly<{
   agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null; poolAccount?: string; signInDefault?: ConnectedServiceBindingsV2;
+  skillArtifacts?: Readonly<Record<string, Readonly<{ header: unknown; body?: unknown }>>>;
   spawnInput?: Partial<Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']>;
 }>) {
   const reads = { readAgentDefinition: vi.fn(async () => input.agent ?? null), readLaunchProfile: vi.fn(async () => input.profile ?? null),
@@ -28,7 +29,8 @@ function prepare(input: Readonly<{
     }),
     readSavedSecretValues: vi.fn(async (refs: readonly string[]) => new Map(input.revision === null ? [] : refs.map(ref => [ref, `value-of-${ref}`]))),
     readAgentSignInDefault: vi.fn(async (): Promise<ConnectedServiceBindingsV2 | null> => input.signInDefault ?? null),
-    readPoolAccount: vi.fn(async () => input.poolAccount ?? null) };
+    readPoolAccount: vi.fn(async () => input.poolAccount ?? null),
+    readSkillArtifact: vi.fn(async (skillId: string) => input.skillArtifacts?.[skillId] ?? null) };
   return { reads, result: prepareRestrictedSessionStartV1({ ...reads, spawnInput: {
     ...(input.agent !== undefined ? { agentTarget } : {}), ...(input.profile !== undefined ? { profileId: 'profile-1' } : {}), ...input.spawnInput } }) };
 }
@@ -87,7 +89,7 @@ describe('start values for another person\'s Machine', () => {
     const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { profileId: 'lead-profile' },
       admittedPreset: { presetId: 'profile-1', requirements: [], bindings: {} },
       readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map(),
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null });
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null });
     expect(readLaunchProfile).toHaveBeenCalledExactlyOnceWith('profile-1');
     expect(prepared).toMatchObject({ ok: true, startValues: { launchProfile: { id: 'profile-1' } } });
   });
@@ -104,7 +106,7 @@ describe('start values for another person\'s Machine', () => {
         AGENT_TOKEN: { t: 'savedSecret', secretId: agentOnly },
       }),
       readSavedSecretRevisions,
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null,
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null,
     });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
       effectAttempted: false, details: { name: 'AGENT_TOKEN', reason: 'unavailable' } });
@@ -186,6 +188,26 @@ describe('start values for another person\'s Machine', () => {
     await expect(prepare({ profile: null }).result).resolves.toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable' });
   });
 
+  it('names the Skills chosen for the start in the packet and brings the files of the readable ones beside it', async () => {
+    const files = [{ path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: Buffer.from('---\nname: release-notes\ndescription: Writes them\n---\nPrivate steps').toString('base64') },
+      { path: 'scripts/run.sh', contentKind: 'utf8' as const, contentBase64: Buffer.from('echo hi').toString('base64'), unixMode: 0o755 }];
+    const { reads, result } = prepare({
+      skillArtifacts: { library: { header: { v: 1, kind: 'prompt_bundle.v2', title: 'Release notes', bundleSchemaId: 'skills.skill_md_v1',
+        skillLock: { provenance: { kind: 'upload', importedAt: 1 }, updatePolicy: 'manual', sourceFolderName: 'Release_Notes' } },
+      body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: files }) } },
+      spawnInput: { capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: ['library', 'deleted', 'happier:workflows', 'left-out'],
+        forceExcludeSkillIds: ['left-out'], excludeNativeSkillNames: [] } } },
+    });
+    const prepared = await result;
+    if (!prepared.ok) throw new Error(prepared.error);
+    // A Skill of Happier itself is on that Machine already, and one that can't be read is named without a version.
+    expect(prepared.startValues).toEqual({ skills: [{ skillId: 'library', name: 'release-notes', digest: expect.any(String) },
+      { skillId: 'deleted', name: 'deleted' }, { skillId: 'happier:workflows', name: expect.any(String) }] });
+    expect(reads.readSkillArtifact.mock.calls).toEqual([['library'], ['deleted']]);
+    expect(prepared.startSkills).toEqual([{ skillId: 'library', sourceFolderName: 'Release_Notes', files }]);
+    expect(readStartSkillArtifactV1(prepared.startSkills![0]!)).toMatchObject({ header: { kind: 'prompt_bundle.v2', skillLock: { sourceFolderName: 'Release_Notes' } } });
+  });
+
   describe('with a model of the person\'s own AI account', () => {
     const service = 'happier.agent.muse/muse-account';
     const serviceRef = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
@@ -197,7 +219,7 @@ describe('start values for another person\'s Machine', () => {
       Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
     const ports = { readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map<string, number>(),
       readSavedSecretValues: async () => new Map<string, string>(), readPoolAccount: async () => null,
-      readAgentSignInDefault: async () => null };
+      readAgentSignInDefault: async () => null, readSkillArtifact: async () => null };
 
     const reads = (accountId: string, credentialKind: 'token' | null = 'token') => ({
       readConnectedAccountModels: async (_ref: unknown, services: unknown) => ({ status: 'success' as const,

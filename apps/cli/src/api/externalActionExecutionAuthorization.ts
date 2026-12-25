@@ -2480,6 +2480,7 @@ async function prepareOriginalAccountAction(
             const overlay = restrictedStart?.secretReferenceOverlay;
             const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
             const startSecrets = restrictedStart?.secretEnvironment;
+            const startSkills = restrictedStart?.startSkills;
             if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
             const { withExactSavedSecretResourcesForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
             const readSelectedMaterials = () => withExactSavedSecretResourcesForOperation({
@@ -2502,6 +2503,8 @@ async function prepareOriginalAccountAction(
                 return material ? { kind: 'savedSecret' as const, value: material.value } : null;
               } })), ...(startSecrets ? [{ credential: { kind: 'startEnvironment' as const },
                 open: async () => ({ kind: 'startEnvironment' as const, values: startSecrets }) }] : []),
+              ...(startSkills ? [{ credential: { kind: 'startSkills' as const },
+                open: async () => ({ kind: 'startSkills' as const, skills: [...startSkills] }) }] : []),
               ...lentConnectedServices, ...teamDirectPicks.map(({ pick, disclosedMember, credential }) => ({ credential, open: async () => {
                 await checkCurrent();
                 const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');

@@ -6,11 +6,12 @@ import type { ReachContextV1 } from '@happier-dev/protocol/reach/resolveReachV1'
 import type { SkillRuleV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import type { SkillArtifactStore } from '../library/readSkillLibraryContent';
+import type { SkillArtifactStore, SkillContentSource } from '../library/readSkillLibraryContent';
+import { createStartSkillSource, type StartSkills } from './startSkills';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { resolveAgentSkillsCapability, resolveAgentNativeSkillDirectories } from '@/agent/skills/resolveAgentSkillsCapability';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { resolveSessionCapabilitiesV1 } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
+import { resolveSessionCapabilitiesV1, type ResolveSessionCapabilitiesV1Result } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { resolveSkillPlanKindV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { FIRST_PARTY_SKILLS_V1, type ReadOnlySkillV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
@@ -35,7 +36,7 @@ import { prepareSessionStackSkillMigration } from '@/agent/runtime/startupMetada
 import { resolveSessionStackSkillSelectionForMigration } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import { traceSkillPreparationPhase } from './traceSkillPreparationPhase';
 import type { RunnerSkillsUnavailableReason } from './skillNoticeDetail';
-import { SessionSkillSelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { SessionSkillSelectionV1Schema, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
@@ -98,7 +99,9 @@ export function createRunnerSkillsCurrentnessCheck(input: ResolveRunnerSkillsInp
 }
 
 type RunSkillsScope =
-  | Readonly<{ kind: 'withheld' | 'sealed' }>
+  | Readonly<{ kind: 'withheld' }>
+  /** An Account that is closed on this Machine; the Skills chosen for its Session may have come with the start. */
+  | Readonly<{ kind: 'sealed'; startSkills?: StartSkills }>
   | Readonly<{ kind: 'requester'; operationContext: SavedSecretOperationContextV1 }>;
 type RunnerSkillsPreparationInput =
   | (ResolveRunnerSkillsInput & Readonly<{ run?: never }>)
@@ -112,6 +115,7 @@ type RunnerSkillsPreparationInput =
 export async function resolveRunnerSkills(input: RunnerSkillsPreparationInput, transports: RunnerSkillsTransports = {}): Promise<RunnerSkillsResult> {
   const { run } = input;
   if (run?.kind === 'withheld') return { plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] }, indexItems: [] };
+  if (run?.kind === 'sealed' && run.startSkills && !input.projectContext?.projectRef) return resolveStartSkills(input, run.startSkills, transports);
   const ownerKind = skillOwnerKind(input.ownerKey);
   if (run?.kind === 'sealed' || (!run && ownerKind !== 'session')) {
     const selected = input.capabilitySelection?.skills;
@@ -145,6 +149,110 @@ export function readRequiredRunSkillFailure(
   const included = readExplicitRunSkillIds(selection);
   if (!included.length) return undefined;
   return result.unavailableReason ?? result.plan.items.find(item => included.includes(item.skillId) && item.state === 'unavailable')?.reason;
+}
+
+/** Plans the selected Skills and puts their folder on this Machine, whoever's library they come from. */
+async function deliverSelectedSkills({ input, selected, selection, agentSkills, artifacts, pluginSkills, additionalProjectDirectories,
+  lifecycle, current, detached, reach }: Readonly<{
+  input: Pick<ResolveRunnerSkillsInput, 'ownerKey' | 'agentHasActionChannel' | 'directory' | 'home' | 'sessionMetadata'>;
+  selected: ResolveSessionCapabilitiesV1Result['skills'];
+  selection: SessionCapabilitySelectionV1['skills'];
+  agentSkills: ReturnType<typeof resolveAgentSkillsCapability>;
+  artifacts: SkillContentSource;
+  pluginSkills?: readonly ReadOnlySkillV1[];
+  additionalProjectDirectories: Awaited<ReturnType<typeof resolveAgentNativeSkillDirectories>>;
+  lifecycle: 'start' | 'reapply';
+  current: () => Promise<void>;
+  detached: boolean;
+  reach?: RunnerSkillsResult['reach'];
+}>, transports: RunnerSkillsTransports): Promise<RunnerSkillsResult> {
+  const found = reach ? { reach } : {};
+  const selectedIds = selected.items.filter(item => item.selected).map(item => item.id);
+  const { plan, contents, nativeSkills } = await traceSkillPreparationPhase('plan', () => prepareSessionSkillPlan({ artifacts, selected, agentSkills, pluginSkills,
+    purpose: lifecycle, agentHasActionChannel: input.agentHasActionChannel, directory: input.directory,
+    additionalProjectDirectories, home: input.home, assertCurrent: current }));
+  await current();
+  if (nativeSkills === null) return { ...found, selectedIds, plan, indexItems: [] };
+  // Startup can deliver readable items, but a failed live read cannot withdraw the retained folder's content.
+  if (lifecycle === 'reapply' && plan.items.some(item => item.reason === 'content_unreadable')) {
+    return { ...found, plan, indexItems: [], unavailable: true, unavailableReason: 'content_unreadable' };
+  }
+  const delivered = () => plan.items.filter(item => item.state === 'delivered');
+  if (plan.plan === 'index') return { ...found, selectedIds, plan, indexItems: delivered().flatMap(item => contents.has(item.skillId) ? [contents.get(item.skillId)!.item] : []) };
+  // Unknown native state cannot change a retained folder, including on a later live reapply.
+  if (nativeSkills.status === 'failed') return { ...found, plan, indexItems: [], unavailable: true, unavailableReason: 'native_scan_failed' };
+  const nativeDisables = plan.nativeDisables.filter(item => item.state === 'applied').map(({ name, path }) => ({ name, path }));
+  try {
+    const result = await traceSkillPreparationPhase('materialization', () => (transports.ensureSessionDir ?? (content => {
+      if (skillOwnerKind(content.ownerKey) === 'detached_run') return ensureSkillSessionDirHttp(content);
+      const isRun = SkillOwnerKeySchema.parse(content.ownerKey).includes('/');
+      const metadata = input.sessionMetadata;
+      const identity = SkillSessionStartupIdentitySchema.safeParse({
+        pid: isRun ? (metadata && typeof metadata === 'object' ? Reflect.get(metadata, 'hostPid') : undefined) : process.pid,
+        metadata,
+      });
+      if (!identity.success) throw Object.assign(new Error('Skill parent identity is unavailable'), { code: 'skills_unavailable' });
+      return ensureSkillSessionDirHttp(content, {}, identity.data);
+    }))({ ownerKey: input.ownerKey,
+      ...(agentSkills.materialization ? { materialization: agentSkills.materialization } : {}),
+      items: delivered().map(item => ({ skillId: item.skillId, name: item.name, digest: item.digest,
+        ...(contents.get(item.skillId)!.item.sourceFolderName ? { sourceFolderName: contents.get(item.skillId)!.item.sourceFolderName } : {}),
+        files: projectPromptBundleActionEntriesV1(contents.get(item.skillId)!.body.entries) })), nativeDisables }));
+    try {
+      await current();
+    } catch (error) {
+      if (detached) {
+        await releaseSkillSessionDirsHttp(input.ownerKey).catch(() => {
+          logger.debug('[skills] Detached Run skill cleanup failed after preparation was refused');
+        });
+      }
+      throw error;
+    }
+    const failures = new Set(result.failed.map(item => item.skillId));
+    for (const item of plan.items) if (failures.has(item.skillId)) { item.state = 'unavailable'; item.reason = 'materialize_failed'; }
+    return { ...found, selectedIds, appliedSelection: SessionSkillSelectionV1Schema.parse(selection ?? {}), plan, indexItems: [],
+      failureDetails: result.failed.flatMap(item => item.detail ? [{ skillId: item.skillId, detail: item.detail }] : []),
+      delivery: { pluginRoot: result.pluginRoot, skillsRoot: result.skillsRoot,
+      items: result.items, nativeDisables } };
+  } catch (error) {
+    if (error instanceof Error && (error.message === 'skill_rules_changed' || error.message === 'scope-retired')) throw error;
+    const code: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+    const failureDetails = typeof code === 'string' ? delivered().map(item => ({ skillId: item.skillId, detail: code })) : undefined;
+    for (const item of plan.items) if (item.state === 'delivered') { item.state = 'unavailable'; item.reason = 'materialize_failed'; }
+    return { ...found, plan, indexItems: [], unavailable: true, unavailableReason: 'materialize_failed', ...(failureDetails ? { failureDetails } : {}) };
+  }
+}
+
+/**
+ * The Skills a person chose for their Session on this Machine, whose Account is closed here. Their files came with the start
+ * and stay in memory; one that didn't come is named as unreadable. No rule, Project or library of either person is read.
+ */
+async function resolveStartSkills(input: Extract<RunnerSkillsPreparationInput, { run: RunSkillsScope }>, startSkills: StartSkills,
+  transports: RunnerSkillsTransports): Promise<RunnerSkillsResult> {
+  const agentSkills = resolveAgentSkillsCapability(input.agentId, input.contributes);
+  const emptyPlan: SessionSkillPlanV1 = { plan: resolveSkillPlanKindV1({ agentSkills, agentHasActionChannel: input.agentHasActionChannel }),
+    items: [], nativeDisables: [], diagnostics: [] };
+  if (emptyPlan.plan === 'none') return { plan: emptyPlan, indexItems: [], selectedIds: [] };
+  const selection = input.capabilitySelection ? input.capabilitySelection.skills
+    : { v: 1 as const, forceIncludeSkillIds: startSkills.chosen.map(item => item.skillId), forceExcludeSkillIds: [], excludeNativeSkillNames: [] };
+  const names = new Map(startSkills.chosen.map(item => [item.skillId, item.name]));
+  const selected = resolveSessionCapabilitiesV1({ mcp: null, isFeatureEnabled: () => true, agentAcceptsUserMcp: false,
+    context: { machineId: input.machineId, machinePlatform: process.platform === 'win32' ? 'win32' : 'posix',
+      directory: input.directory, projectKey: null, agentId: input.agentId },
+    skills: { items: (selection?.forceIncludeSkillIds ?? []).map(skillId => ({ skillId, name: names.get(skillId) ?? skillId })), rules: [] },
+    selection: selection ? { skills: selection } : {} }).skills;
+  const selectedIds = selected.items.filter(item => item.selected).map(item => item.id);
+  const lifecycle = input.lifecycle ?? 'start';
+  if (lifecycle === 'observe') return { selectedIds, plan: emptyPlan, indexItems: [] };
+  const current = async () => { if (input.isCurrent && !await input.isCurrent()) throw new Error('scope-retired'); };
+  try {
+    return await deliverSelectedSkills({ input, selected, selection, agentSkills, artifacts: createStartSkillSource(startSkills), lifecycle, current,
+      detached: false, additionalProjectDirectories: await resolveAgentNativeSkillDirectories(input.agentId, {
+        catalog: input.contributes, sessionMetadata: input.sessionMetadata }) }, transports);
+  } catch (error) {
+    return { plan: emptyPlan, indexItems: [], unavailable: true,
+      unavailableReason: error instanceof Error && error.message === 'scope-retired' ? 'scope-retired' : 'skill_plan_unavailable' };
+  }
 }
 
 async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, transports: RunnerSkillsTransports): Promise<RunnerSkillsResult> {
@@ -275,59 +383,8 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     ]);
     await current();
     unavailableReason = 'skill_plan_unavailable';
-    const { plan, contents, nativeSkills } = await traceSkillPreparationPhase('plan', () => prepareSessionSkillPlan({ artifacts, selected, agentSkills, pluginSkills,
-      purpose: lifecycle, agentHasActionChannel: input.agentHasActionChannel, directory: input.directory,
-      additionalProjectDirectories, home: input.home, assertCurrent: current }));
-    await current();
-    if (nativeSkills === null) return { reach, selectedIds, plan, indexItems: [] };
-    // Startup can deliver readable items, but a failed live read cannot withdraw the retained folder's content.
-    if (lifecycle === 'reapply' && plan.items.some(item => item.reason === 'content_unreadable')) {
-      return { reach, plan, indexItems: [], unavailable: true, unavailableReason: 'content_unreadable' };
-    }
-    const delivered = () => plan.items.filter(item => item.state === 'delivered');
-    if (plan.plan === 'index') return { reach, selectedIds, plan, indexItems: delivered().flatMap(item => contents.has(item.skillId) ? [contents.get(item.skillId)!.item] : []) };
-    // Unknown native state cannot change a retained folder, including on a later live reapply.
-    if (nativeSkills.status === 'failed') return { reach, plan, indexItems: [], unavailable: true, unavailableReason: 'native_scan_failed' };
-    const nativeDisables = plan.nativeDisables.filter(item => item.state === 'applied').map(({ name, path }) => ({ name, path }));
-    try {
-      const result = await traceSkillPreparationPhase('materialization', () => (transports.ensureSessionDir ?? (content => {
-        if (skillOwnerKind(content.ownerKey) === 'detached_run') return ensureSkillSessionDirHttp(content);
-        const isRun = SkillOwnerKeySchema.parse(content.ownerKey).includes('/');
-        const metadata = input.sessionMetadata;
-        const identity = SkillSessionStartupIdentitySchema.safeParse({
-          pid: isRun ? (metadata && typeof metadata === 'object' ? Reflect.get(metadata, 'hostPid') : undefined) : process.pid,
-          metadata,
-        });
-        if (!identity.success) throw Object.assign(new Error('Skill parent identity is unavailable'), { code: 'skills_unavailable' });
-        return ensureSkillSessionDirHttp(content, {}, identity.data);
-      }))({ ownerKey: input.ownerKey,
-        ...(agentSkills.materialization ? { materialization: agentSkills.materialization } : {}),
-        items: delivered().map(item => ({ skillId: item.skillId, name: item.name, digest: item.digest,
-          ...(contents.get(item.skillId)!.item.sourceFolderName ? { sourceFolderName: contents.get(item.skillId)!.item.sourceFolderName } : {}),
-          files: projectPromptBundleActionEntriesV1(contents.get(item.skillId)!.body.entries) })), nativeDisables }));
-      try {
-        await current();
-      } catch (error) {
-        if (detached) {
-          await releaseSkillSessionDirsHttp(input.ownerKey).catch(() => {
-            logger.debug('[skills] Detached Run skill cleanup failed after preparation was refused');
-          });
-        }
-        throw error;
-      }
-      const failures = new Set(result.failed.map(item => item.skillId));
-      for (const item of plan.items) if (failures.has(item.skillId)) { item.state = 'unavailable'; item.reason = 'materialize_failed'; }
-      return { reach, selectedIds, appliedSelection: SessionSkillSelectionV1Schema.parse(selection.skills ?? {}), plan, indexItems: [],
-        failureDetails: result.failed.flatMap(item => item.detail ? [{ skillId: item.skillId, detail: item.detail }] : []),
-        delivery: { pluginRoot: result.pluginRoot, skillsRoot: result.skillsRoot,
-        items: result.items, nativeDisables } };
-    } catch (error) {
-      if (error instanceof Error && (error.message === 'skill_rules_changed' || error.message === 'scope-retired')) throw error;
-      const code: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-      const failureDetails = typeof code === 'string' ? delivered().map(item => ({ skillId: item.skillId, detail: code })) : undefined;
-      for (const item of plan.items) if (item.state === 'delivered') { item.state = 'unavailable'; item.reason = 'materialize_failed'; }
-      return { reach, plan, indexItems: [], unavailable: true, unavailableReason: 'materialize_failed', ...(failureDetails ? { failureDetails } : {}) };
-    }
+    return await deliverSelectedSkills({ input, selected, selection: selection.skills, agentSkills, artifacts, pluginSkills,
+      additionalProjectDirectories, lifecycle, current, detached, reach }, transports);
   } catch (error) {
     // Required Project context shares prompt preparation's failure and recovery
     // owner; an unavailable optional skill plan cannot replace that disposition.

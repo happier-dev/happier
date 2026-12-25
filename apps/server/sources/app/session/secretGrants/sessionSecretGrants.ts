@@ -45,6 +45,11 @@ function failure(error: GrantFailure['error'], reason?: GrantFailure['reason']):
 }
 
 function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
+    // What a start itself brought has no locator of its own, so the row's key says which kind it is.
+    return readStoredSessionGrant(row, 'startEnvironment') ?? readStoredSessionGrant(row, 'startSkills');
+}
+
+function readStoredSessionGrant(row: GrantRow, startKind: 'startEnvironment' | 'startSkills'): MachineSessionSecretGrantV1 | null {
     const parsed = MachineSessionSecretGrantV1Schema.safeParse({
         v: 1, kind: row.kind, machineId: row.machineId, installationId: row.installationId, sessionId: row.sessionId,
         credential: row.teamCredentialResourceId !== null
@@ -54,7 +59,7 @@ function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
                     accountId: row.connectedAccountId }
                 : row.resourceId !== null
                     ? { kind: 'savedSecret', resourceId: row.resourceId, resourceRevision: row.resourceRevision }
-                    : { kind: 'startEnvironment' },
+                    : { kind: startKind },
         sealedContent: row.contentEnvelope,
     });
     return parsed.success && machineSecretGrantStorageKey(parsed.data) === row.subjectKey ? parsed.data : null;
@@ -205,7 +210,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                     toUpdate.push({ subjectKey, contentEnvelope: grant.sealedContent });
                 } else {
                     const { credential } = grant;
-                    // At most one locator per row: the Protocol arm decides which. A start's own values have none.
+                    // At most one locator per row: the Protocol arm decides which. What a start itself brought has none.
                     const locator = credential.kind === 'savedSecret'
                         ? { resourceId: credential.resourceId, resourceRevision: credential.resourceRevision }
                         : credential.kind === 'teamCredential'

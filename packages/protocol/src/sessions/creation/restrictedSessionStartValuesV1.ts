@@ -19,6 +19,11 @@ import { listValueRefSecretIdsV1, resolveValueRefPlaintextV1 } from '../../value
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import type { QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
+import type { StartSkillV1 } from '../../deployments/machineSessionSecretGrantV1.js';
+import type { SessionCapabilitySelectionV1 } from '../../reach/sessionCapabilitySelectionV1.js';
+import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
+import { FIRST_PARTY_SKILLS_V1 } from '../../prompts/library/skills/firstPartySkillsV1.js';
+import { isPluginSkillIdV1, readSkillLockV1, type SkillLockV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 
 type ProfileEnvironmentVariable = Readonly<{ name: string; value: string; isSecret?: boolean | undefined }>;
 
@@ -59,6 +64,9 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
     z.refine(selected => selected.credentials === undefined, 'Start values carry no secret value'))),
   /** Which variables the Session's `startEnvironment` grant brings. */
   secretEnvironmentNames: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+  /** The Skills chosen for this Session. One with a version comes with its files in the Session's `startSkills` grant. */
+  skills: z.optional(z.array(z.strictObject({ skillId: z.string().check(z.minLength(1)), name: z.string().check(z.minLength(1)),
+    digest: z.optional(z.string().check(z.minLength(1))) })).check(z.minLength(1))),
   connectedAccountModel: z.optional(z.strictObject({ descriptor: ProviderModelDescriptorV1Schema,
     credentialKind: z.optional(ConnectedServiceCredentialKindSchema) })),
 }));
@@ -71,6 +79,8 @@ export type PreparedRestrictedSessionStartV1 = Readonly<{
   secretReferenceOverlay?: SecretReferenceOverlayV1;
   /** Secret values that are not one saved secret of their own. They leave this device only as the Session's `startEnvironment` grant. */
   secretEnvironment?: Readonly<Record<string, string>>;
+  /** The files of the chosen Skills. They leave this device only as the Session's `startSkills` grant. */
+  startSkills?: readonly StartSkillV1[];
   /** The start's account choices with each Pool replaced by the account it uses now. Present only when it named a Pool, or no
    *  account and the person has a default for this Agent. */
   connectedServices?: ConnectedServiceBindingsV2;
@@ -90,6 +100,23 @@ function refuseSavedSecret(name: string, reason: 'not_shareable' | 'unavailable'
   return refuse('saved_secret_unavailable', errors[reason], { name, reason });
 }
 
+type StoredSkillV1 = Readonly<{ header: unknown; body?: unknown }>;
+
+function projectStartSkill(skillId: string, artifact: StoredSkillV1) {
+  const content = readSkillBundleContentV1(artifact);
+  if (!content) return null;
+  const { sourceFolderName } = readSkillLockV1(artifact.header);
+  return { name: content.frontmatter.name, digest: content.digest, skill: { skillId, ...(sourceFolderName ? { sourceFolderName } : {}),
+    files: projectPromptBundleActionEntriesV1(content.body.entries) } satisfies StartSkillV1 };
+}
+
+/** The stored form every Skill reader opens, made again from the files a start brought. */
+export function readStartSkillArtifactV1({ skillId, sourceFolderName, files }: StartSkillV1): Readonly<{ header: Readonly<Record<string, unknown>>; body: string }> {
+  const skillLock: SkillLockV1 = { provenance: { kind: 'written' }, updatePolicy: 'manual', ...(sourceFolderName ? { sourceFolderName } : {}) };
+  return { header: { v: 1, kind: 'prompt_bundle.v2', title: skillId, bundleSchemaId: 'skills.skill_md_v1', skillLock },
+    body: JSON.stringify({ v: 1, entries: files, createdAtMs: 0, updatedAtMs: 0 }) };
+}
+
 /**
  * Prepares one start on another person's Machine, on the requester's device and before anything is created
  * or sealed. It reads a catalog only for a start that selected something from it.
@@ -102,6 +129,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     environmentVariables?: Readonly<Record<string, string>> | undefined;
     modelSelection?: SessionModelSelection | undefined;
     connectedServices?: ConnectedServiceBindingsV2 | null | undefined;
+    capabilitySelection?: SessionCapabilitySelectionV1 | null | undefined;
   }>;
   /** The references this start was admitted with. They name the Preset when it is a Crew row's. */
   admittedPreset?: AdmittedPresetSecretBindingsV1 | undefined;
@@ -124,6 +152,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   readAgentSignInDefault(agentTarget: AgentExecutionTargetV1): Promise<ConnectedServiceBindingsV2 | null>;
   /** The account a Pool of this person uses now. */
   readPoolAccount(pool: Readonly<{ service: QualifiedConnectedAccountRef['service']; groupId: string }>): Promise<string | null>;
+  /** One Skill of this person's own library as it is stored. */
+  readSkillArtifact(skillId: string): Promise<StoredSkillV1 | null>;
 }>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
   const { spawnInput } = input;
   const bindings: Record<string, SavedSecretReferenceV1> = {};
@@ -286,12 +316,28 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     if (!connectedAccountModel) return refuse('provider_catalog_unavailable', 'The models of this account are unavailable.', { modelId: model.modelId });
   }
 
+  const chosen = spawnInput.capabilitySelection?.skills;
+  const skills = await Promise.all((chosen?.forceIncludeSkillIds ?? []).filter(id => !chosen!.forceExcludeSkillIds.includes(id)).map(async skillId => {
+    const builtIn = FIRST_PARTY_SKILLS_V1.find(skill => skill.skillId === skillId);
+    if (builtIn) return { skillId, name: builtIn.name };
+    try {
+      const stored = isPluginSkillIdV1(skillId) ? null : await input.readSkillArtifact(skillId);
+      return { skillId, name: skillId, ...(stored ? projectStartSkill(skillId, stored) : {}) };
+    } catch {
+      // As on the person's own Machine, a Skill that can't be read doesn't stop the Session, which names it.
+      return { skillId, name: skillId };
+    }
+  }));
+  const startSkills = skills.flatMap(item => 'skill' in item && item.skill ? [item.skill] : []);
+
   return { ok: true,
+    ...(startSkills.length > 0 ? { startSkills } : {}),
     ...(connectedServices ? { connectedServices } : {}),
     ...(secretEnvironmentNames.length > 0 ? { secretEnvironment } : {}),
-    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
+    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
       ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}),
       ...(connectedAccountModel ? { connectedAccountModel } : {}),
-      ...(secretEnvironmentNames.length > 0 ? { secretEnvironmentNames } : {}) }) } : {}),
+      ...(secretEnvironmentNames.length > 0 ? { secretEnvironmentNames } : {}),
+      ...(skills.length > 0 ? { skills: skills.map(({ skillId, name, ...item }) => ({ skillId, name, ...('digest' in item ? { digest: item.digest } : {}) })) } : {}) }) } : {}),
     ...(Object.keys(bindings).length > 0 ? { secretReferenceOverlay: { v: 1, bindings } } : {}) };
 }

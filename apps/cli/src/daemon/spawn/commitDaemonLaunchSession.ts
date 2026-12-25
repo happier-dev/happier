@@ -69,6 +69,8 @@ export type CommittedDaemonLaunchSession = Readonly<{
   restrictedConnectedServices?: RestrictedDaemonSessionGrants['connectedServices'];
   /** Each direct Team pick's material, opened by the member's device and sealed to this Session; never read from an Account. */
   restrictedTeamCredentials?: RestrictedDaemonSessionGrants['teamCredentials'];
+  /** The Skills chosen for this Session, as its start brought them. */
+  restrictedStartSkills?: RestrictedDaemonSessionGrants['startSkills'];
 }>;
 
 /**
@@ -181,7 +183,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       sessionKeyDigest: requester?.sessionKeyDigest };
     const grants = await readRestrictedDaemonSessionEnvironment({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
-      suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [],
+      suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [], chosenSkills: requester?.startValues?.skills ?? [],
       openSession: () => openRestrictedDaemonSession(sessionRead),
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
@@ -209,6 +211,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       restrictedEnvironment: grants.environment,
       ...(grants.connectedServices.size > 0 ? { restrictedConnectedServices: grants.connectedServices } : {}),
       ...(grants.teamCredentials.length > 0 ? { restrictedTeamCredentials: grants.teamCredentials } : {}),
+      ...(grants.startSkills ? { restrictedStartSkills: grants.startSkills } : {}),
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: buildRestrictedSessionRuntime({ sessionId: birth.sessionId, binding: authorization.binding,
           projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),

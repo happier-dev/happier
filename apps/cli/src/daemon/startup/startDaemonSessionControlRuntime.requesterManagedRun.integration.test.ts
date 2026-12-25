@@ -126,6 +126,32 @@ it("starts an E2EE guest's Session and its Run without the skills and tool serve
   }
 });
 
+it("gives an E2EE guest's Session and its Run the skills that came with their start, and reads one for its Agent", async () => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest', requesterEncryption: 'e2ee', sessionSkills: true });
+  const files = [{ path: 'SKILL.md', contentKind: 'utf8' as const,
+    contentBase64: Buffer.from('---\nname: release-notes\ndescription: Writes them\n---\nPrivate steps').toString('base64') }];
+  const read = async (demand: Readonly<Record<string, unknown>>) => await fixture.dispatch({ kind: 'admitted_facts.read', demand })
+    .catch((error: unknown) => ({ dispatcherError: String(error) }));
+  const brought = { items: expect.arrayContaining([expect.objectContaining({ skillId: 'library', name: 'release-notes', state: 'delivered' }),
+    expect.objectContaining({ skillId: 'deleted', state: 'unavailable', reason: 'content_unreadable' })]) };
+  try {
+    expect(fixture.requester?.bootstrap.settingsWithheld).toBe(true);
+    fixture.tracked.startSkills = { chosen: [{ skillId: 'library', name: 'release-notes', digest: 'version' }, { skillId: 'deleted', name: 'deleted' }],
+      contents: new Map([['library', { skillId: 'library', files }]]) };
+    expect.soft(await read({ kind: 'selected_run_capabilities', runId: 'guest-run', executionRunOccurrenceId: 'guest-occurrence',
+      skills: true, agentId: 'opencode', directory: fixture.directory })).toMatchObject({ ok: true, result: { facts: { skills: { plan: brought } } } });
+    // A Session of one person on another's Machine has a process of its own, without a shared host.
+    delete fixture.tracked.hostedSession;
+    const session = await read({ kind: 'selected_skills', lifecycle: 'start' });
+    expect.soft(session).toMatchObject({ ok: true, result: { facts: { kind: 'selected_skills', plan: brought } } });
+    const { items } = AgentRuntimeDaemonServiceResponseV1Schema.parse(session).ok
+      ? (session as { result: { facts: { plan: { items: { skillId: string; name: string; digest: string }[] } } } }).result.facts.plan : { items: [] };
+    const { skillId, name, digest } = items.find(item => item.skillId === 'library')!;
+    expect(await read({ kind: 'selected_skill_body', request: { skillId: 'library' }, item: { skillId, name, digest } })).toMatchObject({
+      ok: true, result: { facts: { outcome: { ok: true, result: { skillId: 'library', skillMd: expect.stringContaining('Private steps') } } } } });
+  } finally { await fixture.cleanup(); }
+});
+
 it('prepares an explicitly selected attached Run skill through the captured requester facts', async () => {
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true });
   const requester = fixture.requester;

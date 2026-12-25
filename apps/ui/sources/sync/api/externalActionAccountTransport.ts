@@ -77,7 +77,7 @@ import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { prepareRestrictedSessionStartV1, type RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { prepareRestrictedSessionStartV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -900,6 +900,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             { serverId: binding.serverIdentityId, machineId: binding.target.machineId })) : null;
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
     let startSecrets: Readonly<Record<string, string>> | undefined;
+    let startSkills: PreparedRestrictedSessionStartV1['startSkills'];
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
@@ -921,6 +922,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const material = await readSavedSecretReferenceInContext(account, ref, params.signal);
                 return material.ok ? [[ref, material.value] as const] : [];
             }))).flat()),
+            readSkillArtifact: skillId => account.workflowArtifacts.read(skillId, { signal: params.signal, prepareRecipientKeys: false }),
             readPoolAccount: async group => (await getQualifiedConnectedAccountGroupV4(account.credentials, { group,
                 request: account.request, signal: params.signal, retry: 'none' })).group.activeConnectedAccountId ?? null,
         });
@@ -929,6 +931,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (!prepared.ok) return prepared;
         restrictedStartValues = prepared.startValues;
         startSecrets = prepared.secretEnvironment;
+        startSkills = prepared.startSkills;
         // The Session's key and grants are published on the Machine's accepted receipt, so this start always asks for it.
         const published = { observeSessionCommit: true as const,
             ...(prepared.secretReferenceOverlay ? { secretReferenceOverlay: prepared.secretReferenceOverlay } : {}),
@@ -1504,6 +1507,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
                 if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
                 const values = startSecrets;
+                const skills = startSkills;
                 await publishRestrictedSpawnSessionV1({
                     authorization, installation, sessionId,
                     dataKey: restrictedSessionDataKey, createSessionCipher: createSessionDataKeyCipher, randomBytes: getRandomBytes,
@@ -1516,6 +1520,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         return material.ok && material.revision === revision ? { kind: 'savedSecret' as const, value: material.value } : null;
                     } })), ...(values ? [{ credential: { kind: 'startEnvironment' as const },
                         open: async () => ({ kind: 'startEnvironment' as const, values }) }] : []),
+                    ...(skills ? [{ credential: { kind: 'startSkills' as const },
+                        open: async () => ({ kind: 'startSkills' as const, skills: [...skills] }) }] : []),
                     ...lentConnectedServices, ...teamDirectPicks.map(({ pick, disclosedMember, credential }) => ({ credential, open: async () => {
                         const teamMaterial = createUiTeamDirectMaterialClient({ request: current.request, readOwnerMaterial: async () =>
                             (await resolveActionAccountOwnerCrypto(current, publishSignal, 'fresh-authority')).material });

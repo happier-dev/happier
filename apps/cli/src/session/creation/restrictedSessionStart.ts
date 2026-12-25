@@ -98,6 +98,10 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         return resolved.status === 'ready' ? [[ref, resolved.value] as const] : [];
       }));
     },
+    readSkillArtifact: async skillId => {
+      const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+      return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).read(skillId, { signal }));
+    },
     readPoolAccount: async group => {
       const { readQualifiedConnectedAccountGroupV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
       const pool = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountGroupV4({

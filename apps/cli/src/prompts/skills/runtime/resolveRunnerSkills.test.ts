@@ -24,7 +24,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createSkillStore } from '../store/skillStore';
-import { resolveRunnerSkills, type ResolveRunnerSkillsInput } from './resolveRunnerSkills';
+import { readRequiredRunSkillFailure, resolveRunnerSkills, type ResolveRunnerSkillsInput } from './resolveRunnerSkills';
 import { prepareGeminiNativeMcpShaping } from '../../../../../../packages/plugins/gemini/src/agent/mcp/shaping';
 import { resolveHappierSkillIdentity } from './resolveHappierSkillIdentity';
 import { prepareSessionSkillPlan } from './prepareSessionSkillPlan';
@@ -787,6 +787,28 @@ describe('runner skill resolution', () => {
       capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: ['library'],
         forceExcludeSkillIds: [], excludeNativeSkillNames: [] } },
     })).resolves.toMatchObject({ unavailable: true, unavailableReason: 'requester_account_context_unavailable' });
+  });
+
+  it('delivers the Skills a start brought and names the ones it could not bring, without an Account', async () => {
+    const { input, store } = await fixture();
+    const { credentials: _credentials, accountSnapshot: _snapshot, operationContext: _context, pluginSkills: _plugins, ...common } = input;
+    const files = [{ path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: Buffer.from('---\nname: brought\ndescription: Useful\n---\nPrivate steps').toString('base64') }];
+    const startSkills = { chosen: [{ skillId: 'brought-id', name: 'brought', digest: 'version' }, { skillId: 'deleted', name: 'deleted' },
+      { skillId: 'plugin:acme.tools/lint', name: 'plugin:acme.tools/lint' }], contents: new Map([['brought-id', { skillId: 'brought-id', files }]]) };
+    const sealed = { ...common, sessionMetadata: null, run: { kind: 'sealed' as const, startSkills } };
+    const session = await resolveRunnerSkills(sealed, { ensureSessionDir: value => store.ensureSkillSessionDir(value) });
+    expect(session.unavailable).toBeUndefined();
+    expect(session.plan.items.map(({ skillId, name, state, reason }) => ({ skillId, name, state, reason }))).toEqual(expect.arrayContaining([
+      { skillId: 'brought-id', name: 'brought', state: 'delivered', reason: 'session_added' },
+      { skillId: 'deleted', name: 'deleted', state: 'unavailable', reason: 'content_unreadable' },
+      { skillId: 'plugin:acme.tools/lint', name: 'plugin:acme.tools/lint', state: 'unavailable', reason: 'content_unreadable' }]));
+    expect(session.delivery?.items).toEqual([expect.objectContaining({ skillId: 'brought-id', name: 'brought' })]);
+    await expect(readFile(join(session.delivery!.items[0]!.directory, 'SKILL.md'), 'utf8')).resolves.toContain('Private steps');
+    // A Run in that Session that names a Skill nobody brought is refused by that Skill's own reason.
+    const selection = { skills: { v: 1 as const, forceIncludeSkillIds: ['elsewhere'], forceExcludeSkillIds: [], excludeNativeSkillNames: [] } };
+    const run = await resolveRunnerSkills({ ...sealed, ownerKey: 'session/runs/run', capabilitySelection: selection },
+      { ensureSessionDir: value => store.ensureSkillSessionDir(value) });
+    expect(readRequiredRunSkillFailure(run, selection)).toBe('content_unreadable');
   });
 
   it('requires Account credentials but delivers known demand independently of partial inventory', async () => {
