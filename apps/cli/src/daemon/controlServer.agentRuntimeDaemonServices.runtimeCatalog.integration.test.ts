@@ -59,6 +59,17 @@ import { writeSessionMarker, updateSessionMarkerActiveTurn, readSessionMarker, r
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    // The launch case is a daemon outside the worker's managed jobs slice.
+    readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/\n')
+      : actual.readFile(...args),
+  };
+});
+
 type RecordAdmission = NonNullable<
   Parameters<typeof createDaemonControlApp>[0][
     'recordAgentRuntimeDaemonServiceAdmission'
@@ -255,7 +266,8 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       if (outcome === 'retired') delete tracked.agentRuntimeDaemonServiceCapabilityHash;
       activityReply.resolve(outcome === 'unknown' ? { session: 'unknown', input: 'unknown' }
         : { session: 'settled', input: 'active', agents: 'settled', attention: 'settled' });
-      expect(await probe).toMatchObject({ kind: outcome === 'unknown' ? 'unknown' : 'busy' });
+      // A daemon that is shutting down for good answers with its own refusal.
+      expect(await probe).toMatchObject({ kind: outcome === 'shutdown' ? 'refused' : outcome === 'unknown' ? 'unknown' : 'busy' });
       if (outcome === 'temporary' || outcome === 'handoff') {
         expect(admissionDrain.isQuiescing()).toBe(true);
         expect(completed).toBe(false);

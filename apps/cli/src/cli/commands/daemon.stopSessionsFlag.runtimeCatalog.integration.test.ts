@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { configuration } from '@/configuration';
 import type { DaemonRunningInspection } from '@/daemon/controlClient';
 import type { HappyProcessInfo } from '@/daemon/doctor';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -169,6 +170,9 @@ describe('handleDaemonCliCommand: daemon stop --kill-sessions', () => {
       pid: process.pid + 1_000,
       command: `${process.execPath} ${process.cwd()}/src/index.ts daemon start-sync`,
       type: 'dev-daemon',
+      // Only a process that names this home and lifecycle counts as its daemon.
+      daemonOwnershipEnvironmentVariables: { HAPPIER_HOME_DIR: configuration.happyHomeDir,
+        HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: process.env.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID || configuration.activeServerId },
     }]);
 
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
