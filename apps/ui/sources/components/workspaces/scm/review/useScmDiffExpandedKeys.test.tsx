@@ -11,6 +11,8 @@ const largeReviewKeys = ['a', 'b', 'c', 'd', 'e', 'f', 'g'] as const;
 const noViewableIndices: readonly number[] = [];
 const scrolledViewableIndices: readonly number[] = [3];
 
+const savedFolds: readonly string[] = ['b', 'later'];
+
 describe('useScmDiffExpandedKeys', () => {
     it('applies initialCollapsedKeys and reports updates in list order', async () => {
         const onCollapsedKeysChange = vi.fn();
@@ -56,6 +58,22 @@ describe('useScmDiffExpandedKeys', () => {
         }));
 
         expect(Array.from(hook.getCurrent().expandedKeys)).toEqual([]);
+        await hook.unmount();
+    });
+
+    it('keeps the saved folds of files whose list arrives after the review is shown', async () => {
+        const onCollapsedKeysChange = vi.fn();
+        const hook = await renderHook((props: { allKeys: readonly string[] }) => useScmDiffExpandedKeys({
+            allKeys: props.allKeys, viewableIndices: noViewableIndices, tooLarge: false, aheadCount: 1, behindCount: 1,
+            resetKey: 'returned', initialCollapsedKeys: savedFolds, onCollapsedKeysChange,
+        }), { initialProps: { allKeys: [] } });
+        await hook.rerender({ allKeys: ['a', 'b'] });
+        await flushHookEffects({ cycles: 1, turns: 1 });
+        expect(Array.from(hook.getCurrent().expandedKeys)).toEqual(['a']);
+        await hook.rerender({ allKeys: ['a', 'b', 'later'] });
+        await flushHookEffects({ cycles: 1, turns: 1 });
+        expect(Array.from(hook.getCurrent().expandedKeys)).toEqual(['a']);
+        for (const [folds] of onCollapsedKeysChange.mock.calls) expect(folds).toEqual(savedFolds);
         await hook.unmount();
     });
 

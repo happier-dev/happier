@@ -1141,8 +1141,9 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
             || handledRequestNonceRef.current === activeReviewFileRequest.nonce
             || !pathToRowIndex.has(activeReviewFileRequest.path)) return;
         handledRequestNonceRef.current = activeReviewFileRequest.nonce;
+        if (activeReviewFileRequest.returning && initialScrollTop !== null) return;
         focusFile(activeReviewFileRequest.path);
-    }, [activeReviewFileRequest, activeReviewFilePresented, activeReviewPath, focusFile, pathToRowIndex, snapshot, props.onLoadFile]);
+    }, [activeReviewFileRequest, activeReviewFilePresented, activeReviewPath, focusFile, initialScrollTop, pathToRowIndex, snapshot, props.onLoadFile]);
 
     // Prefetch scheduling + viewability windowing is handled by useChangedFilesReviewPrefetch.
 

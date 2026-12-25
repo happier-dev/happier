@@ -3,7 +3,7 @@ import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmT
 import { useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionScmReviewDetailsTab, SESSION_DETAILS_SCM_REVIEW_TAB_KEY, type SessionScmReviewTarget } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
-import { activeReviewFileKeyForComparison, requestActiveReviewFileForComparison, useActiveReviewFilePath } from '@/components/workspaces/scm/review/activeReviewFile';
+import { activeReviewFileKeyForComparison, readActiveReviewFile, requestActiveReviewFileForComparison, useActiveReviewFilePath } from '@/components/workspaces/scm/review/activeReviewFile';
 import { scmComparisonKey } from './filesComparison';
 import type { SessionScmReviewComparison, SessionScmReviewView } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { getScmReviewComparison, retainScmReviewComparison, subscribeScmDiffSummaryHostState } from '@/sync/ops/scmDiffSummary/generate';
@@ -69,22 +69,26 @@ export function useScmReviewActiveFileSelection(params: Readonly<{
     const selectionKey = JSON.stringify([params.hostKey, params.comparison ? scmComparisonKey(params.comparison) : null]);
     const raw = params.persistedSelection ?? params.pane.scopeState?.details?.tabState?.[tabKey];
     const saved = raw && typeof raw === 'object' ? raw as { selectionKey?: unknown; path?: unknown } : null;
-    const initial = React.useRef<Readonly<{ key: string; path: string | null; restored: boolean }> | null>(null);
+    const initial = React.useRef<Readonly<{ key: string; path: string | null; restored: boolean; leftAt: number | null }> | null>(null);
     if (!initial.current || initial.current.key !== selectionKey) initial.current = { key: selectionKey,
-        path: saved?.selectionKey === selectionKey && typeof saved.path === 'string' ? saved.path : null, restored: false };
+        path: saved?.selectionKey === selectionKey && typeof saved.path === 'string' ? saved.path : null, restored: false, leftAt: null };
     const activePath = useActiveReviewFilePath(activeFileKey);
     const setDetailsTabState = params.pane.setDetailsTabState;
     React.useEffect(() => {
         if (!initial.current) return;
         if (params.view !== 'files') {
-            initial.current = { ...initial.current, restored: false };
+            if (initial.current.restored) initial.current = { ...initial.current, restored: false,
+                leftAt: readActiveReviewFile(activeFileKey).focusRequest?.nonce ?? null };
             return;
         }
         // A hidden Files view keeps its rows and scroll. Restore only after that body retires,
         // rather than issuing another focus/virtualizer scroll every time its tab returns.
         if (!params.presented || !params.comparison || initial.current.restored) return;
         const path = initial.current.path;
-        if (path && !requestActiveReviewFileForComparison(activeFileKey, path, params.comparison, params.isCurrent)) return;
+        // A file the person asked for meanwhile goes before the one this tab returns to.
+        const asked = readActiveReviewFile(activeFileKey).focusRequest;
+        const returns = !asked || asked.nonce === initial.current.leftAt;
+        if (path && returns && !requestActiveReviewFileForComparison(activeFileKey, path, params.comparison, params.isCurrent, true)) return;
         initial.current = { ...initial.current, restored: true };
     }, [activeFileKey, params.comparison, params.isCurrent, params.presented, params.view, selectionKey]);
     React.useEffect(() => {

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, invokeTestInstanceHandler, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, invokeTestInstanceHandler, type renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from './sessionFilesViewTestkit';
 
 let recycler: import('@/dev/testkit/mocks/legendList').CapturingLegendListMockState;
@@ -14,7 +14,7 @@ afterEach(async () => {
     standardCleanup();
     if (fixture) {
         const { retireScmDiffSummaryScope } = await import('@/sync/ops/scmDiffSummary/generate');
-        retireScmDiffSummaryScope({ serverId: fixture.home.id, accountId: 'alice' });
+        retireScmDiffSummaryScope({ serverId: fixture.scope.serverId, accountId: 'alice' });
     }
     await fixture?.dispose();
 });
@@ -25,6 +25,21 @@ function snapshotWithFile(path: string) {
         hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
         stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 0, isBinary: false },
     }], capabilities: { readDiffFile: true, writeCommit: true } });
+}
+
+/** The review list is one of several lists on the page; the recycler tells this one that it has drawn. */
+function loadReviewList(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    const list = screen.root.findAll(node => node.props.testID === 'scm-review-list' && typeof node.props.onLoad === 'function')[0];
+    if (!list) throw new Error('Expected the review list');
+    list.props.onLoad({ elapsedTimeInMs: 0 });
+}
+
+/** A checkout answers counts alone until a list asks for its files. */
+async function answerScmStatus(request: Readonly<{ payload: unknown }>, snapshot: ReturnType<typeof snapshotWithFile>) {
+    const { readScmSnapshotCounts } = await import('@/scm/refresh/scmEntriesDemand');
+    const asked = request.payload as Readonly<{ detail?: string; entriesPage?: unknown }>;
+    return { success: true, snapshot: asked.detail === 'summary' ? readScmSnapshotCounts(snapshot)
+        : asked.entriesPage ? { ...snapshot, entriesPage: { totalFiles: snapshot.entries.length, nextCursor: null } } : snapshot };
 }
 
 describe('SessionScmReviewDetailsView (exact Home)', () => {
@@ -67,7 +82,7 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
                         }] }] } },
                 outputs: { walkthrough: { state: 'pending' } },
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: ['readme-change'] } } });
-        loadSavedScmDiffSummaryResult({ sessionId: 's1', scope: { serverId: fixture.home.id, accountId: 'alice' }, result, savedAtMs: 1 });
+        loadSavedScmDiffSummaryResult({ sessionId: 's1', scope: { serverId: fixture.scope.serverId, accountId: 'alice' }, result, savedAtMs: 1 });
         const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
         const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
         const { readSessionScmReviewTarget } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
@@ -75,11 +90,15 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
             const [target, setTarget] = React.useState<import('@/components/sessions/panes/details/sessionDetailsTabBuilders').SessionScmReviewTarget>({
                 comparison: { kind: 'workingTree', comparisonId: 'captured-scroll' }, view: 'files',
             });
-            return <SessionScmReviewDetailsView sessionId="s1" serverId={fixture.home.id} scopeId="session:s1" target={target}
+            return <SessionScmReviewDetailsView sessionId="s1" serverId={fixture.scope.serverId} scopeId="session:s1" target={target}
                 onOpenDetailsTab={tab => { if (tab.kind === 'scmReview') setTarget(readSessionScmReviewTarget(tab.resource)); }} />;
         }
         const screen = await fixture.render(<Host />);
+        // The recycler names the element it scrolls.
+        recycler.refHandle.getScrollableNode.mockImplementation(() => scroller);
         await flushFrame();
+        // The saved comparison shows once the Home's Account is bound.
+        await vi.waitFor(() => expect(screen.findByTestId('scm-change-collapse-README.md')).not.toBeNull());
         await screen.pressByTestIdAsync('scm-change-collapse-README.md');
         for (let frame = 0; frame < 12; frame += 1) await flushFrame();
         scroller.scrollTop = 300;
@@ -107,12 +126,12 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
             recycler.refHandle.scrollToIndex.mockClear();
             recycler.refHandle.scrollToIndex.mockImplementation(() => { scroller.scrollTop = 0; return Promise.resolve(); });
             await act(async () => {
-                expect(requestActiveReviewFile(activeReviewFileKeyForSession('s1', fixture.home.id), 'README.md')).toBe(true);
+                expect(requestActiveReviewFile(activeReviewFileKeyForSession('s1', fixture.scope.serverId), 'README.md')).toBe(true);
             });
             await vi.waitFor(() => expect(recycler.refHandle.scrollToIndex).toHaveBeenCalled());
             for (let frame = 0; frame < 12; frame += 1) await flushFrame();
         }
-        await act(async () => recycler.props.onLoad?.({ elapsedTimeInMs: 0 }));
+        await act(async () => loadReviewList(screen));
         for (let frame = 0; frame < 12; frame += 1) await flushFrame();
         expect(scroller.scrollTop).toBe(expectedTop);
         expect(detachedScroller.scrollTop).toBe(300);
@@ -133,13 +152,13 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
                         binary: false, generated: false, lockfile: false, evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }] } },
                 outputs: { walkthrough: { state: 'pending' } },
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] } } });
-        loadSavedScmDiffSummaryResult({ sessionId: 's1', scope: { serverId: fixture.home.id, accountId: 'alice' }, result, savedAtMs: 1 });
+        loadSavedScmDiffSummaryResult({ sessionId: 's1', scope: { serverId: fixture.scope.serverId, accountId: 'alice' }, result, savedAtMs: 1 });
         const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
         const { ScmComparisonScopePicker } = await import('@/components/sessions/files/comparison/ScmComparisonScopePicker');
-        const screen = await fixture.render(<SessionScmReviewDetailsView sessionId="s1" serverId={fixture.home.id}
+        const screen = await fixture.render(<SessionScmReviewDetailsView sessionId="s1" serverId={fixture.scope.serverId}
             scopeId="session:s1" target={{ comparison: { kind: 'workingTree' }, view: 'walkthrough' }} />);
         try {
-            expect(screen.findByType(ScmComparisonScopePicker).props.fileCount).toBe(1);
+            await vi.waitFor(() => expect(screen.findByType(ScmComparisonScopePicker).props.fileCount).toBe(1));
             expect(screen.findByType(ScmComparisonScopePicker).props.options.find((option: { sourceKind: string }) => option.sourceKind === 'workingTree').fileCount).toBe(1);
         } finally {
             await act(async () => {
@@ -152,22 +171,26 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
     it('promotes a pending file from a historical Walkthrough to working-tree Files through the same focus owner', async () => {
         const snapshot = snapshotWithFile('src/pending.ts');
         fixture = await createSessionFilesViewFixture({ rootPath: '/tmp/repo', rpc: request =>
-            request.method === 'scm.status.snapshot' ? { success: true, snapshot } : undefined });
+            request.method === 'scm.status.snapshot' ? answerScmStatus(request, snapshot) : undefined });
         const { WorkspaceScmReviewDetailsView } = await import('@/components/projects/panes/details/views/WorkspaceScmReviewDetailsView');
         const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
+        const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
         const { activeReviewFileKeyForWorkspace, requestActiveReviewFileForComparison, readActiveReviewFile } = await import('@/components/workspaces/scm/review/activeReviewFile');
         function Host() {
             const [target, setTarget] = React.useState<NonNullable<React.ComponentProps<typeof WorkspaceScmReviewDetailsView>['onSelectTarget']> extends (input: infer T) => void ? T : never>({
                 comparison: { kind: 'branch', head: 'feature', base: 'main' }, view: 'walkthrough', explain: false,
             });
             return <WorkspaceScmReviewDetailsView scopeId="project:workspace"
-                machineId="m1" serverId={fixture.home.id} rootPath="/tmp/repo" {...target} onSelectTarget={setTarget} />;
+                machineId="m1" serverId={fixture.scope.serverId} rootPath="/tmp/repo" {...target} onSelectTarget={setTarget} />;
         }
         const screen = await fixture.render(<Host />);
         const key = activeReviewFileKeyForWorkspace(fixture.scope);
         expect(requestActiveReviewFileForComparison(key, 'src/pending.ts', { kind: 'workingTree' })).toBe(true);
         const { flushHookEffects } = await import('@/dev/testkit');
         await flushHookEffects({ cycles: 20 });
+        // The Files list asks for as many changes as its measured height shows.
+        await act(async () => screen.findByType(WorkspaceScmReviewBody).props.onVisibleFileRowCountChange(20));
+        await vi.waitFor(() => expect(screen.root.findAllByType(ChangedFilesReview)).toHaveLength(1));
         expect(screen.findByTestId('workspace-walkthrough')).toBeNull();
         expect(screen.findByType(ChangedFilesReview).props.allRepositoryChangedFiles.map((file: { fullPath: string }) => file.fullPath)).toEqual(['src/pending.ts']);
         expect(readActiveReviewFile(key).focusRequest).toMatchObject({ path: 'src/pending.ts' });
@@ -185,20 +208,25 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
             getComputedStyle: () => ({ overflowY: 'auto', overflowX: 'hidden' }) });
         const snapshot = snapshotWithFile('src/workspace.ts');
         fixture = await createSessionFilesViewFixture({ rootPath: '/tmp/repo', rpc: (request) =>
-            request.method === 'scm.status.snapshot' ? { success: true, snapshot } : undefined });
+            request.method === 'scm.status.snapshot' ? answerScmStatus(request, snapshot) : undefined });
         fixture.setSnapshot(snapshot);
         fixture.storage.setState({ sessions: {} });
         const { WorkspaceScmReviewDetailsView } = await import('@/components/projects/panes/details/views/WorkspaceScmReviewDetailsView');
         const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
+        const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
         const screen = await fixture.render(<WorkspaceScmReviewDetailsView scopeId="project:workspace-row"
             machineId="m1"
-            rootPath="/tmp/repo" serverId={fixture.home.id} view="files" comparison={{ kind: 'workingTree' }} />);
+            rootPath="/tmp/repo" serverId={fixture.scope.serverId} view="files" comparison={{ kind: 'workingTree' }} />);
+        // The Files list asks for as many changes as its measured height shows.
+        await act(async () => screen.findByType(WorkspaceScmReviewBody).props.onVisibleFileRowCountChange(20));
+        recycler.refHandle.getScrollableNode.mockImplementation(() => scroller);
         recycler.refHandle.scrollToOffset.mockImplementation(({ offset }: { offset: number }) => {
             scroller.scrollTop = offset;
             return Promise.resolve();
         });
+        await vi.waitFor(() => expect((screen.findByType(ChangedFilesReview).props as React.ComponentProps<typeof ChangedFilesReview>)
+            .allRepositoryChangedFiles.map((file) => file.fullPath)).toEqual(['src/workspace.ts']));
         const review = screen.findByType(ChangedFilesReview).props as React.ComponentProps<typeof ChangedFilesReview>;
-        expect(review.allRepositoryChangedFiles.map((file) => file.fullPath)).toEqual(['src/workspace.ts']);
         expect(review.sessionId).toBeUndefined();
         const { activeReviewFileKeyForWorkspace, publishActiveReviewFile, readActiveReviewFile, requestActiveReviewFile } = await import('@/components/workspaces/scm/review/activeReviewFile');
         expect(review.reviewScopeKey).toBe(activeReviewFileKeyForWorkspace(fixture.scope));
@@ -231,13 +259,13 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
         expect(readActiveReviewFile(activeKey).focusRequest).toBe(focusBeforeSwitch);
         const restored = screen.findByType(ChangedFilesReview).props as React.ComponentProps<typeof ChangedFilesReview>;
         expect(restored.initialScrollTop).toBe(300);
-        await act(async () => recycler.props.onLoad?.({ elapsedTimeInMs: 0 }));
+        await act(async () => loadReviewList(screen));
         await vi.waitFor(() => expect(scroller.scrollTop).toBe(300));
         expect(detachedScroller.scrollTop).toBe(300);
         expect(restored.initialCollapsedPaths).toEqual(['src/workspace.ts']);
         expect(screen.findByType(DiffFilesListView).props.expandedKeys.has('src/workspace.ts')).toBe(false);
         expect(restored.workspaceScope).toEqual({
-            serverId: fixture.home.id, machineId: 'm1', rootPath: '/tmp/repo',
+            serverId: fixture.scope.serverId, machineId: 'm1', rootPath: '/tmp/repo',
         });
         await screen.pressByTestIdAsync('scm-comparison-view:walkthrough');
         expect(requestActiveReviewFile(activeKey, 'src/workspace.ts')).toBe(true);
@@ -270,13 +298,15 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
         // Both scoped rows exist, while the id-keyed entity holds the other Home.
         const state = fixture.storage.getState();
         expect(state.sessions.s1?.serverId).toBe(otherHome.id);
-        expect(state.sessionListRowsByServerId[fixture.home.id]?.s1).toBeTruthy();
+        expect(state.sessionListRowsByServerId[fixture.scope.serverId]?.s1).toBeTruthy();
         expect(state.sessionListRowsByServerId[otherHome.id]?.s1).toBeTruthy();
         const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
         const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
+        const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
         const screen = await fixture.render(<SessionScmReviewDetailsView
-            sessionId="s1" serverId={fixture.home.id} scopeId="session:s1"
+            sessionId="s1" serverId={fixture.scope.serverId} scopeId="session:s1"
         />);
+        await vi.waitFor(() => expect(screen.findByType(ChangedFilesReview).props.snapshot).toBeTruthy());
         const review = screen.findByType(ChangedFilesReview).props as React.ComponentProps<typeof ChangedFilesReview>;
         expect(review.allRepositoryChangedFiles.map(file => file.fullPath)).toEqual(['src/home-b.ts']);
         expect(review.snapshot).toMatchObject(routeSnapshot);
@@ -290,7 +320,7 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
             request.method === 'scm.status.snapshot' ? new Promise(() => {}) : undefined });
         const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
         const screen = await fixture.render(<SessionScmReviewDetailsView
-            sessionId="s1" serverId={fixture.home.id} scopeId="session:s1"
+            sessionId="s1" serverId={fixture.scope.serverId} scopeId="session:s1"
         />);
 
         expect(screen.findHostByTestId('session-scm-review-loading-header')).not.toBeNull();
@@ -300,7 +330,7 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
         fixture = await createSessionFilesViewFixture({ rootPath: '/tmp/repo' });
         const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
         const screen = await fixture.render(<SessionScmReviewDetailsView
-            sessionId="s1" serverId={fixture.home.id} scopeId="session:s1"
+            sessionId="s1" serverId={fixture.scope.serverId} scopeId="session:s1"
             target={{ comparison: { kind: 'session' }, view: 'files' }}
         />);
 
@@ -320,7 +350,7 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
             await act(async () => fixture.storage.getState().applyMachines(rows.map(row => ({ ...row, active: false,
                 activeAt: lastHeartbeat, seq: row.seq + 1, updatedAt: Date.now() })), true,
                 { sourceServerId: fixture.scope.serverId, sourceAccountId: 'alice' }));
-            const screen = await fixture.render(<SessionScmReviewDetailsView sessionId="s1" serverId={fixture.home.id} scopeId="session:s1" />);
+            const screen = await fixture.render(<SessionScmReviewDetailsView sessionId="s1" serverId={fixture.scope.serverId} scopeId="session:s1" />);
             await flushHookEffects({ cycles: 12 });
             expect(screen.findByTestId('session-scm-review-loading')).toBeNull();
             expect(screen.findByTestId('session-scm-review-unreachable')).not.toBeNull();

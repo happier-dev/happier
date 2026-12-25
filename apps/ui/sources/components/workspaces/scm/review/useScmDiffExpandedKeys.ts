@@ -70,16 +70,10 @@ export function useScmDiffExpandedKeys(input: Readonly<{
         return uniqueSorted.join('\n');
     }, [input.initialCollapsedKeys]);
 
-    const initialCollapsedKeySet = React.useMemo(() => {
-        const allowed = new Set(input.allKeys);
-        const out = new Set<string>();
-        const initial = initialCollapsedKeysSignature.length > 0 ? initialCollapsedKeysSignature.split('\n') : [];
-        for (const key of initial) {
-            if (!allowed.has(key)) continue;
-            out.add(key);
-        }
-        return out;
-    }, [input.allKeys, initialCollapsedKeysSignature]);
+    // A saved fold stays for a file whose row has not arrived yet: the list can load, or page, after the review shows.
+    const initialCollapsedKeySet = React.useMemo(() => new Set(
+        initialCollapsedKeysSignature.length > 0 ? initialCollapsedKeysSignature.split('\n') : [],
+    ), [initialCollapsedKeysSignature]);
 
     const [collapsedKeys, setCollapsedKeys] = React.useState<Set<string>>(() => new Set(initialCollapsedKeySet));
     const [manualExpandedKeys, setManualExpandedKeys] = React.useState<Set<string>>(() => new Set());
@@ -205,9 +199,11 @@ export function useScmDiffExpandedKeys(input: Readonly<{
 
     React.useEffect(() => {
         const onCollapsedKeysChange = onCollapsedKeysChangeRef.current;
-        if (!onCollapsedKeysChange) return;
-        const ordered = input.allKeys.filter((key) => collapsedKeys.has(key));
-        onCollapsedKeysChange(ordered);
+        // Nothing is listed yet, so nothing is known about the folds.
+        if (!onCollapsedKeysChange || input.allKeys.length === 0) return;
+        const listed = input.allKeys.filter((key) => collapsedKeys.has(key));
+        const known = new Set(input.allKeys);
+        onCollapsedKeysChange([...listed, ...[...collapsedKeys].filter((key) => !known.has(key))]);
     }, [collapsedKeys, input.allKeys]);
 
     return { collapsedKeys, toggleCollapsed, expandedKeys };

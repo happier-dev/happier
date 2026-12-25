@@ -16,7 +16,9 @@ export type ActiveReviewFileState = Readonly<{
     /** The file Review shows (null while Review is not on screen). */
     activePath: string | null;
     /** The last file a list asked Review to show; a new nonce for every ask. */
-    focusRequest: Readonly<{ path: string; nonce: number; comparison?: SessionScmReviewComparison; isCurrent?: () => boolean }> | null;
+    focusRequest: Readonly<{ path: string; nonce: number; comparison?: SessionScmReviewComparison; isCurrent?: () => boolean;
+        /** A returning tab asks for its own last file; the scroll and folding it saved go before it. */
+        returning?: boolean }> | null;
 }>;
 
 const EMPTY: ActiveReviewFileState = Object.freeze({ presented: false, activePath: null, focusRequest: null });
@@ -99,16 +101,16 @@ export function publishActiveReviewFile(key: string, input: Readonly<{ presented
  * A list asks Review to show a file. Answers whether Review took it (it is on screen); when not, the
  * list keeps its own action (opening the file).
  */
-export function requestActiveReviewFile(key: string, path: string, comparison?: SessionScmReviewComparison, isCurrent?: () => boolean): boolean {
+export function requestActiveReviewFile(key: string, path: string, comparison?: SessionScmReviewComparison, isCurrent?: () => boolean, returning?: boolean): boolean {
     const current = readActiveReviewFile(key);
     if ((!current.presented && !comparison) || (isCurrent && !isCurrent())) return false;
-    write(key, { ...current, focusRequest: { path, nonce: nextNonce++, ...(comparison ? { comparison } : {}), ...(isCurrent ? { isCurrent } : {}) } });
+    write(key, { ...current, focusRequest: { path, nonce: nextNonce++, ...(comparison ? { comparison } : {}), ...(isCurrent ? { isCurrent } : {}), ...(returning ? { returning } : {}) } });
     return true;
 }
 
 /** A route promotion keeps one pending path until that exact comparison's Files view mounts. */
-export function requestActiveReviewFileForComparison(key: string, path: string, comparison: SessionScmReviewComparison, isCurrent?: () => boolean): boolean {
-    return requestActiveReviewFile(key, path, comparison, isCurrent);
+export function requestActiveReviewFileForComparison(key: string, path: string, comparison: SessionScmReviewComparison, isCurrent?: () => boolean, returning?: boolean): boolean {
+    return requestActiveReviewFile(key, path, comparison, isCurrent, returning);
 }
 
 /** Matching Files is mounted: retain the scroll request, but no longer carry it through unmount. */
