@@ -382,9 +382,9 @@ describe('voice diagnostics controller capture authorization', () => {
       });
 
       diskHasHeadroom = true;
-      // The actual store's post-commit prune and return read both succeed;
+      // The store reads the new entry back once;
       // access is then lost before the controller's separate health inspection.
-      successfulReadsBeforeLosingAccess = 2;
+      successfulReadsBeforeLosingAccess = 1;
       const artifact = await controller.capture(capture);
       expect(artifact).not.toBeNull();
       expect(await readFile(artifact!.audioPath)).toEqual(Buffer.from('private'));

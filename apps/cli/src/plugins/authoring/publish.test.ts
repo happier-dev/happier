@@ -10,6 +10,7 @@ import { getHappierTempDirOwnerPath, getHappierTempRoot } from '@happier-dev/cli
 import { PluginPublishInspectResultSchema, PluginPublishPrepareResultSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginPublicationBotTemplate } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginPublishActionInput, PluginPublishResult } from '@happier-dev/protocol/actions/actionSpecs';
+import { PluginPublishPrepareActionInputSchema } from '@happier-dev/protocol/actions/specs/pluginPublication';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createBotTemplateActionExecuteV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
@@ -83,7 +84,8 @@ describe('generic plugin publication', () => {
   it('generates a single cold template package through the ordinary pack owner without author addresses', async () => {
     const fixtureInput = await fixture();
     const botTemplate = templateSeed();
-    const input = { botTemplate, profileId: fixtureInput.profileId, publication };
+    // The prepare Action reads its input the same way, so both archives list the reviewed facts alike.
+    const input = PluginPublishPrepareActionInputSchema.parse({ botTemplate, profileId: fixtureInput.profileId, publication });
     const options = { happyHomeDir: fixtureInput.happyHomeDir };
     const inspected = await inspectPluginPublication({ botTemplate }, options);
     expect(inspected, JSON.stringify(inspected)).toMatchObject({ status: 'ready', publication: { title: 'Garden' } });

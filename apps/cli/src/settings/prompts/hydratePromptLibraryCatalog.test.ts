@@ -106,8 +106,11 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
     });
     const childCredentials = persistence.decodeStoredCredentials(await persistence.encodeRequesterCredentials(rootedCredentials));
     if (!childCredentials) throw new Error('Requester custody fixture is invalid');
-    const rootlessLaunch = buildPluginHostSessionRuntimeOptions(buildPluginSessionBindingInput({ credentials: childCredentials })).credentials;
-    await expect(createCliPromptLibraryStore({ credentials: rootlessLaunch }).readCatalog(undefined, 'coding')).resolves.toEqual({ catalog: refusal });
+    // A requester's sign-in on another computer carries no Account key at all since 52ecfa5e810.
+    expect(childCredentials.encryption).toBeNull();
+    await expect(prepareActivePromptLibraryRecord({ credentials: childCredentials, key: 'coding', refresh: true,
+      scopeKey: resolveAccountSettingsScopeKey(childCredentials), lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+    })).resolves.toEqual(refusal);
     await expect(createCliPromptLibraryStore({ credentials }).readCatalog(undefined, 'coding')).resolves.toEqual({ catalog: refusal });
     await expect(prepareActivePromptLibraryRecord({ credentials, key: 'coding', refresh: true,
       scopeKey: resolveAccountSettingsScopeKey(credentials), lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),

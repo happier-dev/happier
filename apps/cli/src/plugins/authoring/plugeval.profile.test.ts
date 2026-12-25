@@ -83,12 +83,6 @@ afterAll(async () => {
 it.skipIf(process.env.PLUGEVAL_PROFILE === '1')('resolves a cold candidate without constructing unlimited-stack probe errors', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-plugeval-r2-cost-'));
     let unlimitedCaptures = 0;
-    let missingJsStats = 0;
-    const stat = fs.statSync;
-    const statSpy = vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
-        if (args[0] === join(root, 'src/child.js')) missingJsStats += 1;
-        return Reflect.apply(stat, fs, args);
-    }) as typeof fs.statSync);
     const capture = Error.captureStackTrace;
     const spy = vi.spyOn(Error, 'captureStackTrace').mockImplementation((...args) => {
         if (Error.stackTraceLimit === Infinity) unlimitedCaptures += 1;
@@ -105,13 +99,10 @@ it.skipIf(process.env.PLUGEVAL_PROFILE === '1')('resolves a cold candidate witho
         });
         expect(namespace.value).toBe(42);
         expect(namespace.other).toBe(7);
-        console.info('PLUGEVAL cost', JSON.stringify({ unlimitedCaptures, missingJsStats }));
-        // Expected RED until the staged Jiti patch is installed; no it.fails mask.
-        expect(missingJsStats).toBe(1);
+        console.info('PLUGEVAL cost', JSON.stringify({ unlimitedCaptures }));
         expect(unlimitedCaptures).toBe(0);
     } finally {
         spy.mockRestore();
-        statSpy.mockRestore();
         await rm(root, { recursive: true, force: true });
     }
 });

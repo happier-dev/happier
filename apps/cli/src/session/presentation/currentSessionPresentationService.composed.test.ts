@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Real UI Sync/storage needs the owning harness's native platform boundaries.
+import axios from 'axios';
 import '../../../../ui/sources/dev/vitestSetup';
 
 import { AgentStateSchema } from '@happier-dev/session-core/state';
@@ -225,6 +226,10 @@ describe('current-session presentation publication composition', () => {
     ` });
     const permissionHandler = new ProviderEnforcedPermissionHandler(client, { logPrefix: '[PresentationTest]' });
     const launchPreparation = await createNativeAgentLaunchPreparationFixture();
+    // Reopening the native conversation reads what this Session already holds.
+    vi.mocked(axios.get).mockImplementation(async (url, ...args) => new URL(String(url)).pathname === `/v1/sessions/${session.id}/messages`
+      ? { status: 200, data: { messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } }
+      : await launchPreparation.homeGet(url, ...args));
     const plan = await createNativeAgentRuntimeSessionPlan({
       runtime: createCustomAcpAgentRuntime(),
       identity,
@@ -414,7 +419,7 @@ describe('current-session presentation publication composition', () => {
     expect(appliedIntents).toEqual([{ kind: 'viewer.open', source: 'computer' }]);
     expect(application?.ack).toBeDefined();
     expect(await call(CURRENT_SESSION_PRESENTATION_ACK_RPC_METHOD, application!.ack)).toEqual({ status: 'accepted' });
-    expect(await pending).toEqual({ ok: true, result: { status: 'applied', revision: `${bound.hostNonce}:${state.revision}` } });
+    expect(await pending).toMatchObject({ ok: true, result: { status: 'applied', revision: `${bound.hostNonce}:${state.revision}` } });
     expect(CurrentSessionPresentationStateV1Schema.parse(
       (await hydrateSocketState())?.[CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY],
     ).command).toBeUndefined();

@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { procfsFileHandle } from '@/testkit/process/procfsFileHandle';
 import { configuration, reloadConfiguration } from '@/configuration';
 import type { ProcessCensusRow } from '@/processes/census/processCensus';
@@ -18,30 +19,35 @@ const lockPid = 999_999_998;
 
 // Procfs descriptors and native helper execution are OS boundaries. Classification,
 // the census, lock admission and zombie-state interpretation remain real.
+const lockHolderProcfs = vi.hoisted(() => (path: string): string | null => {
+  const read = /^\/proc\/999999998\/(cmdline|status|stat)$/u.exec(path)?.[1];
+  if (read === 'cmdline') {
+    processBoundary.command = processBoundary.commands.shift() ?? '';
+    return processBoundary.command.replaceAll(' ', '\0');
+  }
+  if (read === 'status') {
+    const uid = process.getuid?.() ?? 1000;
+    return `Uid:\t${uid}\t${uid}\t${uid}\t${uid}\n`;
+  }
+  if (read !== 'stat') return null;
+  const state = processBoundary.commands[0] ? 'S' : processBoundary.runStates[0] ?? 'S';
+  return `999999998 (node) ${state} 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 12345 22`;
+});
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual, open: (...args: Parameters<typeof actual.open>) => {
-    const path = String(args[0]);
-    if (path === `/proc/${lockPid}/cmdline`) {
-      processBoundary.command = processBoundary.commands.shift() ?? '';
-      return Promise.resolve(procfsFileHandle(processBoundary.command.replaceAll(' ', '\0')));
-    }
-    if (path === `/proc/${lockPid}/status`) {
-      const uid = process.getuid?.() ?? 1000;
-      return Promise.resolve(procfsFileHandle(`Uid:\t${uid}\t${uid}\t${uid}\t${uid}\n`));
-    }
-    if (path === `/proc/${lockPid}/stat`) {
-      const state = processBoundary.commands[0] ? 'S' : processBoundary.runStates[0] ?? 'S';
-      return Promise.resolve(procfsFileHandle(
-        `${lockPid} (node) ${state} 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 12345 22`,
-      ));
-    }
-    return actual.open(...args);
+    const text = lockHolderProcfs(String(args[0]));
+    return text === null ? actual.open(...args) : Promise.resolve(procfsFileHandle(text));
   } };
 });
 vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  return { ...actual, existsSync: (path: Parameters<typeof actual.existsSync>[0]) =>
+  // The census reads one process at a time without the thread pool.
+  const readFileSync = ((...args: Parameters<typeof actual.readFileSync>) => {
+    const text = lockHolderProcfs(String(args[0]));
+    return text === null ? actual.readFileSync(...args) : args[1] ? text : Buffer.from(text);
+  }) as typeof actual.readFileSync;
+  return { ...actual, readFileSync, existsSync: (path: Parameters<typeof actual.existsSync>[0]) =>
     /[\\/]tools[\\/]unpacked[\\/]happier-process-custody(?:\.exe)?$/u.test(String(path))
       || actual.existsSync(path) };
 });
@@ -176,15 +182,19 @@ describe('daemon control client startup lock inspection', () => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir });
       reloadConfiguration();
       const { inspectDaemonRunningStateAndCleanupStaleState } = controlClient;
-      processBoundary.commands = [daemonCommand, ''];
-      processBoundary.runStates = ['Z'];
+      processBoundary.commands = Array.from({ length: 8 }, () => daemonCommand);
+      const holder = await readProcessIdentityByPid(lockPid);
       mkdirSync(dirname(configuration.daemonLockFile), { recursive: true });
-      writeFileSync(configuration.daemonLockFile, `${lockPid}\n`, 'utf8');
+      // Only a lock with an owner record can be told dead; a bare PID may belong to another PID namespace.
+      writeFileSync(configuration.daemonLockFile, JSON.stringify({ t: 'happier_daemon_lock_v2', pid: lockPid,
+        processStartedAtMs: holder!.processStartTimeMs, ownerToken: '00000000-0000-4000-8000-000000000004', createdAtMs: Date.now() }), 'utf8');
 
       await expect(inspectDaemonRunningStateAndCleanupStaleState()).resolves.toEqual({
         status: 'starting',
         pid: lockPid,
       });
+      processBoundary.commands = [];
+      processBoundary.runStates = ['Z'];
       await expect(inspectDaemonRunningStateAndCleanupStaleState()).resolves.toEqual({
         status: 'not-running',
       });

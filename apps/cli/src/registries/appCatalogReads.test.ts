@@ -121,6 +121,8 @@ describe('daemon admitted immutable app catalog reads', () => {
     f.setHead(f.next);
     expect(await f.list()).toMatchObject({ op: 'list', page: { items: [{ version: f.next }] } });
     const overlapping = f.read();
+    // Let the second read join before the first one ends and gives the old version up.
+    await new Promise<void>(resolve => setImmediate(resolve));
     release();
     expect(await active).toMatchObject({ op: 'read' });
     expect(await overlapping).toMatchObject({ op: 'read' });

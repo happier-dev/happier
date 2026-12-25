@@ -249,7 +249,7 @@ describe('plugin author runtime staging authority', () => {
       child.child.stderr?.on('data', (chunk: Buffer) => { phases.push(chunk.toString('utf8')); });
       const { stdout } = await child;
       expect(JSON.parse(stdout.trim())).toEqual({
-        pluginId: 'happier.agent.antigravity', runnerCount: 0, allowRawAuthorizationCode: true,
+        pluginId: 'happier.agent.antigravity', runnerCount: 1, allowRawAuthorizationCode: true,
         staticHomeKeys: ['GEMINI_HOME'],
       });
     } finally {

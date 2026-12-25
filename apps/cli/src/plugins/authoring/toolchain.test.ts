@@ -13,6 +13,7 @@ import { evaluatePortableCommonJs } from '../../../../../packages/plugin-sdk/src
 import { collectBundledPrepublicationAuthorPackageNames } from '@happier-dev/cli-common/workspaceRuntimeDependencies';
 import { assertPluginAuthorPrepublicationRuntimeDeclarations, resolvePluginUiBuildArguments } from './hostSdkResolution';
 import { generatePluginActionContracts } from './actionContracts';
+import { withoutWorkspacePackages } from '../testkit/withoutWorkspacePackages';
 import { classifyPluginAuthorDaemonBuild, cleanupPluginAuthorGeneratedArtifacts, materializePrepublicationAuthorWorkspacePackages, normalizePluginSdkRegistryOrigin, resolvePluginAuthorToolchainSpawnInvocation, resolveNativeTypeScriptBin, resolvePluginUiBuildBin, runPluginAuthorToolchain, runPluginUiArtifactBuild, type PluginAuthorToolchainDeps } from './toolchain';
 import { cleanupPluginDaemonOutputManifest, PLUGIN_DAEMON_OUTPUT_MANIFEST_RELATIVE_PATH, writePluginDaemonOutputManifest } from './daemonOutputManifest';
 
@@ -1438,7 +1439,9 @@ describe('runPluginAuthorToolchain', () => {
         },
       }), 'utf8');
 
-      expect(() => resolvePluginUiBuildBin(projectRoot)).toThrow(/plugin-sdk/u);
+      await withoutWorkspacePackages([projectRoot], () => {
+        expect(() => resolvePluginUiBuildBin(projectRoot)).toThrow(/plugin-sdk/u);
+      });
     } finally {
       await rm(projectRoot, { recursive: true, force: true });
     }

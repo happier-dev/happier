@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { withoutWorkspacePackages } from '../testkit/withoutWorkspacePackages';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -186,7 +187,7 @@ describe('host plugin SDK resolution', () => {
         '',
       ].join('\n'), 'utf8');
 
-      const aliases = await preparePluginSingleFileDevelopmentLoad(loneEntry, { runtimeModuleUrl });
+      const aliases = await withoutWorkspacePackages([authorRoot, root], () => preparePluginSingleFileDevelopmentLoad(loneEntry, { runtimeModuleUrl }));
       expect(aliases[PLUGIN_SDK_PACKAGE_NAME]).toBe(await realpath(join(sdkPackageRoot, 'dist', 'index.js')));
       expect(aliases[`${PLUGIN_SDK_PACKAGE_NAME}/manifest`]).toBe(
         await realpath(join(sdkPackageRoot, 'dist', 'manifest', 'index.js')),

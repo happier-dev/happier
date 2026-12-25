@@ -378,6 +378,54 @@ describe('Discord Channels as a first-class Automation Event source', () => {
     });
 
     let pluginActions: ReturnType<typeof createPluginInvocationActionsService>;
+    const SUPERVISOR_CALLER = {
+      kind: 'plugin' as const,
+      pluginId: PLUGIN_ID,
+      contribution: { id: BACKGROUND_SERVICE_ID, qualifiedId: `${PLUGIN_ID}/backgroundServices/${BACKGROUND_SERVICE_ID}` },
+      materialization: { machineId: 'machine-1', materializationId: 'discord-materialization', pluginId: PLUGIN_ID },
+      originSurface: 'background' as const,
+    };
+    type ContributedCall = Pick<Parameters<Parameters<typeof createPluginInvocationActionsService>[0]['invokeContributedAction']>[0],
+      'action' | 'input' | 'signal' | 'caller'>;
+    const invokeContributed = async ({ action, input, signal, caller }: ContributedCall) => {
+      const executed = (value: unknown) => ({
+        status: 'executed' as const,
+        value: StrictJsonValueSchema.parse(value),
+      });
+      if (action.pluginId === CHANNELS_CORE_PLUGIN_ID) {
+        coreActionIds.push(action.localId);
+        if (action.localId === 'provider/connections-list-v1') {
+          return executed({ 'connection-1': connectionSnapshot });
+        }
+        if (action.localId === 'provider/connection-read-v1') {
+          return executed({ 'connection-1': connectionSnapshot });
+        }
+        if (action.localId === 'provider/observation-ingest-v1') {
+          observationIngests.push(input);
+          return executed({});
+        }
+        if (action.localId === 'provider/transport-fact-report-v1') {
+          return executed({ kind: 'recorded' });
+        }
+      }
+      if (action.pluginId === PLUGIN_ID && action.localId === GATEWAY_WORKER_ATTEMPT_ACTION_ID) {
+        const workerAttempt = testkit.registration('actions', GATEWAY_WORKER_ATTEMPT_ACTION_ID);
+        if (!workerAttempt) throw new Error('the Discord plugin must register its Gateway worker Action');
+        return executed(await workerAttempt(input as never, {
+          plugin: { id: PLUGIN_ID, version: '0.0.0' },
+          contribution: {
+            id: GATEWAY_WORKER_ATTEMPT_ACTION_ID,
+            qualifiedId: `${PLUGIN_ID}/actions/${GATEWAY_WORKER_ATTEMPT_ACTION_ID}`,
+          },
+          caller,
+          surface: 'plugin',
+          signal,
+          services: { http, connectedAccounts, actions: pluginActions, events,
+            logger: { debug() {}, info() {}, warn() {}, error() {} } },
+        } as never));
+      }
+      throw new Error(`Unexpected contributed Action ${action.pluginId}/${action.localId}`);
+    };
     pluginActions = createPluginInvocationActionsService({
       seed: {
         plugin: { id: PLUGIN_ID, version: '0.0.0' },
@@ -397,45 +445,12 @@ describe('Discord Channels as a first-class Automation Event source', () => {
         signal: invocationController.signal,
         isOccurrenceCurrent: () => true,
       },
-      actionExecutor: createActionExecutor(createUnrelatedActionExecutorDeps()),
-      invokeContributedAction: async ({ action, input, signal, caller }) => {
-        const executed = (value: unknown) => ({
-          status: 'executed' as const,
-          value: StrictJsonValueSchema.parse(value),
-        });
-        if (action.pluginId === CHANNELS_CORE_PLUGIN_ID) {
-          coreActionIds.push(action.localId);
-          if (action.localId === 'provider/connections-list-v1') {
-            return executed({ 'connection-1': connectionSnapshot });
-          }
-          if (action.localId === 'provider/connection-read-v1') {
-            return executed({ 'connection-1': connectionSnapshot });
-          }
-          if (action.localId === 'provider/observation-ingest-v1') {
-            observationIngests.push(input);
-            return executed({});
-          }
-          if (action.localId === 'provider/transport-fact-report-v1') {
-            return executed({ kind: 'recorded' });
-          }
-        }
-        if (action.pluginId === PLUGIN_ID && action.localId === GATEWAY_WORKER_ATTEMPT_ACTION_ID) {
-          const workerAttempt = testkit.registration('actions', GATEWAY_WORKER_ATTEMPT_ACTION_ID);
-          if (!workerAttempt) throw new Error('the Discord plugin must register its Gateway worker Action');
-          return executed(await workerAttempt(input as never, {
-            plugin: { id: PLUGIN_ID, version: '0.0.0' },
-            contribution: {
-              id: GATEWAY_WORKER_ATTEMPT_ACTION_ID,
-              qualifiedId: `${PLUGIN_ID}/actions/${GATEWAY_WORKER_ATTEMPT_ACTION_ID}`,
-            },
-            caller,
-            surface: 'plugin',
-            signal,
-            services: { http, connectedAccounts, actions: pluginActions, events },
-          } as never));
-        }
-        throw new Error(`Unexpected contributed Action ${action.pluginId}/${action.localId}`);
-      },
+      // A plugin's call of another plugin's Action goes through the shared Action executor.
+      actionExecutor: createActionExecutor({ ...createUnrelatedActionExecutorDeps(),
+        invokeContributedAction: async ({ action, input, signal }) => ({ ok: true, result: (await invokeContributed({
+          action, input: StrictJsonValueSchema.parse(input ?? {}), signal: signal ?? invocationController.signal,
+          caller: SUPERVISOR_CALLER })).value }) }),
+      invokeContributedAction: invokeContributed,
     });
 
     const serviceDiagnostics: unknown[] = [];
@@ -498,7 +513,8 @@ describe('Discord Channels as a first-class Automation Event source', () => {
         context: {
           plugin: { id: PLUGIN_ID, version: '0.0.0' },
           contribution: { id: localId, qualifiedId: `${PLUGIN_ID}/events/${localId}` },
-          surface: 'background', signal, services: { actions: pluginActions, events, connectedAccounts, http },
+          surface: 'background', signal, services: { actions: pluginActions, events, connectedAccounts, http,
+            logger: { debug() {}, info() {}, warn() {}, error() {} } },
         } as never,
         complete() {},
       }),
@@ -517,6 +533,7 @@ describe('Discord Channels as a first-class Automation Event source', () => {
         sourceContractVersion: 1,
         sourceConfig: { v: 1, applicationId: APPLICATION_ID, channelId: CHANNEL_ID },
         displayLabel: '#deploys',
+        webhookDelivery: 'disabled',
       });
 
       // A declared hint before startup must leave the initial census intact.
@@ -610,7 +627,6 @@ describe('Discord Channels as a first-class Automation Event source', () => {
     expect(eventErrors).toEqual([]);
     expect(coreActionIds).toEqual(expect.arrayContaining([
       'provider/connections-list-v1',
-      'provider/connection-read-v1',
       'provider/observation-ingest-v1',
     ]));
     expect(http.openWebSocket).toHaveBeenCalledWith(
@@ -621,13 +637,14 @@ describe('Discord Channels as a first-class Automation Event source', () => {
     expect(observationIngests).toHaveLength(2);
     expect(observationIngests[0]).toEqual({
       connectionId: 'connection-1',
+      authorityEpoch: 7,
       entry: {
         observation: {
           kind: 'fullText',
           observation: expect.objectContaining({
             occurrenceId: `discord:message:${MESSAGE_ID}`,
             message: expect.objectContaining({
-              text: '<@999888777666555444> please triage the failing deploy',
+              text: 'please triage the failing deploy',
             }),
           }),
         },
@@ -640,7 +657,7 @@ describe('Discord Channels as a first-class Automation Event source', () => {
             channelId: CHANNEL_ID,
             channelKind: 'shared',
             messageId: MESSAGE_ID,
-            text: '<@999888777666555444> please triage the failing deploy',
+            text: 'please triage the failing deploy',
             textTruncated: false,
             addressingEvidence: 'directIntegrationMention',
             contentProvenance: 'original',

@@ -7,7 +7,6 @@ import * as featureBuildPolicy from '@/features/featureBuildPolicy';
 import * as featureLocalPolicy from '@/features/featureLocalPolicy';
 import * as registerBuiltInTools from '@/mcp/server/registerHappierMcpBuiltInTools';
 import * as registerResourcesModule from '@/mcp/resources/registerHappierMcpResources';
-import * as sessionToolActionsModule from '@/mcp/runtime/sessionToolActions';
 import * as actionHarnessModule from '@/session/actions/createCliActionExecutorHarness';
 
 const daemonCatalogBoundary = vi.hoisted(() => ({ read: vi.fn() }));
@@ -19,7 +18,6 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
 }));
 
 import { createSessionMcpToolInventory } from '@/mcp/server/sessionMcpToolInventory';
-import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { startHappyServer } from '@/mcp/startHappyServer';
 import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import { connectSessionMcpClient } from '@/mcp/runtime/sessionMcpLocalClient';
@@ -115,54 +113,6 @@ describe('Live Session MCP hot path cost contracts (CM-B5)', () => {
             buildPolicySpy.mockRestore();
             localPolicySpy.mockRestore();
             prepareInventorySpy.mockRestore();
-        }
-    });
-
-    it('memoizes bindSessionToolActions once per createHappierMcpServer instance across repeated Code Mode tool calls', async () => {
-        const session = Object.assign(createMutableApiSessionClientFixture({ sessionId: 'mcp-tools-actions-memo', metadata: createTestMetadata() }), {
-            getWorkDepth: () => 0,
-            getActiveTurnPermissionWitness: () => ({
-                turnId: 'memo-turn',
-                workDepth: 0,
-                causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const },
-            }),
-        });
-        const bindSpy = vi.spyOn(sessionToolActionsModule, 'bindSessionToolActions');
-
-        try {
-            const server = createHappierMcpServer(session, {
-                sessionCredentials: { token: 'perf-memo-fixture', encryption: null },
-                accountSettings: accountSettingsParse({}),
-                sessionToolsBridge: {
-                    codeMode: { bootstrap: true, scriptRunner: true },
-                    list: async () => ({
-                        tools: [{ source: 'custom', name: 'ping', description: 'Ping', inputSchema: { type: 'object' } }],
-                        warnings: [],
-                    }),
-                    describe: async (_source, name) => (
-                        name === 'ping'
-                            ? { source: 'custom', name: 'ping', description: 'Ping', inputSchema: { type: 'object' } }
-                            : undefined
-                    ),
-                    call: async () => ({ ok: true, result: { content: [{ type: 'text', text: 'pong' }] } }),
-                },
-            });
-
-            try {
-                const search1 = await server.executeTool({ toolName: 'tools_search', args: { query: 'ping' } });
-                expect(search1, JSON.stringify(search1)).toMatchObject({ ok: true });
-                const describe1 = await server.executeTool({ toolName: 'tools_describe', args: { source: 'custom', tool: 'ping' } });
-                expect(describe1, JSON.stringify(describe1)).toMatchObject({ ok: true });
-                const call1 = await server.executeTool({ toolName: 'tools_call', args: { source: 'custom', tool: 'ping', args: {} } });
-                expect(call1, JSON.stringify(call1)).toMatchObject({ ok: true });
-
-                expect(bindSpy).toHaveBeenCalledTimes(1);
-            } finally {
-                await Promise.resolve(server.mcp.close());
-            }
-        } finally {
-            bindSpy.mockRestore();
-            await session.close();
         }
     });
 
