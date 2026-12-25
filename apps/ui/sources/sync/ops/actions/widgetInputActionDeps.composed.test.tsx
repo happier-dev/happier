@@ -360,6 +360,7 @@ it('repairs a shared mounted viewer purpose through the Account catalog without 
             properties: { service: { type: 'object', properties: { pluginId: { type: 'string' }, localId: { type: 'string' } }, required: ['pluginId', 'localId'], additionalProperties: false },
                 accountId: { type: 'string' } }, additionalProperties: false } }, additionalProperties: false } }),
             resources: [consumer], connectedAccountPurposeBindings: [{ path: 'connection', purpose: 'read', consumer }] };
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const rawProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
             installedPackagesById: { [surface.pluginId]: { ...widgetInstalledPackage(surface.pluginId, 'Recovery'), occurrenceId: 'current',
                 source: { kind: 'local', locator: `/plugins/${surface.pluginId}` } } },
@@ -376,14 +377,15 @@ it('repairs a shared mounted viewer purpose through the Account catalog without 
         });
         const projection = normalizePluginUiProjection(rawProjection);
         daemon.projections.set('machine', rawProjection);
-        storage.setState({ machines: { ...storage.getState().machines,
-            machine: createMachineFixture({ id: 'machine', activeAt: Date.now() }) } });
+        await publishMachineInventoryForTest({ serverId: connection.home.id, accountId: 'viewer' },
+            [createMachineFixture({ id: 'machine', activeAt: Date.now() })]);
         clearDaemonMergedProjectionCacheForTests();
         const descriptor = readWidgetDescriptor(projection, surface)!;
         const scope = { serverId: connection.home.id, accountId: 'viewer', owner: { kind: 'sessionBoard' as const, sessionId: 'shared' } };
         const instance = { v: 1 as const, id: 'shared', definition: { kind: 'installed' as const, surface }, bindings: { connection: { kind: 'viewer' as const, purpose: 'read' } } };
         let runtime = { pluginUiProjection: projection, pluginBrowserProjection: null,
-            connectedAccountProjection: readConnectedAccountDescriptorProjection(rawProjection), phase: 'current' as const, interactionEnabled: true,
+            connectedAccountProjection: readConnectedAccountDescriptorProjection(rawProjection), connectedAccountPurposeProjection: rawProjection,
+            phase: 'current' as const, interactionEnabled: true,
             machineId: 'machine', serverId: connection.home.id, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime() };
         applyConnectedAccountCatalogSnapshot({ serverId: scope.serverId, accountId: 'viewer' }, 'purposes', {
             status: 'ready', revision, record: { key: 'purposes', value: purposeBindings },
