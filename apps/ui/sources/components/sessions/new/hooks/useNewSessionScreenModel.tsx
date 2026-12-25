@@ -5955,8 +5955,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (checkoutCreationDraft?.kind === 'git_worktree') return { kind: 'new' as const, name: checkoutCreationDraft.displayName };
         const checkout = checkoutChipModel.options.find(option => option.id === checkoutChipModel.selectedOptionId);
         return checkout?.kind === 'linked_checkout' && checkout.checkoutKind === 'git_worktree'
-            ? { kind: 'existing' as const, name: checkout.path } : undefined;
-    }, [checkoutCreationDraft, checkoutChipModel]);
+            ? { kind: 'existing' as const, name: formatPathRelativeToHome(checkout.path, displayedMachineHomeDir ?? undefined) } : undefined;
+    }, [checkoutCreationDraft, checkoutChipModel, displayedMachineHomeDir]);
 
     return { ...buildNewSessionScreenVariantModel({
         creationReview: { draft: effectiveCurrentAuthoringDraft, serverId: targetServerId ?? null, teamCredentialPresentation,

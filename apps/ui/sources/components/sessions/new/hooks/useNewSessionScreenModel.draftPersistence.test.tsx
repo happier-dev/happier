@@ -4079,6 +4079,37 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(getCheckoutChipLabel(model)).toBe('newSession.checkout.noWorktree');
     });
 
+    it('names an existing worktree from the Machine\'s home folder, never by its full path', async () => {
+        searchParamsState.value = { machineId: 'machine-2', path: '/home/two/.worktrees/feature' };
+        persistedDraft.selectedWorkspaceId = null as any;
+        persistedDraft.selectedWorkspaceLocationId = null as any;
+        persistedDraft.selectedWorkspaceCheckoutId = null as any;
+        persistedDraft.checkoutCreationDraft = null;
+        repoSnapshotState.value = {
+            ...repoSnapshotState.value,
+            projectKey: 'machine-2:/home/two/.worktrees/feature',
+            repo: {
+                ...repoSnapshotState.value.repo,
+                rootPath: '/home/two/.worktrees/feature',
+                worktrees: [
+                    { path: '/home/two/repo', branch: 'main', isCurrent: false, isMain: true },
+                    { path: '/home/two/.worktrees/feature', branch: 'feature/demo', isCurrent: true },
+                ],
+            },
+        } as any;
+        const { useNewSessionScreenModel } = await useNewSessionScreenModelModulePromise;
+
+        let model: any = null;
+        function Probe() {
+            model = useNewSessionScreenModel();
+            return null;
+        }
+
+        await renderNewSessionProbe(Probe);
+
+        expect(model?.sessionIsolation?.worktree).toEqual({ kind: 'existing', name: '~/.worktrees/feature' });
+    });
+
     it('hydrates the selected path from the canonical directory route param', async () => {
         searchParamsState.value = {
             machineId: 'machine-2',
