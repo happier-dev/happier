@@ -259,6 +259,9 @@ export type WorkflowStepExecutor = (params: Readonly<{
   runId: string;
   reviewVerification?: ReviewVerificationScopeV1;
   source?: WorkflowAcceptedSnapshotV1['source'];
+  /** Where the step stands: `$root`, or the Workflow inside this one that holds it. */
+  sourceKey?: string;
+  frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
   automationCause?: AutomationRunCause;
   workflowApprovalProfileSource?: WorkflowMaterializedLeafV1['approvalProfileSource'];
   step: WorkflowStep;
@@ -4314,7 +4317,8 @@ async function executeStepBlock(
       } } : {}),
       runId: context.runId,
       ...(reviewVerification ? { reviewVerification } : {}),
-      source: context.source,
+      source: context.source, sourceKey: context.sourceKey,
+      ...(context.frozenChildrenSavedBy ? { frozenChildrenSavedBy: context.frozenChildrenSavedBy } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(selectedLeaf.approvalProfileSource ? { workflowApprovalProfileSource: selectedLeaf.approvalProfileSource } : {}),
       step: effectiveStep,

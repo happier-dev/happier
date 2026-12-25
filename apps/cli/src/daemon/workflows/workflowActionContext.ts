@@ -64,14 +64,17 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const unattendedSessionStartup = execution.sessionStartup === true
     && execution.automationCause !== undefined && execution.automationCause.kind !== 'manual';
   const personStarted = starter !== undefined && !unattendedSessionStartup;
-  const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
-    && (execution.approvalProfileId !== (execution.origin?.actionPolicy?.approvalProfileId ?? null)
-      || execution.origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true);
   const startApprovedBy = starter === undefined ? execution.origin?.startApprovedBy?.accountId : undefined;
   const ownerAccountId = starter?.requester.accountId ?? startApprovedBy;
   const { source, frozenChildrenSavedBy, origin } = execution;
-  const stepSavedByOwner = ownerAccountId !== undefined && source !== undefined
-    && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin }, execution.sourceKey, ownerAccountId);
+  const savedByOwner = (by?: 'person') => ownerAccountId !== undefined && source !== undefined
+    && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin }, execution.sourceKey, ownerAccountId, by);
+  const stepSavedByOwner = savedByOwner();
+  // The owner chose the profile when they saved it in the step or its Workflow. One their Agent saved is still a change.
+  const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
+    && !((approvalProfileSource === 'step' || approvalProfileSource === 'workflow') && savedByOwner('person'))
+    && (execution.approvalProfileId !== (origin?.actionPolicy?.approvalProfileId ?? null)
+      || origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true);
   const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
     ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
     : undefined);

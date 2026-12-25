@@ -187,7 +187,7 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   /** Explicit empty tool list enforced for tool-free decisionMode steps. */
   tools?: readonly [];
   signal?: AbortSignal;
-}> & Pick<Parameters<WorkflowStepExecutor>[0], 'source' | 'automationCause' | 'workflowApprovalProfileSource'>) => Promise<MaterializedWorkflowSessionConversation>;
+}> & Pick<Parameters<WorkflowStepExecutor>[0], 'source' | 'sourceKey' | 'frozenChildrenSavedBy' | 'automationCause' | 'workflowApprovalProfileSource'>) => Promise<MaterializedWorkflowSessionConversation>;
 
 /** Installed original Session startup custody, never an alternate creator. */
 export type WorkflowSessionStartup = (input: Readonly<{
@@ -249,7 +249,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
 }>): CreateFreshWorkflowSessionConversation {
   const isCurrentHome = (serverId: string) => serverId === deps.serverId || serverId === deps.serverIdentityId
     || isServerProfileHomeIdentity(deps.serverId, serverId);
-  return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, automationCause, workflowApprovalProfileSource, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     if (workspace.machineId !== deps.machineId) {
       throw new WorkflowSessionCompositionError('target_unavailable');
@@ -345,7 +345,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     const buildStartupContext = async (role?: typeof frozenRole): Promise<ActionExecutorContext> => {
       return await deps.action!.buildContext({ runId: deps.originRunId, authorization: startupAuthorization!,
         workDepth: deps.workDepth, workspace, sessionStartup: true, ...(acceptedOrigin ? { origin: acceptedOrigin } : {}),
-        ...(source ? { source } : {}), ...(automationCause ? { automationCause } : {}),
+        ...(source ? { source } : {}), ...(sourceKey ? { sourceKey } : {}), ...(frozenChildrenSavedBy ? { frozenChildrenSavedBy } : {}),
+        ...(automationCause ? { automationCause } : {}),
         ...(workflowApprovalProfileSource ? { workflowApprovalProfileSource } : {}),
         ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
         ...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
@@ -1625,6 +1626,8 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         creationKey: `workflow:${params.runId}:${params.invocationRecordId ?? params.invocation.logicalInvocationRecordId}`,
         startupAuthorization: params.authorization,
         ...(params.source ? { source: params.source } : {}),
+        ...(params.sourceKey ? { sourceKey: params.sourceKey } : {}),
+        ...(params.frozenChildrenSavedBy ? { frozenChildrenSavedBy: params.frozenChildrenSavedBy } : {}),
         ...(params.automationCause ? { automationCause: params.automationCause } : {}),
         ...(params.workflowApprovalProfileSource ? { workflowApprovalProfileSource: params.workflowApprovalProfileSource } : {}),
         ...(params.origin ? { origin: params.origin } : {}),

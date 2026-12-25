@@ -1288,6 +1288,12 @@ describe('workflow Session step executor', () => {
       review: 'none', fromWebhook: true, startCause: 'manual', freshOnly: true },
     { name: 'GitHub webhook alternate profile pauses before fresh Session startup', approvalProfileId: 'builtin:full-trust',
       review: 'approve', fromWebhook: true, freshOnly: true },
+    { name: 'GitHub webhook starts a Session under the profile the person saved in the step', approvalProfileId: 'builtin:full-trust',
+      review: 'none', fromWebhook: true, freshOnly: true, savedBy: 'person' },
+    { name: 'schedule starts a Session under the profile the person saved in the step', approvalProfileId: 'builtin:full-trust',
+      review: 'none', fromWebhook: true, startCause: 'schedule', freshOnly: true, savedBy: 'person' },
+    { name: 'GitHub webhook asks about a profile an Agent saved in the step', approvalProfileId: 'builtin:full-trust',
+      review: 'approve', fromWebhook: true, freshOnly: true, savedBy: 'agent' },
     { name: 'GitHub webhook delivers to its existing Session and holds a direct changing Action', approvalProfileId: undefined,
       review: 'approve', fromWebhook: true },
     { name: 'GitHub webhook without a written choice still asks in Run Again', approvalProfileId: undefined,
@@ -1324,6 +1330,8 @@ describe('workflow Session step executor', () => {
     const replaySource = 'replay' in testCase ? testCase.replay : undefined;
     const replayProfileSource = replaySource === 'no_choice' ? 'outside_start' : replaySource;
     const startCause = 'startCause' in testCase ? testCase.startCause : undefined;
+    const savedBy = 'savedBy' in testCase ? testCase.savedBy : undefined;
+    const savedWorkflow = replaySource !== undefined || savedBy !== undefined;
     const allowingTrigger = 'allowingTrigger' in testCase;
     let triggerProfile = replaySource === 'trigger' ? 'builtin:external_restricted' : explicitProfiles?.trigger;
     const artifactProfiles = allowingTrigger ? await import('@happier-dev/protocol/actions/approvalProfileArtifactV1') : undefined;
@@ -1401,10 +1409,10 @@ describe('workflow Session step executor', () => {
       if (url.endsWith('/v1/artifacts/read')) return artifactReadResponse(body, id => artifacts.get(id) ?? null);
       if (url.endsWith('/v1/artifacts')) {
         const id = String(body.id);
-        artifacts.set(id, { ...body, id, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain',
+        artifacts.set(id, { ...body, id, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain', bodyWrittenBy: 'account-1',
           headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         if (id !== replayDefinitionId && (!artifactProfiles || body.kind !== artifactProfiles.APPROVAL_PROFILE_ARTIFACT_KIND_V1)) {
-          if (!replaySource && artifacts.size === 1) publish(id);
+          if (!replaySource && artifacts.size === (savedWorkflow ? 2 : 1)) publish(id);
           else publishActionReview(id);
         }
         return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
@@ -1584,7 +1592,7 @@ describe('workflow Session step executor', () => {
         ]),
       ] };
       const definitions = await (async () => {
-        if (!replaySource) return;
+        if (!savedWorkflow) return;
         const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const { createWorkflowDefinitionActions } = await import('@/session/actions/workflowDefinitions');
         const definitions = createWorkflowDefinitionActions({ artifactStore: createAccountArtifactStore({ credentials,
@@ -1593,7 +1601,8 @@ describe('workflow Session step executor', () => {
         await definitions.create(WorkflowDefinitionCreateRequestV1Schema.parse({
           definitionId: replayDefinitionId, definition, metadata: { title: 'Webhook replay' },
         }),
-          undefined, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+          undefined, { surface: 'ui', authority: savedBy === 'agent' ? 'account_automation' : 'present_user',
+            runtimeAccountId: 'account-1', actionCaller: { kind: 'host' } });
         return definitions;
       })();
       if (replaySource && definitions) replayWebhookRun = async () => {
@@ -1987,8 +1996,8 @@ describe('workflow Session step executor', () => {
           definition: { v: 1, sourceInstanceId: event.sourceInstanceId, displayLabel: 'GitHub push', filter: null,
             maximumObservationAgeMs: 60_000, sourceConfig: {}, defaultApprovalProfileId: triggerProfile },
         })) } : {}),
-        ...(replaySource ? { workflowDefinitionId: replayDefinitionId } : {}),
-        definitionEnvelope: JSON.stringify({ t: 'plain', v: { ...(replaySource ? { workflowTarget: { workflowDefinitionId: replayDefinitionId,
+        ...(savedWorkflow ? { workflowDefinitionId: replayDefinitionId } : {}),
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: { ...(savedWorkflow ? { workflowTarget: { workflowDefinitionId: replayDefinitionId,
             owner: { kind: 'account', accountId: 'account-1' } } } : { inlineDefinition: definition }),
           ...(freshOnly ? { approvalProfileId: 'builtin:apply-safe' } : {}),
           workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } }),
@@ -2078,7 +2087,7 @@ describe('workflow Session step executor', () => {
       await expect(pending).resolves.toMatchObject({ state: 'succeeded' });
       expect(launches).toHaveLength(1);
       expect(launches[0]?.approvalProfileId).toBe(approvalProfileId);
-      expect(artifacts.size).toBe(review === 'approve' ? 1 : 0);
+      expect(artifacts.size).toBe((review === 'approve' ? 1 : 0) + (savedWorkflow ? 1 : 0));
       return;
     }
     if ('fromWebhook' in testCase) {

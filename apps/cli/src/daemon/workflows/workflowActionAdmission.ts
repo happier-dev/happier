@@ -131,15 +131,16 @@ export function projectWorkflowTriggerEventInvocationBinding(
  * Whether a step is its owner's own: they or their Agent saved the version, and the person didn't set the trigger to Ask.
  * Somebody else with access may have changed a shared Workflow or a repository file. A Workflow inside this one gets its
  * values from the Workflows around it, so its steps count only when the owner or their Agent saved all of them.
+ * `by: 'person'` asks whether the owner saved it themselves; a version whose writer nobody noted isn't.
  */
 export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1, 'source' | 'frozenChildrenSavedBy' | 'origin'>,
-  sourceKey: string | undefined, ownerAccountId: string): boolean {
+  sourceKey: string | undefined, ownerAccountId: string, by?: 'person'): boolean {
   const { source, frozenChildrenSavedBy } = accepted;
   if (source.kind === 'repo' || accepted.origin?.triggerAsks) return false;
   const savedBy = source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
     : source.kind === 'inline' && source.sourceArtifactId !== undefined ? source.sourceSavedBy ?? null : undefined;
   const children = sourceKey === '$root' ? [] : frozenChildrenSavedBy === undefined ? [null] : Object.values(frozenChildrenSavedBy);
-  return isWorkflowVersionOfOwnerV1([...(savedBy === undefined ? [] : [savedBy]), ...children], ownerAccountId);
+  return isWorkflowVersionOfOwnerV1([...(savedBy === undefined && !by ? [] : [savedBy]), ...children], ownerAccountId, by);
 }
 
 /**

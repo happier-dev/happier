@@ -1259,7 +1259,8 @@ Fresh Workflow Session birth requires the installed startup Action context and
 prepares `session.spawn_new` once before creating the Session. An unattended
 start carries its accepted cause, Account attribution and approval Profile choice
 into that Action. When the selected Profile differs from the admitted default,
-review settles before launch. A person's Run Now retains its direct admission.
+review settles before launch, unless the Run's owner saved that Profile in the
+step or its Workflow themselves. A person's Run Now retains its direct admission.
 Discussion model birth reuses its reservation's Workflow context. Missing
 admission context is refused as `approval_context_unavailable` and cannot fall
 through to direct creation. Recovery observes an already admitted startup

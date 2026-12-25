@@ -6,6 +6,7 @@ import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/pro
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { materializeWorkflowAcceptedSnapshotV1, readWorkflowAcceptedActionStartDepthV1, readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { WorkflowAcceptedAuthorizationV1Schema, WorkflowAcceptedOriginV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { AutomationTriggerIdSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol';
 import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 
 describe('retained Workflow authority at local Action execution', () => {
@@ -48,6 +49,52 @@ describe('retained Workflow authority at local Action execution', () => {
       approvalProfileId: 'picked', approvalProfileTeamOrGroupDerived: false, approvalProfileChange: true });
     expect(buildWorkflowActionContext({ ...execution, approvalProfileId: null })).toMatchObject({
       approvalProfileId: null, approvalProfileTeamOrGroupDerived: false });
+  });
+  describe('a profile saved in the Workflow of a Run that a trigger started', () => {
+    const triggerId = AutomationTriggerIdSchema.parse('trigger');
+    const own = { kind: 'person' as const, accountId: 'owner' };
+    const agent = { kind: 'agent' as const, accountId: 'owner', sessionId: 'session' };
+    const other = { kind: 'person' as const, accountId: 'member' };
+    const asks = (change: Partial<Parameters<typeof buildWorkflowActionContext>[0]>, savedBy: typeof own | typeof agent | null = own) =>
+      buildWorkflowActionContext({ runId: 'run', sourceKey: '$root', sessionStartup: true,
+        source: { kind: 'automation', automationId: 'automation', definitionId: 'saved', revision: { headerVersion: 1, bodyVersion: 1 }, savedBy },
+        authorization: WorkflowAcceptedAuthorizationV1Schema.parse({ admittedPermissionCeiling: 'default', principal: { kind: 'host' } }),
+        origin: WorkflowAcceptedOriginV1Schema.parse({ kind: 'direct', actionPolicy: { authority: 'account_automation' },
+          authenticatedStarterV1: { requestRef: 'run', requester: { serverId: 'home', accountId: 'owner' } } }),
+        automationCause: { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt: 1,
+          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+          evidence: { scheduledFor: 1 } },
+        approvalProfileId: 'builtin:full-trust', workflowApprovalProfileSource: 'step', ...change }).approvalProfileChange === true;
+
+    it.each(['step', 'workflow'] as const)('is the person’s own choice in the %s', workflowApprovalProfileSource => {
+      expect(asks({ workflowApprovalProfileSource })).toBe(false);
+      expect(asks({ workflowApprovalProfileSource }, agent)).toBe(true);
+      expect(asks({ workflowApprovalProfileSource }, other)).toBe(true);
+      expect(asks({ workflowApprovalProfileSource }, null)).toBe(true);
+    });
+    it('is the person’s own choice inside another Workflow only when they saved all of them', () => {
+      expect(asks({ sourceKey: 'child', frozenChildrenSavedBy: { child: own } })).toBe(false);
+      expect(asks({ sourceKey: 'child', frozenChildrenSavedBy: { child: agent } })).toBe(true);
+      expect(asks({ sourceKey: 'child', frozenChildrenSavedBy: { child: own, around: other } })).toBe(true);
+      expect(asks({ sourceKey: 'child', frozenChildrenSavedBy: { child: own } }, agent)).toBe(true);
+      expect(asks({ sourceKey: 'child' })).toBe(true);
+    });
+    it('asks when the person set the trigger to ask', () => {
+      expect(asks({ origin: WorkflowAcceptedOriginV1Schema.parse({ kind: 'direct', triggerAsks: true, actionPolicy: { authority: 'account_automation' },
+        authenticatedStarterV1: { requestRef: 'run', requester: { serverId: 'home', accountId: 'owner' } } }) })).toBe(true);
+    });
+    it('asks when only a Team default brings the profile, although the person saved the Workflow', () => {
+      const teamDefault = WorkflowAcceptedOriginV1Schema.parse({ kind: 'direct', actionPolicy: { authority: 'account_automation',
+        approvalProfileId: 'builtin:full-trust', approvalProfileTeamOrGroupDerived: true },
+        authenticatedStarterV1: { requestRef: 'run', requester: { serverId: 'home', accountId: 'owner' } } });
+      expect(asks({ origin: teamDefault, workflowApprovalProfileSource: undefined })).toBe(true);
+      expect(asks({ origin: teamDefault, workflowApprovalProfileSource: 'step' })).toBe(false);
+    });
+    it('asks when nobody chose it in the Workflow, or when nobody knows who wrote it', () => {
+      expect(asks({ workflowApprovalProfileSource: undefined })).toBe(true);
+      expect(asks({ workflowApprovalProfileSource: 'trigger' })).toBe(true);
+      expect(asks({ source: { kind: 'automation', automationId: 'inline' } })).toBe(true);
+    });
   });
   it('keeps the original restricted PAT grant effective after accepted-context serialization', async () => {
     const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
