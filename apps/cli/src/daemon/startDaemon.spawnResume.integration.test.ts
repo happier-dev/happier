@@ -2709,7 +2709,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       delegateToActual(vi.mocked(heartbeat.startDaemonHeartbeatLoop), actualHeartbeat.startDaemonHeartbeatLoop);
     }
     delegateToActual(vi.mocked(catalog.getVendorResumeSupport), actualCatalog.getVendorResumeSupport);
-    if (isNonceReplay || isCommittedBindingExit) {
+    if (isNonceReplay || isCommittedBindingExit || isHeartbeatExit) {
       const actualProcessState = await vi.importActual<typeof import('./processRunState')>('./processRunState');
       delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, actualProcessState.readProcessRunState);
     }
