@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { watch } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createRuntimeSnapshotFixture, runNode } from './testkit/runtime_snapshot_testkit.mjs';
@@ -25,11 +25,11 @@ test('shared QA start composes a local daemon snapshot independently of its Darw
   const producer = join(storageDir, 'producer');
   const consumer = join(storageDir, 'qa');
   const source = join(root, 'source');
-  const launcher = join(source, 'apps/stack/bin/hstack-exec');
+  const launcher = join(root, 'bin/ssh');
   await mkdir(dirname(launcher), { recursive: true });
   // The process/SSH boundary reports observed hosts; placement and snapshot
   // admission remain real beneath the public start command.
-  await writeFile(launcher, '#!/bin/sh\ncase "$*" in *--target=mac-host*) printf \'HSTACK_QA_HOST={"platform":"darwin","arch":"arm64","remote":true}\\n\' ;; *) printf \'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true}\\n\'; printf \'[preferred-execution] selected worker (load=0.1)\\n\' >&2 ;; esac\n');
+  await writeFile(launcher, '#!/bin/sh\ncase "$*" in *mac-host*) echo "Darwin arm64" ;; *) printf "Linux x86_64\\n8000000\\n" ;; esac\n');
   await chmod(launcher, 0o755);
   const server = await writeManagedRuntimeSnapshotLayout({ stackDir: producer, snapshotId: 'darwin-server', target: { platform: 'darwin', arch: 'arm64' } });
   await writeManagedRuntimeSnapshotLayout({ stackDir: producer, snapshotId: 'linux-daemon', target: { platform: process.platform, arch: process.arch } });
@@ -44,7 +44,7 @@ test('shared QA start composes a local daemon snapshot independently of its Darw
   const res = await runNode([join(rootDir, 'scripts/run.mjs'), '--json', '--runtime'], { cwd: rootDir, env: {
     ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: root }), HAPPIER_STACK_STACK: 'qa', HAPPIER_STACK_STORAGE_DIR: storageDir,
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_ENV_FILE: join(consumer, 'env'),
-    HAPPIER_STACK_REPO_DIR: source, HAPPIER_STACK_DAEMON_AUTOSTART: '1',
+    HAPPIER_STACK_REPO_DIR: source, HAPPIER_STACK_DAEMON_AUTOSTART: '1', PATH: `${dirname(launcher)}${delimiter}${process.env.PATH}`,
   } });
   assert.equal(res.code, 0, res.stderr);
   const result = JSON.parse(res.stdout);
@@ -186,9 +186,9 @@ test('source QA with local server honors its pinned remote daemon instead of sta
   const source = join(root, 'source');
   const consumer = join(storageDir, 'qa');
   const producer = join(storageDir, 'producer');
-  const launcher = join(source, 'apps/stack/bin/hstack-exec');
+  const launcher = join(root, 'bin/ssh');
   await mkdir(dirname(launcher), { recursive: true });
-  await writeFile(launcher, '#!/bin/sh\nprintf \'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true}\\n\'\n');
+  await writeFile(launcher, '#!/bin/sh\nprintf "Linux x86_64\\n8000000\\n"\n');
   await chmod(launcher, 0o755);
   await mkdir(consumer, { recursive: true });
   await mkdir(producer, { recursive: true });
@@ -200,7 +200,7 @@ test('source QA with local server honors its pinned remote daemon instead of sta
   const result = await runNode([join(rootDir, 'scripts/run.mjs'), '--json', '--runtime=source', '--no-ui'], { cwd: rootDir, env: {
     ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: root }), HAPPIER_STACK_STACK: 'qa', HAPPIER_STACK_STORAGE_DIR: storageDir,
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_ENV_FILE: join(consumer, 'env'),
-    HAPPIER_STACK_REPO_DIR: source, HAPPIER_STACK_DAEMON: '1',
+    HAPPIER_STACK_REPO_DIR: source, HAPPIER_STACK_DAEMON: '1', PATH: `${dirname(launcher)}${delimiter}${process.env.PATH}`,
   } });
   assert.equal(result.code, 0, result.stderr);
   const preview = JSON.parse(result.stdout);

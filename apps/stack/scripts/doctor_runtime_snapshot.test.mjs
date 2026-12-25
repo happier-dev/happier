@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { appendFile, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createRuntimeSnapshotFixture, runNode } from './testkit/runtime_snapshot_testkit.mjs';
@@ -190,17 +190,18 @@ test('doctor accepts the selected foreign server-only shared database snapshot',
     runtimePlacement: { server: { mode: 'prefer-target', target: 'mac' }, daemon: { mode: 'local' } },
     commandExecution: { mode: 'local' },
   }));
-  // Replace the external native executor's host observation, while doctor,
+  // Replace the external ssh process, while doctor,
   // placement policy and snapshot validation continue through their real owners.
-  await mkdir(join(fixture.root, 'apps/stack/bin'), { recursive: true });
-  const executorPath = join(fixture.root, 'apps/stack/bin/hstack-exec');
-  await writeFile(executorPath, '#!/bin/sh\nprintf \'HSTACK_QA_HOST={"platform":"darwin","arch":"arm64","remote":true}\\n\'\n');
+  await mkdir(join(fixture.root, 'bin'), { recursive: true });
+  const executorPath = join(fixture.root, 'bin/ssh');
+  await writeFile(executorPath, '#!/bin/sh\necho "Darwin arm64"\n');
   await chmod(executorPath, 0o755);
   const res = await runNode([join(rootDir, 'scripts', 'doctor.mjs'), '--runtime', '--json'], {
     cwd: rootDir,
     env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
-      HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'), HAPPIER_STACK_REPO_DIR: fixture.root },
+      HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'), HAPPIER_STACK_REPO_DIR: fixture.root,
+      PATH: `${join(fixture.root, 'bin')}${delimiter}${process.env.PATH}` },
   });
   assert.equal(res.code, 0, res.stderr);
   const parsed = JSON.parse(res.stdout);

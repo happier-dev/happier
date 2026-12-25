@@ -10,6 +10,7 @@ import { createStackHappierCliCommandFixture } from '../testkit/stack_happier_cl
 import { buildStackHarnessEnv, writeFakeBin } from '../testkit/core/fake_bin_harness.mjs';
 import { runNodeCapture } from '../testkit/stack_script_command_testkit.mjs';
 import { resolveRemoteStackStatePaths, resolveRemoteServerRuntimeConfig } from '../utils/dev_targets/remote_commands.mjs';
+import { SOURCE_SERVER_READY_LINE } from '../utils/dev_targets/runtime_observer.mjs';
 import { startStackDevTargets } from '../utils/dev_targets/supervisor.mjs';
 import { resolveDevTargetMutagenRuntime } from '../utils/dev_targets/mutagen_runtime.mjs';
 import { renderMutagenProject, resolveMutagenSessionName } from '../utils/dev_targets/mutagen_project.mjs';
@@ -152,7 +153,7 @@ test(`retained auth bootstrap ${configured ? 'uses controller placement before n
       import { writeFile } from 'node:fs/promises';
       import { loadControlledRuntimeConfig } from ${JSON.stringify(new URL('../utils/dev_targets/service_placement.mjs', import.meta.url).href)};
       const loaded = await loadControlledRuntimeConfig({ stackName: ${JSON.stringify(f.stackName)}, env: process.env }, {
-        runCaptureResult: async () => ({ ok: true, out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true,"unreservedMemoryKiB":14000000}\\n', err: '' }),
+        runCaptureResult: async () => ({ ok: true, out: 'Linux x86_64\\n14000000\\n', err: '' }),
       });
       await writeFile(${JSON.stringify(bootstrapPath)}, JSON.stringify({ path: loaded.path,
         targets: loaded.config.targets.map(target => target.name), daemon: loaded.config.runtimePlacement.daemon,
@@ -220,7 +221,7 @@ test('retained bootstrap reaches real guided recovery through the controller-sta
       import { loadControlledRuntimeConfig } from ${JSON.stringify(new URL('../utils/dev_targets/service_placement.mjs', import.meta.url).href)};
       import { resolveStackDaemonStartRequested } from ${JSON.stringify(new URL('../utils/auth/daemon_gate.mjs', import.meta.url).href)};
       await loadControlledRuntimeConfig({ stackName: ${JSON.stringify(f.stackName)}, env: process.env }, {
-        runCaptureResult: async () => ({ ok: true, out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true,"unreservedMemoryKiB":14000000}\\n', err: '' }),
+        runCaptureResult: async () => ({ ok: true, out: 'Linux x86_64\\n14000000\\n', err: '' }),
       });
       const daemon = resolveStackDaemonStartRequested({ env: process.env, noDaemon: process.argv.includes('--no-daemon') });
       await writeFile(${JSON.stringify(bootstrapPath)}, JSON.stringify({ daemon }));
@@ -377,6 +378,9 @@ test(`retained source start ${signedIn ? 'accepts target re-login with a revoked
     } else {
       await writeFile(f.authPath(f.stackCliHome), JSON.stringify({ token: f.fresh }));
     }
+    // The Stack exists on its own computer: the worker's readiness check runs there.
+    await mkdir(f.paths.stackBaseDir, { recursive: true });
+    await writeFile(join(f.paths.stackBaseDir, 'env'), '');
     let accepted = 0;
     let refused = 0;
     const server = createServer((request, response) => {
@@ -428,6 +432,7 @@ test(`retained source start ${signedIn ? 'accepts target re-login with a revoked
         if (command.includes('runtime_identity_missing')) return { code: 0, out: JSON.stringify({
           startedAt: new Date().toISOString(), sourceUi: 'disabled', sourceRuntimeIdentities: {
             server: { selected: 'fixture-source', loaded: 'fixture-source' } } }) };
+        if (command.includes('--check-placement')) return { code: 0, out: JSON.stringify({ retainedRemoteData: true }) };
         return { code: 0 };
       },
       runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
@@ -436,6 +441,11 @@ test(`retained source start ${signedIn ? 'accepts target re-login with a revoked
         let finish;
         const child = { ...input, exitCode: null, completion: new Promise(resolve => { finish = resolve; }) };
         child.finish = () => { child.exitCode = 0; finish({ code: 0 }); };
+        // SSH confirms the tunnel; the worker then says that its Server answers.
+        const line = input.args.includes('-N')
+          ? { stream: 'stderr', line: 'debug1: Entering interactive session.' }
+          : { stream: 'stdout', line: SOURCE_SERVER_READY_LINE };
+        queueMicrotask(() => input.onLine(line));
         return child;
       },
       stopProcess: async child => child.finish(), waitForProcess: child => child.completion,

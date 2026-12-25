@@ -162,8 +162,8 @@ test('new QA stacks seed configured producer QA placement without moving develop
     assert.equal(env.HAPPIER_STACK_EXPO_SOURCE_STACK, producer);
     // The only mocked boundary is the remote host observation process.
     const boundaries = { runCaptureResult: async (_command, args) => {
-      assert.ok(args.includes('--target=qa-host'));
-      return { ok: true, out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true,"unreservedMemoryKiB":16000000}\n', err: '' };
+      assert.ok(args.includes('qa-host'));
+      return { ok: true, out: 'Linux x86_64\n16000000\n', err: '' };
     } };
     const resolved = await resolveControlledRuntimePlacement({ stackName: name, stackBaseDir: join(fixture.storageDir, name), sourceDir: repoDir, env }, boundaries);
     assert.equal(resolved.target.name, 'qa-host');

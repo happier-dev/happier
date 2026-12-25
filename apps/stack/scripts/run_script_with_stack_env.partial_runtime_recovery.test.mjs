@@ -5,7 +5,7 @@ import http from 'node:http';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
@@ -61,6 +61,16 @@ async function withListeningServer() {
   };
 }
 
+/** A background start waits for its daemon only when the Stack has credentials for its Server. */
+async function signedInStack(dir, serverUrl) {
+  const cliHomeDir = join(dir, 'cli');
+  const env = { HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir };
+  const { serverScopedPath } = resolveStackCredentialPaths({ cliHomeDir, serverUrl, env });
+  await mkdir(dirname(serverScopedPath), { recursive: true });
+  await writeFile(serverScopedPath, 'fixture-credential', 'utf8');
+  return env;
+}
+
 async function reserveUnusedPort() {
   const listener = await withListeningServer();
   const port = listener.port;
@@ -96,7 +106,7 @@ test('background readiness waits for canonical owned-server publication after he
   };
   await assert.rejects(waitForBackgroundStackReadiness({ ...readiness, timeoutMs: 30 }),
     { code: 'ESTACKREADINESSPENDING' }, 'healthy HTTP must not precede owned-process publication');
-  assert.equal(healthProbes, 1, 'publication waiting does not repeatedly probe healthy HTTP');
+  assert.equal(healthProbes, 0, 'HTTP is asked only once an owned process is published');
 
   // Adoption has no wrapper: its canonical listener publication is sufficient.
   await recordStackRuntimeServerActivation(runtimeStatePath, {
@@ -517,7 +527,7 @@ test('background readiness gives daemon publication a full bounded budget after 
     await waitForBackgroundStackReadiness({
       stackName: 'slow-server-then-daemon',
       scriptPath: 'run.mjs',
-      env: {},
+      env: await signedInStack(temp.dir, 'http://127.0.0.1:1'),
       runtimeStatePath,
       internalServerUrl: 'http://127.0.0.1:1',
       timeoutMs: 500,
@@ -573,7 +583,7 @@ test('background readiness waits for canonical server health after a maintenance
     await waitForBackgroundStackReadiness({
       stackName: 'maintenance-then-healthy',
       scriptPath: 'run.mjs',
-      env: {},
+      env: await signedInStack(temp.dir, `http://127.0.0.1:${port}`),
       runtimeStatePath,
       internalServerUrl: `http://127.0.0.1:${port}`,
       timeoutMs: 1_000,
@@ -604,7 +614,7 @@ test('background readiness gives a late-observed CLI preparation its bounded pha
     await waitForBackgroundStackReadiness({
       stackName: 'late-cli-preparation',
       scriptPath: 'dev.mjs',
-      env: {},
+      env: await signedInStack(temp.dir, 'http://127.0.0.1:1'),
       runtimeStatePath,
       internalServerUrl: 'http://127.0.0.1:1',
       timeoutMs: 500,
@@ -1425,7 +1435,7 @@ test('partial runtime recovery refuses to adopt an occupied foreign backend port
         rootDir,
         stackName,
         scriptPath: 'dev.mjs',
-        args: ['--no-server', '--no-ui', '--mobile', '--no-browser', '--no-daemon'],
+        args: ['--no-ui', '--mobile', '--no-browser', '--no-daemon'],
       }),
       /cannot recover.*backend.*stack-owned/i,
     );
@@ -1574,6 +1584,13 @@ test(`local source start ${JSON.stringify(selection)}${recorded ? '' : ' (first 
         'HAPPIER_STACK_DAEMON=0',
       ].join('\n') + '\n', 'utf8'),
     ]);
+
+    // A source start selects a revision of the pnpm workspace.
+    await writeFile(join(rootDir, 'pnpm-workspace.yaml'), 'packages: []\n', 'utf8');
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Lane', '-c', 'user.email=lane@example.invalid', ...args], { cwd: rootDir });
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'fixture');
 
     const start = () => runStackScriptWithStackEnv({
       rootDir,

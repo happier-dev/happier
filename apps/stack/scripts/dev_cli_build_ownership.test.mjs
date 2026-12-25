@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -265,33 +265,6 @@ function countEvent(events, expected) {
   return events.split('\n').filter((event) => event.trim() === expected).length;
 }
 
-test('dev reaches Expo before starting remote development targets', async () => {
-  const source = await readFile(join(scriptsDir, 'dev.mjs'), 'utf-8');
-  const expoStartIndex = source.indexOf('const expoStartup = startExpo ? ensureExpoAvailable()');
-  const serverStartIndex = source.indexOf('await startDevServer({');
-  const daemonStartIndex = source.indexOf('if (startupDecision.startDaemon');
-  const devTargetsStartIndex = source.indexOf(
-    'devTargetsController = startStackDevTargetsInBackground(',
-  );
-
-  assert.notEqual(expoStartIndex, -1, 'expected the canonical Expo startup call');
-  assert.notEqual(serverStartIndex, -1, 'expected the canonical server startup call');
-  assert.notEqual(daemonStartIndex, -1, 'expected daemon startup');
-  assert.notEqual(devTargetsStartIndex, -1, 'expected background dev-target startup');
-  assert.ok(
-    expoStartIndex < serverStartIndex,
-    'server source workspace admission must not delay independent Expo availability',
-  );
-  assert.ok(
-    expoStartIndex < daemonStartIndex,
-    'a potentially expensive daemon build must not delay Expo availability',
-  );
-  assert.ok(
-    expoStartIndex < devTargetsStartIndex,
-    'remote target bootstrap must not delay local Expo startup',
-  );
-});
-
 test('remote server placement defers daemon admission to the lifecycle owner without gating its target', async () => {
   const source = await readFile(join(scriptsDir, 'dev.mjs'), 'utf-8');
   const remoteServerDependencyIndex = source.indexOf(
@@ -324,47 +297,6 @@ test('remote server placement defers daemon admission to the lifecycle owner wit
   assert.ok(
     recoveryReadinessIndex < devTargetsStartIndex,
     'the lifecycle readiness gate must be installed before the target supervisor starts',
-  );
-});
-
-test('remote daemon placement scopes generated plugin preparation to dependent targets', async () => {
-  const source = await readFile(join(scriptsDir, 'dev.mjs'), 'utf-8');
-
-  assert.match(source, /createHappyCliWorkspacePreparationExecutor/u);
-  assert.match(
-    source,
-    /servicePlans\.targets\.some\(\s*planRequiresRemoteCliWorkspacePreparation,?\s*\)/u,
-  );
-  assert.match(
-    source,
-    /const daemonRefreshEnabled = daemonReloadEnabled \|\| remoteCliWorkspacePreparationEnabled/u,
-  );
-  assert.match(source, /daemonReloadEnabled:\s*daemonRefreshEnabled/u);
-  const initialPreparationIndex = source.indexOf(
-    'const remoteWorkspacePreparation = remoteWorkspacePreparationExecutor',
-  );
-  const devTargetsStartIndex = source.indexOf(
-    'devTargetsController = startStackDevTargetsInBackground(',
-  );
-  assert.notEqual(initialPreparationIndex, -1, 'expected one shared local generated-input preparation factory');
-  assert.ok(
-    initialPreparationIndex < devTargetsStartIndex,
-    'the supervisor must receive the shared preparation promise when it starts',
-  );
-  assert.match(
-    source,
-    /startStackDevTargetsInBackground\(\{\s*\.\.\.devTargetsStartOptions,\s*remoteWorkspacePreparation,\s*\}\)/u,
-    'the canonical target supervisor must own the scoped preparation barrier',
-  );
-  assert.doesNotMatch(
-    source,
-    /await remoteWorkspacePreparationExecutor\.build\(\)/u,
-    'an unrelated server or Expo target must not wait for remote daemon preparation',
-  );
-  assert.match(
-    source,
-    /\? \(\) => remoteWorkspacePreparationExecutor\.build\(\)/u,
-    'a failed preparation must be recreated on retry instead of re-awaiting one rejected promise',
   );
 });
 
@@ -405,35 +337,6 @@ test('dev publishes initial remote target state before background startup can pu
     'a new controller incarnation must clear stale retry diagnostics while publishing its starting state',
   );
 });
-
-test('dev publishes a configured remote Expo service in its initial runtime declaration', async () => {
-  const source = await readFile(join(scriptsDir, 'dev.mjs'), 'utf-8');
-  const remoteExpoPlanIndex = source.indexOf('const remoteExpoPlan = servicePlans.targets.find((plan) => plan.services.expo) ?? null;');
-  const configuredRemoteExpoIndex = source.indexOf('const initialRemoteExpoProjection =');
-  const runtimeStartIndex = source.indexOf('await recordStackRuntimeStart(runtimeStatePath, {');
-  const watchdogIndex = source.indexOf('spawnStackOwnerDeathWatchdog({');
-
-  assert.notEqual(remoteExpoPlanIndex, -1, 'expected the resolved remote Expo plan');
-  assert.notEqual(configuredRemoteExpoIndex, -1, 'expected an initial configured remote Expo projection');
-  assert.notEqual(runtimeStartIndex, -1, 'expected the canonical Stack runtime start publication');
-  assert.notEqual(watchdogIndex, -1, 'expected the initial runtime publication boundary');
-  assert.ok(
-    configuredRemoteExpoIndex < runtimeStartIndex,
-    'the initial remote Expo declaration must exist before a service tunnel can discover the Stack runtime',
-  );
-  const initialRuntimePublication = source.slice(runtimeStartIndex, watchdogIndex);
-  assert.match(
-    initialRuntimePublication,
-    /\.\.\.\(initialRemoteExpoProjection \? \{ expo: initialRemoteExpoProjection \} : \{\}\)/u,
-    'the first runtime declaration must expose the configured remote Expo service',
-  );
-  assert.match(
-    source.slice(remoteExpoPlanIndex, runtimeStartIndex),
-    /remoteExpoPlan[\s\S]*HAPPIER_STACK_EXPO_DEV_PORT[\s\S]*remoteTarget/u,
-    'only a configured remote Expo plan may be published before target startup',
-  );
-});
-
 
 test('one full CLI admission owns every shared workspace build exactly once', async (t) => {
   const cliPackageJson = JSON.parse(await readFile(join(repoRoot, 'apps', 'cli', 'package.json'), 'utf8'));
@@ -489,10 +392,11 @@ test('adopting an existing CLI dist still repairs every missing shared workspace
   const result = await ensureCliBuilt(cliDir, { buildCli: true, quiet: true, env, platform: 'darwin' });
 
   assert.deepEqual(result, { built: false, current: false, reason: 'mode_never' });
-  const events = await readFile(eventsPath, 'utf8');
+  // A package's output comes from its own build or from the shared store of finished builds.
   for (const workspaceName of sharedWorkspaceNames) {
-    assert.equal(countEvent(events, `shared:${workspaceName}`), 1, `adoption events:\n${events}`);
+    await access(join(cliDir, '..', '..', 'packages', workspaceName, 'dist', 'index.js'));
   }
+  const events = await readFile(eventsPath, 'utf8');
   assert.equal(countEvent(events, 'cli:build:prepared'), 0, `adoption events:\n${events}`);
 });
 

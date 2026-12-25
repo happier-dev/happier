@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { writeArtifactManifest } from './runtime/shared/artifact_manifest.mjs';
@@ -33,12 +33,12 @@ test('existing local stack activation is unaffected by producer QA defaults and 
     runtimePlacement: { qa: { mode: 'auto', targets: ['worker'], fallback: 'local' } },
   }));
   const probeWitness = join(producer.root, 'unexpected-probe');
-  const wrapper = join(producer.root, 'apps', 'stack', 'bin', 'hstack-exec');
+  const wrapper = join(producer.root, 'bin', 'ssh');
   await mkdir(dirname(wrapper), { recursive: true });
   // Genuine process boundary only: any attempted worker probe is observable.
-  await writeFile(wrapper, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(probeWitness)}, 'probed'); process.stdout.write('HSTACK_QA_HOST=malformed\\n');\n`, { mode: 0o755 });
+  await writeFile(wrapper, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(probeWitness)}, 'probed'); process.stdout.write('malformed\\n');\n`, { mode: 0o755 });
   const result = await runNode([join(rootDir, 'scripts/runtime_activate.mjs'), '--all', '--json'], { cwd: rootDir, env: {
-    ...process.env, HAPPIER_STACK_STORAGE_DIR: producer.storageDir,
+    ...process.env, PATH: `${dirname(wrapper)}${delimiter}${process.env.PATH}`, HAPPIER_STACK_STORAGE_DIR: producer.storageDir,
     HAPPIER_STACK_STACK: consumerStackName, HAPPIER_STACK_REPO_DIR: producer.root,
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: producer.stackName,
   } });

@@ -104,25 +104,43 @@ else if (args[0] === 'sync' && args[1] === 'list') {
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 const command = args.at(-1) || '';
-if (args.includes('-N')) { setInterval(() => {}, 1000); }
+if (args.includes('-N')) {
+  process.stderr.write('debug1: Entering interactive session.\\n');
+  setInterval(() => {}, 1000);
+}
 else if (command.includes('getconf _NPROCESSORS_ONLN')) {
   process.stdout.write('8 0.1 0.8 1000000 10 1 8000000 10000000 0 0 0 0 0 0 0 linux\\n8000000\\n');
 }
-else if (command.includes('HSTACK_QA_HOST=')) {
-  process.stdout.write('HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true}\\n');
+else if (command.includes('uname -sm')) {
+  process.stdout.write('Linux x86_64\\n8000000\\n');
+} else if (command.includes('selectStackServicePortOnHost')) {
+  process.stdout.write('{"port":' + command.match(/startPort: (\\d+)/)[1] + '}');
+} else if (command.includes('HSTACK_STACK_CONTROL_READY=')) {
+  process.stdout.write('HSTACK_STACK_CONTROL_READY="/fixture/dependencies"\\n');
+  process.stdin.on('end', () => process.exit(0)).resume();
 } else if (command.includes('prepareSourceRuntimeReload.mjs')) {
   fs.writeFileSync(process.env.HSTACK_RELOAD_PREPARATION_CAPTURE, command);
   process.stdout.write('HSTACK_SOURCE_RELOAD_PREPARED\\n');
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', value => { if (value.includes('activate')) process.exit(0); });
-} else if (command.includes('ensureEnvFileMutated') && command.includes(' stack start ')) {
-  fs.writeFileSync(process.env.HSTACK_REMOTE_COMMAND_CAPTURE, command);
-  process.stdout.write('HSTACK_SOURCE_START_SUPERSEDED\\n');
+} else if (command.includes(' stack start ')) {
+  // The Stack's environment arrives as the first line of standard input.
+  let input = '';
+  process.stdin.on('data', chunk => {
+    input += chunk;
+    if (!input.includes('\\n')) return;
+    const { frame } = JSON.parse(Buffer.from(input.split('\\n')[0], 'base64').toString('utf8'));
+    fs.writeFileSync(process.env.HSTACK_REMOTE_COMMAND_CAPTURE, [command, ...frame.lines].join('\\n'));
+    process.stdout.write('HSTACK_SOURCE_START_SUPERSEDED\\n', () => process.exit(0));
+  });
 } else {
   process.exit(0);
 }
 `,
     });
+
+    // The controller copies its committed Stack code to the target before preparing there.
+    writeFakeBin({ root: fixture.root, name: 'scp', content: '#!/bin/sh\nexit 0\n' });
 
     await Promise.all([
       mkdir(consumerDir, { recursive: true }),
@@ -182,7 +200,7 @@ else if (command.includes('HSTACK_QA_HOST=')) {
       import { runStackScriptWithStackEnv } from ${JSON.stringify(new URL('./stack/run_script_with_stack_env.mjs', import.meta.url).href)};
       await runStackScriptWithStackEnv(${JSON.stringify({
         rootDir: stackRootDir, stackName: consumerStack, scriptPath: 'run.mjs',
-        args: ['--runtime=source', '--restart', '--no-browser'],
+        args: ['--runtime=source', '--ui=borrowed', '--restart', '--no-browser'],
       })});
     `], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     lifecycle = createManagedChildLifecycle(child);
