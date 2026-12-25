@@ -138,3 +138,19 @@ describe('stripShellCommandPreludeForDisplay', () => {
     ).toBe('git status --short');
   });
 });
+
+describe('a command shown without the variables set before it', () => {
+  it.each([
+    ['CI=1 PATH=$PATH:/opt/bin pnpm test', 'pnpm test'],
+    ['NAME="two words" ./greet.sh', './greet.sh'],
+    // An assignment that is its own command, or that runs one, is part of what happens.
+    ['TARGET=/tmp/x && mkdir -p "$TARGET"', 'TARGET=/tmp/x && mkdir -p "$TARGET"'],
+    ['TARGET=/tmp/x; rm -r "$TARGET"', 'TARGET=/tmp/x; rm -r "$TARGET"'],
+    ['TARGET=/tmp/x  && ls', 'TARGET=/tmp/x  && ls'],
+    ['TARGET=/tmp/x\nrm -r "$TARGET"', 'TARGET=/tmp/x\nrm -r "$TARGET"'],
+    ['OUT=$(rm -r build) ls', 'OUT=$(rm -r build) ls'],
+    ['CI=1 cat <<EOF\n  two  spaces\nEOF', 'cat <<EOF\n  two  spaces\nEOF'],
+  ])('%j reads %j', (command, shown) => {
+    expect(stripShellCommandPreludeForDisplay(command)).toBe(shown);
+  });
+});

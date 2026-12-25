@@ -76,13 +76,12 @@ function extractStringCommand(command: string): string {
   return (argv?.length === 3 ? unwrapShellWrapper(argv) : null) ?? trimmed;
 }
 
+// Plain values set for the command that follows them. An assignment that stands alone (`A=1 && …`) or runs a
+// command itself (`A=$(…)`) is part of what happens and stays.
+const LEADING_ENV_ASSIGNMENTS = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"`$]*"|'[^']*'|[^\s"'`();&|<>]*)[^\S\n]+)+(?!\s*[;&|])/;
+
 function stripLeadingEnvAssignments(input: string): string {
-  const parts = input.trim().split(/\s+/);
-  let i = 0;
-  while (i < parts.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[i] ?? '')) {
-    i += 1;
-  }
-  return parts.slice(i).join(' ');
+  return input.trim().replace(LEADING_ENV_ASSIGNMENTS, '');
 }
 
 function stripLeadingUnsetPrelude(input: string): string {
