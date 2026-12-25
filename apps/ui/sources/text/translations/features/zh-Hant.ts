@@ -21538,7 +21538,7 @@ const zhHant: ThisComputerConnectionTranslation = {
     },
     removal: {
         uninstallFailedTitle: '無法中斷這台機器的連線',
-        uninstallFailedBody: ({ home }: HomeParams) => `無法移除這台機器用於 ${home} 的背景服務，因此保留了 ${home}。請再試一次，或在「設定 › 這台機器」中移除該服務。`,
+        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `無法移除這台機器用於 ${home} 的背景服務，它會留在這台機器上。之後要移除它，請執行：${command}\n\n仍要從 Happier 移除 ${home} 嗎？`,
         inventoryUnavailableTitle: '無法檢查這台機器',
         inventoryUnavailableBody: ({ home }: HomeParams) => `Happier 無法讀取這台機器的背景服務，因此無法判斷這台機器是否仍為 ${home} 提供服務。仍要從 Happier 中移除嗎？`,
         removeAnyway: '仍要移除',

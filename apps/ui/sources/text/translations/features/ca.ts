@@ -21655,7 +21655,7 @@ const ca: ThisComputerConnectionTranslation = {
     },
     removal: {
         uninstallFailedTitle: 'No s’ha pogut desconnectar aquesta màquina',
-        uninstallFailedBody: ({ home }: HomeParams) => `No s’ha pogut treure el servei en segon pla d’aquesta màquina per a ${home}, així que s’ha conservat ${home}. Torna-ho a provar o treu el servei a Configuració › Aquesta màquina.`,
+        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `No s’ha pogut treure el servei en segon pla d’aquesta màquina per a ${home} i continua en aquesta màquina. Per treure’l més tard, executa: ${command}\n\nVols treure ${home} de Happier igualment?`,
         inventoryUnavailableTitle: 'No s’ha pogut comprovar aquesta màquina',
         inventoryUnavailableBody: ({ home }: HomeParams) => `Happier no ha pogut llegir els serveis en segon pla d’aquesta màquina, així que no sap si aquesta màquina encara serveix ${home}. Vols treure-la de Happier igualment?`,
         removeAnyway: 'Treu igualment',

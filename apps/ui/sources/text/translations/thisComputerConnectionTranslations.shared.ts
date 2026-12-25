@@ -106,7 +106,7 @@ export const en = {
     },
     removal: {
         uninstallFailedTitle: 'Couldn’t disconnect this machine',
-        uninstallFailedBody: ({ home }: HomeParams) => `This machine’s background service for ${home} couldn’t be removed, so ${home} was kept. Try again, or remove the service from Settings › This machine.`,
+        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `This machine’s background service for ${home} couldn’t be removed and stays on this machine. To remove it later, run: ${command}\n\nRemove ${home} from Happier anyway?`,
         inventoryUnavailableTitle: 'Couldn’t check this machine',
         inventoryUnavailableBody: ({ home }: HomeParams) => `Happier couldn’t read this machine’s background services, so it can’t tell whether this machine still serves ${home}. Remove it from Happier anyway?`,
         removeAnyway: 'Remove anyway',

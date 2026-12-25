@@ -78,6 +78,12 @@ In 0.3 development, an agent can ask to switch, forget, or connect and focus a
 Home on a specific connected client. Check the result on that device after the
 request is accepted. Forgetting a Home still asks for confirmation on the device.
 
+In the unreleased 0.3 desktop app, removing a Home also removes the background
+service the app set up for it on this computer. If that fails, choose **Remove anyway**
+to forget the Home and leave the service behind, or cancel to keep the Home. The
+question shows the command that removes the service later, for example
+`happier --server https://happier.example.com service uninstall --ring stable`.
+
 In the unreleased 0.3 desktop app, adding a Home you sign in to can offer
 **Connect** or **Keep current connections** when this computer is not connected
 to it. Connect sets up this computer for that exact Home and Account; it keeps

@@ -21447,7 +21447,7 @@ const de: ThisComputerConnectionTranslation = {
     },
     removal: {
         uninstallFailedTitle: 'Dieser Rechner konnte nicht getrennt werden',
-        uninstallFailedBody: ({ home }: HomeParams) => `Der Hintergrunddienst, der diesen Rechner mit ${home} verbindet, konnte nicht entfernt werden. Deshalb bleibt die Verbindung zu ${home} bestehen. Versuche es erneut oder entferne den Dienst unter Einstellungen › Dieser Rechner.`,
+        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `Der Hintergrunddienst, der diesen Rechner mit ${home} verbindet, konnte nicht entfernt werden und bleibt auf diesem Rechner. So entfernst du ihn später: ${command}\n\n${home} trotzdem aus Happier entfernen?`,
         inventoryUnavailableTitle: 'Dieser Rechner konnte nicht geprüft werden',
         inventoryUnavailableBody: ({ home }: HomeParams) => `Happier konnte die Hintergrunddienste dieses Rechners nicht lesen und weiß daher nicht, ob dieser Rechner noch mit ${home} verbunden ist. Trotzdem aus Happier entfernen?`,
         removeAnyway: 'Trotzdem entfernen',

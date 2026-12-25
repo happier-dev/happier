@@ -21681,7 +21681,7 @@ const ru: ThisComputerConnectionTranslation = {
     },
     removal: {
         uninstallFailedTitle: 'Не удалось отключить эту машину',
-        uninstallFailedBody: ({ home }: HomeParams) => `Не удалось удалить фоновую службу этой машины для ${home}, поэтому ${home} сохранён. Повторите попытку или удалите службу в разделе «Настройки › Эта машина».`,
+        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `Не удалось удалить фоновую службу этой машины для ${home}, она остаётся на этой машине. Чтобы удалить её позже, выполните: ${command}\n\nВсё равно удалить ${home} из Happier?`,
         inventoryUnavailableTitle: 'Не удалось проверить эту машину',
         inventoryUnavailableBody: ({ home }: HomeParams) => `Happier не смог прочитать фоновые службы этой машины и не знает, обслуживает ли эта машина ${home}. Всё равно удалить из Happier?`,
         removeAnyway: 'Всё равно удалить',

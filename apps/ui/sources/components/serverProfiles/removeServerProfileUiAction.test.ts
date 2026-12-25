@@ -452,12 +452,16 @@ describe('removeServerProfileUiAction — this computer stops serving the Home f
         t.restore();
     });
 
-    it('keeps the Home when its service could not be uninstalled, and says so', async () => {
+    it('keeps the Home when its service could not be uninstalled, or forgets it when the person removes it anyway', async () => {
         const t = await setUp();
         desktopRunner.reply = { ok: false, code: 'service_uninstall_failed' };
+        modalSpies.confirmAnswers = [false];
         await expect(t.remove()).resolves.toEqual({ kind: 'kept' });
-        expect(modalSpies.alerts).toHaveLength(1);
         expect(t.stillSaved()).toBe(true);
+        modalSpies.confirmAnswers = [true];
+        await expect(t.remove()).resolves.toEqual({ kind: 'completed' });
+        expect(modalSpies.confirms).toBe(2);
+        expect(t.stillSaved()).toBe(false);
         t.restore();
     });
 
@@ -489,18 +493,18 @@ describe('removeServerProfileUiAction — this computer stops serving the Home f
         t.restore();
     });
 
-    it('keeps the Home when the disconnect broke off after it started, and asks only when no bridge existed', async () => {
+    it('asks before removing anyway when the disconnect broke off after it started, or no bridge existed', async () => {
         const t = await setUp();
         // The task started on this computer, then the connection to it failed: it may have uninstalled.
         desktopRunner.subscribeError = 'channel closed';
+        modalSpies.confirmAnswers = [false];
         await expect(t.remove()).resolves.toEqual({ kind: 'kept' });
-        expect(modalSpies.confirms).toBe(0);
-        expect(modalSpies.alerts).toHaveLength(1);
+        expect(modalSpies.confirms).toBe(1);
         // No bridge at all: nothing was attempted, so the person may remove it anyway.
         desktopRunner.subscribeError = 'system_tasks_unavailable';
         modalSpies.confirmAnswers = [false];
         await expect(t.remove()).resolves.toEqual({ kind: 'kept' });
-        expect(modalSpies.confirms).toBe(1);
+        expect(modalSpies.confirms).toBe(2);
         t.restore();
     });
 

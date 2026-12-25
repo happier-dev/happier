@@ -21578,7 +21578,7 @@ const ja: ThisComputerConnectionTranslation = {
     },
     removal: {
         uninstallFailedTitle: 'このマシンを切断できませんでした',
-        uninstallFailedBody: ({ home }: HomeParams) => `${home} 用のこのマシンのバックグラウンドサービスを削除できなかったため、${home} は残しました。もう一度試すか、設定 › このマシンからサービスを削除してください。`,
+        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `${home} 用のこのマシンのバックグラウンドサービスを削除できず、このマシンに残っています。後で削除するには、次を実行してください: ${command}\n\nそれでも ${home} を Happier から削除しますか？`,
         inventoryUnavailableTitle: 'このマシンを確認できませんでした',
         inventoryUnavailableBody: ({ home }: HomeParams) => `Happier がこのマシンのバックグラウンドサービスを読み取れなかったため、このマシンがまだ ${home} を提供しているか分かりません。それでも Happier から削除しますか？`,
         removeAnyway: 'それでも削除',

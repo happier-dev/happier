@@ -27,7 +27,7 @@ import { t } from '@/text';
 
 import { disconnectThisComputerBeforeForgettingHome } from './disconnectThisComputerFromHome';
 
-/** `kept`: the Home was not forgotten because this computer could not stop serving it (R15 c). */
+/** `kept`: the Home was not forgotten because the person kept it while this computer may still serve it (R15 c). */
 export type ServerProfileRemovalResult = AuthCredentialLifecycleResult | Readonly<{ kind: 'kept' }>;
 
 export function confirmForgetServerProfile(profile: ServerProfile): Promise<boolean> {

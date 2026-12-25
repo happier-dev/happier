@@ -21715,7 +21715,7 @@ const fr: ThisComputerConnectionTranslation = {
     },
     removal: {
         uninstallFailedTitle: 'Impossible de déconnecter cette machine',
-        uninstallFailedBody: ({ home }: HomeParams) => `Le service d’arrière-plan de cette machine pour ${home} n’a pas pu être supprimé : ${home} a donc été conservé. Réessaie ou supprime le service dans Réglages › Cette machine.`,
+        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `Le service d’arrière-plan de cette machine pour ${home} n’a pas pu être supprimé et reste sur cette machine. Pour le supprimer plus tard, exécute : ${command}\n\nRetirer quand même ${home} de Happier ?`,
         inventoryUnavailableTitle: 'Impossible de vérifier cette machine',
         inventoryUnavailableBody: ({ home }: HomeParams) => `Happier n’a pas pu lire les services d’arrière-plan de cette machine et ne sait donc pas si elle dessert encore ${home}. La retirer de Happier quand même ?`,
         removeAnyway: 'Retirer quand même',

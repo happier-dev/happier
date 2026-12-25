@@ -21670,7 +21670,7 @@ const pl: ThisComputerConnectionTranslation = {
     },
     removal: {
         uninstallFailedTitle: 'Nie udało się odłączyć tej maszyny',
-        uninstallFailedBody: ({ home }: HomeParams) => `Nie udało się usunąć usługi w tle tej maszyny dla ${home}, więc ${home} zostało zachowane. Spróbuj ponownie albo usuń usługę w Ustawienia › Ta maszyna.`,
+        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `Nie udało się usunąć usługi w tle tej maszyny dla ${home} i pozostaje ona na tej maszynie. Aby usunąć ją później, uruchom: ${command}\n\nUsunąć ${home} z Happier mimo to?`,
         inventoryUnavailableTitle: 'Nie udało się sprawdzić tej maszyny',
         inventoryUnavailableBody: ({ home }: HomeParams) => `Happier nie mógł odczytać usług w tle tej maszyny, więc nie wie, czy ta maszyna nadal obsługuje ${home}. Usunąć je z Happier mimo to?`,
         removeAnyway: 'Usuń mimo to',

@@ -6,13 +6,14 @@ import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntim
 import { isSystemTaskBridgeUnavailableError } from '@/components/systemTasks/systemTaskStartError';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import { resolveCliInvokerNameForCurrentApp, resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
 
 /**
  * What removing a Home did to this computer (R15 c). `not_applicable`: this app has no local
  * background-service bridge (web, phones). `removed` / `no_service`: nothing of the desktop's serves
  * the Home any more. `user_owned`: a service the user installed serves it and was left alone.
  * `inventory_unavailable`: this computer's services could not be read, so nothing was changed.
- * `uninstall_failed`: the desktop's service for the Home could not be removed.
+ * `uninstall_failed`: the desktop's service for the Home could not be removed and may still run.
  * `canceled`: the task owner canceled the disconnect; keep the Home without asking again.
  */
 export type ThisComputerHomeDisconnect =
@@ -49,7 +50,7 @@ export async function disconnectThisComputerFromHome(
         }
         const message = error instanceof Error ? error.message : null;
         // No bridge to this computer's services: nothing was attempted. Any other failure may have
-        // come after the uninstall started, so it blocks like a failed uninstall (never "Remove anyway").
+        // come after the uninstall started, so it counts as a failed uninstall.
         return isSystemTaskBridgeUnavailableError(error)
             ? { kind: 'inventory_unavailable', message }
             : { kind: 'uninstall_failed', message };
@@ -72,8 +73,8 @@ export async function disconnectThisComputerFromHome(
 /**
  * The one decision every path that forgets a Home takes about this computer (Settings removal,
  * Personal Home erase): disconnect first, then say what happened. Returns whether forgetting the Home
- * may go ahead — `false` when the desktop's service could not be uninstalled, or when this computer's
- * services could not be read and the person declined to go ahead anyway.
+ * may go ahead: when the desktop's service could not be uninstalled, or this computer's services could
+ * not be read, the person decides.
  */
 export async function disconnectThisComputerBeforeForgettingHome(
     home: Readonly<{ serverUrl: string; serverIdentityId?: string | null; label: string }>,
@@ -82,11 +83,13 @@ export async function disconnectThisComputerBeforeForgettingHome(
     const disconnect = await disconnectThisComputerFromHome(home, runner);
     if (disconnect.kind === 'canceled') return false;
     if (disconnect.kind === 'uninstall_failed') {
-        Modal.alert(
+        // `--ring` selects this Home's own service; without it the CLI removes the one that follows the selected Home.
+        const command = `${resolveCliInvokerNameForCurrentApp()} --server ${home.serverUrl} service uninstall --ring ${resolvePreferredPublicReleaseRingLabelForCurrentApp()}`;
+        return await Modal.confirm(
             t('machine.thisComputer.removal.uninstallFailedTitle'),
-            t('machine.thisComputer.removal.uninstallFailedBody', { home: home.label }),
-        );
-        return false;
+            t('machine.thisComputer.removal.uninstallFailedBody', { home: home.label, command }),
+            { confirmText: t('machine.thisComputer.removal.removeAnyway'), destructive: true },
+        ) === true;
     }
     if (disconnect.kind === 'inventory_unavailable') {
         return await Modal.confirm(

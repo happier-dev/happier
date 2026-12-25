@@ -21518,7 +21518,7 @@ const zhHans: ThisComputerConnectionTranslation = {
     },
     removal: {
         uninstallFailedTitle: '无法断开这台机器',
-        uninstallFailedBody: ({ home }: HomeParams) => `无法移除这台机器用于 ${home} 的后台服务，因此保留了 ${home}。请重试，或在“设置 › 这台机器”中移除该服务。`,
+        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `无法移除这台机器用于 ${home} 的后台服务，它会留在这台机器上。以后要移除它，请运行：${command}\n\n仍要从 Happier 中移除 ${home} 吗？`,
         inventoryUnavailableTitle: '无法检查这台机器',
         inventoryUnavailableBody: ({ home }: HomeParams) => `Happier 无法读取这台机器的后台服务，因此无法判断这台机器是否仍在为 ${home} 提供服务。仍要从 Happier 中移除吗？`,
         removeAnyway: '仍要移除',

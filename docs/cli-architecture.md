@@ -8511,13 +8511,13 @@ every rewrite, stripped from session environments, and reported as `managedBy` b
 marked. Removing a Home in Settings first runs `daemon.service.relay.disconnect.v1`
 (`disconnectHappierHomeService`): it uninstalls that Home's desktop-managed pinned service through
 `--server <id> service uninstall`, proves it is gone, never acquires a CLI, and leaves a user-owned
-service in place. An unreadable inventory before uninstall asks before removing anyway;
-once uninstall is attempted, a command or verification failure stops the removal with
-`service_uninstall_failed`. Every path that forgets a Home takes this one decision (`disconnectThisComputerBeforeForgettingHome`):
+service in place. An unreadable inventory before uninstall asks before removing anyway, and so does a
+command or verification failure once uninstall is attempted (`service_uninstall_failed`); that question
+names the service left behind and the `service uninstall --ring` command that removes it. Every path that forgets a Home takes this one decision (`disconnectThisComputerBeforeForgettingHome`):
 removing a Home (including the Personal Home's row) in Settings, and erasing the Personal Home —
 there the erase owner (`useLocalRelayRuntimeControl.erasePersonalHomeData`) runs it after the person
 confirmed the erase preview and before the task destroys any data, answering the erase "not
-confirmed" when the uninstall failed or the person declined to go ahead without an inventory. The desktop kind reads
+confirmed" when the person declined to go ahead after a failed uninstall or without an inventory. The desktop kind reads
 the addressed Home's `daemon status --json` (scoped by `relayUrl`) once the CLI is known to be managed,
 and proves `daemon.startedWithCliVersion` after `service restart`.
 
