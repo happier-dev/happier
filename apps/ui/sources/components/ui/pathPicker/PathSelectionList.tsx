@@ -41,6 +41,8 @@ import { InputBrowseButton } from '@/components/ui/buttons/InputBrowseButton';
 import { useModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 import { listMachineFileBrowserDirectoryEntries } from '@/sync/domains/input/machineFileBrowser';
 import { searchWorkspaceFiles } from '@/sync/domains/workspaces/files/workspaceFileSearch';
+import { resolveFilesystemErrorReason } from '@/components/ui/filesystemBrowser/filesystemErrorReason';
+import { SelectionListSectionFailure } from '@/components/ui/selectionList/selectionListSectionFailure';
 import { t } from '@/text';
 
 import { FavoriteToggleButton } from '@/components/ui/buttons/FavoriteToggleButton';
@@ -592,10 +594,9 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                     // A path that doesn't exist yet is still usable: Enter commits it as typed.
                     return { options: [], notFound: true, notFoundHint: t('newSession.pathPicker.emptyNewFolder') };
                 }
-                // Sanitized: drop the raw OS-style traceback (which contains
-                // the absolute path and looks alarming). The orchestrator
-                // falls back to the i18n-keyed `selectionList.dynamicSectionError`.
-                throw new Error('');
+                // The raw error (an OS traceback with the absolute path) stays out of the list; its owner names the cause.
+                throw new SelectionListSectionFailure({ hint: resolveFilesystemErrorReason(result.errorCode ?? errorMessage)
+                    ?? t('files.pane.rootErrorTitleUnnamed') });
             }
             const folders = result.entries.filter((entry) => entry.type === 'directory');
             // A folder to work in is rarely a dot-folder: those follow the others.

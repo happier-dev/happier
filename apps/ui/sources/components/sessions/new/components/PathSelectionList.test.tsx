@@ -1527,6 +1527,18 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
+    it.each([['EACCES', 'errors.permissionDenied'], ['unsupported_action', 'errors.machineActionUnsupported'],
+        ['invalid_envelope', 'files.pane.rootErrorTitleUnnamed']])('says why a folder can’t be listed (%s)', async (code, reason) => {
+        listMachineFileBrowserDirectoryEntriesMock.mockResolvedValueOnce({ ok: false, error: code, errorCode: code });
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const screen = await renderScreen(<PathSelectionList initialValue="/srv/private" favorites={[]} recents={[]} machineHomeDir="/Users/leeroy"
+            machineId="m-1" serverId={null} machinePlatform="unix" onCommit={() => {}} onRequestClose={() => {}} />);
+        await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+        expect(screen.getTextContent()).toContain(reason);
+        expect(screen.getTextContent()).not.toContain(code);
+        act(() => screen.tree.unmount());
+    });
+
     it('RUX-1 Issue 6: isPathNotFoundErrorMessage detects ENOENT/ENOTDIR/no-such-file/not-a-directory variants', async () => {
         const { isPathNotFoundErrorMessage } = await import('./PathSelectionList');
         expect(isPathNotFoundErrorMessage('')).toBe(false);
