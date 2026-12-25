@@ -644,6 +644,19 @@ export function readSessionTranscriptChangeHintV1(
 }
 
 /**
+ * Whether this Session's coalesced row retains a transcript revision made after `afterCursor`,
+ * whatever later write replaced the hint that named the message.
+ */
+export function readSessionRetainedTranscriptRevisionV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): boolean {
+  if (change.kind !== 'session' || !change.hint || typeof change.hint !== 'object' || Array.isArray(change.hint)) return false;
+  const at = (change.hint as Record<string, unknown>).transcriptRevisedAtCursor;
+  return typeof at === 'number' && Number.isSafeInteger(at) && at > 0 && at <= change.cursor
+    && (!Number.isSafeInteger(afterCursor) || afterCursor < at);
+}
+
+/**
  * Whether a transcript row was revised after `afterCursor`. Session coalescing replaces a revision
  * hint with a later append hint but retains the revision's own Account cursor, so a reader that
  * consumed the revision sees a plain append. Other kinds keep no such fact and stay conservative.
@@ -654,9 +667,7 @@ export function readSessionTranscriptRevisedV1(
   if (!readSessionTranscriptChangeHintV1(change)) return false;
   const record = change.hint as Record<string, unknown>;
   if (change.kind !== 'session' || typeof record.lastMessageSeq !== 'number') return true;
-  const at = record.transcriptRevisedAtCursor;
-  return typeof at === 'number' && Number.isSafeInteger(at) && at > 0 && at <= change.cursor
-    && (!Number.isSafeInteger(afterCursor) || afterCursor < at);
+  return readSessionRetainedTranscriptRevisionV1(change, afterCursor);
 }
 
 /** The Account cursor preceding coalesced writes with no possibly indexable Memory append. */

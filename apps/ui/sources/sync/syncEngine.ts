@@ -664,6 +664,7 @@ import { placeSessionListRows, readSessionListRowPlacementFacts } from './domain
 import type { AccountPetMetadata, AccountPetLibraryStatus } from './domains/pets/accountPetLibraryTypes';
 import {
     planSyncActionsFromChanges,
+    type PlannedSessionTranscriptRepair,
     plannedChangesAffectSessionListQuery,
     plannedSessionListRowMembershipFacets,
     plannedChangesAffectProfileCatalog,
@@ -1752,6 +1753,8 @@ class Sync {
         private blockedCursorWakePublished: string | null = null;
         private webSyncClientIdentity: WebSyncClientIdentity | null = null;
 	      private lastSocketDisconnectedAtMs: number | null = null;
+      /** When the socket was lost, until one changes catch-up of the new connection has read what changed meanwhile. */
+      private liveRevisionsMissedSinceMs: number | null = null;
       private lastSocketOfflineDurationMs: number | null = null;
       private socketOfflineCatchUpConsumedSessionIds = new Set<string>();
       private socketStatus: ApiSocketStatus = 'disconnected';
@@ -4028,6 +4031,7 @@ class Sync {
         this.artifactInventoryUnfinished.clear();
 
         this.lastSocketDisconnectedAtMs = null;
+        this.liveRevisionsMissedSinceMs = null;
         this.lastSocketOfflineDurationMs = null;
         this.socketOfflineCatchUpConsumedSessionIds.clear();
         this.safeCursorLagState = null;
@@ -14970,6 +14974,7 @@ class Sync {
                           }
 		                  if (this.lastSocketDisconnectedAtMs == null) {
 		                      this.lastSocketDisconnectedAtMs = Date.now();
+		                      this.liveRevisionsMissedSinceMs = this.lastSocketDisconnectedAtMs;
 		                      this.lastSocketOfflineDurationMs = null;
 		                      this.socketOfflineCatchUpConsumedSessionIds.clear();
 		                  }
@@ -15096,31 +15101,55 @@ class Sync {
           }
       }
 
-      private async repairSessionTranscriptRevision(
-          repair: Readonly<{
-              sessionId: string;
-              minSeq: number;
-              messageIds: readonly string[];
-              messageSeqs?: Readonly<Record<string, number>>;
-              messageUpdatedAts?: Readonly<Record<string, number>>;
-          }>,
-      ): Promise<void> {
+      /**
+       * Live frames carry every revision while the socket is up. After an outage the changes feed says
+       * only that rows were revised, so the held end of the transcript (one page) becomes stale: its first
+       * row is the marker, and the repair page that starts there brings every newer revision after it.
+       */
+      private markTranscriptsRevisedDuringOutage(sessionIds: readonly string[]): void {
+          if (this.liveRevisionsMissedSinceMs === null) return;
+          for (const sessionId of sessionIds) {
+              const transcript = storage.getState().sessionMessages[sessionId];
+              if (!transcript?.isLoaded) continue;
+              let newestSeq: number | null = null;
+              let first: { messageId: string; seq: number } | null = null;
+              for (let index = transcript.messageIdsOldestFirst.length - 1; index >= 0; index--) {
+                  const message = transcript.messagesById[transcript.messageIdsOldestFirst[index]!];
+                  if (!message?.realID || typeof message.seq !== 'number') continue;
+                  newestSeq ??= message.seq;
+                  if (message.seq <= newestSeq - SESSION_MESSAGES_PAGE_SIZE) break;
+                  if (!first || message.seq < first.seq) first = { messageId: message.realID, seq: message.seq };
+              }
+              if (first) this.markSessionTranscriptStale(sessionId, { updateType: 'message-updated', ...first });
+          }
+      }
+
+      private async repairSessionTranscriptRevision(repair: PlannedSessionTranscriptRepair): Promise<void> {
           // A revision this client already applied (usually from its live frame) is
           // materialized; only unknown, missing or newer revisions are read.
           const messageIds = repair.messageIds.filter((messageId) => !isSessionMessageRevisionHeld(
               this.sessionReceivedMessages, repair.sessionId, messageId, repair.messageUpdatedAts?.[messageId],
           ));
-          if (messageIds.length === 0) return;
+          // A marker set for the outage stays until its page was read, also across a failed attempt.
+          const repairsHeldEnd = repair.revisedSinceCursor === true
+              && hasStaleTranscriptMarkers(this.deferredTranscriptState, repair.sessionId);
+          if (messageIds.length === 0 && !repairsHeldEnd) return;
           // Delivery follows consumption: a retained transcript nobody is viewing (Home shows only
           // its row) records the revision as stale, exactly as a hidden live edit does, and the
           // Session open repairs it once (`repairStaleTranscriptIfNeeded`).
-          if (!resolveSessionLiveConsumption(repair.sessionId).isFullContentConsumer) {
+          const isViewed = resolveSessionLiveConsumption(repair.sessionId).isFullContentConsumer;
+          if (!isViewed || repairsHeldEnd) {
               for (const messageId of messageIds) {
                   this.markSessionTranscriptStale(repair.sessionId, {
                       updateType: 'message-updated',
                       seq: repair.messageSeqs?.[messageId] ?? repair.minSeq,
                       messageId,
                   });
+              }
+              if (!isViewed) return;
+              await this.repairDeferredStaleTranscriptRegion(repair.sessionId);
+              if (hasStaleTranscriptMarkers(this.deferredTranscriptState, repair.sessionId)) {
+                  throw new Error('Transcript revisions of an outage could not be materialized');
               }
               return;
           }
@@ -15370,6 +15399,10 @@ class Sync {
           const embedScope = this.embedSessionScope;
           const scopeGeneration = this.serverScopeGeneration;
           const afterCursor = this.changesCursor;
+          // Only a catch-up that starts on the new connection covers the whole outage.
+          const coveredOutageSinceMs = this.lastSocketDisconnectedAtMs === null ? this.liveRevisionsMissedSinceMs : null;
+          const readRevisedSessionIds = (plan: Pick<PlannedChangeActions, 'sessionTranscriptRepairs'>) =>
+              plan.sessionTranscriptRepairs.flatMap(repair => repair.revisedSinceCursor ? [repair.sessionId] : []);
           const shouldContinue = () => (opts.shouldContinue?.() ?? true)
               && (!embedScope || this.embedSessionScope === embedScope && embedScope.isCurrent());
           const invalidateForResume = async (syncUnit: InvalidateSync): Promise<void> => {
@@ -15532,6 +15565,9 @@ class Sync {
 	                },
 	                snapshotRefresh: async () => {
 	                    if (!shouldContinue()) throw new StaleServerGenerationError();
+	                    // The feed does not reach back to what this device read, so any transcript it holds may have been revised.
+	                    const heldSessionIds = Object.keys(storage.getState().sessionMessages);
+	                    this.markTranscriptsRevisedDuringOutage(heldSessionIds);
 	                    // The base cursor is already captured. Reads acquired during
 	                    // repair start after that base and are served by its replay.
 	                    // A device's first connection to this Home holds nothing to repair: the first
@@ -15542,6 +15578,9 @@ class Sync {
 	                    const snapshot = await this.snapshotRefreshOnResume({ mode: 'long-offline', reason: 'snapshot-refresh', shouldContinue, signal: opts.signal });
                         if (!shouldContinue()) throw new StaleServerGenerationError();
                         if (snapshot.status !== 'complete') return snapshot;
+                        for (const sessionId of heldSessionIds) {
+                            if (resolveSessionLiveConsumption(sessionId).isFullContentConsumer) this.repairStaleTranscriptIfNeeded(sessionId);
+                        }
                         refreshedByCatchUp.sessions = true;
                         refreshedByCatchUp.machines = !embedScope;
                         if (embedScope) return snapshot;
@@ -15560,11 +15599,12 @@ class Sync {
                         // applier. No Account projection or list materialization is admitted here.
                         const scopedPlan = planSyncActionsFromChanges(planned.changes.filter((change) =>
                             (change.kind === 'session' || change.kind === 'share') && change.entityId === scope.scope.sessionId,
-                        ), { isSessionListMember: () => true });
+                        ), { isSessionListMember: () => true, afterCursor: planned.afterCursor });
                         scopedPlan.sessionDrafts = [];
                         scopedPlan.sessionFolderAssignmentSessionIds = [];
                         scopedPlan.sessionOrganization = { mode: 'none' };
                         scopedPlan.invalidate.sessionFolderAssignments = false;
+                        this.markTranscriptsRevisedDuringOutage(readRevisedSessionIds(scopedPlan));
                         const applied = await applyPlannedChangeActions({
                             planned: scopedPlan, credentials, shouldContinue,
                             isSessionMessagesLoaded: (sid) => storage.getState().sessionMessages[sid]?.isLoaded === true,
@@ -15599,6 +15639,7 @@ class Sync {
                             fireAndForget(this.refreshSessionMetadataUpgrades(), { tag: 'Sync.catchUp.metadataUpgradeDiscovery' });
                         }
                     }
+                    this.markTranscriptsRevisedDuringOutage(readRevisedSessionIds(planned));
                     return await applyPlannedChangeActions({
                         planned,
                         shouldContinue,
@@ -16015,6 +16056,10 @@ class Sync {
           }
           if (catchUp.status === 'fallback') {
               return finish('fallback');
+          }
+          // Revised rows are read or marked now; from here on live frames carry every revision.
+          if (coveredOutageSinceMs !== null && this.liveRevisionsMissedSinceMs === coveredOutageSinceMs) {
+              this.liveRevisionsMissedSinceMs = null;
           }
 
           if (catchUp.shouldPersistCursor) {

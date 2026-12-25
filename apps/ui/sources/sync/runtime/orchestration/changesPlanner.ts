@@ -34,6 +34,7 @@ import {
     USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1,
     readConnectedServicesAccountChangeV1,
     isProviderAccountUsageRefreshChangeEntityIdV1,
+    readSessionRetainedTranscriptRevisionV1,
     readSessionUpdatedMessageChangeHintV1,
     readSessionFollowReceiverAvailabilityChangedV1,
     readSessionFollowSourceChangedV1,
@@ -101,6 +102,11 @@ export type PlannedSessionTranscriptRepair = Readonly<{
     messageSeqs?: Readonly<Record<string, number>>;
     /** Committed row revisions (ms) named by every hint for that message; absent means unknown. */
     messageUpdatedAts?: Readonly<Record<string, number>>;
+    /**
+     * Rows were revised after the consumed cursor. The feed keeps one coalesced row per Session, so
+     * `messageIds` names at most the last of them and none once a later write replaced that hint.
+     */
+    revisedSinceCursor?: true;
 }>;
 
 export type ChangeCheckpointDecision =
@@ -597,6 +603,7 @@ export function planSyncActionsFromChanges(
         messageSeqs: Record<string, number>;
         // `null` once any hint for the message lacks its revision: that message keeps its read.
         messageUpdatedAts: Map<string, number | null>;
+        revisedSinceCursor?: true;
     }>();
     const sessionFolderAssignmentSessionIds = new Set<string>();
     const organizationAssignmentSessionIds = new Set<string>();
@@ -761,13 +768,16 @@ export function planSyncActionsFromChanges(
             if (typeof change.entityId === 'string' && change.entityId.length > 0) {
                 sessionIds.add(change.entityId);
                 const updatedMessage = readSessionUpdatedMessageChangeHintV1(change);
-                if (updatedMessage) {
-                    let repair = sessionTranscriptRepairs.get(change.entityId);
-                    if (!repair) {
-                        repair = { minSeq: updatedMessage.seq, messageIds: new Set(), messageSeqs: {}, messageUpdatedAts: new Map() };
-                        sessionTranscriptRepairs.set(change.entityId, repair);
-                    }
-                    repair.minSeq = Math.min(repair.minSeq, updatedMessage.seq);
+                const revisedSinceCursor = context?.afterCursor !== undefined
+                    && readSessionRetainedTranscriptRevisionV1(change, context.afterCursor);
+                let repair = sessionTranscriptRepairs.get(change.entityId);
+                if (!repair && (updatedMessage || revisedSinceCursor)) {
+                    repair = { minSeq: updatedMessage?.seq ?? 0, messageIds: new Set(), messageSeqs: {}, messageUpdatedAts: new Map() };
+                    sessionTranscriptRepairs.set(change.entityId, repair);
+                }
+                if (repair && revisedSinceCursor) repair.revisedSinceCursor = true;
+                if (repair && updatedMessage) {
+                    repair.minSeq = repair.messageIds.size === 0 ? updatedMessage.seq : Math.min(repair.minSeq, updatedMessage.seq);
                     repair.messageIds.add(updatedMessage.messageId);
                     repair.messageSeqs[updatedMessage.messageId] = updatedMessage.seq;
                     const knownUpdatedAt = repair.messageUpdatedAts.get(updatedMessage.messageId);
@@ -1018,6 +1028,7 @@ export function planSyncActionsFromChanges(
                     messageIds: Array.from(repair.messageIds).sort(),
                     messageSeqs: repair.messageSeqs,
                     ...(Object.keys(messageUpdatedAts).length > 0 ? { messageUpdatedAts } : {}),
+                    ...(repair.revisedSinceCursor ? { revisedSinceCursor: true as const } : {}),
                 };
             })
             .sort((left, right) => left.sessionId.localeCompare(right.sessionId)),

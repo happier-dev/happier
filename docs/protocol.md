@@ -386,6 +386,16 @@ hands only such rows to the Memory revision reader; a plain append reaches
 Memory through its Session change and pushed transcript seq. Share rows carry
 no such fact and stay conservative.
 
+The coalesced row therefore says that Messages were revised, not which: it names
+at most the last one, and none after a later metadata or lifecycle write. While
+its socket is up a UI has every revision from the live frames. After an outage it
+reads this fact (`readSessionRetainedTranscriptRevisionV1`) and re-reads the held
+end of an open transcript, one page, through the stale-transcript repair; a
+transcript nobody views is read when it is opened. The changes cursor passes the
+row only after that read, so a failed one is repeated by the next catch-up. In a
+transcript held further back than one page, an older revised row that the feed no
+longer names stays as it was until the transcript is loaded again.
+
 `sessionAccessSessionId` remains the separate exact-access probe. Supplying it
 together with `sessionId` or `kinds` returns `400 invalid_params`; filtering does not create
 a second access or token-admission owner.

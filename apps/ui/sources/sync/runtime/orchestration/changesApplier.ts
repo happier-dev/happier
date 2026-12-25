@@ -15,7 +15,7 @@ import { runTasksWithLimit } from './runTasksWithLimit';
 import { materializeProjectAccountRowPage } from './projectAccountRowPage';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { canonicalSessionDraftAddressV2, type SessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { readSessionUpdatedMessageChangeHintV1, isMachineProjectionChangeKindV1, readAutomationRunSummaryAutomationIdV1, isAutomationTriggerDispositionChangeEntityIdV1, readWorkflowRunChangeHintV1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { isMachineProjectionChangeKindV1, readAutomationRunSummaryAutomationIdV1, isAutomationTriggerDispositionChangeEntityIdV1, readWorkflowRunChangeHintV1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { log } from '@/log';
 
 export type TodoSocketUpdate = Readonly<{
@@ -767,9 +767,9 @@ export async function applyPlannedChangeActions(params: {
             };
         }
 
-        const updatedMessage = readSessionUpdatedMessageChangeHintV1(change);
         if (
-            updatedMessage
+            transcriptRepairBySessionId.has(classification.entityId)
+            && (classification.kind === 'session' || classification.kind === 'share')
             && params.isSessionMessagesLoaded(classification.entityId)
             && (
                 !completedTranscriptRepairSessionIds.has(classification.entityId)

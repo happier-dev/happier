@@ -609,7 +609,10 @@ export async function runSessionMessagesPagePipeline(params: {
                 applyTranscriptAccountActorMetadata(normalized, {
                     accountActor: qualifyTranscriptAccountActor(inputMessage?.accountActor, params.serverId),
                 });
-                if (isAuthoritativeUpdate || params.authoritativeUpdateMessageIds?.has(normalized.id)) {
+                // A strictly newer revision of a row this reader already holds is an update of it, whether
+                // or not a hint named the row. Unmarked it would advance the watermark and change nothing.
+                const isNewerRevision = currentUpdatedAt !== undefined && inputUpdatedAt > currentUpdatedAt;
+                if (isAuthoritativeUpdate || isNewerRevision || params.authoritativeUpdateMessageIds?.has(normalized.id)) {
                     normalized.isAuthoritativeUpdate = true;
                 }
                 applySidechainScopeMetadata({
