@@ -1,3 +1,4 @@
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { openFiniteConversationFixture } from '../../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import { createFiniteAcpRunFixture } from '../../testkit/createFiniteAcpRunFixture';
 import { describe, expect, it, vi, type Mock } from 'vitest';
@@ -3713,7 +3714,7 @@ describe('createPublicAcpSession', () => {
         kind: 'create', sessionId: 'tool-list', cwd: dir,
         configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
           permissionIntent: { value: intent, updatedAtMs: 0 }, options: {}, allowedTools: [...allowedTools], unlistedTools: 'deny' },
-      }, { ...fixture.options, ...(permissionModeMapping ? { definition: { permissionModeMapping } } : {}) },
+      }, { ...fixture.options, ...(permissionModeMapping ? { definition: { mcp: { policy: 'drop' as const }, permissionModeMapping } } : {}) },
       fixture.dependencies);
       if (starts) await (await opening).dispose();
       else await expect(opening).rejects.toMatchObject({ code: 'agent_tool_list_unsupported', retryable: false,
@@ -3866,6 +3867,7 @@ describe('createPublicAcpSession', () => {
         const events: AgentSessionRuntimeEvent[] = [];
         const subscription = session.watch(event => events.push(event));
         try {
+          if (!session.updateConfiguration) throw new Error('Expected the ACP configuration update boundary');
           const supported = version === '2.9.0';
           const safeApprovalMode = version === 'unknown' ? 'default' : 'yolo';
           const sendAndObserveMode = async (id: string, selectedMode: string) => {
@@ -4996,6 +4998,7 @@ describe('createPublicAcpSession', () => {
       const { launch } = await fixture.resolve();
       const pluginId = KILO_PLUGIN_MANIFEST.id;
       const agent = PluginAgentContributionV2Schema.parse(KILO_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kilo'));
+      if (agent.primary !== 'sessions') throw new Error('Expected the Kilo Session Agent');
       const lease = { ...createLease(agent.id), pluginId };
       const runtime = await createKiloAgentRuntime({
         plugin: { id: pluginId, version: KILO_PLUGIN_MANIFEST.version }, agent: { id: agent.id }, signal: lease.retirementSignal,
@@ -5012,6 +5015,7 @@ describe('createPublicAcpSession', () => {
         createSessionHostServiceOwners: createSessionHostServiceOwners,
         createInvocationServices: async ({ signal }) => ({ ...services, exec: createStablePluginExecService({
           signal, isOccurrenceCurrent: () => true, inheritedEnvironment: {},
+          resolveExecutable: async () => { throw new Error('Unexpected managed executable'); },
           resolvePath: async () => dir, prepareAgentNativeLaunch: async () => undefined,
           systemTools: { resolve: async request => ({
             grantId: 'kilo-acp-fixture', toolId: request.toolId, displayName: 'Kilo ACP process fixture',
@@ -7880,12 +7884,12 @@ describe('createPublicAcpSession', () => {
         project: () => null,
         projectToolChildObservations(update: JsonValue, tool: Readonly<{ name: string; input: JsonValue | undefined }>) {
           if (tool.name !== 'Task') return null;
-          if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
+          if (!isJsonObject(update)) return null;
           const output = update.rawOutput;
-          if (!output || typeof output !== 'object' || Array.isArray(output)) return [];
+          if (!isJsonObject(output)) return [];
           if (!Array.isArray(output.children)) return [];
           return output.children.flatMap(child => {
-            if (!child || typeof child !== 'object' || Array.isArray(child) || typeof child.id !== 'string') return [];
+            if (!isJsonObject(child) || typeof child.id !== 'string') return [];
             if (child.status !== 'running' && child.status !== 'completed' && child.status !== 'failed') return [];
             return [{
               child: { id: child.id },
@@ -8879,7 +8883,7 @@ describe('createPublicAcpSession', () => {
           inputIds: ['input-media-arbitrary-path'],
           input: {
             text: 'arbitrary path',
-            structuredInput: { v: 1, imageInputs: [{ ...imageInput, path: uploadPath }] },
+            structuredInput: AgentRuntimeJsonValueV1Schema.parse({ v: 1, imageInputs: [{ ...imageInput, path: uploadPath }] }),
           },
           delivery: { kind: 'newTurn', turnId: 'turn-media-arbitrary-path' },
         })).resolves.toMatchObject({

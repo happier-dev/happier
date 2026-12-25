@@ -12,13 +12,13 @@ import { bindRequesterReviewRunPorts } from './reviewComments';
 const reviewId = 'discussion-1';
 const dataEncryptionKey = 'discussion-key-wrapped-for-guest';
 const guestToken = `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
-const round = { reviewId, title: 'Review', startedAt: 1, reviewerIds: ['reviewer'], subjectKind: 'localComparison' as const, sourceKind: 'workingTree' as const };
+const round = { reviewId, title: 'Review', startedAt: 1, reviewerIds: ['reviewer'], subjectKind: 'comparison' as const, sourceKind: 'direct' as const };
 
 afterEach(() => vi.restoreAllMocks());
 
 /** The Home's HTTP boundary: it keeps what was saved, and drops an author note when a new body comes without one. */
 function serveHome() {
-  const rows = new Map<string, Record<string, unknown>>();
+  const rows = new Map<string, { id: string } & Record<string, unknown>>();
   const mutations: Record<string, unknown>[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const { pathname } = new URL(url);
@@ -31,7 +31,7 @@ function serveHome() {
     if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(value, id => rows.get(id) ?? null);
     const mutation = readCarrierMutation(value);
     mutations.push(mutation);
-    const next = { ...rows.get(reviewId), header: mutation.header, body: mutation.body, provenance: mutation.provenance ?? null,
+    const next = { ...rows.get(reviewId), id: reviewId, header: mutation.header, body: mutation.body, provenance: mutation.provenance ?? null,
       headerVersion: 2, bodyVersion: 2 };
     rows.set(reviewId, next);
     return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };

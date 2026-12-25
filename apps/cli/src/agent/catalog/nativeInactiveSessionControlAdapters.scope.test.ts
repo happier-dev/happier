@@ -300,10 +300,12 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
           try {
             const actor = admitted.registry.agentRuntimesByAgentId.get('codex');
             if (!actor) throw new Error('Current native Agent unavailable');
+            const { nativeOperation, ...launchScope } = scope;
+            if (nativeOperation) throw new Error('Expected a launch without native isolation');
             const services = await admitted.registry.createAgentInvocationServices({
               pluginId: actor.pluginId, pluginVersion: actor.pluginVersion, agentId: 'codex',
               occurrenceId: actor.occurrenceId, correlationId: `resume-${profile}`, cwd: root,
-              ...scope, nativeOperation: scope.nativeOperation && { ...scope.nativeOperation, signal: signal.signal }, signal: signal.signal, isOccurrenceCurrent: actor.isCurrent,
+              ...launchScope, signal: signal.signal, isOccurrenceCurrent: actor.isCurrent,
             });
             const client = await createCodexNativeAppServerClient({ exec: services.exec, cwd: root, processEnv: scope.environment });
             try {

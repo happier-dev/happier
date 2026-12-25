@@ -324,7 +324,7 @@ describe('native Agent current-session interactions', () => {
         const fixture = createFixture({ interactionDeadlineMs: undefined,
             applyPermissionModeIntent: async permissionMode => {
                 fixture.session.updateMetadata(metadata => metadata
-                    ? applyPermissionModeIntentSessionMetadata(metadata, { permissionMode, updatedAt: 42 }) : metadata);
+                    ? applyPermissionModeIntentSessionMetadata(metadata, { v: 1, permissionMode, updatedAt: 42 }) : metadata);
             },
         });
         fixture.session.__setMetadata(createTestMetadata({ permissionMode: 'plan' }));
@@ -375,7 +375,7 @@ describe('native Agent current-session interactions', () => {
         const fixture = createFixture({ interactionDeadlineMs: undefined,
             applyPermissionModeIntent: async permissionMode => {
                 fixture.session.updateMetadata(metadata => metadata
-                    ? applyPermissionModeIntentSessionMetadata(metadata, { permissionMode, updatedAt: 42 }) : metadata);
+                    ? applyPermissionModeIntentSessionMetadata(metadata, { v: 1, permissionMode, updatedAt: 42 }) : metadata);
             },
         });
         fixture.session.__setMetadata(createTestMetadata({ permissionMode: 'default' }));

@@ -200,11 +200,12 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     const answer = (answers: Record<string, string[]>, answerDetails?: Record<string, { note: string }>) =>
       rpc({ id: 'worded-question', approved: true, answers, ...(answerDetails ? { answerDetails } : {}) });
     // Two questions with the same words, one question named twice, or a choice that isn't offered: say so and keep waiting.
-    for (const answers of [
+    const refusedAnswers: Record<string, string[]>[] = [
       { 'Which colour?': ['Green'], 'Sure?': ['Yes'], 'q:2': ['Yes'] },
       { 'Which colour?': ['Green'], 'q:0': ['Green'], 'q:1': ['Yes'], 'q:2': ['Yes'] },
       { 'Which size?': ['Green'], 'q:1': ['Yes'], 'q:2': ['Yes'] },
-    ]) expect(await answer(answers)).toMatchObject({ ok: false, errorCode: 'permission_response_invalid',
+    ];
+    for (const answers of refusedAnswers) expect(await answer(answers)).toMatchObject({ ok: false, errorCode: 'permission_response_invalid',
       errorMessage: expect.stringContaining('question') });
     expect(session.agentState.requests['worded-question']).toBeDefined();
 

@@ -355,7 +355,8 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     const onPromptQueuedDuringTurn = vi.fn();
     registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
       getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
-      inFlightSteer: { isTurnInFlight: () => true, supportsInFlightSteer: () => false, steerText: async () => {}, onPromptQueuedDuringTurn } });
+      inFlightSteer: { isTurnInFlight: () => true, supportsInFlightSteer: () => false, steerText: async () => {},
+        registerProviderAcceptedEffect() {}, onPromptQueuedDuringTurn } });
     const discussionAddressing = { discussionId: 'discussion', messageId: 'answer', throughSeq: 3, participantSessionId: 'receiver' };
     const request = SessionInputRequestV1Schema.parse({ ...buildTrustedHostSessionInputAdmissionV1('agent').request, discussionAddressing,
       replyIntent: { mode: 'return' }, returnedAnswer: { requestSessionId: 'reviewer', requestLocalId: 'review-input', outcome: 'answer',

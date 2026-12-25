@@ -1,3 +1,4 @@
+import { getAgentModelConfig, type AgentId } from '@happier-dev/agents';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -7,7 +8,6 @@ import type { AgentSessionConfigurationSnapshot, AgentSessionRuntime, AgentSessi
 import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { PluginAgentContributionV2Schema, SessionModelTransitionResultV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { createFxAgentRuntime } from '../../../../../../../packages/plugins/fx/src/agent/runtime/factory';
-import { AGENT_DEFINITION as FX_DEFINITION } from '../../../../../../../packages/plugins/fx/src/agent/definition';
 import { FX_PLUGIN } from '../../../../../../../packages/plugins/fx/src/manifest';
 import { FX_PROVIDER_BINDING_ADAPTER } from '../../../../../../../packages/plugins/fx/src/agent/providerBinding/adapter';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_VERSION } from '@happier-dev/protocol/connect/connected-account-request-auth';
@@ -16,15 +16,12 @@ import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/ki
 import { KILO_PLUGIN } from '../../../../../../../packages/plugins/kilo/src/manifest';
 import { createCodeBuddyAgentRuntime } from '../../../../../../../packages/plugins/codebuddy/src/agent/runtime/factory';
 import { CODEBUDDY_PLUGIN } from '../../../../../../../packages/plugins/codebuddy/src/manifest';
-import { AGENT_DEFINITION as CODEBUDDY_DEFINITION } from '../../../../../../../packages/plugins/codebuddy/src/agent/definition';
 import { createDroidAgentRuntime } from '../../../../../../../packages/plugins/droid/src/agent/runtime/factory';
 import { createOhMyPiAgentRuntime } from '../../../../../../../packages/plugins/ohmypi/src/agent/runtime/engine';
 import { OH_MY_PI_PLUGIN } from '../../../../../../../packages/plugins/ohmypi/src/manifest';
 import { DROID_PLUGIN } from '../../../../../../../packages/plugins/droid/src/manifest';
-import { AGENT_DEFINITION as DROID_DEFINITION } from '../../../../../../../packages/plugins/droid/src/agent/definition';
 import { createCopilotAgentRuntime } from '../../../../../../../packages/plugins/copilot/src/agent/runtime/factory';
 import { COPILOT_PLUGIN } from '../../../../../../../packages/plugins/copilot/src/manifest';
-import { AGENT_DEFINITION as COPILOT_DEFINITION } from '../../../../../../../packages/plugins/copilot/src/agent/definition';
 import { COPILOT_OPENAI_CODEX_PURPOSE_ID } from '../../../../../../../packages/plugins/copilot/src/agent/auth/services/accountPurposes';
 import { OPENAI_CONNECTED_ACCOUNT_SERVICE, OPENAI_SELECTED_API_KEY_ENV } from '@happier-dev/plugins-openai/connected-account-service';
 import { COPILOT_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../../../packages/plugins/copilot/src/agent/providerBinding';
@@ -198,7 +195,6 @@ async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', a
     : { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'selected' };
   // The status child is an OS boundary; native settings and host qualification stay real.
   const fxExec = agentId === 'fx' && selectedProvider ? createStablePluginExecService({
-    allowedExecutables: [{ kind: 'systemTool', id: 'fx-cli' }], allowedEnvKeys: [],
     environment: fxEnvironment!, signal, isOccurrenceCurrent: () => true,
     resolveExecutable: async () => ({ command: process.execPath, args: ['-e', `
       const {readFileSync} = require('node:fs'); const {join} = require('node:path');
@@ -285,6 +281,12 @@ async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', a
   async dispose() { publications.dispose(); try { await context.dispose(); } finally { await disposeFxAuth(); } } };
 }
 
+function requireModelConfig(agentId: AgentId) {
+  const modelConfig = getAgentModelConfig(agentId);
+  if (!modelConfig) throw new Error(`Expected the bundled model config of ${agentId}`);
+  return modelConfig;
+}
+
 function configuration(model: string, selectionSource: 'explicit' | 'inherited' | undefined, provider = 'gateway'): AgentSessionConfigurationSnapshot {
   return { mode: { value: null, updatedAtMs: 0 }, model: { value: model, updatedAtMs: 1,
     ...(selectionSource ? { selectionSource } : {}) },
@@ -315,8 +317,7 @@ describe('selected account native model catalog provenance', () => {
       const agentTargetKey = `agent:happier.agent.${agentId}/${agentId}`;
       const initialSelection = { agentTargetKey, providerConnectionId: null, modelId: 'openai/selected-initial' };
       const requestedSelection = { ...initialSelection, modelId: 'openai/selected-next' };
-      const nativeModelApplyPolicy = resolveNativeAgentModelApplyPolicy({ codebuddy: CODEBUDDY_DEFINITION,
-        droid: DROID_DEFINITION, copilot: COPILOT_DEFINITION }[agentId].modelConfig);
+      const nativeModelApplyPolicy = resolveNativeAgentModelApplyPolicy(requireModelConfig(agentId));
       let metadata = createTestMetadata({ flavor: agentId });
       let active: AuthorizedSessionModelTransitionTarget = { selection: initialSelection, policy: nativeModelApplyPolicy,
         providerBinding: null, sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => true };
@@ -328,7 +329,8 @@ describe('selected account native model catalog provenance', () => {
         readModelSelectionIntent: () => readSessionModelSelectionV2FromMetadata(metadata),
         isCurrentRun: () => true, checkCurrentPublisherAuthority: async () => true, authorize,
         publishIntent: async selection => {
-          const candidate = createModelIntentMetadataCasCandidate({ selection, nowMs: () => 2 });
+          const candidate = createModelIntentMetadataCasCandidate({
+            selection: projectSessionModelTransitionRequestedSelectionV1(selection), nowMs: () => 2 });
           metadata = candidate.update(metadata);
           const state = candidate.readState();
           return { accepted: state.accepted, updatedAt: state.updatedAt ?? 0 };
@@ -559,7 +561,7 @@ describe('FX model selection through the public ACP owner', () => {
       const agentTargetKey = 'agent:happier.agent.fx/fx';
       const initialSelection = { agentTargetKey, providerConnectionId: null, modelId: 'gpt-6.1-sol' };
       const requestedSelection = { ...initialSelection, modelId: 'custom/new' };
-      const nativeModelApplyPolicy = resolveNativeAgentModelApplyPolicy(FX_DEFINITION.modelConfig);
+      const nativeModelApplyPolicy = resolveNativeAgentModelApplyPolicy(requireModelConfig('fx'));
       const session = createMutableApiSessionClientFixture({ sessionId: 'model-session',
         metadata: createTestMetadata({ flavor: 'fx', permissionMode: 'default', permissionModeUpdatedAt: 0 }),
         // Home transport boundary; native configuration, coordination and prompt custody stay real.

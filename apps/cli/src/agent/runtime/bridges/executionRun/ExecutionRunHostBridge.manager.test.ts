@@ -1086,7 +1086,7 @@ function createReviewResumeRuntime(): Readonly<{
 describe('ExecutionRunManager (review intent)', () => {
   it('carries a Team verifier from the detached Run launch into native MCP', async () => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const [
       { createExecutionRunRuntime }, { createAuthoredAdmittedPluginRuntimeFixture }, { createProjectSessionRuntimeFixture },
       { createWorkflowRunMachineTransport }, { definePlugin },

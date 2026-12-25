@@ -1,4 +1,4 @@
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, type PluginAgentContributionV2 } from '@happier-dev/protocol';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AgentContribution } from '@happier-dev/plugin-sdk/agents';
 import type { AgentExecutionRunRuntimeContextV1, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -18,7 +18,7 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 
 /** Uses the real Session authorities; callers supply only their ACP/process boundary. */
 export function createAcpSessionRuntimeContextFixture(params: Readonly<{
-  agent: AgentContribution;
+  agent: AgentContribution | PluginAgentContributionV2;
   pluginId: string;
   pluginVersion?: string;
   occurrenceId?: string;
@@ -33,6 +33,7 @@ export function createAcpSessionRuntimeContextFixture(params: Readonly<{
   protocols: AgentSessionRuntimeContext['protocols'];
 }>): Readonly<{ context: AgentSessionRuntimeContext; dispose(): Promise<void> }> {
   const session = params.session ?? createMutableApiSessionClientFixture({ sessionId: params.sessionId });
+  const agent = PluginAgentContributionV2Schema.parse(params.agent);
   const isCurrent = () => !params.signal.aborted;
   const identity = { pluginId: params.pluginId, pluginVersion: params.pluginVersion ?? '0.0.0', agentId: params.agent.id };
   const occurrenceId = params.occurrenceId ?? `fixture:${params.sessionId}`;
@@ -41,7 +42,7 @@ export function createAcpSessionRuntimeContextFixture(params: Readonly<{
   });
   const owners = createNativeAgentSessionHostServiceOwners({
     identity: { ...identity, occurrenceId }, runtimeRegistry: null,
-    agent: projectManifestAgentContribution({ definition: PluginAgentContributionV2Schema.parse(params.agent), pluginId: params.pluginId,
+    agent: projectManifestAgentContribution({ definition: agent, pluginId: params.pluginId,
       provenance: 'external', source: { kind: 'path' } }),
     backend: { id: params.agent.id, agentId: params.agent.id, provenance: 'external', source: { kind: 'path' },
       definition: { kindVersion: 1, id: params.agent.id, agentId: params.agent.id } },
@@ -58,7 +59,7 @@ export function createAcpSessionRuntimeContextFixture(params: Readonly<{
       readToolExecutionCapability: params.readToolExecutionCapability ?? (() => null) }),
     workState: createNativeAgentSessionWorkStateService({ session, pluginId: params.pluginId,
       contributionId: params.agent.id, agentId: params.agent.id, occurrenceId,
-      declarations: readAgentSessionCapabilities(params.agent)?.workStateSources ?? [], isCurrent }),
+      declarations: readAgentSessionCapabilities(agent)?.workStateSources ?? [], isCurrent }),
     protocols: params.protocols,
   });
   return { context, async dispose() {

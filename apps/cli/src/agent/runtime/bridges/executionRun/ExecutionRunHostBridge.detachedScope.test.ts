@@ -1,3 +1,4 @@
+import type { WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
@@ -1443,9 +1444,9 @@ describe('ExecutionRunHostBridge detached task scope', () => {
   it('masks a detached typed result with the Project secrets its own launch materialized, keeps declared values exact, and leaves a concurrent Run unmasked', async () => {
     // The QA shape: two common-word Project secrets, a typed result with closed choices and a free-text body.
     const answer = { choice: 'postgres', ordinal: '1', count: 1, body: 'connect postgres on replica 1 FIN-CONTROL-OK' };
-    const resultContract = { kind: 'json' as const, schema: { type: 'object', required: ['choice', 'ordinal', 'count', 'body'],
-      properties: { choice: { enum: ['postgres', 'sqlite'] }, ordinal: { enum: ['1', '2'] }, count: { type: 'integer' },
-        body: { type: 'string', minLength: 20 } } } };
+    const resultContract = { kind: 'json' as const, schema: { type: 'object' as const, required: ['choice', 'ordinal', 'count', 'body'],
+      properties: { choice: { enum: ['postgres', 'sqlite'] }, ordinal: { enum: ['1', '2'] }, count: { type: 'integer' as const },
+        body: { type: 'string' as const, minLength: 20 } } } };
     const createRun = (projectSecrets: readonly string[]) => {
       let releases: Array<() => void> = [];
       const runtime: TestExecutionRunHostRuntime = createTestExecutionRunHostRuntime({
@@ -1481,9 +1482,9 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       expect(masked).toEqual({ kind: 'json', value: { choice: 'postgres', ordinal: '1', count: 1,
         body: `connect ${TRANSCRIPT_SECRET_REDACTED} on replica ${TRANSCRIPT_SECRET_REDACTED} FIN-CONTROL-OK` } });
       const value = masked?.kind === 'json' ? masked.value : null;
-      const choice = { kind: 'result', producer: { blockId: 'step', scope: { kind: 'current' } }, path: ['choice'] } as const;
+      const choice = { kind: 'result', producer: { blockId: 'step', scope: { kind: 'current' } }, path: ['choice'] } satisfies WorkflowValueReference;
       await expect(evaluateWorkflowCondition({ kind: 'compare', operator: 'eq', left: choice, right: { kind: 'literal', value: 'postgres' } },
-        { inputs: {}, resolveResult: async () => value })).resolves.toBe(true);
+        { inputs: {}, resolveResult: async () => value, resolveWorkspace: async () => { throw new Error('Unexpected Workspace reference'); } })).resolves.toBe(true);
       // Another Run in the same host (another Account's, possibly) is neither masked nor probed with these values.
       expect(await readResult(withoutSecrets.runId)).toEqual({ kind: 'json', value: answer });
     } finally {
@@ -1492,8 +1493,8 @@ describe('ExecutionRunHostBridge detached task scope', () => {
   });
 
   describe('detached Run secret scope lifetime and sources', () => {
-    const openResult = { kind: 'json' as const, schema: { type: 'object', required: ['mode', 'body'],
-      properties: { mode: { type: 'string' }, body: { type: 'string' } } } };
+    const openResult = { kind: 'json' as const, schema: { type: 'object' as const, required: ['mode', 'body'],
+      properties: { mode: { type: 'string' as const }, body: { type: 'string' as const } } } };
     const startRun = (manager: ExecutionRunHostBridge) => manager.start({ sessionId: null, intent: 'agent',
       backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Stay ready.', permissionMode: 'read_only',
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' });
@@ -1588,7 +1589,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
           onSendPrompt: async () => { void runCommand().then(runCommand); },
           onRespondToPermission: async (_providerRequestId, _approved, response) => {
             const outcome = response === undefined ? null : await handler.respondToPermissionRequest(requestId, response);
-            return { delivered: outcome !== null && outcome !== false };
+            return outcome !== null && outcome !== false ? { delivered: true } : { delivered: false, reason: 'unknown_request' };
           },
           onWaitForTurnCompletion: async () => await new Promise<void>(resolve => { finishTurn = resolve; }) });
       });

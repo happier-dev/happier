@@ -151,5 +151,5 @@ it('keeps a choice the result schema declares exact, so a later condition takes 
   const value = last.result?.kind === 'json' ? last.result.value : null;
   const choice: WorkflowValueReference = { kind: 'result', producer: { blockId: 'step', scope: { kind: 'current' } }, path: ['choice'] };
   await expect(evaluateWorkflowCondition({ kind: 'compare', operator: 'eq', left: choice, right: { kind: 'literal', value: 'p1' } },
-    { inputs: {}, resolveResult: async () => value })).resolves.toBe(true);
+    { inputs: {}, resolveResult: async () => value, resolveWorkspace: async () => { throw new Error('Unexpected Workspace reference'); } })).resolves.toBe(true);
 });

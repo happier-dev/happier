@@ -1,3 +1,4 @@
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,7 @@ describe('Pi native account model publication', () => {
     const signal = new AbortController().signal;
     const publications = createNativeAgentSessionPublications({ agentId: 'pi', session: null, signal,
       isCurrent: () => true, supportsInFlightSteer: false });
-    let listener: ((record: unknown) => void | Promise<void>) | undefined;
+    let listener: ((record: JsonValue) => void | Promise<void>) | undefined;
     let finish!: (result: PluginProcessResult) => void;
     const exited = new Promise<PluginProcessResult>(resolve => { finish = resolve; });
     const dispose = async () => { finish({ termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
@@ -27,8 +28,8 @@ describe('Pi native account model publication', () => {
     const native: PluginProtocolClientHandle<'jsonStream'> = {
       client: { subscribe(next) { listener = next; return { dispose() { listener = undefined; } }; },
         async write(record: JsonValue) {
-          if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('Expected Pi command');
-          await listener?.({ type: 'response', id: record.id, command: record.type, success: true,
+          if (!isJsonObject(record)) throw new Error('Expected Pi command');
+          await listener?.({ type: 'response', id: record.id ?? null, command: record.type ?? null, success: true,
             data: record.type === 'get_state' ? { sessionId: 'selected-native', model: { provider: 'openai-codex', id: 'selected' } } : { commands: [] } });
         }, dispose },
       process: { async write() {}, async closeStdin() {}, async waitForExit() { return (await exited).termination; },
