@@ -341,7 +341,7 @@ export async function createSessionInputReplyProgressInTx(tx: Tx, params: Readon
         if (!destination) return null;
         // The accepted Workflow chooses its executing leaf; the original
         // message's producer is not that leaf's causal admission authority.
-        if (!params.reply.workflow && !isDiscussionQuestionProducerMatchingSourceSession(destination.producerV1, params.reply.sourceSession)) return null;
+        if (!params.reply.workflow && !isDiscussionQuestionProducerMatchingSourceSession(destination.producerV1, params.reply.sourceSession, destination.disposition)) return null;
         return { v: 1, ...params.reply, disposition: destination.disposition };
     }
     if (!params.reply.sourceSession) return params.reply.mode === 'wait' ? { v: 1, ...params.reply, disposition: 'observing' } : null;
@@ -433,11 +433,13 @@ function readDiscussionQuestionReplyDisposition(
         ? null : 'return_pending';
 }
 
-/** Shared producer attribution check for non-workflow Discussion return admission. */
+/** Shared producer attribution check for non-workflow Discussion return admission. Information that claims no cause has none to match. */
 function isDiscussionQuestionProducerMatchingSourceSession(
     producerV1: unknown,
     sourceSession: SessionInputSourceSessionV1 | undefined,
+    disposition: 'return_pending' | 'observing',
 ): boolean {
+    if (disposition === 'observing' && sourceSession === undefined) return true;
     const producer = producerV1 == null ? null : DiscussionProducerV1StoredSchema.safeParse(producerV1);
     return !(producer && !producer.success)
         && isDeepStrictEqual(
@@ -584,7 +586,7 @@ export function createPreparedDiscussionInputReplyProgress(
     if (params.question.id !== discussion.messageId || params.question.discussionId !== discussion.discussionId) return null;
     if (params.question.seq !== discussion.throughSeq) return null;
     const disposition = readDiscussionQuestionReplyDisposition(params.question.addressingV1, discussion, answerPolicy);
-    if (!disposition || !isDiscussionQuestionProducerMatchingSourceSession(params.question.producerV1, params.reply.sourceSession)) return null;
+    if (!disposition || !isDiscussionQuestionProducerMatchingSourceSession(params.question.producerV1, params.reply.sourceSession, disposition)) return null;
     return { v: 1, ...params.reply, disposition };
 }
 

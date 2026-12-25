@@ -544,7 +544,8 @@ function refineProtectedInputCommon(
       context.addIssue({ code: 'custom', path: ['followDeliveryV1'], message: 'Follow input requires its exact original source and cannot request another effect' });
     }
   }
-  if (value.discussionAddressing && (value.replyIntent?.mode !== 'return' || value.returnedAnswer
+  // A published Discussion answer keeps this custody on its way back to the Session that asked, as information for its next turn.
+  if (value.discussionAddressing && (value.replyIntent?.mode !== 'return' || value.returnedAnswer && value.returnedAnswer.delivery !== 'next_turn'
     || value.producer !== 'sessionAction' && value.producer !== 'happierMcp')) {
     context.addIssue({ code: 'custom', path: ['discussionAddressing'], message: 'Discussion addressing requires an original protected return obligation' });
   }
@@ -556,7 +557,7 @@ function refineProtectedInputCommon(
   if (value.replyIntent?.mode === 'return' && !value.sourceSession && !value.discussionAddressing && !value.replyIntent.humanOrigin) {
     context.addIssue({ code: 'custom', path: ['replyIntent'], message: 'Return intent requires an admitted causal Session' });
   }
-  if (value.replyIntent && value.returnedAnswer) {
+  if (value.replyIntent && value.returnedAnswer && !value.discussionAddressing) {
     context.addIssue({ code: 'custom', path: ['returnedAnswer'], message: 'Returned information cannot request another reply' });
   }
   if (value.sourceSession && value.returnedAnswer?.senderSessionId

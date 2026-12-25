@@ -151,6 +151,23 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       };
       const promptParticipant = (participant: DiscussionParticipantMention): string => participant.kind === 'session'
         ? participantReference(participant.sessionId).token : '@Person';
+      const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
+      if (producer?.replyReturn && question.addressingV1.watcherSessionIds?.includes(addressing.participantSessionId)) {
+        // This Session's Agent asked. The published answer waits for its next Turn and never starts one, so two Agents cannot keep answering each other.
+        const admission = buildTrustedHostSessionInputAdmissionV1('agent');
+        const machineAdmissionTransport = input.session.getMachineAdmissionTransport();
+        const result = await sendSessionMessage({ credentials: input.credentials, idOrPrefix: input.session.sessionId,
+          localId, wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
+          message: readDiscussionPromptText(question.content, promptParticipant),
+          informationDelivery: 'returned_answer', resumeInactiveSession: false, requestedAction: { v: 1, kind: 'enqueue' },
+          inputAdmission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request,
+            discussionAddressing: addressing, replyIntent: { mode: reply.mode }, returnedAnswer: {
+              requestSessionId: producer.sessionId, requestLocalId: producer.replyReturn.requestLocalId, outcome: producer.replyReturn.outcome,
+              delivery: 'next_turn', senderSessionId: producer.sessionId } }) },
+          executionAuthority: 'account_automation', unattendedStart: true,
+          ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}), signal });
+        return result.ok && !result.suppressed;
+      }
       let root = question;
       const discussionContext: DiscussionPromptContextEntryV1[] = [];
       for (const ancestor of messages.slice(0, -1).reverse()) {
@@ -255,7 +272,6 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       const readMentions = () => [...parts.flatMap(part => part.t === 'reference'
         ? [{ ...part.reference, token: formatSessionInputMentionMarkerV1(part.reference) }] : []),
         ...[...participantSessionIds].map(participantReference)];
-      const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
       const displayName = !producer && question.accountActor
         ? resolveFollowAccountActorLabel(question.accountActor, question.accountActor.accountId === viewerAccountId) : null;
       const sender: DiscussionPromptAuthorV1 = {

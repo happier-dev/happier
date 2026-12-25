@@ -172,8 +172,10 @@ function extractDiscussionFollowCandidates(
             || !snapshot.data.participantSessionIds.includes(destinationSessionId)) return [];
         const producer = row.producerV1 === null ? null : STORED_DISCUSSION_PRODUCER_SCHEMA.safeParse(row.producerV1);
         if (producer && !producer.success) return [];
+        // An answer returned to the Session that asked is news it waits for, not ambient Agent chat, and claims no cause.
+        const returnedAnswer = producer?.success === true && snapshot.data.informationalSessionIds?.includes(destinationSessionId) === true;
         const event: FollowEventV1 = snapshot.data.watcherSessionIds?.includes(destinationSessionId)
-            ? { kind: producer?.success ? 'message' : 'person_wrote' }
+            ? { kind: returnedAnswer ? 'update_posted' : producer?.success ? 'message' : 'person_wrote' }
             : { kind: 'needs_you', type: 'decision', mode: 'wait' };
         const addressing = { discussionId, messageId: row.id, throughSeq: row.seq, participantSessionId: destinationSessionId };
         return [{
@@ -181,7 +183,7 @@ function extractDiscussionFollowCandidates(
             localId: deriveDiscussionFollowInputLocalIdV1(addressing),
             event,
             original: { ...row, addressingV1: snapshot.data },
-            sourceSession: producer?.success && producer.data.kind === 'agent' ? producer.data.sourceSession : undefined,
+            sourceSession: producer?.success && producer.data.kind === 'agent' && !returnedAnswer ? producer.data.sourceSession : undefined,
             senderSessionId: producer?.success && producer.data.kind === 'agent' ? producer.data.sessionId : undefined,
         }];
     });

@@ -48,6 +48,7 @@ import { changeDeliveryMute } from '@/app/session/follow/sessionDeliveryMuteServ
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { enqueuePendingMessage, enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '@/app/session/pending/pendingMessageService';
+import { isRetainedPendingContextForPublisherInTx } from '@/app/session/pending/retainedPendingContext';
 import { reconcileAutonomousExchangeAcceptedTurnInTx } from '@/app/session/pending/reconcileAutonomousExchangeAcceptedTurnInTx';
 import { updateAccountFollowCreationPreferencesInTx } from '@/app/session/follow/accountFollowCreationPreferences';
 import { type FollowPolicyV1, resolveFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -533,7 +534,8 @@ describe('First-class Discussions service (SQLite)', () => {
                 return;
             }
         }
-        expect(posted).toMatchObject({ ok: true, value: { message: { addressingV1: { participantSessionIds: explicitNewAsk ? [reviewer.id] : [] } } } });
+        expect(posted).toMatchObject({ ok: true, value: { message: { addressingV1: {
+            participantSessionIds: [asker.id, ...(explicitNewAsk ? [reviewer.id] : [])].sort(), watcherSessionIds: [asker.id] } } } });
         if (!posted.ok) throw new Error(posted.error);
         expect(posted.value.message.producerV1).toMatchObject({ actionRequestAttributionV1: cause });
         const expectedRequester = requester === 'local' ? { v: 1, accountId: invitee.id,
@@ -1757,6 +1759,72 @@ describe('First-class Discussions service (SQLite)', () => {
         if (!reinvited.ok) throw new Error(reinvited.error);
         expect(reinvited.value.messages.find(message => message.id === foreignQuestion.value.message.id)).not.toHaveProperty('participantDeliveryV1');
         expect((await observe()).observations).toEqual([]);
+    });
+    it.each(['present', 'left'] as const)('returns a published answer to the asking Agent as next-Turn information across Accounts (asker: %s)', async asker => {
+        const { owner, invitee, discussionId } = await fixture();
+        const asking = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const reviewer = await db.session.create({ data: { accountId: invitee.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewer.id, createdByAccountId: invitee.id, accountId: owner.id, accessLevel: 'edit' } });
+        for (const session of [asking, reviewer]) expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { participant: { kind: 'session', sessionId: session.id } } })).toMatchObject({ ok: true });
+        const question = await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId,
+            producer: { v: 1, kind: 'agent', sessionId: asking.id }, request: { ...postRequest('Second opinion?'),
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: reviewer.id } }] } }, mentionedSessionIds: [reviewer.id] } });
+        if (!question.ok) throw new Error(question.error);
+        const asked = { discussionId, messageId: question.value.message.id, throughSeq: question.value.message.seq, participantSessionId: reviewer.id };
+        const progress = await inTx(tx => createSessionInputReplyProgressInTx(tx, { accountId: invitee.id, reply: { mode: 'return', discussion: asked } }));
+        const requestLocalId = crypto.randomUUID(), acceptedTurnId = 'review-turn';
+        await db.sessionMessage.create({ data: { sessionId: reviewer.id, localId: requestLocalId, seq: 1, messageRole: 'user',
+            content: { t: 'plain', v: {} }, acceptedTurnId, replyDisposition: 'return_pending', replyProgress: { ...progress!, acceptedTurnId } } });
+        const { machine } = await publisherSocket(owner.id, asking.id);
+        const observe = async (sessionId: string, accountId: string) => (await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, {
+            principal: { kind: 'destination_runtime', destinationRuntimeAccountId: accountId, authentication }, destinationSessionId: sessionId,
+        }))).observations;
+        // Nothing returns while the answer is only a draft: the publication itself carries it.
+        expect(await observe(asking.id, owner.id)).toEqual([]);
+        if (asker === 'left') await removeDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { participant: { kind: 'session', sessionId: asking.id } } });
+        const answer = await postDiscussionMessage({ authentication, actorAccountId: invitee.id, discussionId,
+            producer: { v: 1, kind: 'agent', sessionId: reviewer.id }, replyReturn: { serverId: 'home', requestLocalId, acceptedTurnId },
+            request: { ...postRequest('Use the smaller change.'), replyTarget: { kind: 'message', messageId: question.value.message.id },
+                localId: deriveSessionMessageReplyReturnLocalIdV1({ sessionId: reviewer.id, localId: requestLocalId, acceptedTurnId }) } });
+        if (!answer.ok) throw new Error(answer.error);
+        if (asker === 'left') {
+            expect(answer.value.message.addressingV1?.participantSessionIds).toEqual([]);
+            return;
+        }
+        const addressing = { discussionId, messageId: answer.value.message.id, throughSeq: answer.value.message.seq, participantSessionId: asking.id };
+        expect(answer.value.message.addressingV1).toEqual({ throughSeq: addressing.throughSeq, participantSessionIds: [asking.id], watcherSessionIds: [asking.id] });
+        expect(answer.value.message).not.toHaveProperty('participantDeliveryV1');
+        expect(await observe(asking.id, owner.id)).toEqual([{ source: { kind: 'discussion', discussionId }, destinationSessionId: asking.id, addressing,
+            policy: { preset: 'quiet' }, event: { kind: 'update_posted' } }]);
+        const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
+        const reply = { mode: 'return' as const, discussion: addressing };
+        const returnedAnswer = { requestSessionId: reviewer.id, requestLocalId, outcome: 'answer' as const, delivery: 'next_turn' as const, senderSessionId: reviewer.id };
+        const request = SessionInputRequestV1Schema.parse({ ...buildTrustedHostSessionInputAdmissionV1('agent').request,
+            discussionAddressing: addressing, replyIntent: { mode: 'return' }, returnedAnswer });
+        const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Use the smaller change.' }, meta: withSessionInputRequestV1({}, request) } };
+        expect(await enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: machine.id, targetMachineId: machine.id,
+            sessionId: asking.id, localId, content, requestedAction: DEFAULT_PENDING_REQUESTED_ACTION_V1, reply })).toEqual({ status: 'accepted', localId });
+        const current = await db.session.findUniqueOrThrow({ where: { id: asking.id } });
+        const publisherAuthority = { accountId: owner.id, sessionId: asking.id, machineId: machine.id, committedFence: current.lastActiveAt };
+        expect(await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: asking.id, publisherAuthority,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+        const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: asking.id, localId } } });
+        // No answer is owed for an answer, so two Agents cannot keep answering each other.
+        expect(pending.replyDisposition).toBe('observing');
+        const receipt = SessionInputAdmissionReceiptV1Schema.parse(pending.inputAdmissionReceipt);
+        const finalContent = { ...content, v: { ...content.v, meta: { ...withSessionInputAuthorityV1(content.v.meta, settleSessionInputRequestV1({
+            request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: receipt })),
+            [SESSION_MESSAGE_PROVENANCE_META_KEY]: settleSessionMessageProvenanceV1({ request, requestedProvenance: undefined, inputAdmissionReceipt: receipt }) } } };
+        expect(await settlePendingInputAdmission({ actorUserId: owner.id, sessionId: asking.id, localId, publisherAuthority,
+            decision: { kind: 'admit', finalContent, validation: { reply, returnedAnswer } } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        const held = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: asking.id, localId } } });
+        // The Pending owner keeps it as context for the next real input.
+        expect(await inTx(tx => isRetainedPendingContextForPublisherInTx(tx, held, publisherAuthority))).toBe(true);
+        expect(await observe(asking.id, owner.id)).toEqual([]);
+        expect(await observe(reviewer.id, invitee.id)).not.toContainEqual(expect.objectContaining({ addressing: expect.objectContaining({ messageId: answer.value.message.id }) }));
     });
     it('retains a private foreign original as blocked custody without manufacturing permission authority', async () => {
         const { owner, invitee, discussionId } = await fixture();

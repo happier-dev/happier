@@ -2260,7 +2260,17 @@ share the original's return identity. The sole Discussion append transaction
 settles the original obligation with its publication, so an uncertain explicit
 response must not create another final answer. A validated informational return
 does not ask the original producer again; explicit typed Session mentions still
-create new asks. Pass, failure and cancellation remain typed outcomes, not
+create new asks. When an Agent Session asked, the published answer goes back to
+that Session as information: the append owner adds it to the answer's watchers,
+Follow intake admits it as a `returnedAnswer` with `delivery: 'next_turn'`, and
+Pending holds it as context for that Session's next Turn. It never starts a Turn
+or a stopped Session, whatever the Follow level, and owes no reply, so two Agents
+cannot keep answering each other. It names no causal Session, so an answer from
+another Account's Session needs nothing from that private Session. A draft, a
+declined draft and an outcome without an answer return nothing. An asking Session
+that left, is archived or may no longer receive the Discussion is skipped; the
+publication itself still succeeds. Custom Follow without `update_posted` and a
+mute suppress the return. Pass, failure and cancellation remain typed outcomes, not
 fabricated assistant answers. The r0.3f development contract for a stopped answer
 uses C2's `cancelled.result` reference to its exact committed partial assistant
 row. The existing result reader opens that text and the same return publisher,

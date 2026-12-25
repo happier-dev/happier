@@ -722,6 +722,23 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
         directlyAddressedByPersonSessionIds });
 }
 
+/** The Session whose Agent asked hears the published answer as information. It never decides whether the answer may be published. */
+async function readReturnedAnswerRecipientInTx(tx: Tx, input: ExactDiscussion & Readonly<{
+    parentProducerV1: unknown; answeringSessionId: string; sourceAdapter?: ResourceContextStorageAdapter;
+}>): Promise<string | null> {
+    const asked = input.parentProducerV1 == null ? null : DiscussionProducerV1StoredSchema.safeParse(input.parentProducerV1);
+    if (!asked?.success || asked.data.kind !== 'agent' || asked.data.sessionId === input.answeringSessionId) return null;
+    const askingSessionId = asked.data.sessionId;
+    const participant = await tx.discussionParticipant.findFirst({ where: { discussionId: input.discussionId, removedAt: null,
+        sessionId: askingSessionId, session: { archivedAt: null } }, select: { answerPolicy: true } });
+    if (!participant || !discussionParticipantCanAnswerV1(participant.answerPolicy)) return null;
+    const disclosure = await evaluateCurrentResourceContextForSessionsInTx(tx, {
+        source: { kind: 'resource', resourceId: input.discussionId, adapter: input.sourceAdapter ?? discussionContextStorageAdapter },
+        destinationSessionIds: [askingSessionId],
+    });
+    return disclosure.ok ? askingSessionId : null;
+}
+
 /** The one append writer owns sequence, retry equality, targets, authorship and fanout.
  * Both entry points must consume prepareDiscussionPostMutationAccounts for this
  * exact input on every inTx attempt before invoking this prepared-only writer. */
@@ -873,6 +890,15 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         const sourceQuote = await admitDiscussionSecondOpinionSourceInTx(tx, { ...input, authentication, anchor: discussion.anchorV1,
             destination: { kind: 'resource', resourceId: discussion.id, adapter: discussionContextStorageAdapter } });
         if (!sourceQuote.ok) return sourceQuote;
+    }
+    const returnedTo = returnProgress && !terminalOutcome && producer?.kind === 'agent'
+        ? await readReturnedAnswerRecipientInTx(tx, { ...input, parentProducerV1, answeringSessionId: producer.sessionId, sourceAdapter: postSourceAdapter }) : null;
+    // An explicit mention in the answer stays a new ask.
+    if (returnedTo && !addressed.value.addressedSessionIds.includes(returnedTo)) {
+        for (const ids of [addressed.value.addressedSessionIds, addressed.value.watcherSessionIds, addressed.value.informationalSessionIds]) {
+            ids.push(returnedTo);
+            ids.sort();
+        }
     }
     const at = new Date();
     const anchor = DiscussionAnchorV1Schema.safeParse(discussion.anchorV1);

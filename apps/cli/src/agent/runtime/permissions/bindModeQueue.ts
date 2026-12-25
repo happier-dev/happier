@@ -476,7 +476,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       }] } : {}),
     };
 
-    if (discussionAddressing || wake) {
+    if (discussionAddressing && !returnedAnswer || wake) {
       // A reaction wake is its own queued input even when claimed for immediate provider dispatch.
       opts.queue.pushIsolate(queuedPrompt, queueMode);
       if (opts.inFlightSteer?.isTurnInFlight()) notifyPromptQueuedDuringTurnBestEffort();

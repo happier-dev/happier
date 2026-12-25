@@ -12,7 +12,7 @@ import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sess
 import { createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createMutableApiSessionClientFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
-import { settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createDiscussionFollowInputIntake } from './discussionFollowInput';
 import type { FollowEventV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -694,6 +694,42 @@ it.each(['typed', 'text'] as const)('refuses a non-Session Workflow producer wit
   expect(admission).not.toHaveBeenCalled();
   expect(http.get).not.toHaveBeenCalled();
   expect(http.request.mock.calls.some(([request]) => new URL(request.url).pathname.endsWith('/participants'))).toBe(false);
+});
+
+it('returns a published answer to the asking Session as next-Turn information even under Everything', async () => {
+  const reviewerId = 'c223456789012345678901234';
+  const resourceTransport = http.request.getMockImplementation()!;
+  http.request.mockImplementation(async (request: { url: string }) => {
+    const response = await resourceTransport(request);
+    return new URL(request.url).pathname.endsWith('/messages') ? { ...response, data: { ...response.data, messages: [
+      { ...message, authorAccountId: 'foreign-owner', accountActor: { ...actor, accountId: 'foreign-owner' },
+        content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Use the smaller change.' }] } },
+        addressingV1: { ...message.addressingV1, watcherSessionIds: [sessionId] },
+        producerV1: { v: 1, kind: 'agent', sessionId: reviewerId,
+          sourceSession: { sourceSessionId: reviewerId, sourceTurnId: 'review-turn', sourceInputId: 'review-input', via: 'action' },
+          replyReturn: { serverId: 'home', requestLocalId: 'review-input', acceptedTurnId: 'review-turn', outcome: 'answer' } } },
+    ] } } : response;
+  });
+  const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
+  const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
+  const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    runSessionFollowSourceRequest: ({ request }) => request(),
+  } });
+  const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+  const spawnSession = vi.fn(async () => { throw new Error('An answer must not start its asking Session'); });
+  const intake = createDiscussionFollowInputIntake({ session, credentials: { token, encryption: null }, spawnSession });
+  expect(await intake({ observation: { source: { kind: 'discussion', discussionId: addressing.discussionId }, destinationSessionId: sessionId,
+    addressing, policy: { preset: 'everything' }, event: { kind: 'update_posted' } }, signal: new AbortController().signal })).toBe(true);
+  expect(admission).toHaveBeenCalledWith(expect.objectContaining({ sessionId, localId, requestedAction: { v: 1, kind: 'enqueue' },
+    reply: { mode: 'return', discussion: addressing } }), expect.anything());
+  const content = admission.mock.calls[0]![0].content;
+  if (content.t !== 'plain') throw new Error('Expected plain input');
+  const body = content.v as { content: { text: string }; meta: unknown };
+  expect(body.content.text).toBe('Use the smaller change.');
+  expect(readSessionInputRequest(body.meta)).toMatchObject({ discussionAddressing: addressing, returnedAnswer: {
+    requestSessionId: reviewerId, requestLocalId: 'review-input', outcome: 'answer', delivery: 'next_turn', senderSessionId: reviewerId } });
+  expect(spawnSession).not.toHaveBeenCalled();
 });
 
 it.each(['private', 'unavailable', 'shared_bot'] as const)('labels a foreign sender from authorized presentation while leaving private input authority to held custody (%s)', async state => {
