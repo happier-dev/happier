@@ -743,14 +743,11 @@ const FX_CORE: AgentCoreConfig = {
     permissions: {
         promptProtocol: 'codexDecision',
         permissionModeMapping: {
-  "default": null,
-  "read-only": [
-    "ask"
-  ],
-  "safe-yolo": [
-    "auto",
-    "code"
-  ]
+  "default": "ask",
+  "plan": "ask",
+  "read-only": "ask",
+  "safe-yolo": "auto",
+  "yolo": "auto"
 },
     },
     sessionModes: {

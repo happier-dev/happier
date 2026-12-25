@@ -817,6 +817,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1': () => require('@happier-dev/protocol/artifacts/artifactWorkspaceFileV1'),
     '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1': () => require('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1'),
     '@happier-dev/protocol/artifacts/idScope': () => require('@happier-dev/protocol/artifacts/idScope'),
+    '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1': () => require('@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1'),
     '@happier-dev/protocol/artifacts/portableCrewV1': () => require('@happier-dev/protocol/artifacts/portableCrewV1'),
     '@happier-dev/protocol/artifacts/portableStartArtifactsV1': () => require('@happier-dev/protocol/artifacts/portableStartArtifactsV1'),
     '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff': () => require('@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff'),
@@ -3769,6 +3770,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workspaces/workspaceRefV1': () => require('@happier-dev/protocol/workspaces/workspaceRefV1'),
     '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1': () => require('@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1'),
     '@happier-dev/protocol/workspaces/workspaceSyncRelationshipIdentity': () => require('@happier-dev/protocol/workspaces/workspaceSyncRelationshipIdentity'),
+    '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1': () => require('@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1'),
     '@happier-dev/protocol/workspaces/workspaceSyncTopology': () => require('@happier-dev/protocol/workspaces/workspaceSyncTopology'),
     '@happier-dev/protocol/zodRuntimePolicy': () => require('@happier-dev/protocol/zodRuntimePolicy'),
 });

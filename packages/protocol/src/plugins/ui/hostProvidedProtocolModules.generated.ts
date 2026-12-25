@@ -818,6 +818,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1': () => import('../../artifacts/artifactWorkspaceFileV1.js'),
     '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1': () => import('../../artifacts/deploymentArtifactKindsV1.js'),
     '@happier-dev/protocol/artifacts/idScope': () => import('../../artifacts/idScope.js'),
+    '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1': () => import('../../artifacts/markdownTextQuoteAnchorV1.js'),
     '@happier-dev/protocol/artifacts/portableCrewV1': () => import('../../artifacts/portableCrewV1.js'),
     '@happier-dev/protocol/artifacts/portableStartArtifactsV1': () => import('../../artifacts/portableStartArtifactsV1.js'),
     '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff': () => import('../../artifacts/scheduledMediaKeyHandoff.js'),
@@ -3770,6 +3771,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workspaces/workspaceRefV1': () => import('../../workspaces/workspaceRefV1.js'),
     '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1': () => import('../../workspaces/workspaceSyncAdmissionV1.js'),
     '@happier-dev/protocol/workspaces/workspaceSyncRelationshipIdentity': () => import('../../workspaces/workspaceSyncRelationshipIdentity.js'),
+    '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1': () => import('../../workspaces/workspaceSyncRequestRowsV1.js'),
     '@happier-dev/protocol/workspaces/workspaceSyncTopology': () => import('../../workspaces/workspaceSyncTopology.js'),
     '@happier-dev/protocol/zodRuntimePolicy': () => Promise.resolve(zodRuntimePolicy),
 });
