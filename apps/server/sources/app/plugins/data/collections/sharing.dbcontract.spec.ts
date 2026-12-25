@@ -2,8 +2,9 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
-import tweetnacl from 'tweetnacl';
-import { encodeBase64, computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1, sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol';
+import { encodeBase64, sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
@@ -14,7 +15,8 @@ import { createDiscussion } from '@/app/discussions/mutations';
 import { listDiscussions } from '@/app/discussions/queries';
 import { readTeamSharedResourcesSummaryInTx } from '@/app/teams/sharedResources';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createDbMaintenanceClient, db, getDbProviderFromEnv, initDbMysql, initDbPostgres } from '@/storage/db';
 import * as databaseTransactions from '@/storage/inTx';
 import { inTx } from '@/storage/inTx';
@@ -130,7 +132,8 @@ describe('Collection sharing database contract', () => {
                     expect(second.rowId).not.toBe(first.rowId);
                     expect(second.cursor).not.toBe(first.cursor);
                     for (const page of [first, second]) {
-                        expect(page).toMatchObject({ reads: 3, rowReads: 1, bodyReads: 0 });
+                        // Team admission, its Group list, the Team's grants, one page of rows and their contract.
+                        expect(page).toMatchObject({ reads: 5, rowReads: 1, bodyReads: 0 });
                     }
                     console.info('TEAM_COLLECTION_IDENTITY_SQL', JSON.stringify({
                         pages: [first, second].map(({ reads, rowReads, bodyReads }) => ({ reads, rowReads, bodyReads })),
@@ -310,7 +313,7 @@ describe('Collection sharing database contract', () => {
         }
     });
 
-    it.skipIf(provider !== 'postgres')('aggregates a Team Collection without reading the matching grant identities', async () => {
+    it.skipIf(provider !== 'postgres')('counts a Team Collection from its own grants without reading rows one by one or their bodies', async () => {
         const databaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
         if (!databaseUrl) throw new Error('Use the disposable PostgreSQL DB-contract harness');
         const statements: DriverStatementEvent[] = [];
@@ -340,7 +343,8 @@ describe('Collection sharing database contract', () => {
             }))).toEqual({ ok: true, collections: [{ collection: { pluginId, collectionId }, count: 1 }] });
             const reads = statements.filter(event => /^SELECT\b/i.test(event.query));
             expect(reads.some(event => /COUNT\(/i.test(event.query) && event.query.includes('"PluginCollectionRow"'))).toBe(true);
-            expect(reads.filter(event => /^SELECT\s+[^()]+\bFROM "(?:public"\.)?"PluginCollectionGrant"/i.test(event.query))).toEqual([]);
+            const grantReads = reads.filter(event => /^SELECT\s+[^()]+\bFROM "(?:public"\.)?"PluginCollectionGrant"/i.test(event.query));
+            expect(grantReads, 'one read of the Team grants through their own index').toHaveLength(1);
             expect(reads.filter(event => event.query.includes('"contentEnvelope"'))).toEqual([]);
         } finally {
             await client.$disconnect();
@@ -398,8 +402,8 @@ describe('Collection sharing database contract', () => {
 
     it.each(['plain', 'e2ee'] as const)('creates, changes and revokes explicit guest grants through stored-content owners (%s)', async mode => {
         const pluginId = `example.sharing.guests.${randomUUID()}`;
-        const account = () => db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
+        const account = (): Promise<Readonly<{ id: string }>> => mode === 'e2ee' ? createEnrolledE2eeFixtureAccount()
+            : db.account.create({ data: { encryptionMode: mode } });
         const [owner, teamGuest, groupGuest, directGuest] = await Promise.all(Array.from({ length: 4 }, account));
         const artifactId = randomUUID();
         const keyless = await db.account.create({ data: { encryptionMode: 'e2ee' } });
@@ -418,13 +422,14 @@ describe('Collection sharing database contract', () => {
                     id: { type: 'string', maxLength: 256 }, title: { type: 'string' },
                 }, required: ['id', 'title'], additionalProperties: false }, serverReadable: ['title'], indexes: [],
             }] } };
-        const dataKey = tweetnacl.randomBytes(32);
-        const seal = () => sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: dataKey },
-            payload: {}, randomBytes: tweetnacl.randomBytes });
+        const dataKey = randomBytes(32);
+        const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx,
+            [owner, teamGuest, groupGuest, directGuest].map(actor => actor.id)));
+        const kem = await loadXWingDraft11();
         const wrap = (actor: typeof owner) => {
-            if (!actor.contentPublicKey) throw new Error('Encrypted fixture needs a verified recipient key');
-            return { recipientAccountId: actor.id, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(actor.contentPublicKey),
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey, recipientPublicKey: actor.contentPublicKey, randomBytes: tweetnacl.randomBytes })) };
+            const current = recipients.get(actor.id);
+            if (!current) throw new Error('Encrypted fixture needs a verified recipient key');
+            return prepareVerifiedOtherResourceRecipientEnvelopeV1({ purpose: 'collection', recipient: current.recipient, dataKey, kem, randomBytes });
         };
         try {
             const [ref] = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest }));
@@ -433,7 +438,9 @@ describe('Collection sharing database contract', () => {
             await db.accountPluginIntent.create({ data: { accountId: owner.id, pluginId, enabled: true,
                 desiredVersion: null, offlineUiHosting: 'disabled', writableCollections: json([ref]) } });
             const address = { ownerAccountId: owner.id, pluginId, collectionId: ref.collectionId, rowId: 'guest-document' };
-            const content = mode === 'plain' ? { t: 'plain' as const, v: {} } : { t: 'encrypted' as const, c: seal() };
+            const content = mode === 'plain' ? { t: 'plain' as const, v: {} } : { t: 'encrypted' as const,
+                c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                    material: { type: 'contentRoot', contentRoot: randomBytes(32) }, payload: {}, randomBytes }) };
             const created = await mutatePluginCollection({ accountId: owner.id, authentication, request: {
                 pluginId, collectionId: ref.collectionId, writerContext: contractContext, operations: [{ kind: 'put', rowId: address.rowId,
                     expectedRevision: 'absent', expectedAbsenceEpoch: 0, content, projection: { title: 'Guest document' } }],
@@ -441,7 +448,8 @@ describe('Collection sharing database contract', () => {
             expect(created.status).toBe('updated');
             if (created.status !== 'updated') throw new Error('Expected stored-content create');
             let revision = created.results[0]!.revision;
-            const resourceContent = mode === 'plain' ? content : { t: 'encrypted' as const, k: 'collection' as const, c: seal() };
+            const resourceContent = mode === 'plain' ? content : { t: 'encrypted' as const, k: 'collection' as const,
+                c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey, sealedFor: address, payload: {}, randomBytes }) };
             const ownerWrap = mode === 'e2ee' ? wrap(owner) : null;
             await setCollectionGrant(owner.id, { ...address, principal: { kind: 'team', teamId: team.id }, accessLevel: 'edit', expectedRevision: revision,
                 ...(ownerWrap ? { promotion: { expectedRevision: revision, content: resourceContent, ownerKeyEnvelope: ownerWrap, recipientKeyEnvelopes: [] } } : {}) }, authentication);
