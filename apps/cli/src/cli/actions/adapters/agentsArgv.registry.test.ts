@@ -66,7 +66,7 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
           [CHECKLIST_IDS.MACHINE_DETAILS]: [], [CHECKLIST_IDS.NEW_SESSION]: [],
         }, buildContext: async () => ({ cliSnapshot: null }) });
       // Only a signed-out terminal asks a computer directly; with a sign-in the request goes through Home.
-      return [id, createCliActionDeps({ token, credentials: null, sessionId: '', mode: 'plain', ctx: null,
+      return [id, createCliActionDeps({ token, credentials: undefined, sessionId: '', mode: 'plain', ctx: null,
         machineActionDirectTargetTransport: { machineId: id, invoke: async (method, request) => {
           if (method !== 'capabilities.detect') throw new Error('Unexpected machine transport');
           // The untyped wire request is validated by the real registered capability.
