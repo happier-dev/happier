@@ -1060,6 +1060,48 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.post.mock.calls.filter(([url]) => /\/v1\/account\/project-rows\/(?:read|list)$/u.test(String(url)))).toHaveLength(2);
     });
 
+    it('runs a setup once for two scripts started while it is still running', async () => {
+        const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } }, null, 'machine', 'parallel-setup');
+        h.waiveSetupApproval();
+        const run = (id: string) => h.rpcInvoke('projects.script.run', { workspace: h.address,
+            selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } },
+            { ...h.context, transportRequestId: id });
+        await run('first-script');
+        await h.firstSpawn;
+        await run('second-script');
+        // Both scripts need this setup; one run of it serves both.
+        await new Promise(resolve => setTimeout(resolve, 300));
+        expect(h.spawned).toHaveLength(1);
+        h.spawned[0]!.pty.exit(0);
+        await expect.poll(() => h.spawned.length).toBe(3);
+        expect(h.spawned.map(({ params }) => params.args?.includes('check'))).toEqual([false, true, true]);
+        h.spawned.slice(1).forEach(({ pty }) => pty.exit(0));
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        for (const id of ['operation', 'operation-2']) {
+            await expect.poll(() => h.operationRuntime.store.get(scope, id)?.state).toBe('succeeded');
+        }
+    });
+
+    it('stops a script that waits for the setup of another one, and leaves that setup running', async () => {
+        const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } }, null, 'machine', 'parallel-setup-stop');
+        h.waiveSetupApproval();
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const run = (id: string) => h.rpcInvoke('projects.script.run', { workspace: h.address,
+            selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } },
+            { ...h.context, transportRequestId: id });
+        await run('first-script');
+        await h.firstSpawn;
+        await run('second-script');
+        await expect.poll(() => h.operationRuntime.store.get(scope, 'operation-2')?.progress).toMatchObject({ phase: 'setup' });
+        await h.operationRuntime.runner.cancel(scope, 'operation-2');
+        await expect.poll(() => h.operationRuntime.store.get(scope, 'operation-2')?.state).toBe('cancelled');
+        expect(h.spawned).toHaveLength(1);
+        h.spawned[0]!.pty.exit(0);
+        await expect.poll(() => h.spawned.length).toBe(2);
+        h.spawned[1]!.pty.exit(0);
+        await expect.poll(() => h.operationRuntime.store.get(scope, 'operation')?.state).toBe('succeeded');
+    });
+
     it.each([false, true])('readmits the primary association before the command and across queue boundaries (setup: %s)', async setup => {
         const h = await harness(setup ? { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } } : undefined,
             setup ? null : 1, 'machine', setup ? 'withdrawal-setup' : 'withdrawal-command');

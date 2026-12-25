@@ -128,7 +128,29 @@ export function createProjectNativeInvocationCustody(operation: Pick<ProjectSetu
     };
 }
 
+/** The setup running now in each folder; this daemon is the only one that starts them. */
+const runningSetups = new Map<string, Promise<unknown>>();
+
+/** One setup at a time per folder: the next one waits, then finds what the first one completed. */
 export async function executeProjectSetup(input: ProjectSetupExecutionInput): Promise<ProjectSetupExecutionOutcome> {
+    const root = resolve(input.preparation.workspace.rootPath);
+    const signal = input.preparation.signal
+        ? AbortSignal.any([input.operation.signal, input.preparation.signal]) : input.operation.signal;
+    for (let running = runningSetups.get(root); running; running = runningSetups.get(root)) {
+        let stop = () => {};
+        const stopped = new Promise<void>(settle => { stop = settle; });
+        signal.addEventListener('abort', stop, { once: true });
+        if (!signal.aborted) await Promise.race([running, stopped]);
+        signal.removeEventListener('abort', stop);
+        if (signal.aborted) return { kind: 'no_launch', result: actionFailure('cancelled') };
+    }
+    const setup = executeProjectSetupInFolder(input);
+    const settled = setup.catch(() => undefined).finally(() => { runningSetups.delete(root); });
+    runningSetups.set(root, settled);
+    return await setup;
+}
+
+async function executeProjectSetupInFolder(input: ProjectSetupExecutionInput): Promise<ProjectSetupExecutionOutcome> {
     const nativeCustody = input.preparation.retainNativeInvocation ? undefined : createProjectNativeInvocationCustody(input.operation);
     let outcome: ProjectSetupExecutionOutcome | undefined;
     let uncertain = false;
