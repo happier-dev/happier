@@ -2111,6 +2111,7 @@ export type WorkflowsActionResultById = {
             sourceSavedBy?: ActionDtoShape_21583f7362cf6a1f;
             sourceSavedAt?: number | undefined;
             armedWorkflowOutdated?: true | undefined;
+            armedActionChoicesOutdated?: true | undefined;
             scopeSessionId?: null | string | undefined;
             sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_b5d791a75d67d474;
@@ -2316,6 +2317,7 @@ export type WorkflowsActionResultById = {
             sourceSavedBy?: ActionDtoShape_21583f7362cf6a1f;
             sourceSavedAt?: number | undefined;
             armedWorkflowOutdated?: true | undefined;
+            armedActionChoicesOutdated?: true | undefined;
             scopeSessionId?: null | string | undefined;
             sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_b5d791a75d67d474;
@@ -2460,6 +2462,7 @@ export type WorkflowsActionResultById = {
             sourceSavedBy?: ActionDtoShape_21583f7362cf6a1f;
             sourceSavedAt?: number | undefined;
             armedWorkflowOutdated?: true | undefined;
+            armedActionChoicesOutdated?: true | undefined;
             scopeSessionId?: null | string | undefined;
             sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_b5d791a75d67d474;
@@ -2609,6 +2612,7 @@ export type WorkflowsActionResultById = {
             sourceSavedBy?: ActionDtoShape_21583f7362cf6a1f;
             sourceSavedAt?: number | undefined;
             armedWorkflowOutdated?: true | undefined;
+            armedActionChoicesOutdated?: true | undefined;
             scopeSessionId?: null | string | undefined;
             sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_b5d791a75d67d474;
