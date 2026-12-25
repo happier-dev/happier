@@ -1,5 +1,5 @@
 import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
-import { eraseProjectSourceAccountReferencesInTx } from '@/app/projects/sources/projectSourceService';
+import { deleteProjectSourcesOfEndedTeamInTx, eraseProjectSourceAccountReferencesInTx } from '@/app/projects/sources/projectSourceService';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
 import { AccountErasureRequestV1Schema } from '@happier-dev/protocol/auth/accountErasure';
@@ -1260,9 +1260,12 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             // Recovery of an ownerless Team promotes one of its members, so without any membership nobody can open it
             // again. A Team stays while it holds files, sign-in connections, directories, GitHub Apps, Machine pools or
             // cloud computer presets: cleaning up a running cloud computer needs its preset and the Team's credential.
-            if (teamIds.length > 0) await publicationTx.team.deleteMany({ where: { id: { in: teamIds },
-                memberships: { none: {} }, ownedArtifacts: { none: {} }, machinePools: { none: {} }, managedMachinePresets: { none: {} }, githubAppRegistrations: { none: {} },
-                identityProviderInstances: { none: {} }, identityConnections: { none: {} }, directorySources: { none: {} } } });
+            for (const id of teamIds) {
+                const ended = await publicationTx.team.deleteMany({ where: { id,
+                    memberships: { none: {} }, ownedArtifacts: { none: {} }, machinePools: { none: {} }, managedMachinePresets: { none: {} }, githubAppRegistrations: { none: {} },
+                    identityProviderInstances: { none: {} }, identityConnections: { none: {} }, directorySources: { none: {} } } });
+                if (ended.count === 1) await deleteProjectSourcesOfEndedTeamInTx(publicationTx, id);
+            }
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),
                 changedObservedAts: usageResources.flatMap(row => [

@@ -45,7 +45,7 @@ import {
 import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, type ProjectSourceAccessCapture } from './projectSourceReadCapture';
 import { lockProjectSourceForDefaultsInTx } from './projectSourceWriteLock';
 import { readProjectSourceSessionDefaultsInTx, readProjectSourcesSessionDefaultsInTx, prepareProjectSourceSessionDefaultsInTx } from './projectSourceSessionDefaults';
-import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, readScopedTeamProjectSourceCountsInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
+import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, readScopedTeamProjectSourceCountsInTx, readTeamOwnedProjectSourceIdsInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
 import { mayPublishProjectSourceDirectArtifact } from './projectSourceContentReferences';
 
 const storedAudience = createStoredReadSchema(z.array(ProjectSourceGrantV1Schema));
@@ -407,6 +407,23 @@ export async function eraseProjectSourceAccountReferencesInTx(tx: Tx, accountId:
         }
     }
     if (changed.length) await publishInTx(tx, changed);
+}
+
+/**
+ * A Team that ends takes its Sources along: without it nobody can open, change or delete them. One that is
+ * also shared with somebody outside the Team, or that an Environment still stands on, stays.
+ */
+export async function deleteProjectSourcesOfEndedTeamInTx(tx: Tx, teamId: string): Promise<void> {
+    const owned = await readTeamOwnedProjectSourceIdsInTx(tx, teamId);
+    for (const ids of portableQueryChunks({ values: owned.map(row => row.id), bindingsPerValue: 1 })) {
+        const rows = await tx.projectSource.findMany({ where: { id: { in: [...ids] },
+            deploymentEnvironments: { none: {} }, previewEnvironments: { none: {} } } });
+        const ended = rows.filter(row => {
+            const parsed = sourceFromRow(row);
+            return parsed.success && parsed.data.audience.every(({ principal }) => principal.kind !== 'account' && principal.teamId === teamId);
+        });
+        if (ended.length) await tx.projectSource.deleteMany({ where: { id: { in: ended.map(({ id }) => id) } } });
+    }
 }
 
 // Internal to this owner. Never part of a Source response or repository row.

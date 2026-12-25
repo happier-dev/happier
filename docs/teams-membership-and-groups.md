@@ -171,7 +171,8 @@ retired:
   person held its last membership (suspended ones count), nobody is left to promote: the Team is
   deleted with the Account, unless it still holds Team-owned files, sign-in connections, directory
   sources, GitHub Apps, Machine pools or cloud computer presets (cleaning up a cloud computer
-  needs its preset and the Team's credential);
+  needs its preset and the Team's credential). Its Project Sources go with it, except one that is
+  also shared outside the Team or that a deployment Environment still stands on;
 - otherwise → `team_owner_transfer_required`, refused before any irreversible work.
 
 A guest counts as a member for this question: an ownerless staffed Team is still a Team with

@@ -149,10 +149,8 @@ export function deploymentAccountPurgeCases() {
         }
         expect(await deleteAccountForErasure({ accountId: other.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: other.account.id } })).toBeNull();
-        expect(await db.projectSource.findUnique({ where: { id: graph.owner.source.id }, select: {
-            owner: true, createdByAccountId: true, deletedAt: true,
-        } })).toEqual({ owner: { kind: 'team', teamId: graph.team.id }, createdByAccountId: null, deletedAt: expect.any(Date) });
-        // Nobody could open a Team without members again (3da81828191).
+        // Nobody could open a Team without members again (3da81828191); its Source goes with it.
+        expect(await db.projectSource.findUnique({ where: { id: graph.owner.source.id } })).toBeNull();
         expect(await db.team.findUnique({ where: { id: graph.team.id } })).toBeNull();
     });
 
@@ -256,7 +254,7 @@ export function deploymentAccountPurgeCases() {
         },
     );
 
-    it('retains a Team-owned Source after erasing its creator once all retiring Environments are deleted', async () => {
+    it('deletes a Team-owned Source with its Team once all retiring Environments are deleted', async () => {
         const f = await fixture(true);
         const team = await db.team.create({ data: {
             name: 'Archived Team With Undeleted Source',
@@ -277,12 +275,10 @@ export function deploymentAccountPurgeCases() {
 
         expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
-        expect(await db.projectSource.findUnique({ where: { id: f.source.id }, select: {
-            owner: true, createdByAccountId: true, deletedAt: true,
-        } })).toEqual({ owner: { kind: 'team', teamId: team.id }, createdByAccountId: null, deletedAt: null });
-        expect(await db.projectSourceSessionDefaults.count({ where: { sourceId: f.source.id } })).toBe(1);
-        expect(await db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: f.source.id } }))
-            .toMatchObject({ projectSourceId: f.source.id, contentArtifactId: null });
+        // Without the Team nobody could open or delete it.
+        expect(await db.projectSource.findUnique({ where: { id: f.source.id } })).toBeNull();
+        expect(await db.projectSourceSessionDefaults.count({ where: { sourceId: f.source.id } })).toBe(0);
+        expect(await db.projectDeploymentDefaults.count({ where: { projectSourceId: f.source.id } })).toBe(0);
         expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).toBeNull();
         expect(await db.team.findUnique({ where: { id: team.id } })).toBeNull();
     });

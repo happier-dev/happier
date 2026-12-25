@@ -36,6 +36,11 @@ export function readAccountOwnedProjectSourceIdsInTx(tx: Tx, accountId: string):
     return tx.$queryRaw`SELECT s.id FROM ${sourceTable()} s WHERE ${contains('owner', { kind: 'account', accountId })}`;
 }
 
+/** The Sources a Team owns, deleted ones included. */
+export function readTeamOwnedProjectSourceIdsInTx(tx: Tx, teamId: string): Promise<Array<{ id: string }>> {
+    return tx.$queryRaw`SELECT s.id FROM ${sourceTable()} s WHERE ${contains('owner', { kind: 'team', teamId })}`;
+}
+
 /** Find retained sources with direct grants or setup attribution for the erased Account. */
 export function readProjectSourceAccountReferencesInTx(tx: Tx, accountId: string): Promise<Array<{ id: string }>> {
     const publisher = [{ purpose: 'setup', publishedBy: { accountId } }];

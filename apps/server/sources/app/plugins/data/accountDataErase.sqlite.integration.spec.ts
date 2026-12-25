@@ -300,12 +300,20 @@ describe("plugin Account data erasure", () => {
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
         // A cloud computer somebody still has to clean up needs its preset and the Team's credential.
         await db.managedMachinePreset.create({ data: { homeId: "home", teamId: cloud.id, name: "Build box" } });
+        const source = (name: string, teamId: string, audience: Prisma.InputJsonValue[] = []) => db.projectSource.create({ data: {
+            name, owner: { kind: "team", teamId }, attachments: [], createdByAccountId: accountId,
+            audience: [{ principal: { kind: "team", teamId }, level: "view" }, ...audience] } });
+        const sources = [await source("Goes with its Team", empty.id), await source("Somebody else reads it", empty.id,
+            [{ principal: { kind: "account", accountId: suspendedId }, level: "view" }]), await source("Its Team stays", recoverable.id)];
 
         await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
 
         await expect(db.team.findMany({ where: { id: { in: [empty.id, recoverable.id, custody.id, cloud.id] } }, select: { name: true }, orderBy: { name: "asc" } }))
             .resolves.toEqual([{ name: "Keeps a cloud computer preset" }, { name: "Keeps a file" }, { name: "Suspended member left" }]);
         await expect(db.teamInvitation.count({ where: { teamId: empty.id } })).resolves.toBe(0);
+        await expect(db.projectSource.findMany({ where: { id: { in: sources.map(({ id }) => id) } }, select: { name: true }, orderBy: { name: "asc" } }))
+            .resolves.toEqual([{ name: "Its Team stays" }, { name: "Somebody else reads it" }]);
+        await db.projectSource.deleteMany({ where: { id: { in: sources.map(({ id }) => id) } } });
         // Ending the paid plan doesn't depend on the Team's row.
         await expect(db.teamBillingCancellation.count({ where: { teamId: empty.id, completedAt: null } })).resolves.toBe(1);
         await db.artifact.deleteMany({ where: { ownerTeamId: custody.id } });
