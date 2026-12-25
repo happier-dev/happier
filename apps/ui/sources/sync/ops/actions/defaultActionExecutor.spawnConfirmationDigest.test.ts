@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import {
     ExternalActionExecutionAuthorizationRequestV1Schema,
     ExternalActionExecutionAuthorizationV1Schema,
@@ -51,9 +51,7 @@ describe('confirmed session.spawn_new presentUserConfirmation.inputDigest', () =
         };
 
         let sealedWireInput: unknown;
-        let capturedConfirmation: NonNullable<
-            NonNullable<ReturnType<typeof openExternalActionRequesterAccountContextV1>>['invocation']
-        >['presentUserConfirmation'];
+        let capturedConfirmation: ExternalActionRequesterInvocationV1['presentUserConfirmation'];
         let capturedAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
         let capturedRequestId: string | undefined;
 

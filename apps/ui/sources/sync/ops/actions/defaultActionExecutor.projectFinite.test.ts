@@ -268,10 +268,12 @@ describe('Project finite delivery through the default UI Action host', () => {
             const refused = OpenProjectResultV1Schema.parse({ kind: 'refused', code: 'project_setup_review_unavailable' });
             homes.answer(requesterHomeId, '/v1/actions/projects.open', { select: body => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                issuedRequestIds.push(request.envelope.requestId);
+                const { requestId } = request.envelope;
+                if (!requestId) throw new Error('Expected an identified Project open request');
+                issuedRequestIds.push(requestId);
                 const result = issuedRequestIds.length === 2 ? refused : opened;
                 return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.open',
-                    requestId: request.envelope.requestId, execution: { ok: true, result } }),
+                    requestId, execution: { ok: true, result } }),
                     ...(issuedRequestIds.length === 1 ? { respondAfter: firstResponse.promise } : {}) };
             } });
             const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
@@ -302,7 +304,8 @@ describe('Project finite delivery through the default UI Action host', () => {
             await act(async () => { setupPromise = controller.getCurrent().run({ plan: prepared.plan,
                 selection: { team: { serverId, teamId: 'joined-team' }, lifetime: { scope, isCurrent: () => current,
                     onRetire: cancel => { retire = cancel; return { dispose() {} }; } },
-                    sources: ['first', 'second', 'third'].map(id => ({ id, revision: 2, name: `Team ${id}` })), },
+                    sources: ['first', 'second', 'third'].map(id => ({ id, revision: 2, name: `Team ${id}`,
+                        owner: { kind: 'team', teamId: 'joined-team' }, audience: [], createdByAccountId: null })), },
             }); });
             await vi.waitFor(() => expect(issuedRequestIds).toHaveLength(1));
             const selected = controller.getCurrent().batch;

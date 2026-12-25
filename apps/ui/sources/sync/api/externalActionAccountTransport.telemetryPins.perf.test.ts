@@ -13,6 +13,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const homes = createHomeGovernanceHarness();
@@ -85,17 +86,14 @@ function artifactReadRequests() {
 describe('externalActionAccountTransport telemetry collector key-pin coalescing', () => {
     it('coalesces 4 concurrent telemetry pin reads for the same Environment into 1 /v1/deployments/environments request and reads fresh pins after settlement', async () => {
         let current = await seedEnvironmentFixture('env-prod', 7);
-        let releaseGate: (() => void) | null = null;
         let gateArmed = true;
-        const gate = new Promise<void>((resolve) => {
-            releaseGate = resolve;
-        });
+        const gate = createDeferred<void>();
 
         homes.answer(serverId, '/v1/deployments/environments', {
             select: async () => {
                 if (gateArmed) {
                     gateArmed = false;
-                    await gate;
+                    await gate.promise;
                 }
                 return {
                     body: { ok: true, items: [current.header], nextCursor: null, coverage: 'complete' },
@@ -117,7 +115,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
             });
             await new Promise((resolve) => setTimeout(resolve, 15));
         } finally {
-            releaseGate?.();
+            gate.resolve();
         }
 
         const results = await Promise.all(pending);
@@ -139,14 +137,11 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
     it('keeps the shared in-flight pin read alive for remaining callers when one joined caller aborts and preserves requested id order', async () => {
         const envA = await seedEnvironmentFixture('env-a', 11);
         const envB = await seedEnvironmentFixture('env-b', 13);
-        let releaseGate: (() => void) | null = null;
-        const gate = new Promise<void>((resolve) => {
-            releaseGate = resolve;
-        });
+        const gate = createDeferred<void>();
 
         homes.answer(serverId, '/v1/deployments/environments', {
             select: async () => {
-                await gate;
+                await gate.promise;
                 return {
                     body: { ok: true, items: [envA.header, envB.header], nextCursor: null, coverage: 'complete' },
                 };
@@ -163,7 +158,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
             });
             abortedCaller.abort();
         } finally {
-            releaseGate?.();
+            gate.resolve();
         }
 
         const [firstResult, secondResult] = await Promise.allSettled([first, second]);
@@ -180,14 +175,11 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
 
     it('coalesces 4 concurrent pin reads across separate captureLazyActionAccountContext instances for the same Account into 1 Environment GET and 1 Artifact read', async () => {
         const current = await seedEnvironmentFixture('env-prod', 17);
-        let releaseGate: (() => void) | null = null;
-        const gate = new Promise<void>((resolve) => {
-            releaseGate = resolve;
-        });
+        const gate = createDeferred<void>();
 
         homes.answer(serverId, '/v1/deployments/environments', {
             select: async () => {
-                await gate;
+                await gate.promise;
                 return {
                     body: { ok: true, items: [current.header], nextCursor: null, coverage: 'complete' },
                 };
@@ -210,7 +202,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                 });
                 await new Promise((resolve) => setTimeout(resolve, 15));
             } finally {
-                releaseGate?.();
+                gate.resolve();
             }
 
             const results = await Promise.all(pending);
@@ -228,14 +220,11 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
 
     it('keeps a shared pin read alive across separate Action contexts when the initiating caller aborts and disposes its context', async () => {
         const current = await seedEnvironmentFixture('env-prod', 19);
-        let releaseGate: (() => void) | null = null;
-        const gate = new Promise<void>((resolve) => {
-            releaseGate = resolve;
-        });
+        const gate = createDeferred<void>();
 
         homes.answer(serverId, '/v1/deployments/environments', {
             select: async () => {
-                await gate;
+                await gate.promise;
                 return {
                     body: { ok: true, items: [current.header], nextCursor: null, coverage: 'complete' },
                 };
@@ -259,7 +248,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                 firstController.abort();
                 await expect(first).rejects.toThrow();
             } finally {
-                releaseGate?.();
+                gate.resolve();
             }
 
             const pins = await second;
@@ -310,13 +299,10 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                 body: JSON.stringify({ ...otherDetail.content, telemetryCollector: otherCollector }),
             });
 
-            let releaseGate: (() => void) | null = null;
-            const gate = new Promise<void>((resolve) => {
-                releaseGate = resolve;
-            });
+            const gate = createDeferred<void>();
             homes.answer(serverId, '/v1/deployments/environments', {
                 select: async () => {
-                    await gate;
+                    await gate.promise;
                     return {
                         body: { ok: true, items: [primary.header], nextCursor: null, coverage: 'complete' },
                     };
@@ -324,7 +310,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
             });
             homes.answer(secondServerId, '/v1/deployments/environments', {
                 select: async () => {
-                    await gate;
+                    await gate.promise;
                     return {
                         body: { ok: true, items: [otherHeader], nextCursor: null, coverage: 'complete' },
                     };
@@ -342,7 +328,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                     expect(environmentListRequests()).toHaveLength(3);
                 });
             } finally {
-                releaseGate?.();
+                gate.resolve();
             }
 
             const [primaryPins, otherPins, restrictedPins] = await Promise.all(pending);
@@ -403,17 +389,14 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                 }),
             });
 
-            let releaseGate: (() => void) | null = null;
             let gateArmed = true;
-            const gate = new Promise<void>((resolve) => {
-                releaseGate = resolve;
-            });
+            const gate = createDeferred<void>();
 
             homes.answer(e2eeServerId, '/v1/deployments/environments', {
                 select: async () => {
                     if (gateArmed) {
                         gateArmed = false;
-                        await gate;
+                        await gate.promise;
                     }
                     return {
                         body: { ok: true, items: [header], nextCursor: null, coverage: 'complete' },
@@ -458,6 +441,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                 select: async (body) => {
                     const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                     const { envelope, executionAuthorization } = parsed;
+                    if (envelope.v !== 2) throw new Error('Expected an encrypted saved health request');
                     const watcher = watcherByMachine.get(parsed.machineId)!;
                     const material = openManagedControllerActionCodecV1({
                         authorization: executionAuthorization!,
@@ -527,7 +511,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                 });
                 await new Promise((resolve) => setTimeout(resolve, 15));
             } finally {
-                releaseGate?.();
+                gate.resolve();
             }
 
             const results = await Promise.all(pending);

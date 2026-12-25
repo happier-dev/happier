@@ -228,6 +228,9 @@ describe('person Add a machine through the source daemon’s carried review', ()
         select: async (body) => {
           const request =
             ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+          if (request.envelope.v !== 1 || !request.envelope.requestId) {
+            throw new Error('Expected an identified plain review envelope');
+          }
           relayedRequestIds.push(request.envelope.requestId);
           const invocation = openExternalActionRequesterAccountContextV1({
             authorization: request.executionAuthorization,
