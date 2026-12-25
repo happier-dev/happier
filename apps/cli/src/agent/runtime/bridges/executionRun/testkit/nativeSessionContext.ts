@@ -22,6 +22,8 @@ import type { ExternalSessionHostOperationPortFactory } from '@/agent/runtime/re
 export function createNativeSessionBoundary(
     providerSessionId: (request: AgentSessionOpenRequest) => string = () => 'registry-native-session',
     scheduleAcceptance: (input: AgentSessionSendRequest, accept: () => void) => void = (_input, accept) => accept(),
+    /** Claude and Codex report only that their turn was cancelled, whoever asked. */
+    reportedCancelCause?: 'providerCancelled',
 ) {
     type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string; toolCallId?: string }
         | { kind: 'tool-result'; toolCallId: string; output: Extract<AgentSessionRuntimeEvent, { kind: 'tool-result' }>['output'] }
@@ -110,7 +112,7 @@ export function createNativeSessionBoundary(
                 },
                 async cancel(input) {
                     if (!currentInput || currentInput.delivery.turnId !== input.turnId) return { status: 'notRunning' };
-                    listener?.({ ...base(), kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
+                    listener?.({ ...base(), kind: 'turn-cancelled', turnId: input.turnId, cause: reportedCancelCause ?? input.reason });
                     currentInput = null;
                     return { status: 'requested', turnId: input.turnId };
                 },

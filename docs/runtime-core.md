@@ -1144,7 +1144,9 @@ daemon tells the Session host so (`stoppedByPerson`), next to an optional
 `lifecycleStateReason`. The host records that turn's cancellation with the cause
 `user`, also for an Agent that reports only that its turn was cancelled, and the
 transcript shows "Stopped" to everyone who reads it. Guard, cleanup and restarts
-don't say it, so their turns keep the Agent's own cause.
+don't say it, so their turns keep the Agent's own cause. A Run follows the same
+rule (`nameTurnStoppedByPerson`) when somebody stops its turn or replaces it with
+"Stop and send".
 Processes, widgets, Guard, Storage holder cleanup and
 Machine Runs Stop release the runner without creating or clearing a hold, so the
 next ordinary message remains eligible for automatic wake under the existing

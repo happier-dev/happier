@@ -11,6 +11,7 @@ import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/proto
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { beginExecutionRunTurn } from '@/agent/executionRuns/controllers/beginTurn';
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
+import { nameTurnStoppedByPerson } from '@/agent/runtime/session/turn/nameTurnStoppedByPerson';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
@@ -127,6 +128,8 @@ export function createRetainedExecutionRunInputDelivery(
     let activeTurnId: string | null = null;
     /** Asked for with the input handed to the Agent last, until its turn starts. */
     let nextResultContract: ExecutionRunResultContractV1 | undefined;
+    /** The turn a "Stop and send" message ends here. */
+    let interruptedTurnId: string | null = null;
     /** Messages whose refused steer lets them wait instead of settling them. */
     const heldInputIds = new Set<string>();
     const beginTurn = (turnId: string) => {
@@ -195,8 +198,11 @@ export function createRetainedExecutionRunInputDelivery(
                 );
             }
             if (event.kind === 'turn-cancelled' && acceptedInput && options.onTurnCancelled) {
+                const cancelled = nameTurnStoppedByPerson(event, event.turnId === interruptedTurnId
+                    || (controller.turnCancelEpoch === controller.turnEpoch
+                        && (controller.turnCancelReason === 'cancel' || controller.turnCancelReason === 'steer')));
                 controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
-                    controller, () => options.onTurnCancelled!(event), options.onInputTurnUpdated,
+                    controller, () => options.onTurnCancelled!(cancelled), options.onInputTurnUpdated,
                 );
             }
             if (controller.currentInputTurn?.turnId === event.turnId) {
@@ -375,6 +381,7 @@ export function createRetainedExecutionRunInputDelivery(
         };
         if (providerAction === 'interrupt_and_send') {
             try {
+                interruptedTurnId = activeTurnId;
                 await controller.backend.cancel(runtimeId);
                 // The native acknowledgement precedes the incumbent turn's terminal event.
                 try {

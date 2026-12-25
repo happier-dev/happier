@@ -1787,8 +1787,23 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { await attachment.release(); }
     });
 
-    it.each(['Stop', 'Stop and send'] as const)('tells whoever waits for the answer that the turn was stopped by %s', async choice => {
-        const agent = createNativeSessionBoundary();
+    it('keeps the cause of an Agent that cancelled its turn itself', async () => {
+        const { internals, attachment, acceptInput, emitRuntimeEvent, transcriptPublications } = composeRetainedRun();
+        try {
+            await acceptInput('asked-input', 'cancelled-turn');
+            emitRuntimeEvent({ kind: 'turn-cancelled', sessionId: 'native-session', sequence: 2, emittedAtMs: 2,
+                turnId: 'cancelled-turn', cause: 'providerCancelled' });
+            await internals.controllers.get('run-1')!.pendingHostBarrier;
+            expect(transcriptPublications.filter(item => item.body.type === 'turn_cancelled'))
+                .toMatchObject([{ body: { sidechainId: 'sidechain-1', cause: 'providerCancelled' } }]);
+        } finally { await attachment.release(); }
+    });
+
+    it.each([
+        ['Stop', undefined], ['Stop and send', undefined],
+        ['Stop', 'providerCancelled'], ['Stop and send', 'providerCancelled'],
+    ] as const)('tells whoever waits for the answer that the turn was stopped by %s (the Agent says: %s)', async (choice, reportedCancelCause) => {
+        const agent = createNativeSessionBoundary(undefined, undefined, reportedCancelCause);
         const native = createNativeAgentSessionInteractionHostRuntime({
             runtime: { sessions: { open: request => agent.open(request) } },
             lease: { pluginId: 'fixture.native', pluginVersion: '1.0.0', agentId: 'fixture.native/default',

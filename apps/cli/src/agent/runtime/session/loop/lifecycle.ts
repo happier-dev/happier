@@ -61,6 +61,7 @@ import {
 import { createSessionPromptPlanResolver, type SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import type { InFlightSteerController } from '@/agent/runtime/permissions/bindModeQueue';
 import type { UnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
+import { nameTurnStoppedByPerson } from '@/agent/runtime/session/turn/nameTurnStoppedByPerson';
 import type { TurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
@@ -937,11 +938,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   // cannot establish a clean process end, even when host cleanup exits zero.
   let runtimeEndedWithoutCleanExit = false;
   let requestRuntimeEndedTermination = (): void => undefined;
-  // Some Agents say only that their turn was cancelled. Who asked for it, a person or a restart, is known here.
+  // Who asked for the end of a turn, a person or a restart, is known here.
   let turnStoppedByPerson: string | null = null;
   const observeRuntimeLifecycleMessage = (reported: AgentSessionRuntimeEvent): void => {
-    const message = reported.kind === 'turn-cancelled' && reported.turnId === turnStoppedByPerson
-      ? { ...reported, cause: 'user' as const } : reported;
+    const message = nameTurnStoppedByPerson(reported, 'turnId' in reported && reported.turnId === turnStoppedByPerson);
     if (message.kind === 'connected-account-identity-observed') {
       const signal = abortController.signal;
       connectedAccountObservationSerial = connectedAccountObservationSerial.then(async () => {
