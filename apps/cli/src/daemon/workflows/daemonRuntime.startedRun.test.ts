@@ -20,7 +20,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createNotificationAccountSnapshotFixture } from '@/testkit/notificationAccountSnapshot';
@@ -137,11 +137,12 @@ async function startedRunFixture(started: 'by this Account' | 'replaced by Home'
     return { review: review.index.lifecycle, result: opened.content.result,
       nextStep: parent.storage.rows().some(row => row.index.memberOrdinal === '1') };
   };
-  type Guest = Readonly<{ channels: readonly unknown[]; settingsWithheld?: true }>;
+  type Guest = Readonly<{ channels: readonly unknown[]; settingsWithheld?: true; released?: true }>;
   const createContext = async (guest?: Guest) => {
       const snapshot = guest ? createNotificationAccountSnapshotFixture({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), channels: guest.channels })
         : await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
       return createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: home,
+        ...(guest?.released ? { loadSettingsSnapshot: async () => snapshot } : {}),
         ...(guest?.settingsWithheld ? { settingsWithheld: true } : {}), isCurrent: async () => true, ...(plain ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: 'computer-owner',
           role: 'use' as const } } : {}) });
   };
@@ -154,8 +155,13 @@ async function startedRunFixture(started: 'by this Account' | 'replaced by Home'
     }),
     recover: async (guest?: Guest) => await runWithServerHttpBaseUrl(home, async () => {
       const controller = new AbortController();
-      try { await runtime.createRecoveryForMachine({ machineId, serverIdentityId: serverId, ...transport,
-        ...(guest ? { resolveSavedSecretOperationContext: () => createContext(guest) } : {}) })('startup', controller.signal); }
+      try {
+        const context = guest && await createContext(guest);
+        const recover = runtime.createRecoveryForMachine({ machineId, serverIdentityId: serverId, ...transport,
+          ...(context ? { savedSecretOperationContext: context } : {}) });
+        if (guest?.released) context?.withdrawCatalog();
+        await recover('startup', controller.signal);
+      }
       finally { controller.abort(); }
     }),
   };
@@ -211,4 +217,18 @@ it.each([
   if (read === 'recover') expect(await run()).toEqual([]);
   // The computer's own Runs keep following its own current Settings.
   if (read === 'wait') expect((await run({ channels: [] }, 'by this Account')).map(({ to }) => to)).toEqual(['/owner']);
+});
+
+it.each([
+  ['with their Settings', { channels: [] }],
+  ['without their Settings', undefined],
+  // What it started can end after the computer gave the guest's access for this recovery back.
+  ['after their access was given back', { channels: [], released: true as const }],
+])("recovers a guest's Run %s and leaves the computer's own active Settings alone", async (_name, guest) => {
+  const fixture = await startedRunFixture("by a guest's plain Account");
+  const own = createNotificationAccountSnapshotFixture();
+  setActiveAccountSettingsSnapshot(own);
+  await fixture.recover(guest);
+  expect(fixture.outcome()).toMatchObject({ review: 'completed', result: { fix: 'this finding' } });
+  expect(getActiveAccountSettingsSnapshot()?.scopeKey).toBe(own.scopeKey);
 });

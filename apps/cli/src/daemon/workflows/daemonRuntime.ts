@@ -52,6 +52,7 @@ import { createCommittedContributedActionDefinitionLister, createCommittedContri
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
@@ -351,6 +352,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     expoPushSender: createWorkflowRunPushNotificationClient(params.credentials),
     ...(params.machineOwnRuntime ? {} : { operationContext: requester ?? null }),
   });
+  // This computer can't open the person's Settings, so what they chose for these Actions came with their saved start.
+  const armedActionChoices = params.credentials.heldWorkflowRun?.birth.launchFacts.actionChoices;
+  const armedActionSettings = armedActionChoices ? { actionsSettingsProvider: { getActionsSettings: () => armedActionChoices } } : {};
   return {
     isAcceptedAuthorizationCurrent,
     createCoordinatorForMachine(input: Readonly<{
@@ -379,8 +383,6 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       const fallbackActionSettingsProvider = savedSecretOperationContext
         ? null
         : createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(params.credentials.token) });
-      // This computer can't open the person's Settings, so what they chose for these Actions came with their saved start.
-      const armedActionChoices = params.credentials.heldWorkflowRun?.birth.launchFacts.actionChoices;
       const actionExecutor = createCliActionExecutorFromCredentials({
         credentials: params.credentials,
         serverId,
@@ -395,7 +397,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             return snapshot;
           }, savedSecretOperationContext),
         } : {}),
-        ...(armedActionChoices ? { actionsSettingsProvider: { getActionsSettings: () => armedActionChoices } } : {}),
+        ...armedActionSettings,
         ...(requesterWorkAttributionV1 ? { workflowRequesterCustody: createWorkflowRequesterCustody({
           credentials: params.credentials, attribution: requesterWorkAttributionV1,
           happyHomeDir: configuration.happyHomeDir, serverHttpBaseUrl: readBaseUrl(),
@@ -758,8 +760,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
       machineAdmissionTransport: MachineAdmissionTransport;
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
-      /** The settings of the person the recovered Run belongs to, read only when a notice is due. */
-      resolveSavedSecretOperationContext?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['resolveSavedSecretOperationContext'];
+      /** The person the recovered Run belongs to, when that isn't this computer's own Account. */
+      savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1 | null;
       installationIdentity?: import('./production').WorkflowProductionExecutionDeps['installationIdentity'];
       /** Home identity for recorded-approval observation; absent fails that observation closed. */
       serverIdentityId?: string;
@@ -791,12 +793,16 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         signal?.throwIfAborted();
         return { kind: 'absent' as const };
       };
+      // Held as read: what this Run started can end after its person's access was given back. Without a provider the
+      // executor would load their Settings over this computer's own active ones; unreadable ones only let it read.
+      const requesterSettings = input.savedSecretOperationContext?.readSnapshot() ?? createWithheldRequesterAccountSettings(params.credentials, 0);
       const actionExecutor = createCliActionExecutorFromCredentials({
         credentials: params.credentials,
         serverId,
         serverApiUrl: readBaseUrl(),
         serverIdentityId: input.serverIdentityId,
         machineId: input.machineId,
+        ...(params.machineOwnRuntime ? {} : { actionsSettingsProvider: createSnapshotActionSettingsProvider(() => requesterSettings), ...armedActionSettings }),
         machineAdmissionTransport: input.machineAdmissionTransport,
         machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
       });
@@ -817,8 +823,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           return await actionExecutor.resolveReviewServices?.(context) ?? {};
         },
         requesterWorkAttributionV1,
-        onReviewEntered: async entry => await createWorkflowRunReviewEntryNotificationHandler(runNotices(params.machineOwnRuntime
-          ? undefined : await input.resolveSavedSecretOperationContext?.().catch(() => null)))(entry),
+        onReviewEntered: createWorkflowRunReviewEntryNotificationHandler(runNotices(input.savedSecretOperationContext)),
         resolveAccountEncryption: async (signal) => await resolveAvailableEncryption(params.credentials, signal),
         onInvocationSettled: async ({ run, accepted, invocation, encryption, signal, retryFailedPublications }) => {
           if (accepted.resultDelivery?.kind !== 'originating_discussion') return;

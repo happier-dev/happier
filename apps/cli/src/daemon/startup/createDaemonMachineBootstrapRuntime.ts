@@ -371,7 +371,7 @@ export function createDaemonMachineBootstrapRuntime(
       serverIdentityId?: string;
       machineAdmissionTransport: NonNullable<Parameters<typeof startAutomationWorker>[0]['machineAdmissionTransport']>;
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
-      resolveSavedSecretOperationContext?: ReturnType<typeof createWorkflowRunMachineTransport>['resolveSavedSecretOperationContext'];
+      savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1 | null;
     }>) => WorkflowRecovery | Promise<WorkflowRecovery>;
     /** Starts the provider-broker application against the authoritative
      * registered Machine identity. A successful installation — never a
@@ -1111,7 +1111,8 @@ export function createDaemonMachineBootstrapRuntime(
               ...(homeIdentity ? { serverIdentityId: homeIdentity } : {}),
               machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
               machineActionDirectTargetTransport: transport.transport,
-              resolveSavedSecretOperationContext: transport.resolveSavedSecretOperationContext });
+              // A Run whose person's Settings can't be read now is still stopped or finished.
+              savedSecretOperationContext: await transport.resolveSavedSecretOperationContext().catch(() => null) });
             await recover('control', signal
               ? AbortSignal.any([workflowRecoveryCancellation.signal, signal]) : workflowRecoveryCancellation.signal, runId);
           } finally { await transport.dispose(); }
