@@ -5,6 +5,7 @@ import {
     PLUGIN_DAEMON_DATABASE_PROTOCOL_MAXIMUM_BYTES_V1,
 } from '@happier-dev/protocol';
 
+import type { PluginDaemonDatabaseLimitsPolicy } from './daemonDatabase';
 import { createMachinePluginDaemonDatabaseLimitsPolicy, DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY } from './daemonDatabaseLimitsPolicy';
 
 describe('default plugin daemon database limits policy', () => {
@@ -31,8 +32,9 @@ describe('default plugin daemon database limits policy', () => {
             .toBe(PLUGIN_DAEMON_DATABASE_PROTOCOL_MAXIMUM_BYTES_V1);
     });
 
-    it('allocates the 512 MiB analytics default for analytics retention-class declarations', () => {
-        const analytics = DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY.resolvePluginLimits('happier.telemetry', {
+    it('allocates the 512 MiB analytics default for analytics retention-class declarations', async () => {
+        const policy: PluginDaemonDatabaseLimitsPolicy = DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY;
+        const analytics = await policy.resolvePluginLimits('happier.telemetry', {
             directory: '/exact/database',
             retainedBytes: 0,
             declarations: [{ id: 'analytics', migrations: [], incumbentQueryFixtureId: 'events', retentionClass: 'analytics' }],

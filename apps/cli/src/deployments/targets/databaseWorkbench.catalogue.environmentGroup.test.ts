@@ -371,9 +371,6 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
         if (!targetHost) throw new Error(`Unknown controller machine ${machineId}`);
         const receiver = createDeploymentDatabasesServiceForHost({
             seed: {
-                plugin: { id: 'happier.database.workbench', version: '0.0.0' },
-                contribution: { id: 'targets-list', qualifiedId: DATABASE_TARGETS_LIST_ACTION_ID_V1 },
-                occurrenceId: `workbench-${machineId}`,
                 correlationId: `receiver-${machineId}`,
                 surface: 'cli',
                 signal: new AbortController().signal,

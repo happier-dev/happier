@@ -70,7 +70,7 @@ function createTriggerOwner() {
 
 /** Home signed exactly this press before it delivered it to the Machine. */
 const homeAdmission = {
-    serverIdentityId: 'srv_home', signExternalActionApprovalInput: async () => null,
+    serverIdentityId: 'srv_home', signExternalActionApprovalInput: () => 'a'.repeat(86),
     externalActionTarget: { kind: 'machine', machineId },
     externalActionExecutionAuthorization: { v: 1, token: 'home-signed-press', binding: {
         accountId: owner, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'srv_home', machineId,

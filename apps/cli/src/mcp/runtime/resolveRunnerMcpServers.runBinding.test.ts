@@ -21,6 +21,7 @@ import {
   getActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createNativeAgentSessionInteractionHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { startExecutionRun } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
@@ -243,7 +244,7 @@ describe('Session-owned Run MCP binding', () => {
               snapshot: accountSettingsSnapshot, serverHttpBaseUrl: home.serverUrl, isCurrent: async () => !signal.aborted });
             const profile = await resolveRunnerMcpServers({ ...mcpOptions, executionRun: {
               managedMcp: { kind: 'requester', operationContext }, runId, workDepth: 1, cwd: '/repo', signal, isCurrent: () => !signal.aborted,
-              getPermissionMode: () => options.permissionMode,
+              getPermissionMode: () => parseSessionPermissionModeAlias(options.permissionMode),
               readActiveTurnAdmissionWitness: () => readActiveTurnAdmissionWitness?.() ?? null,
               readCurrentRunOccurrence: registry.reader.readCurrentRunOccurrence,
             } });

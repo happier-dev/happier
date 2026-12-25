@@ -2364,7 +2364,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             assertCurrentCalls = 0;
             const moved = await service.trashMove({
                 machineId: 'machine',
-                items: reviewed.items.map(item => ({ ref: item.ref, expect: item.expect })),
+                items: reviewed.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })),
             }, { actor });
             expect(moved.outcomes).toEqual([{ itemId: cached.itemId, status: 'moved' }]);
             // Entry + execute admission + freshFacts(2) + beforeEffect recheck + freshFacts(2) = 7 (down from 13).

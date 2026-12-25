@@ -229,7 +229,11 @@ describe('W21 CLI connected services parallel candidate discovery and auth-switc
       },
     };
 
+    const unexpectedEffect = async (): Promise<never> => { throw new Error('Unexpected effect in a dry run'); };
+    const runtimeEffects = { resolveContinuity: unexpectedEffect, restartSession: unexpectedEffect,
+      registerHotApplyTargets: unexpectedEffect, emitSessionEvent: unexpectedEffect };
     const okResult = await applyConnectedServiceAuthGenerationToTrackedSession({
+      ...runtimeEffects,
       getChildren: () => [],
       resolveInactiveSession: async () => ({
         agentId: 'claude',
@@ -264,6 +268,7 @@ describe('W21 CLI connected services parallel candidate discovery and auth-switc
       }),
     };
     const firstErrorResult = await applyConnectedServiceAuthGenerationToTrackedSession({
+      ...runtimeEffects,
       getChildren: () => [],
       resolveInactiveSession: async () => ({
         agentId: 'claude',

@@ -130,10 +130,13 @@ it('retains the exact one-time Apps across Preset Update while Capture saves onl
       : row.index.parentRecordId === parentRecordId && (memberOrdinal === undefined || row.index.memberOrdinal === memberOrdinal));
     return { ok: true, result: { invocations: selected.map(row => row.index), invocationDetails: selected, parentRevision: 1 } };
   };
-  // The verified transport supplies only the binding fields this receiving owner reads.
-  const runContext = { ...context, actionCaller: { kind: 'workflowRun', runId }, executionRunWorkflowRunId: runId,
-    externalActionExecutionAuthorization: { binding: { actionId: 'machines.setup.apply', serverIdentityId: homeId, machineId } },
-    machineSetupAppBlockIds: blockIds } as RpcActionExecutorContext;
+  const runContext: RpcActionExecutorContext = { ...context, executionRunWorkflowRunId: runId,
+    actionCaller: { kind: 'workflowRun', runId, authorization: { principal: { kind: 'host' } } },
+    externalActionExecutionAuthorization: { v: 1, token: 'home-signed-setup', binding: {
+      accountId, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: homeId, machineId,
+      custodianAccountId: accountId, installationId, actionId: 'machines.setup.apply', requestId: 'setup-apply',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId } } },
+    machineSetupAppBlockIds: blockIds };
   const facts = await prepareMachineSetupAcceptedAppRuns({ input: exactTarget, localSources: used.sources,
     context: runContext, isCurrent: async () => true });
   assert.deepEqual(facts?.[`account:${ownPreset}`]?.acceptedAppRuns?.map(app => app.blockId), blockIds);

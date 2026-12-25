@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
-import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { runManagedMachineEnrollment } from './enrollment';
 
 const resource = { contributionRef: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1,
@@ -9,7 +9,7 @@ const resource = { contributionRef: { pluginId: 'happier.devcontainer', localId:
     volumes: [{ name: 'retained-data', childPath: '/data' }] } };
 const correlation = { homeId: 'srv_devcontainer_home', managedId: 'managed-child', requestId: 'creation', expectedIntentRevision: 2,
   controller: { machineId: 'physical-controller', installationId: 'controller-installation' }, resource };
-const machine: ManagedMachineV1 = { id: correlation.managedId, homeId: correlation.homeId, custodianAccountId: 'owner',
+const machine: ManagedMachineFullV1 = { id: correlation.managedId, homeId: correlation.homeId, custodianAccountId: 'owner',
   controller: correlation.controller, launch: { provider: resource.contributionRef, schemaVersion: 1, name: 'Child',
     choices: { workspaceFolder: resource.value.workspaceFolder, configPath: resource.value.configPath } },
   allocation: 'bound', resource, creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 2,
@@ -18,7 +18,7 @@ const machine: ManagedMachineV1 = { id: correlation.managedId, homeId: correlati
 const target = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: correlation.homeId,
   canonicalServerUrl: 'https://child-home.example.test', revision: 1,
   endpoints: [{ kind: 'https', url: 'https://child-home.example.test' }] }, authority: 'trusted_enrollment' });
-const carrier = { kind: 'native', transport: { contributionRef: resource.contributionRef, schemaVersion: 1 } };
+const carrier = { kind: 'native' as const, transport: { contributionRef: resource.contributionRef, schemaVersion: 1 } };
 
 describe('Devcontainer consumes ordinary managed enrollment', () => {
   it.each(['another-user\n/work/custom\n', 'coder\n/work/elsewhere\n'])(
@@ -31,7 +31,7 @@ describe('Devcontainer consumes ordinary managed enrollment', () => {
     await expect(runManagedMachineEnrollment({ correlation: admitted, homeCorrelation: admitted, target, carrier }, {
       // The current-row HTTP reader returns the owner's parsed row, including
       // normalized contribution references, rather than this boundary literal.
-      readCurrentManagedRow: async () => ManagedMachineV1Schema.parse({ ...machine, resource: observedResource }),
+      readCurrentManagedRow: async () => ManagedMachineFullV1Schema.parse({ ...machine, resource: observedResource }),
       native: { exec: async ({ command }) => { commands.push(command); return { status: 0,
         stdout, stderr: '' }; },
         putFile: async () => { payloadDelivered = true; } },
@@ -47,7 +47,7 @@ describe('Devcontainer consumes ordinary managed enrollment', () => {
   ])('rejects $title before child credential or binary delivery', async ({ row, code }) => {
     let delivered = false;
     await expect(runManagedMachineEnrollment({ correlation, homeCorrelation: correlation, target, carrier }, {
-      readCurrentManagedRow: async () => ManagedMachineV1Schema.parse(row),
+      readCurrentManagedRow: async () => ManagedMachineFullV1Schema.parse(row),
       // Native IO is the external boundary. Host currentness and enrollment
       // admission execute unchanged; no enrollment or policy helper is mocked.
       native: { exec: async () => { delivered = true; return { status: 0, stdout: '', stderr: '' }; },
@@ -60,7 +60,7 @@ describe('Devcontainer consumes ordinary managed enrollment', () => {
   it('rejects archived enrollment before native IO even when the creation is active', async () => {
     let delivered = false;
     await expect(runManagedMachineEnrollment({ correlation, homeCorrelation: correlation, target, carrier }, {
-      readCurrentManagedRow: async () => ManagedMachineV1Schema.parse({ ...machine, archivedAt: 1 }),
+      readCurrentManagedRow: async () => ManagedMachineFullV1Schema.parse({ ...machine, archivedAt: 1 }),
       native: { exec: async () => { delivered = true; return { status: 0, stdout: '', stderr: '' }; },
         putFile: async () => { delivered = true; } },
     })).rejects.toMatchObject({ code: 'enrollment_retired' });

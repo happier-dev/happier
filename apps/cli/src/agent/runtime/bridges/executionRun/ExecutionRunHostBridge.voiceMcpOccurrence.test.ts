@@ -371,7 +371,7 @@ describe('Voice Run MCP provisioning occurrence', () => {
               includeHappierMcpServer: delivery === 'native_mcp',
               ...(process.platform !== 'win32'
                 ? { localTransport: { agentUid: process.getuid!() } } : {}),
-              executionRun: { ...request, getPermissionMode: () => 'read-only',
+              executionRun: { ...request, getPermissionMode: () => 'read-only' as const,
                 // The Session host names whose servers this Run may use.
                 managedMcp: { kind: 'requester', operationContext: createInvocationSavedSecretOperationContextV1({
                   credentials: fixtureCredentials, snapshot, serverHttpBaseUrl: parent.getServerBinding().serverUrl,

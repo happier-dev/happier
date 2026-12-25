@@ -5,7 +5,7 @@ import Ajv from 'ajv';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
-import { McpServer, type ListToolsResult, type McpServerOptions } from '@/mcp/sdk/server';
+import { McpServer, type JsonSchemaValidator, type ListToolsResult, type McpServerOptions } from '@/mcp/sdk/server';
 import { ProtocolError, ProtocolErrorCode } from '@/mcp/sdk/server';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -30,7 +30,7 @@ function createDeferred<T>(): Deferred<T> {
 }
 
 const testFixtureJsonSchemaValidator: NonNullable<McpServerOptions['jsonSchemaValidator']> = {
-    getValidator<T>() {
+    getValidator<T>(): JsonSchemaValidator<T> {
         return (input: unknown) => ({ valid: true as const, data: input as T, errorMessage: undefined });
     },
 };

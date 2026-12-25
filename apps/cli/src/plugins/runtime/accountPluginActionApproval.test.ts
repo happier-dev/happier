@@ -13,7 +13,6 @@ import { PluginAccountStorageMutationRequestV1Schema, PluginAccountStorageMutati
     PluginAccountStorageReadResponseV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import * as accountChanges from '@/api/observeAccountChanges';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import type { PermissionMode } from '@/api/types';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -276,7 +275,7 @@ it.each([
         } : nested ? { key: 'approved' } : { key: 'approved', value: 'written once' };
         const sessionId = 'scoped-action-session';
         const sessionMetadata = createTestMetadata();
-        let permissionMode: PermissionMode = 'read-only';
+        let permissionMode: 'read-only' | 'default' = 'read-only';
         const agent = scopedAgent ? createHappierMcpServer({ sessionId,
             getServerBinding: () => ({ serverId, serverUrl: endpoint }),
             rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }),
