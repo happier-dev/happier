@@ -251,9 +251,13 @@ describe('a watch started by speaking', () => {
                 expect(viewer.screen.getTextContent()).not.toContain(t('voicePresence.heldPicture.changed'));
                 await viewer.show(viewer.raster.uri);
                 call.beginReply('report');
-                call.endReply('report');
+                call.endReply('report', [{ type: 'function_call', call_id: 'again', name: 'startVoiceWatch', arguments: JSON.stringify(region) }]);
                 await settled();
                 expect(reports()).toHaveLength(1);
+                // The watch ended, nobody asked for another one, and so no request waits for the person either.
+                const again = () => call.sent().find(event => event.item?.call_id === 'again')?.item.output;
+                await vi.waitFor(() => expect(again()).toBeDefined());
+                expect(JSON.parse(again())).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
             } finally {
                 share.abort();
                 await viewer.screen.unmount();

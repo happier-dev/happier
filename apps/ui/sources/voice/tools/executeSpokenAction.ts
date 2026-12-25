@@ -93,7 +93,10 @@ export async function executeSpokenAction(
   playHostText?: VoiceHostTextPlayback,
   decisionTurn?: SpokenActionDecisionTurn,
 ): Promise<ActionExecuteResult & VoiceApprovalAsk> {
-  if (turnOrigin === 'before_person_input' && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+  // Only the person's own words start a watch: a reply the App opened, such as the report of an ended watch, never does.
+  const startsWatchUnasked = actionId === 'ui.voice_global.watch.start' && turnOrigin !== undefined && turnOrigin !== 'person'
+    && decisionTurn?.personTurnSeq === undefined;
+  if (startsWatchUnasked || (turnOrigin === 'before_person_input' && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1)) {
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input' };
   }
   if (isVoiceSpokenDecisionAction(actionId, input)) {

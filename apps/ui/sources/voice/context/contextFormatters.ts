@@ -555,7 +555,7 @@ export function formatSessionFull(session: Session, messages: Message[], prefs?:
 
 /** A watch the person asked for reached its result. The words are the ones the screen shows. */
 export function formatWatchReport(message: string): string {
-    return `${message} Report this to the human immediately.`;
+    return `${message} Report this to the human immediately. The watch has ended. Start another one only when they ask for it.`;
 }
 
 export function formatReadyEvent(
