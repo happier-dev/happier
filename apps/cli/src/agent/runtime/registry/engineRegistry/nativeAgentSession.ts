@@ -3888,14 +3888,14 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 {
                     provider: identity.agentId,
                     captureRequestAttribution: turnId => {
-                        if (openRequest.providerBinding && 'connectionId' in openRequest.providerBinding && openRequest.providerBinding.connectionId) {
+                        if (openedRequest.providerBinding && 'connectionId' in openedRequest.providerBinding && openedRequest.providerBinding.connectionId) {
                             return UsageRequestAttributionSchema.parse({ v: 1, turnId, source: {
-                                kind: 'provider', providerConnectionId: openRequest.providerBinding.connectionId,
+                                kind: 'provider', providerConnectionId: openedRequest.providerBinding.connectionId,
                                 providerId: (resolvedLateProviderBindingHandoff ?? launchHandoff)
                                     ?.sessionBindingMetadata?.contributionKey ?? null,
                             } });
                         }
-                        if (!openRequest.providerBinding && appliedTeamCredentialModel === null && openedWithoutConnectedServices) {
+                        if (!openedRequest.providerBinding && appliedTeamCredentialModel === null && openedWithoutConnectedServices) {
                             return { v: 1, turnId, source: { kind: 'native', connectedAccount: null } };
                         }
                         // Native response evidence has priority. The dispatch owner
@@ -3917,7 +3917,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ...(params.managedProviderRunServices ? { managedProviderRunServices: params.managedProviderRunServices } : {}),
                     openedWithoutConnectedServices: () => openedWithoutConnectedServices,
                     providerBinding: openRequest.providerBinding,
-                    projectModelId: modelId => openRequest.providerBinding && modelId === openRequest.providerBinding.model.id
+                    projectModelId: modelId => openedRequest.providerBinding && modelId === openedRequest.providerBinding.model.id
                         ? modelSelection?.ref.modelId ?? modelId : modelId,
                     ...(params.prepareTeamCredentialProviderBinding
                         ? {

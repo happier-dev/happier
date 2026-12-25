@@ -545,7 +545,7 @@ export async function restoreManagedPostgresArchive(connection: ManagedPostgresC
     try {
         const { keepPostgresqlAccessRights } = await import('@happier-dev/databases/connection/postgresql');
         const { result, refused } = await keepPostgresqlAccessRights(connection,
-            async (): Promise<Exclude<DeploymentRestoreNativeResultV1, Readonly<{ kind: 'health' }>>> => {
+            async (): Promise<Exclude<DeploymentRestoreNativeResultV1, Readonly<{ kind: 'health' | 'unavailable' }>>> => {
             try { return await executeAdmittedServiceCommand(await admit()); }
             catch (error) { return { kind: 'interrupted', error }; }
         });
