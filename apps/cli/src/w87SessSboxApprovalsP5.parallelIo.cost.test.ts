@@ -99,6 +99,7 @@ describe("W87 CLI Parallel I/O P5 cost contracts (Part 2: W2a, W2b, W3, W9, W12)
           getCurrentSessionMetadata: () => ({}),
         } as never,
         {
+          updateSessionCrewMetadata: async () => { throw new Error('No Session crew update'); },
           artifactCallerContext: (ctx) => ctx,
           callSessionActionRpc: async () => ({}),
           prepareAccountRoleOverrides: async () => {},

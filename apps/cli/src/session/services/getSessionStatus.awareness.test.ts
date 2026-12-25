@@ -604,8 +604,8 @@ describe('getSessionStatus awareness acquisition', () => {
       throw new Error(`Unexpected request: ${path}`);
     });
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
-    const definition = setWorkflowStepExecutionField(
-      { ...starter.definition, defaults: { ...starter.definition.defaults,
+    const { name: _starterName, ...definition } = setWorkflowStepExecutionField(
+      { ...starter.definition, name: starter.key, defaults: { ...starter.definition.defaults,
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } } }, 'triage', 'roleId', undefined,
     );
     const sessionStatusGet = createCliActionDeps({

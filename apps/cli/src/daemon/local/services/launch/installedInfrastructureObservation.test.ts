@@ -114,6 +114,8 @@ function custodianRequest(target: { serverId: string; machineId: string }, accou
         serverId: target.serverId,
         accountEncryptionMode: 'plain' as const,
         projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: size => new Uint8Array(size) }),
+        isCurrent: async () => current,
+        readArtifact: async () => { throw new Error('No artifact read'); },
         [requesterActionContext]: requester as unknown as RequesterAccountActionContext,
     };
     const context: ActionExecutorContext = {

@@ -225,7 +225,7 @@ describe('W26-V CLI notification & awareness delivery cost contracts', () => {
                 target: { kind: 'session', serverId: 'home-1', sessionId },
                 condition: { kind: 'turn_terminal', turnId },
             },
-            options: { deadlineMs: Date.now() + 5_000 },
+            options: { condition: { kind: 'turn_terminal', turnId }, timeoutMs: null, deadlineMs: Date.now() + 5_000 },
             readAwareness: async () => {
                 await enter();
                 return awarenessFixture;

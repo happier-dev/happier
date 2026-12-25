@@ -727,6 +727,7 @@ describe('createProviderBrokerRequestHandler', () => {
                 teamId: 'team-1',
                 resourceId: 'resource-1',
                 caller: {
+                    kind: 'external_api_key',
                     keyId: 'key-1',
                     assignedAccountId: 'account-1',
                     assignedTeamMembershipId: 'member-1',

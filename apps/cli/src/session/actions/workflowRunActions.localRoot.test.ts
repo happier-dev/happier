@@ -61,7 +61,8 @@ describe('local root Review requester', () => {
           active: true, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-local' } }),
         workflowAction: async args => {
           observedContext = args.context;
-          return createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner })(args);
+          return createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner,
+            definitions: { get: async () => { throw new Error('unexpected_definition_read'); } } })(args);
         },
       });
       // The private HTTP listener and immutable storage are real boundaries.

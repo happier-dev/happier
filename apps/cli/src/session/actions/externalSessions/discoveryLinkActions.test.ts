@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExternalSessionLinkEnsureResponseSchema } from '@happier-dev/protocol';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { mapCanonicalExternalSessionResponseToLegacyDirectSession } from '@/api/machine/legacyDirectSessionResponseCompatibility';
@@ -519,7 +520,7 @@ describe('host-synthesized external session candidate deletion', () => {
         }, {
             cloudRead: {
                 credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
-                accountEncryptionCurrentness: { mode: 'plain', updatedAt: 1 },
+                accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'plain', updatedAt: 1 }),
             },
         });
 

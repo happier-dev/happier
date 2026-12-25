@@ -19,7 +19,7 @@ describe('prepareNativeFilesystemEffect', () => {
       // Never read: preparation refuses before the channel is configured.
       configuration: {} as FilesystemEffectConfiguration,
       signal: new AbortController().signal,
-      ingress: { transportRequestId: 'request-native-refusal' },
+      ingress: { transportRequestId: 'request-native-refusal', signal: new AbortController().signal },
       releaseRequester: async () => {
         throw new PluginError({ code: 'requester_material_cleanup_failed', message: 'Requester material cleanup failed' });
       },

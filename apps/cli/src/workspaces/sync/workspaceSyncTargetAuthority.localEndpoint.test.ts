@@ -65,10 +65,10 @@ it.each([
       sourceContext: { machineAdmission: { ...admission, ...source, custodianAccountId: sourceCustodian,
         role: sourceCustodian === 'owner' ? 'manage' : 'use' }, callerAuthority: 'present_user', workspaceWrites: 'allow' },
     }, target: { v: 1, phase: 'prepare', operationId, accountServerId: 'home', targetMachineId: target.machineId, targetRootPath: targetRoot } });
-    const context: RpcHandlerContext = { callerAuthority: 'present_user', callerInputAuthorization, machineAdmission: { ...admission, ...target },
+    const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization, machineAdmission: { ...admission, ...target },
       verifyMachineAdmissionCurrent: async () => true, workspaceSyncSourceWriterTargetRouting: routing };
     const writerContext = (phase: 'release' | 'inspect' | 'dependencies', actor = 'owner'): RpcHandlerContext => ({
-      callerAuthority: 'present_user', machineAdmission: { ...admission, ...source,
+      signal: new AbortController().signal, callerAuthority: 'present_user', machineAdmission: { ...admission, ...source,
         actorAccountId: sourceCustodian, custodianAccountId: sourceCustodian },
       verifyMachineAdmissionCurrent: async () => true,
       workspaceSyncSourceWriterTargetRouting: { ...routing, source: { ...routing.source,
@@ -308,7 +308,7 @@ it.each([
           callerAuthority: 'present_user', workspaceWrites: 'allow' },
       }, target: { v: 1, phase: 'prepare', operationId, accountServerId: 'home', targetMachineId: target.machineId,
         targetRootPath: root } });
-      return { callerAuthority: 'present_user', callerInputAuthorization, machineAdmission: admission,
+      return { signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization, machineAdmission: admission,
         verifyMachineAdmissionCurrent: async () => true, workspaceSyncSourceWriterTargetRouting: routing };
     };
     let targetRows: ActiveProjectAccountRowsSnapshot = { source: 'network', accountMode: 'plain', workspaceRefs: [], relationships: [],
@@ -355,7 +355,7 @@ it.each([
       const routing = context.workspaceSyncSourceWriterTargetRouting!;
       await expect(first.releaseBootstrapHere({ v: 1, bootstrapOperationId: relationshipId,
         targetWorkspaceRefId: 'fresh', reason: 'relationship_committed' }, undefined, {
-        callerAuthority: 'present_user', machineAdmission: { ...admissionFor(actorAccountId), ...source, custodianAccountId: actorAccountId },
+        signal: new AbortController().signal, callerAuthority: 'present_user', machineAdmission: { ...admissionFor(actorAccountId), ...source, custodianAccountId: actorAccountId },
         verifyMachineAdmissionCurrent: async () => true, workspaceSyncSourceWriterTargetRouting: {
           ...routing, target: { ...routing.target, phase: 'release' },
         },

@@ -91,7 +91,7 @@ describe('host agent-start snapshots', () => {
     const result = await executor.execute('execution.run.start', { sessionId: input.sessionId, intent: 'review', roleId: 'reviewer',
       backendTarget, instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming' },
     { surface: 'rpc', authority: 'present_user', defaultSessionId: input.sessionId, agentStartContext,
-      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'installed-account', machineId: 'machine', installationId: 'installation', role: 'use' } });
+      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'installed-account', machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' } });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(runs).toMatchObject([{ modelSelection }]);
   });

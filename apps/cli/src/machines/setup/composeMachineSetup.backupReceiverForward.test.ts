@@ -16,6 +16,7 @@ import { createCombinedMachineSetupActionDeps, createMachineSetupApplyDispatcher
 const readyActionAutomations = {
   select: async () => ({ status: 'ready' as const, subjects: [], before: [], after: [] }),
   start: async () => ({ runs: [], notices: [] }),
+  settle: async () => {},
 };
 
 function createBackupReceiverSetupFixture(overrides?: Readonly<{

@@ -55,7 +55,8 @@ describe('Machine managed-service summary publication', () => {
                 watch: { v: 1, watchId: `watch-${index}`, name: `Service ${index}`,
                     adapter: { pluginId: 'example.native', localId: 'systemd' }, nativeResourceId: `service-${index}`,
                     lifecyclePurpose: 'deployment' }, isCurrent: () => true, releaseObservation: async () => {},
-                lifecycle: { async inspect() { return { phase: 'running', readiness: 'ready', endpoint: null }; } },
+                lifecycle: { async inspect() { return { phase: 'running', readiness: 'ready', endpoint: null }; },
+                    async stop() { return { status: 'stopped' }; } },
             }));
             let inventoryReads = 0;
             const values = Map.prototype.values;

@@ -269,6 +269,7 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
     });
     let observedProviderService: unknown = null;
     const providerService: ProvidersService = Object.freeze({
+      batch: Object.freeze({ run: vi.fn() }),
       usage: Object.freeze({ refresh: vi.fn() }),
       connections: Object.freeze({ describe: vi.fn(), mutate: vi.fn(), bindingStatus: vi.fn() }),
       catalog: Object.freeze({

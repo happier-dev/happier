@@ -2779,6 +2779,7 @@ describe('runner daemon PluginServices host', () => {
                 host: unavailable.events.host,
             },
             resources: {
+                ...unavailable.resources,
                 describe(
                     id: Parameters<
                         PluginServices['resources']['describe']

@@ -1064,7 +1064,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     const ref = { source: 'native' as const, agentTargetKey: selection.agentTargetKey, modelId: selection.modelId };
     try {
       await expect(harness.coordinator.submit(ref, { source: 'prompt',
-        restartRuntime: { run: async () => { appliedTeam = null; } },
+        restartRuntime: { required: true, run: async () => { appliedTeam = null; } },
         runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal,
           dispatch: async () => { expect(appliedTeam).toBeNull(); } }); },
       })).resolves.toMatchObject({ ok: true });

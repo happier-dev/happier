@@ -1242,7 +1242,7 @@ describe('createCliActionDeps hook dispatch', () => {
       ] }) };
     });
     const socket = vi.spyOn(sessionSocketTransport, 'openSessionEventSource').mockReturnValue({
-      currentRevision: () => 0, waitForChange: async () => false, close: async () => {},
+      currentRevision: () => 0, waitForChange: async () => false, close: async () => {}, setWatch: () => {}, setHandlers: () => {},
     });
     const spawn = vi.fn<DirectSpawnedSessionTransport['spawn']>(async () => ({ type: 'success', sessionId: 'legacy-role-session',
       sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } }));

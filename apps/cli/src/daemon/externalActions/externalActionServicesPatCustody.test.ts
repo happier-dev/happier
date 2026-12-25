@@ -428,6 +428,9 @@ describe('External Action PAT custody', () => {
           installationId: 'machine-installation-1',
           storageMode: mode,
           dataEncryptionKey: null,
+          managedMachineRef: null,
+          metadata: null, metadataVersion: 0,
+          daemonState: null, daemonStateVersion: 0,
         })).rejects.toMatchObject({ code: 'machine_content_key_unavailable' });
       } finally {
         executed.mockRestore();

@@ -433,7 +433,8 @@ describe('workflow Session step executor', () => {
     });
     const makeExecutor = (runStorage: typeof storage) => createActionExecutor({ actionAutomations: createEmptyActionAutomationPort('account-1'),
       projectsOpen: openProject,
-      workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: makeOwner(runStorage) }) });
+      workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: makeOwner(runStorage),
+        definitions: { get: async () => { throw new Error('unexpected_definition_read'); } } }) });
     const executor = makeExecutor(storage);
     const execute = (value: unknown, issued: ActionExecutorContext) => executor.execute('workflow.run.start', value, issued);
     // A serialized field and signed continuation alone do not manufacture the host issuer's private proof.

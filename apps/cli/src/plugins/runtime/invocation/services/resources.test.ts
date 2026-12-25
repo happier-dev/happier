@@ -1096,6 +1096,7 @@ describe('global dynamic resource per-call approvalContext isolation', () => {
                         const res = await options.actions.execute({ pluginId: 'acme.brokered', localId: 'options' }, {}) as { tag: string };
                         return new TextEncoder().encode(JSON.stringify({ tag: res.tag, query: options.query ?? null }));
                     },
+                    observe: () => ({ dispose() {} }),
                 },
             }],
         });

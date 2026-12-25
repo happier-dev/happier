@@ -435,6 +435,7 @@ describe('hosted MCP saved-secret escape, error and redaction custody proof (P42
                     scope: { kind: 'session', sessionId: 'secret-custody-session' },
                     directory: runtime!.happyHomeDir,
                     signal: new AbortController().signal,
+                    addDisposable: () => {},
                     servers: [{
                         id: mcpPluginItemIdV1({ pluginId, localId }),
                         name: 'Custody variables',

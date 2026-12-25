@@ -279,7 +279,7 @@ describe('declared Provider usage authorization', () => {
         : { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"balance":0}') };
     } });
     const refresh = () => refreshProviderConnectionUsage({ connection: resolved.record, providerSettings: bound,
-      authorization: port, admitSource: () => ({ ok: true }), client, staleAfterMs: 1000,
+      authorization: port, admitSource: async () => ({ ok: true }), client, staleAfterMs: 1000,
       operationScope: { lifetime: createProviderOperationLifetime({}) },
       parsers: { activationOccurrenceId: 'activation', isCurrent: () => true,
         parsersByFormat: { 'example-balance': body => {

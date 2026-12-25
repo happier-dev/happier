@@ -366,6 +366,7 @@ describe('daemon machine setup operation canonical Home identity projection', ()
       reconcile: async input => {
         const answer = await input.prompt?.({
           kind: 'sudo.password',
+          message: 'Administrator password',
           data: {
             machineId: input.machineId,
             installationId: input.installationId,

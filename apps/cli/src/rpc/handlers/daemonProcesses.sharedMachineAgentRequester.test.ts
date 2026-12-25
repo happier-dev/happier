@@ -131,7 +131,7 @@ it('serves a switched member’s Agent Session on the owner’s shared Machine w
     });
     registerDaemonProcessesRpcHandlers(rpc, { view,
         target: () => ({ serverId: homeIdentityId, machineId, installationId, custodianAccountId: 'alice' }) });
-    const request = (callerInputAuthorization: ReturnType<typeof sealFor>, actorAccountId = 'bob') => ({
+    const request = (callerInputAuthorization: Awaited<ReturnType<typeof sealFor>>, actorAccountId = 'bob') => ({
         method: `${machineId}:${RPC_METHODS.MACHINES_PROCESSES_LIST}`, requestId: 'rpc_home_relay_processes', params: input,
         callerInputAuthorization, callerAuthority: resolveExternalActionRootInvocationAuthority(root), sessionActionOrigin,
         machineAdmission: { actorAccountId, custodianAccountId: 'alice', machineId, installationId, role: 'use' as const, encryptionMode: 'e2ee' as const },

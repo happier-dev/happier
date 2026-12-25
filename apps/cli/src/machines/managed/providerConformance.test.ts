@@ -54,7 +54,7 @@ it('machine-upstash-box native fixture preserves guest bytes through its text ex
     try {
         const command = buildMachineProvisionerShellCommand(['sh', '-c', 'printf "\\000\\377"; printf guest-stderr >&2; exit 7']);
         const response = await vendor.services.http!.request!({ url: 'https://us-east-1.box.upstash.com/v2/box/box-owned/exec',
-            method: 'POST', headers: {}, body: new TextEncoder().encode(JSON.stringify({ command: ['sh', '-c', command] })) });
+            method: 'POST', redirect: 'error', headers: {}, body: new TextEncoder().encode(JSON.stringify({ command: ['sh', '-c', command] })) });
         const native = JSON.parse(new TextDecoder().decode(response.body));
         expect(native).toMatchObject({ exit_code: 0, error: '' });
         expect(JSON.parse(native.output)).toEqual({ exitCode: 7, stdoutBase64: 'AP8=', stderrBase64: 'Z3Vlc3Qtc3RkZXJy' });

@@ -82,7 +82,7 @@ describe.skipIf(process.platform !== 'linux' || !holderPath)('placed Session PTY
     const socketPath = join(directory, `primary-${mode}.sock`);
     // The real holder and PTY run behind the provider's process/channel boundary.
     const target = {
-      id: 'target:terminal', holderPath: holderPath!, helperPath: '/unused', socketDirectory: directory,
+      id: 'target:terminal', lifetime: lifetime.signal, holderPath: holderPath!, helperPath: '/unused', socketDirectory: directory,
       exec: (command: string) => new Promise<{ status: number; stdout: string; stderr: string }>((resolve, reject) => {
         const child = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = '';

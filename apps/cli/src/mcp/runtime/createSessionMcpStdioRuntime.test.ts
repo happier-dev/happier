@@ -62,6 +62,7 @@ describe('Session native filesystem pipe', () => {
       // process supervision, framing and settlement remain real in the receiver.
       const service = createStableRunnerPluginExecService({ signal, isOccurrenceCurrent: () => true,
         agentCli: { checkReadiness: async () => ({ launchable: [] }) },
+        resolveExecutable: async () => { throw new Error('No executable resolution'); },
         resolveSystemTool: async () => { throw new Error('No system-tool resolution'); },
         authorizeLaunch: async () => { throw new Error('No ordinary Exec launch'); },
         authorizeResolvedAgentNativeLaunch: async (launch, options) => {
@@ -121,6 +122,7 @@ describe('Session native filesystem pipe', () => {
       // proves real kernel isolation, not Happier member-account provenance.
       const unbind = runtime.bindExec(createStableRunnerPluginExecService({ signal, isOccurrenceCurrent: () => true,
         agentCli: { checkReadiness: async () => ({ launchable: [] }) },
+        resolveExecutable: async () => { throw new Error('No executable resolution'); },
         resolveSystemTool: async () => { throw new Error('No tool resolution'); },
         authorizeLaunch: async () => { throw new Error('No ordinary launch'); },
         authorizeResolvedAgentNativeLaunch: async () => ({ command: 'sudo',

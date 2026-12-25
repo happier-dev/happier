@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createDeploymentTelemetryHost } from '@/deployments/telemetry/collectorHost';
 import { createTargetActionInvocationRegistry } from '../../invocation/targetActionRegistry';
 import { createTargetActionHostBindingResolver } from '../../hostAccess/resolve';
@@ -908,9 +909,7 @@ describe('deployment telemetry collector Home materialization', () => {
                 },
             }, { sourceProvenance: 'localSource', manifestAuthority: 'bundled_first_party' });
             if (!ingested.ok) throw new Error(ingested.diagnostics.map(item => item.message).join('\n'));
-            const contributes = {
-                agents: [], actions: [], resources: [], catalogEntriesById: {},
-                agentDefinitionsById: new Map(), pluginDiagnosticsByPluginId: {},
+            const contributes = createResolvedContributionRegistry({
                 activationTargets: [{
                     provenance: 'first_party', source: { kind: 'bundled' }, pluginId,
                     manifestPath: join(happyHomeDir, 'happier.plugin.json'),
@@ -919,7 +918,7 @@ describe('deployment telemetry collector Home materialization', () => {
                         trustPolicy: 'bundled_trusted', installPolicy: 'copy' },
                     activationEvents: [], manifest: ingested.manifest,
                 }],
-            } satisfies ResolvedContributionRegistry;
+            });
             const materializationOptions = { readDeploymentTelemetryAssignmentHomeId: () => collectorHome };
             activation = await activatePluginRuntimeRegistry({
                 ...materializationOptions, contributes, generation: 1, invocationServices: owners,

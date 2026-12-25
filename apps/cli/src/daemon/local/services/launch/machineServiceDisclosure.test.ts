@@ -53,6 +53,7 @@ it('discloses infrastructure only to the current custodian of the exact Machine'
         const requester = { authorization, isCustodyCurrent: async () => current, savedSecretOperationContext: undefined };
         const projection = { accountId, serverId: target.serverId, accountEncryptionMode: 'plain' as const,
             projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: size => new Uint8Array(size) }),
+            isCurrent: async () => current, readArtifact: async () => { throw new Error('No artifact read'); },
             [requesterActionContext]: requester as unknown as RequesterAccountActionContext };
         const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', serverId: target.serverId,
             externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: projection } };

@@ -625,6 +625,7 @@ describe('WorkspaceSyncHandoffAdapter', () => {
       serverId: 'srv-1',
       workspaceRefs: settings.workspaceRefs,
       relationships: settings.relationships,
+      childMachines: [],
     };
     await expect(adapter.prepareBetween(request, context.signal, context, admittedRoute))
       .resolves.toMatchObject({ ok: true, traversed: [{ relationshipId: 'source-hub' }, { relationshipId: 'hub-target' }] });

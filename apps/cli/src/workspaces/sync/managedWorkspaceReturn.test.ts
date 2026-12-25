@@ -90,7 +90,7 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('man
     await mkdir(hostRoot);
     await mkdir(targetRoot);
     const target = {
-      id: sessionId, holderPath: holderPath!, helperPath: helperPath!, socketDirectory: directory,
+      id: sessionId, lifetime: lifetime.signal, holderPath: holderPath!, helperPath: helperPath!, socketDirectory: directory,
       exec: (command: string) => new Promise<{ status: number; stdout: string; stderr: string }>((resolve, reject) => {
         const child = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = ''; let stderr = '';

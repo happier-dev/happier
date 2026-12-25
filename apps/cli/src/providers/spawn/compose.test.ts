@@ -305,6 +305,7 @@ describe('provider binding host materialization', () => {
           sessionId, cwd: base, env: { KIMI_CODE_HOME: home }, signal: lifetime.signal,
           followJournal: input => follow({ providerSessionId: sessionId, signal: lifetime.signal }, input),
           registerContinuation: () => false, beginContinuation: () => null, releaseToolCalls() {},
+          async releaseClaimedUpdates() { throw new Error('Kimi does not claim live updates'); },
           fail(error) { throw error; },
         });
         const source = await open();

@@ -2181,7 +2181,7 @@ describe('createCliActionExecutor', () => {
       workflowRequesterCustody: { retain: async () => {}, retainInitialTriggers, retire: async () => {} },
     }).execute('session.spawn_new', createSessionSpawnInput({
       initialTriggers: [{
-        target: { kind: 'inline', definition: { version: 1, defaults: {}, blocks: [{
+        target: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
           kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
           input: { message: { kind: 'literal', value: 'Session started' } },
         }] } },

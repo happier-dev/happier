@@ -15,7 +15,7 @@ describe('normalizeBackendTargetKeysFromCsv', () => {
 
   it('authors the same native Antigravity launch from its shorthand and qualified selector', async () => {
     const identity = { pluginId: 'happier.agent.antigravity', localId: 'antigravity' };
-    const deps = { activeServerId: 'home', now: () => 1, readAgentDefinitions: () => readAgentCatalogSnapshot().agentDefinitionsById.values() };
+    const deps = { activeServerId: 'home', defaultAgentId: 'claude', now: () => 1, readMachineIdForHome: async () => null, readAgentDefinitions: () => [...readAgentCatalogSnapshot().agentDefinitionsById.values()] };
     const launch = async (flag: string, selector: string) => {
       const { spawnRequest } = parseSessionCreateSpawnOptions([
         'create', flag, selector, '--path', '/work', '--machine-id', 'machine',

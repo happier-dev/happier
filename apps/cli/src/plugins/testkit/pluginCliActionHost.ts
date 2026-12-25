@@ -1,5 +1,6 @@
 import fastify from 'fastify';
 import type { ActionExecutorContext, PluginDevLoopActionIdV1 } from '@happier-dev/protocol';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -68,7 +69,7 @@ export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir
   })));
   app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
     rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
-      content: sealPromptLibraryContentV1({ mode: 'plain', material: null,
+      content: sealPromptLibraryContentV1({ mode: 'plain', material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
         record: previous?.promptLibraryCatalog?.status === 'ready'
           ? previous.promptLibraryCatalog.rows.find(row => row.record.key === key)?.record ?? emptyPromptLibraryRecordV1(key)
           : emptyPromptLibraryRecordV1(key) }),

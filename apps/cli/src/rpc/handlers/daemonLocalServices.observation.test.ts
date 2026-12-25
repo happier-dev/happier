@@ -131,7 +131,7 @@ it('pushes only the requested Session program count and ports without requesting
     const observing = rpc.handleRequest({ method, machineAdmission, requestId: 'session-summary', params: projection(empty) });
     let settled = false;
     void observing.then(() => { settled = true; });
-    const program = { id: 'bg:open:21', sessionId, pid: 21, command: 'secret command', label: 'Worker', status: 'running' as const,
+    const program = { id: 'bg:open:21', sessionId, workspacePath: '/repo', pid: 21, command: 'secret command', label: 'Worker', status: 'running' as const,
         ports: [5173, 9090].map(port => ({ port, address: '127.0.0.1', addressLabel: `:${port}`, protocol: 'tcp' as const,
             inventoryId: `listener-${port}` })) };
     const other = { ...program, id: 'bg:unrelated:22', sessionId: 'session-unrelated', pid: 22, ports: [] };

@@ -4,6 +4,7 @@ import nacl from 'tweetnacl';
 import { x25519 } from '@noble/curves/ed25519';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -136,7 +137,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
         // The owner's Machine opens this one call with its one-use key, never with the guest's Account key.
         const material = openExternalActionInvocationTransportKeyV1(recipient);
         if (!material) throw new Error('Expected the one-use key of this call');
-        expect(req.envelope.v).toBe(2);
+        const requestEnvelope = ExternalActionRequestEnvelopeV2Schema.parse(req.envelope);
         const binding = {
           serverIdentityId,
           accountId: guestAccountId,
@@ -147,7 +148,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
         };
         const openedReq = openExternalActionRequestV2({
           projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-          envelope: req.envelope,
+          envelope: requestEnvelope,
           material,
           binding,
         });
@@ -155,7 +156,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
         const responseEnvelope = prepareExternalActionResponseV2({
           binding,
           material,
-          request: req.envelope,
+          request: requestEnvelope,
           executedMachineId: hostMachineId,
           execution: { ok: true, result: { rows: [[1]] } },
           randomBytes: nacl.randomBytes,
