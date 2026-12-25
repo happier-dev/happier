@@ -20,7 +20,7 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now, crea
     const calls: string[] = [];
     const deletions = new Map<string, string>();
     const madeWith = new Map<string, string>();
-    const state: { refusesCreate?: Refusal; losesCreate?: 'before' | 'after'; refusesResume?: Refusal; created: number } = { created: 0 };
+    const state: { refusesCreate?: Refusal; losesCreate?: 'before' | 'after'; refusesResume?: Refusal; isDown?: boolean; created: number } = { created: 0 };
 
     const setOnline = async (sandbox: Sandbox, active: boolean) => {
         const machineId = sandbox.guest.registration()?.machineId;
@@ -53,6 +53,7 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now, crea
         calls.push(`${method} ${pathname}`);
         if (pathname.startsWith('/v1/runtime/guest-cli/payloads/')) return new Response('archive');
         if (origin !== 'https://boat.dev') throw new Error(`Unexpected request: ${String(url)}`);
+        if (state.isDown) return new Response(null, { status: 500 });
         const headers = new Headers(init?.headers);
         if (!headers.get('authorization')?.startsWith('Bearer key-of-')) return refuse({ status: 401, code: 'unauthorized' });
         const path = pathname.slice('/api/v1'.length);

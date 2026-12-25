@@ -71,6 +71,7 @@ function createE2bWeb() {
     const sandboxes = new Map<string, { managedId: string; state: 'running' | 'paused'; guest: ReturnType<typeof createHostedPlainGuest> }>();
     const calls: string[] = [];
     const state: { failure?: Failure; acceptedKey?: string; seesNothing?: boolean; failsWhileDeleting: boolean; created: number;
+        /** A Delete is answered with an error; the sandbox itself can still be seen. */ refusesDelete?: boolean;
         /** Happier in the sandboxes has crashed: only a command brings it back. */ crashed?: 'starts again' | 'never answers';
         /** The plan's longest run ends then, until the sandbox starts again. */ planEndsAt?: number; onConnected?: () => Promise<void> } = { failsWhileDeleting: false, created: 0 };
     const frame = (value: unknown, flags = 0) => {
@@ -100,6 +101,7 @@ function createE2bWeb() {
             const [, id = '', action] = /^(?:\/v2)?\/sandboxes\/([^/]+)(?:\/(\w+))?$/.exec(pathname) ?? [];
             const sandbox = sandboxes.get(id);
             if (!sandbox) return new Response(null, { status: 404 });
+            if (init?.method === 'DELETE' && state.refusesDelete) return new Response(null, { status: 500 });
             if (init?.method === 'DELETE') { sandboxes.delete(id); return new Response(null, { status: 204 }); }
             if (action === 'pause') { sandbox.state = 'paused'; return new Response(null, { status: 204 }); }
             if (action === 'timeout') return new Response(null, { status: 204 });
@@ -553,6 +555,52 @@ it.each([['Delete', 500], ['Delete', 'unreachable'], ['Stop', 500]] as const)('d
         const before = used.e2b.calls.length;
         await used.look();
         expect(used.e2b.calls.length).toBe(before);
+    } finally { vi.useRealTimers(); await used.worker.stop(); }
+}, 120_000);
+
+it.each(["another team's key since", "a new key of the same team since", 'a new key of the same team before, still there',
+    'a new key of the same team before, gone'] as const)('after a Delete that failed at its provider, believes "not found" only from a key that saw the computer: %s', async key => {
+    const used = await createUsedComputer(true);
+    const start = Date.now();
+    const lookLater = async (minutes: number) => { vi.setSystemTime(start + minutes * 60_000); await used.look(); };
+    vi.useFakeTimers({ toFake: ['Date'], now: start });
+    try {
+        const early = key.includes('before');
+        if (early) { await connectKey(used.account.id, 'next-key', used.credentialRevision); vi.setSystemTime(start + 1_000); }
+        // The computer can still be seen at the provider, or nothing can.
+        if (early) used.e2b.state.refusesDelete = true;
+        else used.e2b.state.failure = 500;
+        await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.delete', requestId: randomUUID(),
+            input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now', expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } } });
+        await used.worker.settled();
+        expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'delete' });
+        used.e2b.state.failure = undefined;
+        used.e2b.state.refusesDelete = false;
+        if (early) {
+            if (key.endsWith('gone')) used.e2b.sandboxes.clear();
+            await lookLater(60);
+            expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent', cleanup: null });
+            return;
+        }
+        vi.setSystemTime(start + 60_000);
+        const nextRevision = await connectKey(used.account.id, 'next-key', used.credentialRevision);
+        if (key === "another team's key since") used.e2b.state.seesNothing = true;
+        const before = used.e2b.calls.length;
+        await lookLater(120);
+        if (key === 'a new key of the same team since') {
+            expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent', cleanup: null });
+            expect(used.e2b.sandboxes.size).toBe(0);
+            return;
+        }
+        expect(used.e2b.calls.slice(before).filter(call => call.startsWith('DELETE'))).toEqual([]);
+        expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'delete', archivedAt: null,
+            cleanup: { disposition: 'unavailable', reason: 'resource_absent_under_current_key' } });
+        // With the right team's key it goes.
+        await connectKey(used.account.id, 'provider-key', nextRevision);
+        used.e2b.state.seesNothing = false;
+        await lookLater(240);
+        expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent', cleanup: null });
+        expect(used.e2b.sandboxes.size).toBe(0);
     } finally { vi.useRealTimers(); await used.worker.stop(); }
 }, 120_000);
 

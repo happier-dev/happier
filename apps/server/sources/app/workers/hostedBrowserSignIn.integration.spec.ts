@@ -191,6 +191,25 @@ it('says why a computer could not be deleted, and deletes it once the person sig
     expect(web.sandboxes.size).toBe(0);
 }, 120_000);
 
+it('still tells that a computer is gone when the Home renewed the sign-in after a Delete without an answer', async () => {
+    const { signIn, web, press, row, signedIn, control, errors } = await openPreset();
+    const id = await press();
+    await signedIn(id);
+    web.state.isDown = true;
+    await control(id, 'delete', { intent: 'delete', reviewedDependencies: true });
+    await worker!.settled();
+    expect(await row(id)).toMatchObject({ allocation: 'bound', desired: 'delete' });
+    const { refreshes } = signIn.state;
+    web.state.isDown = false;
+    web.sandboxes.clear();
+    await vi.waitFor(async () => {
+        worker!.wake();
+        await worker!.settled();
+        expect(await row(id), errors()).toMatchObject({ allocation: 'confirmed-absent', cleanup: null });
+    }, { timeout: 30_000 });
+    expect(signIn.state.refreshes).toBeGreaterThan(refreshes);
+}, 120_000);
+
 it('still tells that a computer is gone after the sign-in was renewed', async () => {
     const { web, press, row, signedIn, control, errors } = await openPreset();
     const id = await press();

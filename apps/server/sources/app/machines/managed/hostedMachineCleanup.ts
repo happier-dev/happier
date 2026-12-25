@@ -332,9 +332,10 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         });
         const { inspect } = native.provisioner.actions;
         // To another team's key every computer is absent, and Delete would say so of one that still runs.
-        // After a Delete was sent, absent is its result.
-        if (machine.submittedNativeEffect?.intent !== 'delete'
-            && !await isKeyUnchangedSince(row.createdAt)
+        // While a Delete is open, only its provider's answers are recorded: the key that saw the computer then may say that it is gone.
+        const seenAt = cleanup.submittedNativeEffect?.intent === 'delete' && cleanup.observation?.availability === 'present'
+            ? Math.max(row.createdAt.getTime(), cleanup.observation.observedAt) : row.createdAt.getTime();
+        if (!await isKeyUnchangedSince(new Date(seenAt))
             && ProviderObservationV1Schema.parse(await native.invoke(inspect, { resource: machine.resource.value })).availability === 'absent') {
             const reason = 'resource_absent_under_current_key';
             await recordUndeletableHostedMachine(row, machine.intentRevision, reason);
