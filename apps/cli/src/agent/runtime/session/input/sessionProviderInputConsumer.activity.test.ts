@@ -115,6 +115,9 @@ describe('Session input live-work observation', () => {
     // Held rows wait for their person (for example after Machine access was withdrawn), not for this runner.
     pendingBlockedCount = 1;
     await expect(consumer.readLiveWork()).resolves.toMatchObject({ session: 'settled', input: 'settled' });
+    // A message behind it can't start either until its person settles the held one.
+    pendingCount = 2;
+    await expect(consumer.readLiveWork()).resolves.toMatchObject({ session: 'settled', input: 'settled' });
     pendingBlockedCount = 0;
     pendingCount = 0;
     await expect(consumer.readLiveWork()).resolves.toMatchObject({ session: 'settled', input: 'settled' });

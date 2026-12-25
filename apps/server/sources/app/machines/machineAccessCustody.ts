@@ -1,18 +1,23 @@
-import { MachineAccessLossCustodyResponseV1Schema, MachineAccessLossRequesterCensusResponseV1Schema, type MachineAccessLossCustodyRequestV1, type MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessLossCustodyResponseV1Schema, MachineAccessLossRequesterCensusResponseV1Schema, type MachineAccessClassV1, type MachineAccessLossCustodyRequestV1, type MachineAccessRoleV1, type MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { CLIENT_UPGRADE_REQUIRED_ERROR_CODE } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { eventRouter } from '@/app/events/connectionEventRouter';
+import { findOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
+import { endAccountSignIn } from '@/app/auth/endAccountSignIn';
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
-import { resolveEffectiveMachineAccessForMachinesInTx, resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx } from './machineAccess';
+import { resolveMachineAdmissionInTx } from './machineAccess';
+import { contributions, projectEffectiveMachineAccessClasses, projectMachineRoles, readMachineRoleGraphForMachinesInTx } from './machineRole';
 import type { RpcAckResponseEmitter } from '@/app/api/socket/rpc/_types';
 
 type MachineCustody = Readonly<{ machineId: string;
     expectedCustodianAccountId: string; expectedInstallationId: string }>;
 type CustodyLoss = MachineCustody & Readonly<{ subjectAccountId: string }>;
+/** What the person still may on that computer. Only a class of 'full' lets their sign-in stay there. */
+type RemainingAccess = Readonly<{ role: MachineAccessRoleV1 | null; accessClass: MachineAccessClassV1 | null }>;
 type CurrentCustodyAdmission = Extract<MachineAdmission, { kind: 'admitted' }>;
 
 /** Content-free server diagnostics, never a second daemon protocol. */
@@ -76,15 +81,54 @@ async function forwardMachineAccessCustody(input: MachineCustody, callParams: Ma
     return { kind: 'incomplete', reason: `forward_failed:${knownCode ?? 'unknown'}` };
 }
 
+async function readRemainingAccessInTx(tx: Tx, machineId: string, accountIds: readonly string[]): Promise<ReadonlyMap<string, RemainingAccess>> {
+    const graph = await readMachineRoleGraphForMachinesInTx(tx, [machineId], accountIds);
+    const sources = new Map([...graph].map(([id, row]) => [id, contributions(row)]));
+    const roles = projectMachineRoles(graph, accountIds, sources);
+    const classes = projectEffectiveMachineAccessClasses(graph, roles, sources).get(machineId);
+    return new Map(accountIds.map(accountId => [accountId,
+        { role: roles.get(machineId)?.get(accountId) ?? null, accessClass: classes?.get(accountId) ?? null }]));
+}
+
+const keepsEverything = (access: RemainingAccess) => access.role === 'manage' && access.accessClass === 'full';
+
+/**
+ * Ends the one sign-in this Home made for the person's work on that computer, so no copy of it works any more.
+ * Their other sign-ins stay, and so does this one when their access is Full again.
+ */
+export async function endSignInWithoutFullMachineAccess(input: Readonly<{ machineId: string; subjectAccountId: string }>): Promise<boolean> {
+    try {
+        await endAccountSignIn(input.subjectAccountId, async tx => (await readRemainingAccessInTx(tx, input.machineId, [input.subjectAccountId]))
+            .get(input.subjectAccountId)!.accessClass === 'full' ? null : await findOtherComputerSignInInTx(tx, input.subjectAccountId, input.machineId));
+        return true;
+    } catch {
+        log({ module: 'machine-access', level: 'warn', machineId: input.machineId, subjectAccountId: input.subjectAccountId },
+            "A person's sign-in on a computer they lost Full access to could not be ended");
+        return false;
+    }
+}
+
+/** The computer finishes the person's running work first; then, or when it can't be reached, their sign-in for it ends. */
 async function settleMachineAccessLossCustody(
     input: CustodyLoss,
-    remainingRole: 'use' | null,
+    remaining: RemainingAccess,
+    readCurrent: () => Promise<CurrentCustodyAdmission | IncompleteCustody | null>,
+): Promise<MachineAccessLossCustodyOutcome> {
+    const outcome = await settleWorkOnMachine(input, remaining, readCurrent);
+    if (remaining.accessClass === 'full' || await endSignInWithoutFullMachineAccess(input) || outcome.kind === 'incomplete') return outcome;
+    return { kind: 'incomplete', reason: 'sign_in_not_ended' };
+}
+
+async function settleWorkOnMachine(
+    input: CustodyLoss,
+    remaining: RemainingAccess,
     readCurrent: () => Promise<CurrentCustodyAdmission | IncompleteCustody | null>,
 ): Promise<MachineAccessLossCustodyOutcome> {
     let response: Awaited<ReturnType<typeof forwardMachineAccessCustody>>;
     try {
         response = await forwardMachineAccessCustody(input, { v: 1, subjectAccountId: input.subjectAccountId,
-            ...(remainingRole === 'use' ? { remainingRole: 'use' } : {}),
+            ...(remaining.role === 'use' ? { remainingRole: 'use' } : {}),
+            ...(remaining.accessClass === 'restricted' ? { remainingClass: 'restricted' } : {}),
         // Cleanup lasts as long as the person's admitted turn (it ends at its boundary), not the
         // Home's ordinary request deadline; a disconnect still ends the forward and reconnect re-dispatches.
         }, readCurrent, { timeoutMs: null });
@@ -100,14 +144,14 @@ async function settleMachineAccessLossCustody(
     return outcome;
 }
 
-/** Home's existing role snapshot projects full loss or Machine-only Manage withdrawal to cleanup. */
+/** Home's current access projects full loss, Machine-only Manage withdrawal or Restricted to cleanup. */
 export async function dispatchMachineAccessLossCustody(input: CustodyLoss): Promise<MachineAccessLossCustodyOutcome> {
-    let current: { custody: CurrentCustodyAdmission | IncompleteCustody; remainingRole: 'use' | null } | null;
+    let current: { custody: CurrentCustodyAdmission | IncompleteCustody; remaining: RemainingAccess } | null;
     try {
         current = await inReadSnapshot(async tx => {
-            const role = await resolveEffectiveMachineRoleInTx(tx, { actorAccountId: input.subjectAccountId, machineId: input.machineId });
-            if (role === 'manage') return null;
-            return { custody: await readCurrentCustodyInTx(tx, input), remainingRole: role === 'use' ? 'use' : null };
+            const remaining = (await readRemainingAccessInTx(tx, input.machineId, [input.subjectAccountId])).get(input.subjectAccountId)!;
+            if (keepsEverything(remaining)) return null;
+            return { custody: await readCurrentCustodyInTx(tx, input), remaining };
         });
     } catch {
         const outcome: IncompleteCustody = { kind: 'incomplete', reason: 'custody_unavailable' };
@@ -116,7 +160,7 @@ export async function dispatchMachineAccessLossCustody(input: CustodyLoss): Prom
         return outcome;
     }
     if (!current) return { kind: 'settled' };
-    return settleMachineAccessLossCustody(input, current.remainingRole, async () => current.custody);
+    return settleMachineAccessLossCustody(input, current.remaining, async () => current.custody);
 }
 
 /** History and live attribution supply subjects; only current access loss authorizes cleanup. */
@@ -137,20 +181,19 @@ export async function recoverMachineAccessLossCustody(input: MachineCustody): Pr
     if (!census?.success || census.data.coverage !== 'complete') {
         log({ module: 'machine-access', level: 'warn', machineId: input.machineId }, 'Reconnect requester work census remains incomplete');
     }
+    // The computer's own person keeps their sign-in there.
+    subjects.delete(input.expectedCustodianAccountId);
     if (subjects.size === 0) return;
     const subjectList = [...subjects];
     let postCensus: {
-        roles: ReadonlyMap<string, 'manage' | 'use' | null>;
+        remaining: readonly (readonly [accountId: string, access: RemainingAccess])[];
         custody: CurrentCustodyAdmission | IncompleteCustody;
     } | null;
     try {
         postCensus = await inReadSnapshot(async tx => {
-            const rolesByMachine = await resolveEffectiveMachineAccessForMachinesInTx(tx, {
-                machineIds: [input.machineId], accountIds: subjectList,
-            });
-            const roles = rolesByMachine.get(input.machineId) ?? new Map<string, 'manage' | 'use' | null>();
-            if (!subjectList.some(accountId => roles.get(accountId) !== 'manage')) return null;
-            return { roles, custody: await readCurrentCustodyInTx(tx, input) };
+            const remaining = [...await readRemainingAccessInTx(tx, input.machineId, subjectList)].filter(([, access]) => !keepsEverything(access));
+            if (remaining.length === 0) return null;
+            return { remaining, custody: await readCurrentCustodyInTx(tx, input) };
         });
     } catch {
         for (const subjectAccountId of subjectList) {
@@ -160,15 +203,8 @@ export async function recoverMachineAccessLossCustody(input: MachineCustody): Pr
         return;
     }
     if (!postCensus) return;
-    const { roles, custody } = postCensus;
+    const { remaining, custody } = postCensus;
     // Each person's cleanup lasts as long as their own turn; one long turn never delays another person.
-    await Promise.all(subjectList.map(subjectAccountId => {
-        const role = roles.get(subjectAccountId) ?? null;
-        if (role === 'manage') return Promise.resolve({ kind: 'settled' as const });
-        return settleMachineAccessLossCustody(
-            { ...input, subjectAccountId },
-            role === 'use' ? 'use' : null,
-            async () => custody,
-        );
-    }));
+    await Promise.all(remaining.map(([subjectAccountId, access]) =>
+        settleMachineAccessLossCustody({ ...input, subjectAccountId }, access, async () => custody)));
 }

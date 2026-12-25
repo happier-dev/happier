@@ -60,6 +60,11 @@ describe('Machine access V1 admission boundaries', () => {
     expect(MachineAccessLossCustodyRequestV1Schema.parse({ v: 1, subjectAccountId: 'bob', remainingRole: 'use' }))
       .toEqual({ v: 1, subjectAccountId: 'bob', remainingRole: 'use' });
     expect(MachineAccessLossCustodyRequestV1Schema.safeParse({ v: 1, subjectAccountId: 'bob', remainingRole: 'manage' }).success).toBe(false);
+    for (const role of [{}, { remainingRole: 'use' }]) {
+      const restricted = { v: 1, subjectAccountId: 'bob', ...role, remainingClass: 'restricted' };
+      expect(MachineAccessLossCustodyRequestV1Schema.parse(restricted)).toEqual(restricted);
+    }
+    expect(MachineAccessLossCustodyRequestV1Schema.safeParse({ v: 1, subjectAccountId: 'bob', remainingClass: 'full' }).success).toBe(false);
     expect(MachineAccessLossCustodyRequestV1Schema.parse({ v: 1, kind: 'requesters' }))
       .toEqual({ v: 1, kind: 'requesters' });
     expect(MachineAccessLossCustodyRequestV1Schema.safeParse({ v: 1, kind: 'requesters', subjectAccountId: 'bob' }).success).toBe(false);

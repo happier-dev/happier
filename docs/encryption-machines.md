@@ -1951,6 +1951,17 @@ without an installation key requires re-pairing.
   owner closes only that actor's Machine-custody interactive terminals, preserving
   Project/Session terminals, member identity and already-admitted finite work.
   It does not disconnect the still-entitled Project/Session sockets.
+  A change of the final class from Full to Restricted uses the same dispatch with
+  `remainingClass: 'restricted'`. The daemon lets the turns and Runs that work with
+  the requester's sign-in finish, ends those Sessions through the normal Stop and
+  deletes that Account's stored sign-ins, Workflow scopes and Agent-home sign-ins
+  there (`storedRequesterSignIns.ts`). A Session on a signed start wakes from it at
+  the next message, now without the sign-in; one without a signed start is refused.
+  Sessions born Restricted continue. Full loss deletes the same files. After the daemon answers, or at
+  once when the Machine is offline, the Home ends the sign-in it made for exactly
+  that Machine (`endSignInWithoutFullMachineAccess`), after reading the class again
+  in the same transaction. The person's other sign-ins are untouched. The reconnect
+  recovery below covers a change that came while the daemon was off.
   Reconnect recovery unions those historical subjects
   with exact requester attribution from the daemon's existing live-work inventory,
   revalidates current access and closes open-ended interactive access. Already

@@ -24,7 +24,8 @@ import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder'
 import { buildProviderAccountUsageIdentityFromQualifiedAccount, buildProviderAccountUsagePersistenceTargetFromQualifiedCredential } from '../connectedServices/accountUsage/qualifiedAccountIdentity';
 import { resolveProviderAccountUsageAuthoritativeSource } from '../connectedServices/accountUsage/runtimeSource';
 import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
-import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { resolveLocalServiceActionCredentials } from '@/daemon/local/services/credentialAdmission';
 import { createDaemonSessionAccountActionAuthorizationPreparer, readDaemonSessionAccountCatalogOperation } from './createDaemonSessionAccountActionAuthorizationPreparer';
 import { resolveGroupRequiredModelIds } from '../connectedServices/runtimeRegistry/resolveGroupRequiredModelIds';
@@ -10533,6 +10534,8 @@ export async function startDaemonSessionControlRuntime(
       // this runtime returns, so the live-work producer exists before any call arrives.
       endRequesterSessions: createRequesterSessionAccessLossEnd({
         serverId: params.serverId,
+        happyHomeDir: configuration.happyHomeDir,
+        activeServerDir: configuration.activeServerDir,
         readSessions: () => params.trackedSessionsByKey.values(),
         // The runner pushes its own live work; withdrawal retires the requester authority a
         // fresh runner read or a requester-scoped Stop wrapper would need (live finding 11-20).
@@ -13383,9 +13386,9 @@ export async function startDaemonSessionControlRuntime(
         const execute = async () => (await load()).execute(...request);
         // Keep startup recovery paused until the requester has settled the
         // new Session. The physical launch finishes earlier at webhook readiness.
-        return request[0] === SESSION_SPAWN_NEW_ACTION_ID_V1
-          ? spawnRequestCoalescer.runWithRequesterSettlement(execute)
-          : execute();
+        if (request[0] === SESSION_SPAWN_NEW_ACTION_ID_V1) return spawnRequestCoalescer.runWithRequesterSettlement(execute);
+        const messageSessionId = request[0] === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? readRecord(request[1])?.sessionId : undefined;
+        return typeof messageSessionId === 'string' ? spawnRequestCoalescer.runMessageSend(messageSessionId, execute) : execute();
       },
       prepare: async (...request) => (await load()).prepare(...request),
       observeSessionBirth: async (...request) => (await load()).observeSessionBirth(...request),

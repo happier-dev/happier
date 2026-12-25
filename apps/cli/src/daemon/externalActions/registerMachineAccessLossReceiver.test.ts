@@ -401,7 +401,9 @@ describe('Machine access-loss installation custody receiver', () => {
       };
       return { kept, finishRun: async () => {
         running = false;
-        await settleWorkflowRequesterCredentialRetirement({ ...machine, happyHomeDir: directory, scopeId: triggerId, serverHttpBaseUrl: origin });
+        for (const scopeId of [triggerId, 'bob-direct-run']) {
+          await settleWorkflowRequesterCredentialRetirement({ ...machine, happyHomeDir: directory, scopeId, serverHttpBaseUrl: origin });
+        }
       }, receiver: () => fixture('plain', async () => ({ coverage: 'complete', items: [] }), undefined, undefined, directory),
       atHome: async <T>(work: () => Promise<T>) => await runWithServerHttpBaseUrl(origin, work),
       close: async () => { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); } };
@@ -415,7 +417,17 @@ describe('Machine access-loss installation custody receiver', () => {
           .toEqual({ kind: 'settled' });
         expect(await saved.kept()).toEqual(['bob-direct-run', 'bob-trigger', 'cara-trigger']);
         expect(await saved.atHome(() => rpc.handleRequest(request))).toEqual({ kind: 'settled' });
-        expect(await saved.kept()).toEqual(['bob-direct-run', 'cara-trigger']);
+        expect(await saved.kept()).toEqual(['cara-trigger']);
+      } finally { await saved.close(); }
+    });
+
+    it('is deleted when their access becomes Restricted', async () => {
+      const saved = await savedTriggers();
+      try {
+        const { rpc, request } = saved.receiver();
+        expect(await saved.atHome(() => rpc.handleRequest({ ...request, params: { ...request.params, remainingClass: 'restricted' } })))
+          .toEqual({ kind: 'settled' });
+        expect(await saved.kept()).toEqual(['cara-trigger']);
       } finally { await saved.close(); }
     });
 
@@ -428,18 +440,24 @@ describe('Machine access-loss installation custody receiver', () => {
         // Asking deletes nothing; only the Home's word that access ended does.
         expect(await saved.kept()).toEqual(['bob-direct-run', 'bob-trigger', 'cara-trigger']);
         expect(await saved.atHome(() => rpc.handleRequest(request))).toEqual({ kind: 'settled' });
-        expect(await saved.kept()).toEqual(['bob-direct-run', 'cara-trigger']);
+        expect(await saved.kept()).toEqual(['cara-trigger']);
       } finally { await saved.close(); }
     });
 
-    it('stays for a Run that already started and goes when that Run ends', async () => {
+    // The Home ends the sign-in itself once this settles, so it may not settle before that Run ended.
+    it.each([{}, { remainingClass: 'restricted' }])('stays for a Run that already started and goes when that Run ends (%o)', async remaining => {
       const saved = await savedTriggers('admitted');
       try {
         const { rpc, request } = saved.receiver();
-        expect(await saved.atHome(() => rpc.handleRequest(request))).toEqual({ kind: 'settled' });
-        expect(await saved.kept()).toContain('bob-trigger');
+        let settled = false;
+        const outcome = saved.atHome(() => rpc.handleRequest({ ...request, params: { ...request.params, ...remaining } }))
+          .finally(() => { settled = true; });
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(settled).toBe(false);
+        expect(await saved.kept()).toEqual(['bob-direct-run', 'bob-trigger', 'cara-trigger']);
         await saved.finishRun();
-        expect(await saved.kept()).toEqual(['bob-direct-run', 'cara-trigger']);
+        expect(await outcome).toEqual({ kind: 'settled' });
+        expect(await saved.kept()).toEqual(['cara-trigger']);
       } finally { await saved.close(); }
     });
   });

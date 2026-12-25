@@ -255,8 +255,8 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   const canHandOverInput = (): boolean => preparationRetryLocalIds !== null && !hasOtherInputCustody()
     && opts.session.holdsOnlyUndispatchedProviderInput?.(preparationRetryLocalIds) === true;
   const readLiveWorkInput = (pending: PendingQueueState | undefined): SessionInputLiveWork['input'] =>
-    // Held (blocked) rows wait for their person.
-    hasAcceptedInputCustody() || (pending && countMaterializablePendingRows(pending) > 0)
+    // Held (blocked) rows wait for their person, and so does everything behind them.
+    hasAcceptedInputCustody() || (pending?.known && pending.pendingBlockedCount === 0 && pending.pendingCount > 0)
       ? 'active' : pending?.known ? 'settled' : 'unknown';
   const readLiveWorkFacts = (input: SessionInputLiveWork['input'], tail: RuntimeActivitySnapshotTail | undefined): SessionInputLiveWork => {
     // Repeating a settled idle to the Home is no work and no doubt about it.

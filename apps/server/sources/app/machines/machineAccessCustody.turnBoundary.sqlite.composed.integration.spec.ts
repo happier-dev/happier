@@ -1,5 +1,8 @@
 import { hostedSessionFixture } from '../../../../cli/src/daemon/testkit/hostedSession.testkit';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import {
@@ -12,8 +15,10 @@ import {
   parseAccountStoredContentCompatibilitySocketAuthV1,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { auth } from '@/app/auth/auth';
+import { ensureOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import {
   createLightSqliteHarness,
   type LightSqliteHarness,
@@ -23,6 +28,7 @@ import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarnes
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { removeMachineAccessGrantInTx } from './machineAccess';
+import { applyMachineAccessImpactsInTx, captureMachineAccessImpactsInTx } from './machineAccessEffects';
 import {
   dispatchMachineAccessLossCustody,
   recoverMachineAccessLossCustody,
@@ -63,10 +69,11 @@ const working: SessionInputLiveWork = {
  * socket ACK (Socket.IO's timeout semantics) and the session host process are the
  * boundaries; each runner's live work is its own report.
  */
-async function fixture() {
+async function fixture(guestMode: 'plain' | 'e2ee' = 'plain') {
+  const home = mkdtempSync(join(tmpdir(), 'happier-access-loss-turn-host-'));
   const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
   const guests = await Promise.all(
-    [0, 1].map(() => db.account.create({ data: { encryptionMode: 'plain' } })),
+    [0, 1].map(() => db.account.create({ data: { encryptionMode: guestMode } })),
   );
   const machine = await db.machine.create({
     data: {
@@ -147,6 +154,7 @@ async function fixture() {
     waitForTrackedRunnersExit: async () => true,
   });
   const failure = { resources: false };
+  const connection = { offline: false };
   const rpc = new RpcHandlerManager({
     scopePrefix: machine.id,
     encryptionMode: 'plain',
@@ -173,6 +181,8 @@ async function fixture() {
     }),
     endRequesterSessions: createRequesterSessionAccessLossEnd({
       serverId: 'home',
+      happyHomeDir: home,
+      activeServerDir: home,
       readSessions: () => tracked.values(),
       readLiveWorkItems: async () => (await producer.read('changed')).items,
       subscribeLiveWork: (sessionId, listener) =>
@@ -245,7 +255,7 @@ async function fixture() {
     }),
   };
   const io = createSocketRoomDiscoveryHarness(async (room) =>
-    room === target.id || room === `rpc:${owner.id}:${method}` ? [target] : [],
+    !connection.offline && room === target.id || !connection.offline && room === `rpc:${owner.id}:${method}` ? [target] : [],
   );
   eventRouter.setIo(io, {
     forwardRpc: (request) => forwardRpcCall({ io, ...request }),
@@ -255,7 +265,26 @@ async function fixture() {
     expectedCustodianAccountId: owner.id,
     expectedInstallationId: installationId,
   };
+  /** The sign-in the Home makes for a person's work on another person's computer, as its route does. */
+  const signIn = async (accountId: string, machineId = machine.id) => {
+    const token = await inTx(async tx => await auth.createTokenInTx(tx, accountId, { otherComputer: { v: 1, machineId } }, {
+      signIn: { existing: await ensureOtherComputerSignInInTx(tx, accountId, machineId) }, kind: 'terminal', authority: 'account_automation',
+    }));
+    return async () => await auth.verifyToken(token) !== null;
+  };
+  /** One change of who may use the computer, through the producer every grant, Team and Group change uses. */
+  const changeAccess = async (accountId: string, change: (tx: Tx) => Promise<unknown>) => await inTx(async tx => {
+    const impacts = await captureMachineAccessImpactsInTx(tx, { machineIds: [machine.id], accountIds: [accountId] });
+    await change(tx);
+    await applyMachineAccessImpactsInTx(tx, { impacts: impacts.values(), grantRosterChanged: true });
+  });
+  const share = async (accountId: string, accessLevel: 'view' | 'admin' = 'admin') => await changeAccess(accountId, async tx =>
+    await tx.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId, accessLevel, accessClass: 'full', createdByAccountId: owner.id } }));
   return {
+    signIn,
+    changeAccess,
+    share,
+    connection,
     owner,
     guests,
     machine,
@@ -282,6 +311,7 @@ async function fixture() {
     dispose: () => {
       lifetime.abort();
       eventRouter.clearIo();
+      rmSync(home, { recursive: true, force: true });
     },
   };
 }
@@ -398,6 +428,99 @@ describe("Machine access-loss forward lives as long as the withdrawn person's ad
     } finally {
       f.dispose();
     }
+  });
+
+  describe('ends the sign-in this Home made for the person\'s work on that computer', () => {
+    const restrict = {
+      'by its owner': async (f: Awaited<ReturnType<typeof fixture>>, accountId: string) => await f.changeAccess(accountId, async tx =>
+        await tx.machineGrant.updateMany({ where: { machineId: f.machine.id, accountId }, data: { accessClass: 'restricted' } })),
+      'by the person': async (f: Awaited<ReturnType<typeof fixture>>, accountId: string) => await f.changeAccess(accountId, async tx =>
+        await tx.machineGrant.updateMany({ where: { machineId: f.machine.id, accountId }, data: { accountSelfRestricted: true } })),
+    };
+
+    it.each((['plain', 'e2ee'] as const).flatMap(mode => (Object.keys(restrict) as (keyof typeof restrict)[]).map(who => [mode, who] as const)))(
+      'when access becomes Restricted, once the running turn is done (%s, %s)', async (mode, who) => {
+        const f = await fixture(mode);
+        try {
+          const guest = f.guests[0]!.id;
+          await f.share(guest);
+          const app = await auth.createToken(guest, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+          const [here, onAnother] = [await f.signIn(guest), await f.signIn(guest, 'another-shared-computer')];
+          const session = f.host(guest);
+          f.push(session, working);
+          await restrict[who](f, guest);
+          await expect.poll(() => f.forwards.map(({ params }) => params)).toEqual([{ v: 1, subjectAccountId: guest, remainingClass: 'restricted' }]);
+          expect([f.running(), await here()]).toEqual([[session], true]);
+          f.push(session, idle);
+          await expect.poll(here).toBe(false);
+          expect(f.running()).toEqual([]);
+          // Only that computer's: their App and their work on another shared computer stay signed in.
+          expect([await onAnother(), await auth.verifyToken(app) !== null]).toEqual([true, true]);
+        } finally { f.dispose(); }
+      });
+
+    it('when access through a Team becomes Restricted', async () => {
+      const f = await fixture();
+      try {
+        const guest = f.guests[0]!.id;
+        const team = await db.team.create({ data: { name: 'Team', memberships: { create: { accountId: guest, role: 'member' } } } });
+        await f.changeAccess(guest, async tx => await tx.machineGrant.create({ data: { principalKind: 'team', machineId: f.machine.id,
+          teamId: team.id, accessLevel: 'admin', accessClass: 'full', createdByAccountId: f.owner.id } }));
+        const here = await f.signIn(guest);
+        await f.changeAccess(guest, async tx => await tx.machineGrant.updateMany({ where: { teamId: team.id }, data: { accessClass: 'restricted' } }));
+        await expect.poll(here).toBe(false);
+      } finally { f.dispose(); }
+    });
+
+    it('when access is removed', async () => {
+      const f = await fixture();
+      try {
+        const guest = f.guests[0]!.id;
+        await f.share(guest);
+        const [here, onAnother] = [await f.signIn(guest), await f.signIn(guest, 'another-shared-computer')];
+        await f.changeAccess(guest, async tx => await tx.machineGrant.deleteMany({ where: { machineId: f.machine.id, accountId: guest } }));
+        await expect.poll(here).toBe(false);
+        expect(await onAnother()).toBe(true);
+      } finally { f.dispose(); }
+    });
+
+    it('at once when the computer can\'t be reached, and tells the computer at its return', async () => {
+      const f = await fixture();
+      try {
+        const guest = f.guests[0]!.id;
+        await f.share(guest);
+        const here = await f.signIn(guest);
+        const session = f.host(guest);
+        f.connection.offline = true;
+        await restrict['by its owner'](f, guest);
+        await expect.poll(here).toBe(false);
+        expect(f.running()).toEqual([session]);
+        f.connection.offline = false;
+        await recoverMachineAccessLossCustody(f.custody);
+        expect(f.running()).toEqual([]);
+      } finally { f.dispose(); }
+    });
+
+    it('never when access is Full, or Full again before the turn is done', async () => {
+      const f = await fixture();
+      try {
+        const guest = f.guests[0]!.id;
+        await f.share(guest);
+        const here = await f.signIn(guest);
+        const session = f.host(guest);
+        f.push(session, working);
+        // Manage becomes Use: still Full.
+        await f.changeAccess(guest, async tx => await tx.machineGrant.updateMany({ where: { accountId: guest }, data: { accessLevel: 'view' } }));
+        await expect.poll(() => f.answers.length).toBe(1);
+        await restrict['by its owner'](f, guest);
+        await expect.poll(() => f.forwards.length).toBe(2);
+        await f.changeAccess(guest, async tx => await tx.machineGrant.updateMany({ where: { accountId: guest }, data: { accessClass: 'full' } }));
+        f.push(session, idle);
+        await expect.poll(() => f.answers.length).toBe(2);
+        await outlivesHomeDeadline();
+        expect(await here()).toBe(true);
+      } finally { f.dispose(); }
+    });
   });
 
   it("returns the owner's withdrawal at once while the person's turn finishes", async () => {

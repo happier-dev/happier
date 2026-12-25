@@ -4,6 +4,7 @@ import type { MachineAccessLossCustodyResponseV1 } from '@happier-dev/protocol/m
 import { logger } from '@/ui/logger';
 import type { LiveWorkItemV1 } from '../lifecycle/managedActivity';
 import { readTrackedRequester } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import { deleteRequesterAgentSignIns, deleteStoredRequesterSignIns, listStoredRequesterSignIns } from '../sessionEncryption/storedRequesterSignIns';
 import type { TrackedSession } from '../types';
 import {
   isTerminalHostPhysicallyRetiredStopResult,
@@ -38,10 +39,16 @@ export function hasFinishedItsWork(items: readonly LiveWorkItemV1[], tracked: Tr
  * No polling or timer: the runner's own live-work pushes wake the wait.
  * Withdrawal also retires the person's requester authority on this Machine, so
  * neither the boundary read nor the Stop may depend on it (live finding 11-20).
+ * What is stored here of their sign-in goes with it: at once for a Session at rest,
+ * at its end for a working one. A person who becomes Restricted keeps the Sessions
+ * that run without it. An encrypted Session that brought it ends too, and the next
+ * message starts it again from the start their device signed, without it.
  */
 export function createRequesterSessionAccessLossEnd(
   ports: Readonly<{
     serverId: string;
+    happyHomeDir: string;
+    activeServerDir: string;
     readSessions(): Iterable<TrackedSession>;
     /** The daemon's live-work producer: the runner's own pushed work, read without requester authority. */
     readLiveWorkItems(): Promise<readonly LiveWorkItemV1[]>;
@@ -53,7 +60,7 @@ export function createRequesterSessionAccessLossEnd(
       signal: AbortSignal,
     ): Promise<boolean>;
     /** The ordinary Stop owner for this exact runner; it borrows requester authority only where it remains. */
-    stopSession(tracked: TrackedSession, reason: SessionLifecycleStateReason): Promise<StopSessionResult>;
+    stopSession(tracked: TrackedSession, reason: SessionLifecycleStateReason | undefined): Promise<StopSessionResult>;
     /** Admitted turns outlive the access-loss RPC; only daemon shutdown cancels the wait. */
     lifetimeSignal: AbortSignal;
   }>,
@@ -69,7 +76,7 @@ export function createRequesterSessionAccessLossEnd(
     return 'incomplete';
   };
 
-  const endAtBoundary = async (sessionId: string, accountId: string): Promise<SessionEndOutcome> => {
+  const endAtBoundary = async (sessionId: string, accountId: string, restricted: boolean): Promise<SessionEndOutcome> => {
     const signal = ports.lifetimeSignal;
     let changed = false;
     let wake: (() => void) | null = null;
@@ -107,13 +114,14 @@ export function createRequesterSessionAccessLossEnd(
       signal.removeEventListener('abort', onAbort);
     }
     // The Home decided withdrawal at dispatch. Only a turn that outlived that
-    // decision asks it once more, so restored access keeps the Session.
+    // decision asks it once more, so restored access keeps the Session. A Restricted
+    // person has access either way, so that answer says nothing about their sign-in.
     const atBoundary = readTracked(sessionId, accountId);
     if (!atBoundary) return 'ended';
-    if (waited && (await ports.isRequesterAccessCurrent(atBoundary, signal).catch(() => false))) return 'retained';
+    if (waited && !restricted && (await ports.isRequesterAccessCurrent(atBoundary, signal).catch(() => false))) return 'retained';
     if (signal.aborted) return incomplete(sessionId, 'stop', 'daemon_stopping');
     let result: StopSessionResult;
-    try { result = await ports.stopSession(atBoundary, 'machine_access_withdrawn'); }
+    try { result = await ports.stopSession(atBoundary, restricted ? undefined : 'machine_access_withdrawn'); }
     catch (error) { return incomplete(sessionId, 'stop', readCauseCode(error)); }
     return isTerminalHostPhysicallyRetiredStopResult(result) || result.status === 'not_found'
       ? 'ended'
@@ -125,32 +133,51 @@ export function createRequesterSessionAccessLossEnd(
       requesterAccountId: string;
       machineId: string;
       installationId: string;
+      remainingClass?: 'restricted';
       signal: AbortSignal;
+      /** Settles once no Workflow Run of theirs needs their sign-in here any more; false when that failed. */
+      runsEnded: Promise<boolean>;
     }>,
   ): Promise<MachineAccessLossCustodyResponseV1> => {
-    const ends: Promise<SessionEndOutcome>[] = [];
-    for (const tracked of ports.readSessions()) {
+    const restricted = input.remainingClass === 'restricted';
+    const installation = { happyHomeDir: ports.happyHomeDir, serverId: ports.serverId, machineId: input.machineId,
+      installationId: input.installationId };
+    const readTheirSessions = () => [...ports.readSessions()].flatMap(tracked => {
       const attribution = readTrackedRequester(tracked, ports.serverId);
-      const sessionId = tracked.happySessionId;
-      if (
-        !sessionId ||
-        !attribution ||
-        attribution.accountId !== input.requesterAccountId ||
-        attribution.serverId !== ports.serverId ||
-        attribution.machineId !== input.machineId ||
-        attribution.installationId !== input.installationId
-      )
-        continue;
+      return tracked.happySessionId
+        && attribution?.accountId === input.requesterAccountId
+        && attribution.serverId === ports.serverId
+        && attribution.machineId === input.machineId
+        && attribution.installationId === input.installationId
+        ? [{ sessionId: tracked.happySessionId, scoped: tracked.scopedSessionRequester !== undefined }] : [];
+    });
+    const readSessionIdsToEnd = async () => {
+      const sessions = readTheirSessions();
+      if (!restricted || !sessions.some(session => session.scoped)) return sessions.map(session => session.sessionId);
+      const { bindings } = await listStoredRequesterSignIns(installation);
+      return sessions.filter(({ sessionId, scoped }) => !scoped
+        || bindings.some(binding => binding.scope === undefined && binding.sessionId === sessionId)).map(session => session.sessionId);
+    };
+    const deleteStored = async (ended?: string) => await deleteStoredRequesterSignIns({ ...installation,
+      accountId: input.requesterAccountId,
+      isStillUsed: sessionId => sessionId !== ended && readTheirSessions().some(session => session.sessionId === sessionId) });
+    const sessionIdsToEnd = await readSessionIdsToEnd();
+    await deleteStored();
+    const ends: Promise<SessionEndOutcome>[] = [];
+    for (const sessionId of sessionIdsToEnd) {
       let end = pending.get(sessionId);
       if (!end) {
-        end = endAtBoundary(sessionId, attribution.accountId)
+        end = endAtBoundary(sessionId, input.requesterAccountId, restricted)
+          .then(async outcome => {
+            if (outcome === 'ended') await deleteStored(sessionId);
+            return outcome;
+          })
           .catch((error: unknown) => incomplete(sessionId, 'boundary', readCauseCode(error)));
         pending.set(sessionId, end);
         void end.then(() => { pending.delete(sessionId); });
       }
       ends.push(end);
     }
-    if (ends.length === 0) return { kind: 'settled' };
     // The access-loss RPC reports what has settled; a running turn keeps its own end.
     let onAbort: (() => void) | null = null;
     const aborted = new Promise<'aborted'>((resolve) => {
@@ -165,6 +192,9 @@ export function createRequesterSessionAccessLossEnd(
     let outcomes: readonly SessionEndOutcome[] | 'aborted';
     try {
       outcomes = await Promise.race([Promise.all(ends), aborted]);
+      if (await Promise.race([input.runsEnded, aborted]) === true && (await readSessionIdsToEnd()).length === 0) {
+        await deleteRequesterAgentSignIns({ activeServerDir: ports.activeServerDir, accountId: input.requesterAccountId });
+      }
     } finally {
       if (onAbort) input.signal.removeEventListener('abort', onAbort);
     }

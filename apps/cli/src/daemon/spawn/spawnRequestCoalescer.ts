@@ -245,7 +245,7 @@ function createFreshSpawnCallerDemand(firstSignal?: AbortSignal) {
 }
 
 export type SessionLaunchActivity = Pick<ReturnType<typeof createSpawnRequestCoalescer>,
-  'hasInFlightRequests' | 'subscribeChanges' | 'settleExistingSessionLaunch'>;
+  'hasInFlightRequests' | 'subscribeChanges' | 'settleExistingSessionLaunch' | 'settleMessageSends'>;
 
 export function createSpawnRequestCoalescer() {
   const inFlightByKey = new Map<string, {
@@ -258,6 +258,7 @@ export function createSpawnRequestCoalescer() {
   let requesterSettlements = 0;
   const inFlightKeyByAuthorizationKey = new Map<string, string>();
   const serializationTailByKey = new Map<string, Promise<SpawnSessionResult>>();
+  const messageSends = new Set<Readonly<{ sessionId: string; settled: Promise<unknown> }>>();
 
   return {
     hasInFlightRequests: () => inFlightByKey.size > 0 || requesterSettlements > 0,
@@ -265,6 +266,16 @@ export function createSpawnRequestCoalescer() {
       const launch = serializationTailByKey.get(existingSessionSerializationKey(sessionId));
       // The launch reports its own failure. The caller only needs to know whether a runner registered.
       await launch?.catch(() => undefined);
+    },
+    /** A message sent through this computer starts its Session itself, after the Home has stored it. */
+    async runMessageSend<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
+      const result = work();
+      const send = { sessionId, settled: result.catch(() => undefined) };
+      messageSends.add(send);
+      try { return await result; } finally { messageSends.delete(send); }
+    },
+    async settleMessageSends(sessionId: string): Promise<void> {
+      await Promise.all([...messageSends].flatMap(send => send.sessionId === sessionId ? [send.settled] : []));
     },
     async runWithRequesterSettlement<T>(work: () => Promise<T>): Promise<T> {
       requesterSettlements += 1;

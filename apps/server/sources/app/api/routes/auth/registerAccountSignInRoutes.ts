@@ -19,22 +19,11 @@ import { type Fastify } from "../../types";
 import { auth } from "@/app/auth/auth";
 import { z } from "zod/mini";
 import { requireNonMachinePresentUserSignIn, requireOwnSignIn, requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
-import { ensureOtherComputerSignInInTx, listAccountSignIns, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
+import { ensureOtherComputerSignInInTx, listAccountSignIns } from "@/app/auth/accountSignIns";
+import { endAccountSignIn } from "@/app/auth/endAccountSignIn";
 import { eventRouter } from "@/app/events/eventRouter";
-import { completeAccountContentRootUpgradeInTx, readAccountUpgradeBlockingMachineIdsInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
-import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
+import { readAccountUpgradeBlockingMachineIdsInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
-
-async function revoke(accountId: string, signInId: string): Promise<boolean> {
-    const removed = await inTx(async tx => {
-        await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
-        const withdrew = await revokeAccountSignInInTx(tx, accountId, signInId);
-        if (withdrew) await completeAccountContentRootUpgradeInTx(tx, accountId);
-        return withdrew;
-    });
-    if (removed) eventRouter.disconnectSignInSockets(accountId, signInId);
-    return removed;
-}
 
 /** Lists, makes and revokes sign-ins for the Account admitted by the request credential. */
 export function registerAccountSignInRoutes(app: Fastify): void {
@@ -87,7 +76,8 @@ export function registerAccountSignInRoutes(app: Fastify): void {
             response: { 200: AccountSignInsRevokeOutputSchema, 403: PresentUserRequiredResponseSchema, 404: AccountSignInNotFoundSchema },
         },
     }, async (request, reply) => {
-        if (!await revoke(request.userId, request.body.signInId)) {
+        const { signInId } = request.body;
+        if (!await endAccountSignIn(request.userId, async () => signInId)) {
             return await reply.code(404).send({ error: "sign_in_not_found" });
         }
         return await reply.send({ status: "signed_out" });
@@ -124,7 +114,8 @@ export function registerAccountSignInRoutes(app: Fastify): void {
         },
     }, async (request, reply) => {
         if (!request.authSignInId) return await reply.code(404).send({ error: "sign_in_not_found" });
-        await revoke(request.userId, request.authSignInId);
+        const signInId = request.authSignInId;
+        await endAccountSignIn(request.userId, async () => signInId);
         return await reply.send({ status: "signed_out" });
     });
 }

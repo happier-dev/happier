@@ -79,9 +79,13 @@ const OTHER_COMPUTER_METHOD_PREFIX = `${OTHER_COMPUTER_SIGN_IN_METHOD_V1}:`;
  * list keeps one row per computer; ending that row ends all of this Account's work there.
  */
 export async function ensureOtherComputerSignInInTx(tx: Tx, accountId: string, machineId: string): Promise<string> {
-    const method = `${OTHER_COMPUTER_METHOD_PREFIX}${machineId}`;
-    const current = await tx.accountSignIn.findFirst({ where: { accountId, kind: "terminal", method }, select: { id: true } });
-    return current?.id ?? await createAccountSignInInTx(tx, { accountId, kind: "terminal", method });
+    return await findOtherComputerSignInInTx(tx, accountId, machineId)
+        ?? await createAccountSignInInTx(tx, { accountId, kind: "terminal", method: `${OTHER_COMPUTER_METHOD_PREFIX}${machineId}` });
+}
+
+export async function findOtherComputerSignInInTx(tx: Tx, accountId: string, machineId: string): Promise<string | null> {
+    return (await tx.accountSignIn.findFirst({ where: { accountId, kind: "terminal", method: `${OTHER_COMPUTER_METHOD_PREFIX}${machineId}` },
+        select: { id: true } }))?.id ?? null;
 }
 
 /** Whether that sign-in, made for work that began at `workBeganAt`, still stands. One made later belongs to later work. */

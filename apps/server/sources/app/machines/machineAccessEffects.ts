@@ -9,7 +9,7 @@ import { publishAutomationAssignmentResidencyChangesInTx } from "@/app/automatio
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { recordMachineAccessWithdrawalOnStoppedSessions } from "@/app/presence/sessionPublisherPresence";
-import { dispatchMachineAccessLossCustody } from "./machineAccessCustody";
+import { dispatchMachineAccessLossCustody, endSignInWithoutFullMachineAccess } from "./machineAccessCustody";
 import { contributions, expandMachineIdsWithManagedGuestsInTx, projectEffectiveMachineAccessClasses, projectMachineRoles, readMachineRoleGraphForMachinesInTx, type Contribution } from './machineRole';
 import { readMachineAudienceAccountIdsForMachinesInTx } from './machineRecipientWork';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -225,12 +225,12 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     const managers = new Map([...audiences].map(([id, recipients]) => [id, recipients.filter(accountId => roles.get(id)?.get(accountId) === 'manage')]));
     const changedAccountIds = new Set<string>();
     const revokedAccountIds = new Set<string>();
-    const publications: Array<{ machineId: string; recipients: string[]; revoked: Set<string>; manageLost: Set<string> }> = [];
+    const publications: Array<{ machineId: string; recipients: string[]; revoked: Set<string>; narrowed: Set<string> }> = [];
     const residencyChanges: string[] = [];
     for (const [machineId, before] of beforeByMachine) {
         const changed = new Set<string>();
         const revoked = new Set<string>();
-        const manageLost = new Set<string>();
+        const narrowed = new Set<string>();
         let residencyChanged = input.grantRosterChanged === true;
         for (const [accountId, beforeAccess] of before) {
             const afterAccess = after.get(machineId)!.get(accountId)!;
@@ -244,7 +244,8 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
                 revoked.add(accountId);
                 revokedAccountIds.add(accountId);
             }
-            if (beforeRole === 'manage' && afterRole === 'use') manageLost.add(accountId);
+            if (beforeRole === 'manage' && afterRole === 'use'
+                || beforeAccess.effectiveAccessClass === 'full' && afterAccess.effectiveAccessClass === 'restricted') narrowed.add(accountId);
         }
         if (residencyChanged) residencyChanges.push(machineId);
         if (changed.size === 0 && !input.grantRosterChanged) continue;
@@ -252,7 +253,7 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
         // Current Manage holders consume the same changed-Machine projection to
         // refresh sharing and current recipient work; this creates no key queue.
         for (const accountId of managers.get(machineId) ?? []) changed.add(accountId);
-        publications.push({ machineId, recipients: [...changed], revoked, manageLost });
+        publications.push({ machineId, recipients: [...changed], revoked, narrowed });
     }
 
     const residencyRecipients = residencyChanges.flatMap(machineId => {
@@ -265,10 +266,10 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     await markAccountProjectionChanges(tx, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
         new Map(publications.map(({ machineId, recipients }) => [machineId, recipients])));
     await publishAutomationAssignmentResidencyChangesInTx(tx, residencyChanges);
-    for (const { machineId, revoked, manageLost } of publications) {
+    for (const { machineId, revoked, narrowed } of publications) {
         const machine = graph.get(machineId);
         if (!machine) continue;
-        for (const accountId of new Set([...revoked, ...manageLost])) {
+        for (const accountId of new Set([...revoked, ...narrowed])) {
             afterTx(tx, () => {
                 // Retire open Machine access, but retain the admitted Session
                 // publisher until its work ends. New Send/reconnect admits anew.
@@ -282,6 +283,7 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
                 if (!machine.installationId) {
                     log({ module: "machine-access", level: "warn", machineId, subjectAccountId: accountId,
                         reason: "installation_unavailable" }, "Requester Session access-loss cleanup remains incomplete: installation unavailable");
+                    void endSignInWithoutFullMachineAccess({ machineId, subjectAccountId: accountId });
                     return;
                 }
                 void dispatchMachineAccessLossCustody({ machineId, subjectAccountId: accountId,

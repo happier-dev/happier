@@ -9,6 +9,17 @@ import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { AgentSpawnQualifiedPurposeBindingSnapshot } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { resolveConnectedServiceHomeDir, resolveConnectedServiceGroupHomeDir } from '../homes/resolveConnectedServiceHomeDir';
 
+/** Where an Agent's native home lies below its connected-service home; null when it has no durable one. */
+export function readNativeHomeDirectoryName(nativeHome: AgentConnectedAccountNativeHomeV1): string | null {
+  const directoryName = nativeHome.materializedDirectoryName;
+  if (!directoryName) return null;
+  if (directoryName !== basename(directoryName) || directoryName.includes('\\')
+    || directoryName === '.' || directoryName === '..') {
+    throw new Error('Connected Account native-home directory declaration is invalid');
+  }
+  return directoryName;
+}
+
 /** The one physical layout for an already selected native-home Account or group. */
 export function resolveConnectedServiceNativeHomeTargetRoot(input: Readonly<{
   agentId: CatalogAgentId;
@@ -16,12 +27,8 @@ export function resolveConnectedServiceNativeHomeTargetRoot(input: Readonly<{
   nativeHome: AgentConnectedAccountNativeHomeV1;
   target: QualifiedConnectedAccountPurposeBindingV1['target'];
 }>): string | null {
-  const directoryName = input.nativeHome.materializedDirectoryName;
+  const directoryName = readNativeHomeDirectoryName(input.nativeHome);
   if (!directoryName) return null;
-  if (directoryName !== basename(directoryName) || directoryName.includes('\\')
-    || directoryName === '.' || directoryName === '..') {
-    throw new Error('Connected Account native-home directory declaration is invalid');
-  }
   const target = input.target;
   return join(target.kind === 'account' ? resolveConnectedServiceHomeDir({
       activeServerDir: input.activeServerDir,

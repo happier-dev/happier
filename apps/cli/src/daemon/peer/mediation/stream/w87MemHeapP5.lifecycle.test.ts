@@ -1,4 +1,6 @@
 import { getEventListeners } from "node:events";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { createMachineLiveStreamCaptureRegistry } from "./captureRegistry";
@@ -124,6 +126,8 @@ describe("w87 CLI daemon lifecycle memory leak closure pass #5", () => {
 
         const endHandler = createRequesterSessionAccessLossEnd({
             serverId: "srv-1",
+            happyHomeDir: join(tmpdir(), "happier-w87-nothing-stored"),
+            activeServerDir: join(tmpdir(), "happier-w87-nothing-stored"),
             readSessions: () => [session],
             readLiveWorkItems: async () => [
                 {
@@ -145,6 +149,7 @@ describe("w87 CLI daemon lifecycle memory leak closure pass #5", () => {
                 machineId: "mach-1",
                 installationId: "inst-1",
                 signal: sharedCallerSignal.signal,
+                runsEnded: Promise.resolve(true),
             });
             expect(res.kind).toBe("settled");
         }

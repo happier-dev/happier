@@ -277,7 +277,9 @@ export const MachineAdmissionVerifyResponseV1Schema = lazyZodSchema(() => z.stri
 export const MachineAccessLossCustodyRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ v: z.literal(1), subjectAccountId: z.string().check(z.minLength(1)),
     /** Home's remaining Use authority withdraws only Machine-custody interactive access. */
-    remainingRole: z.optional(z.literal('use')) }),
+    remainingRole: z.optional(z.literal('use')),
+    /** They keep access, but Restricted: only their sign-in, and what works with it, leaves. Without a remaining Use role they keep Manage. */
+    remainingClass: z.optional(z.literal('restricted')) }),
   z.strictObject({ v: z.literal(1), kind: z.literal('requesters') }),
 ]));
 export type MachineAccessLossCustodyRequestV1 = Readonly<z.infer<typeof MachineAccessLossCustodyRequestV1Schema>>;

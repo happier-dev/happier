@@ -13,6 +13,7 @@ import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcEr
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
 import type { AgentIsolationMemberOperations } from '../agentIsolation/createAgentIsolationMemberOperations';
+import { listStoredRequesterSignIns } from '../sessionEncryption/storedRequesterSignIns';
 import { listWorkflowRequesterCredentialScopes, retireWorkflowTriggerRequesterCredentials } from '../workflows/requesterCustody';
 
 export type CleanupRequesterMachineTerminals = (input: Readonly<{
@@ -36,7 +37,7 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
   readLiveWorkInventory?: () => Promise<LiveWorkInventoryV1>;
   readRequesterMachineResourceAccountIds?: () => readonly string[];
   resolveInstallationId: () => string | null;
-  /** Where this Machine keeps the sign-ins of other people's saved triggers; they end on full loss. */
+  /** Where this Machine keeps other people's sign-ins; theirs end with their access, or when it becomes Restricted. */
   happyHomeDir?: string;
   cleanupRequesterMachineTerminals?: CleanupRequesterMachineTerminals;
   /** Computer selections hold this Machine's display open-endedly, like a terminal;
@@ -48,9 +49,10 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
    * waits for already-admitted finite work to finish. */
   cleanupRequesterMachineResources?: CleanupRequesterMachineTerminals;
   /** Full loss ends that person's Sessions here at their natural boundary (idle at once,
-   * a running turn when it finishes); Use narrowing never reaches it. */
+   * a running turn when it finishes) and deletes what is stored of their sign-in. Restricted ends
+   * those that work with it; Use narrowing never reaches it. */
   endRequesterSessions?: (input: Readonly<{ requesterAccountId: string; machineId: string;
-    installationId: string; signal: AbortSignal }>) => Promise<MachineAccessLossCustodyResponseV1>;
+    installationId: string; remainingClass?: 'restricted'; signal: AbortSignal; runsEnded: Promise<boolean> }>) => Promise<MachineAccessLossCustodyResponseV1>;
 }>): void {
   rpc.registerHandler(RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS, async (raw: unknown, context) => {
     const forbidden = { error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
@@ -78,10 +80,12 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
         if (!options.readLiveWorkInventory) return { kind: 'incomplete' as const };
         // Capture the retained target before either read can yield. An admitted
         // census completes on that pin; replacement refuses the next request.
-        const [retained, inventory, triggers] = await Promise.all([
+        const [retained, inventory, triggers, stored] = await Promise.all([
           options.memberOperations?.readProvisionedRequesterAccounts({ rpcContext: context }),
           options.readLiveWorkInventory(),
           options.happyHomeDir ? listWorkflowRequesterCredentialScopes({ happyHomeDir: options.happyHomeDir, serverId: options.serverId,
+            machineId: custody.machineId, installationId: custody.installationId }) : null,
+          options.happyHomeDir ? listStoredRequesterSignIns({ happyHomeDir: options.happyHomeDir, serverId: options.serverId,
             machineId: custody.machineId, installationId: custody.installationId }) : null,
         ]);
         const accountIds = new Set(options.readRequesterMachineResourceAccountIds?.() ?? []);
@@ -92,9 +96,13 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
         }
         if (triggers) {
           if (triggers.status === 'ready') {
-            for (const scope of triggers.bindings) if (scope.automationId !== undefined) accountIds.add(scope.attribution.accountId);
+            for (const scope of triggers.bindings) accountIds.add(scope.attribution.accountId);
           }
           if (triggers.status !== 'ready' || triggers.unreadable) coverage = 'unknown';
+        }
+        if (stored) {
+          for (const binding of stored.bindings) accountIds.add(binding.attribution.accountId);
+          if (!stored.complete) coverage = 'unknown';
         }
         for (const item of inventory.items) {
           if (item.category === 'service' && item.serviceIdentity?.kind === 'deployment') continue;
@@ -111,6 +119,7 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
         if (context.signal.aborted) return { kind: 'incomplete' as const };
         return { kind: 'requesters', accountIds: [...accountIds], coverage } satisfies MachineAccessLossRequesterCensusResponseV1;
       }
+      const restricted = request.data.remainingClass === 'restricted';
       const input = Object.freeze({
         requesterAccountId: request.data.subjectAccountId,
         machineId: custody.machineId,
@@ -122,7 +131,8 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
       // Open-ended interactive work closes on loss. Admitted finite work stays
       // with its incumbent owner and is awaited by the same member operation.
       const settled = { kind: 'settled' as const };
-      const [terminalOutcome, selectionOutcome] = await Promise.all([
+      const keepsManage = restricted && request.data.remainingRole !== 'use';
+      const [terminalOutcome, selectionOutcome] = keepsManage ? [settled, settled] : await Promise.all([
         options.cleanupRequesterMachineTerminals ? options.cleanupRequesterMachineTerminals(input) : settled,
         options.releaseRequesterComputerSelections ? options.releaseRequesterComputerSelections(input) : settled,
       ]);
@@ -133,29 +143,29 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
       if (!stillCurrent()) return incomplete('currentness');
       // Use retains Project/Session execution and its member identity. Only the
       // Machine terminal owner consumes this narrower withdrawal.
-      if (request.data.remainingRole === 'use') return terminal.data;
+      if (request.data.remainingRole === 'use' && !restricted) return terminal.data;
       const cleanupOwnedWork = async (): Promise<MachineAccessLossCustodyResponseV1> => {
         if (!options.cleanupRequesterMachineResources || !stillCurrent()) return { kind: 'incomplete' };
         const result = MachineAccessLossCustodyResponseV1Schema.safeParse(await options.cleanupRequesterMachineResources(input));
         return { kind: result.success && result.data.kind === 'settled' && stillCurrent() ? 'settled' : 'incomplete' };
       };
-      const [resources, triggersEnded] = await Promise.all([
-        cleanupOwnedWork(),
-        options.happyHomeDir ? retireWorkflowTriggerRequesterCredentials({ happyHomeDir: options.happyHomeDir, serverId: options.serverId,
+      const runsEnded: Promise<boolean> = options.happyHomeDir
+        ? retireWorkflowTriggerRequesterCredentials({ happyHomeDir: options.happyHomeDir, serverId: options.serverId,
           machineId: input.machineId, installationId: input.installationId, accountId: input.requesterAccountId, signal: input.signal })
-          .then(() => true, error => recordFailureCause(error, 'machine_access_loss.triggers', false)) : true,
-      ]);
+          .then(() => true, error => recordFailureCause(error, 'machine_access_loss.triggers', false)) : Promise.resolve(true);
+      const resources = restricted ? settled : await cleanupOwnedWork();
       // Sessions end before member retirement, which waits for their exit.
       const sessions = options.endRequesterSessions
-        ? MachineAccessLossCustodyResponseV1Schema.safeParse(await options.endRequesterSessions(input)) : null;
+        ? MachineAccessLossCustodyResponseV1Schema.safeParse(await options.endRequesterSessions({ ...input, runsEnded,
+          ...(restricted ? { remainingClass: 'restricted' as const } : {}) })) : null;
       if (sessions && (!sessions.success || sessions.data.kind !== 'settled')) return incomplete('sessions');
-      const outcome = options.memberOperations
+      const outcome = restricted ? settled : options.memberOperations
         ? await options.memberOperations.retire({ accountId: input.requesterAccountId,
           rpcContext: context, isCurrentInstallation, cleanupOwnedWork: async () => resources })
         : options.cleanupRequesterMachineResources ? resources : terminal.data;
       const parsed = MachineAccessLossCustodyResponseV1Schema.safeParse(outcome);
       if (!parsed.success || parsed.data.kind !== 'settled') return incomplete(options.memberOperations ? 'members' : 'resources');
-      if (!triggersEnded) return incomplete('triggers');
+      if (!await runsEnded) return incomplete('triggers');
       return stillCurrent() ? { kind: 'settled' as const } : incomplete('currentness');
     } catch (error) { return recordFailureCause(error, 'machine_access_loss.cleanup', { kind: 'incomplete' as const }); }
   });

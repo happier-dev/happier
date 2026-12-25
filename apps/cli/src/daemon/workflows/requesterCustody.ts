@@ -259,14 +259,32 @@ export async function retireWorkflowRequesterCredentials(input: ScopeBinding): P
 }
 
 /**
- * The Home said this person's access here ended, so their saved triggers start nothing here any more.
- * A Run that already started keeps its sign-in until it ends; a directly started Run's record has no Automation.
+ * The Home said this person's sign-in may no longer be here, so their saved triggers start nothing here any more.
+ * A Run that already started keeps its sign-in until it ends; this settles once none is left.
  */
 export async function retireWorkflowTriggerRequesterCredentials(input: Omit<ScopeBinding, 'scopeId'> & Readonly<{ accountId: string }>): Promise<void> {
-  const scopes = await listWorkflowRequesterCredentialScopes(input);
-  if (scopes.status === 'unavailable') throw new Error(scopes.reason);
-  await Promise.all(scopes.bindings.filter(scope => scope.automationId !== undefined && scope.attribution.accountId === input.accountId)
-    .map(async scope => await retireWorkflowRequesterCredentials({ ...input, scopeId: scope.sessionId })));
+  const readScopeIds = async () => {
+    const scopes = await listWorkflowRequesterCredentialScopes(input);
+    if (scopes.status === 'unavailable') throw new Error(scopes.reason);
+    return scopes.bindings.filter(scope => scope.attribution.accountId === input.accountId).map(scope => scope.sessionId);
+  };
+  let changed = false;
+  let wake = () => {};
+  const onChange = () => { changed = true; wake(); };
+  custodyChanges.add(onChange);
+  input.signal?.addEventListener('abort', onChange, { once: true });
+  try {
+    await Promise.all((await readScopeIds()).map(async scopeId => await retireWorkflowRequesterCredentials({ ...input, scopeId })));
+    for (;;) {
+      input.signal?.throwIfAborted();
+      changed = false;
+      if ((await readScopeIds()).length === 0) return;
+      if (!changed) await new Promise<void>(resolve => { wake = resolve; });
+    }
+  } finally {
+    custodyChanges.delete(onChange);
+    input.signal?.removeEventListener('abort', onChange);
+  }
 }
 
 const RunPageSchema = z.object({ runs: z.array(WorkflowRunSummaryV1Schema), nextCursor: z.optional(z.string()) });
@@ -351,7 +369,7 @@ export async function settleWorkflowRequesterCredentialRetirement(input: ScopeBi
   const credentials = await resolveRequesterSessionCredentials({ ...stored.value, serverHttpBaseUrl,
     verifyMachineAdmissionCurrent: async () => true, signal: input.signal });
   // The shared resolver already removes the file on a definitive Home authentication refusal.
-  if (!credentials) { activeScopes.delete(stored.path); return; }
+  if (!credentials) { activeScopes.delete(stored.path); notifyCustodyChange(stored.value.attribution.accountId); return; }
   const storage = createWorkflowRunStorageClient({ token: credentials.token, serverHttpBaseUrl });
   const savedAutomationId = stored.stored.automationId;
   let cursor: string | undefined;

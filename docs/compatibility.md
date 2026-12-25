@@ -11106,7 +11106,7 @@ cleanup closes interactive terminals, not admitted finite work or Project
 services. A requester Session finishes its admitted turn, then a refused
 reconnect ends its runner rather than retrying forever. Physical exit, including
 Stop, retains that requester's private credential file so the Session remains
-resumable. A later recovery that receives a definite authorization refusal, or
+resumable while they have Full access; losing it deletes the file. A later recovery that receives a definite authorization refusal, or
 a Session deletion observed by the daemon's existing deletion subscription,
 retires only that Session's requester file through the existing custody owner.
 A cancelled recovery or unavailable Home retains the file. Existing full-loss
@@ -11115,7 +11115,10 @@ development-only V1 request also accepts optional `remainingRole: 'use'` for
 Manage withdrawal: only Machine-custody interactive terminals close, without
 retiring the member identity or Project/Session Use terminals. This lifecycle
 operand cannot be ignored safely; matching development Home/daemon readers are
-required, and older strict readers reject it. No wire epoch, persistence format,
+required, and older strict readers reject it. The same holds for the optional
+`remainingClass: 'restricted'`, sent when Full access became Restricted: the daemon
+then ends only the Sessions that work with the requester's Account sign-in and
+deletes that sign-in. No wire epoch, persistence format,
 timer, poll, grant lookup or reverse-development adapter is added. The scoped-clean
 moving 0.2 predecessor at `e8c78c5bf96b5b2c207d86312f179d43332f45e3` has no
 access-loss custody schema/dispatch in these paths. Retained Session history is

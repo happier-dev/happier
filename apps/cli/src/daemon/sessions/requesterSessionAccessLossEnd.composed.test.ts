@@ -1,6 +1,16 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { resolveConnectedServiceHomeDir } from '../connectedServices/homes/resolveConnectedServiceHomeDir';
+import { createRequesterSessionCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
+import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
+import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/requesterSessionRuntimeDirectories';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -44,6 +54,8 @@ const working: SessionInputLiveWork = {
  * and the ordinary Stop owner run as in the daemon.
  */
 function fixture() {
+  const home = mkdtempSync(join(tmpdir(), 'happier-access-loss-sessions-'));
+  const attribution = (accountId: string) => ({ serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' });
   const lifetime = new AbortController();
   const tracked: TrackedSessionMap = new Map();
   const activity = new Map<string, SessionInputLiveWork>();
@@ -51,6 +63,10 @@ function fixture() {
   // The reason each Session's own exit write carried (the session host process boundary).
   const recorded = new Map<string, unknown>();
   const accessRestored = new Set<string>();
+  let lost = false;
+  let watched = false;
+  // A message waits, so the Session starts again as soon as its process has ended.
+  const messageWaits = new Set<string>();
   // Withdrawal retires the requester authority a daemon read of that runner needs.
   const authorityWithdrawn = new Set<string>();
   // A runner's reply that reaches the daemon only later (the RPC returns, the daemon resumes after other work).
@@ -103,6 +119,7 @@ function fixture() {
           if (lifecycleStateReason) recorded.set(sessionId, lifecycleStateReason);
           tracked.delete(session.trackingKey);
           commandEnded = true;
+          if (messageWaits.delete(sessionId)) hostScoped(sessionId, 'guest');
           producer.notifyChanged();
           observe();
           return { status: 'termination_requested' } as const;
@@ -117,6 +134,12 @@ function fixture() {
     activity.set(sessionId, idle);
     return session;
   };
+  /** Without their Account key: the only kind Restricted has, and an encrypted Account's also with Full access. */
+  const hostScoped = (sessionId: string, accountId: string) => {
+    const session = host(sessionId, null);
+    session.scopedSessionRequester = { attribution: attribution(accountId), homeServerIdentityId: 'home' };
+    return session;
+  };
   const stopSession = createStopSession({
     trackedSessionsByKey: tracked,
     readHostAttachmentState: async () => ({ status: 'absent' }),
@@ -129,10 +152,14 @@ function fixture() {
   });
   const endSessions = createRequesterSessionAccessLossEnd({
     serverId: 'home',
+    happyHomeDir: home,
+    activeServerDir: home,
     readSessions: () => tracked.values(),
     readLiveWorkItems: async () => (await producer.read('changed')).items,
-    subscribeLiveWork: (sessionId, listener) =>
-      producer.subscribe(listener, sessionId),
+    subscribeLiveWork: (sessionId, listener) => {
+      watched = true;
+      return producer.subscribe(listener, sessionId);
+    },
     isRequesterAccessCurrent: async (session) =>
       accessRestored.has(session.requesterWorkAttributionV1!.accountId),
     stopSession: (session, lifecycleStateReason) =>
@@ -158,6 +185,7 @@ function fixture() {
     machineId: 'machine',
     serverId: 'home',
     resolveInstallationId: () => 'installation',
+    happyHomeDir: home,
     readLiveWorkInventory: async () => producer.read(),
     cleanupRequesterMachineResources: async () => ({ kind: 'settled' }),
     endRequesterSessions: endSessions,
@@ -169,8 +197,31 @@ function fixture() {
       params: { v: 1, ...params },
       machineAdmission: admission('owner'),
     });
-  const withdraw = (subjectAccountId: string, remainingRole?: 'use') =>
-    call({ subjectAccountId, ...(remainingRole ? { remainingRole } : {}) });
+  const withdraw = (subjectAccountId: string, remainingRole?: 'use') => {
+    lost = true;
+    return call({ subjectAccountId, ...(remainingRole ? { remainingRole } : {}) });
+  };
+  const restrict = (subjectAccountId: string) => call({ subjectAccountId, remainingClass: 'restricted' });
+  /** The sign-in this computer stores for a Full guest's Session, or for their Sync link. */
+  const storeSignIn = async (sessionId: string, accountId: string, mode: 'plain' | 'e2ee' = 'plain',
+    kind: Readonly<{ scope?: 'workspace_sync_relationship'; endpointRole?: 'source' }> = {}) => {
+    const binding = { happyHomeDir: home, sessionId, attribution: attribution(accountId), ...kind };
+    await createRequesterSessionCredentialCustody({ ...binding, credentials: { token: `token-${accountId}`,
+      encryption: mode === 'plain' ? null : { type: 'dataKey', publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(2) } } });
+    return async () => await stat(requesterSessionCredentialPath(binding)).then(() => true, () => false);
+  };
+  /** The sign-in of the guest's own AI account in their Agent home here. */
+  const storeAgentSignIn = async (accountId: string) => {
+    const { activeServerDir } = resolveRequesterSessionRuntimeDirectories({ activeServerDir: home,
+      connectedServicesMaterializationBaseDir: home, attribution: { accountId } });
+    const agentHome = join(resolveConnectedServiceHomeDir({ activeServerDir, serviceId: 'happier.agent.codex/openai-codex',
+      profileId: 'work', agentId: 'codex' }), 'codex-home');
+    await mkdir(agentHome, { recursive: true });
+    await writeFile(join(agentHome, 'auth.json'), 'made-up sign-in');
+    await writeFile(join(agentHome, 'history'), 'conversation');
+    return { kept: async () => await stat(join(agentHome, 'auth.json')).then(() => true, () => false),
+      conversation: async () => await readFile(join(agentHome, 'history'), 'utf8') };
+  };
   /** The runner finishes its turn, delivers the result, then pushes its settled live work. */
   const finishTurn = (sessionId: string) => {
     events.push(`result:${sessionId}`);
@@ -187,9 +238,18 @@ function fixture() {
   };
   const running = () =>
     [...tracked.values()].map((session) => session.happySessionId);
-  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  // After a loss, stored sign-ins are deleted before the daemon looks at the running work.
+  const flush = async () => {
+    if (lost) await expect.poll(() => watched).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
   return {
     host,
+    hostScoped,
+    messageWaits,
+    restrict,
+    storeSignIn,
+    storeAgentSignIn,
     recorded,
     withdraw,
     census: () => call({ kind: 'requesters' }),
@@ -218,9 +278,15 @@ function fixture() {
     events,
     accessRestored,
     flush,
-    dispose: () => lifetime.abort(),
+    dispose: () => { lifetime.abort(); rmSync(home, { recursive: true, force: true }); },
   };
 }
+
+let agents: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
+beforeAll(async () => {
+  agents = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+});
+afterAll(async () => { await agents?.dispose(); });
 
 let current: ReturnType<typeof fixture> | null = null;
 afterEach(() => {
@@ -229,7 +295,69 @@ afterEach(() => {
   current = null;
 });
 
+describe('a guest whose access becomes Restricted', () => {
+  it.each(['plain', 'e2ee'] as const)('leaves no sign-in of theirs here, resting or stopped (%s)', async (mode) => {
+    const f = (current = fixture());
+    f.host('resting', 'guest');
+    f.host('other', 'other');
+    f.hostScoped('restricted', 'guest');
+    const [resting, stopped, link, other] = [await f.storeSignIn('resting', 'guest', mode), await f.storeSignIn('stopped', 'guest', mode),
+      await f.storeSignIn('link', 'guest', mode, { scope: 'workspace_sync_relationship', endpointRole: 'source' }),
+      await f.storeSignIn('other', 'other', mode)];
+    const agent = await f.storeAgentSignIn('guest');
+    const otherAgent = await f.storeAgentSignIn('other');
+    expect(await f.restrict('guest')).toEqual({ kind: 'settled' });
+    expect(f.running()).toEqual(['other', 'restricted']);
+    // They still have access: nothing may tell them that it was withdrawn.
+    expect(f.recorded.size).toBe(0);
+    expect([await resting(), await stopped(), await link(), await agent.kept()]).toEqual([false, false, false, false]);
+    expect(await agent.conversation()).toBe('conversation');
+    expect([await other(), await otherAgent.kept()]).toEqual([true, true]);
+  });
+
+  it('ends an encrypted Session that brought a sign-in, and leaves it running without one when a message wakes it', async () => {
+    const f = (current = fixture());
+    f.hostScoped('resting', 'guest');
+    f.hostScoped('waiting', 'guest');
+    f.messageWaits.add('waiting');
+    const [resting, waiting, agent] = [await f.storeSignIn('resting', 'guest', 'e2ee'), await f.storeSignIn('waiting', 'guest', 'e2ee'), await f.storeAgentSignIn('guest')];
+    expect(await f.restrict('guest')).toEqual({ kind: 'settled' });
+    expect([f.running(), f.recorded.size]).toEqual([['waiting'], 0]);
+    expect([await resting(), await waiting(), await agent.kept()]).toEqual([false, false, false]);
+  });
+
+  it.each(['host', 'hostScoped'] as const)('lets a running turn finish with its sign-in and deletes the others at once (%s)', async (start) => {
+    const f = (current = fixture());
+    f[start]('working', 'guest');
+    f.startTurn('working');
+    const [working, stopped, agent] = [await f.storeSignIn('working', 'guest'), await f.storeSignIn('stopped', 'guest'), await f.storeAgentSignIn('guest')];
+    const outcome = f.restrict('guest');
+    await expect.poll(stopped).toBe(false);
+    expect([f.running(), await working(), await agent.kept()]).toEqual([['working'], true, true]);
+    // The Home still admits them, but Restricted: that keeps no sign-in here.
+    f.accessRestored.add('guest');
+    f.finishTurn('working');
+    expect(await outcome).toEqual({ kind: 'settled' });
+    expect([f.running(), await working(), await agent.kept()]).toEqual([[], false, false]);
+  });
+
+  it('is named after a restart by what is stored here, without any running work', async () => {
+    const f = (current = fixture());
+    await f.storeSignIn('stopped', 'guest');
+    await f.storeSignIn('link', 'another', 'plain', { scope: 'workspace_sync_relationship', endpointRole: 'source' });
+    expect(await f.census()).toEqual({ kind: 'requesters', accountIds: ['guest', 'another'], coverage: 'complete' });
+  });
+});
+
 describe('withdrawn guest Sessions end at their natural boundary', () => {
+  it('leaves no sign-in of theirs here', async () => {
+    const f = (current = fixture());
+    f.host('resting', 'guest');
+    const [resting, stopped, agent] = [await f.storeSignIn('resting', 'guest'), await f.storeSignIn('stopped', 'guest'), await f.storeAgentSignIn('guest')];
+    expect(await f.withdraw('guest')).toEqual({ kind: 'settled' });
+    expect([await resting(), await stopped(), await agent.kept()]).toEqual([false, false, false]);
+  });
+
   it('names the withdrawal only through the Session\'s own exit write; an ordinary Stop names none', async () => {
     const f = (current = fixture());
     const ordinary = f.host('ordinary-session', 'owner');

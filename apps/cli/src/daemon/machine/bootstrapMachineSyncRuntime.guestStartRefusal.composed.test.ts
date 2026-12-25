@@ -9,6 +9,7 @@ import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import type { RequesterSessionCredentialBindingsResult } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createSpawnRequestCoalescer, type SessionLaunchActivity } from '@/daemon/spawn/spawnRequestCoalescer';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
 import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -61,6 +62,7 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
     custody?: () => RequesterSessionCredentialBindingsResult;
     handOvers?: () => unknown[];
     onWaitingStartsRead?: () => void;
+    launches?: SessionLaunchActivity;
     resolveSignIn?: BootstrapMachineSyncRuntimeParams['resolveRequesterSessionRuntimeContext'];
     reopen?: BootstrapMachineSyncRuntimeParams['spawnSessionForInternalResume'];
   }> = {}) {
@@ -95,6 +97,7 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
       startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
       spawnSession: async () => { throw new Error('Nothing may start'); },
       spawnSessionForInternalResume: options.reopen ?? (async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'not here' })),
+      ...(options.launches ? { sessionLaunchActivity: options.launches } : {}),
       stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
       requesterServerId: configuration.activeServerId,
       resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId }),
@@ -210,6 +213,24 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
     await f.reconnect();
     expect(f.refused).toEqual([]);
   });
+
+  it.each([{ starts: true, refusals: [] }, { starts: false, refusals: [report] }])(
+    'waits for a message being sent to the Session here, whose send starts it: $starts', async ({ starts, refusals }) => {
+      const launches = createSpawnRequestCoalescer();
+      let signedIn = false;
+      const f = await computer({ launches, custody: () => ({ status: 'ready', bindings: signedIn ? [{ sessionId, attribution: {
+        serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId: 'installation' } }] : [] }) });
+      let finish!: () => void;
+      const sending = launches.runMessageSend(sessionId, () => new Promise<void>(resolve => { finish = resolve; }));
+      // The Home stored the message and asks for the start before the send goes on to start the Session itself.
+      const hinted = f.hint();
+      await launches.runMessageSend('another-session', async () => {});
+      await new Promise(resolve => setTimeout(resolve, 200));
+      signedIn = starts;
+      finish();
+      await Promise.all([sending, hinted]);
+      expect(f.refused).toEqual(refusals);
+    });
 
   it('says nothing while the runner of a Session is ending', async () => {
     const trackingKey = await keepStart();
