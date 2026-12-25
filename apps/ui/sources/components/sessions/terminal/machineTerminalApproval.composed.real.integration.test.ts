@@ -48,6 +48,9 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import type { Fastify as AppFastify } from '../../../../../server/sources/app/api/types';
 import { decodeBase64} from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { readOrCreateInstallationXWingSeed } from '../../../../../cli/src/daemon/identity/store';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ApiClient } from '../../../../../cli/src/api/api';
 import { recordInstalledMachineKey } from '../../../../../cli/src/api/machine/installedMachineKey';
@@ -481,10 +484,19 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 contentRoot: deriveAccountContentRootV2(ownerSecret), randomBytes: nacl.randomBytes,
                 change: { principal: { kind: 'account', accountId: requester.id }, role: 'use' } })).toBe('applied');
         }
+        const installationPublicKey = decodeBase64(installation.publicKey, 'base64url');
+        const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(
+            await readOrCreateInstallationXWingSeed(installation, configuration.installationIdentityFile));
+        // The owner's computer registers its key confirmed by its Account's own keys, and only then receives their sign-in.
+        const installationKeySelfBindingV1 = ownerMode === 'e2ee' ? new Uint8Array(decodeBase64(sealMachineInstallationKeySelfBindingV1({
+            contentRoot: deriveAccountContentRootV2(ownerSecret), randomBytes: nacl.randomBytes,
+            target: { homeId, accountId: owner.id, machineId: machine.id, installationId: installation.installationId,
+                installationPublicKey, installationXWingPublicKey } }))) : null;
         await db.machine.update({ where: { id: machine.id }, data: { installationId: installation.installationId,
             // The computer also names its key in its own content, which an encrypted Account checks the Home's answer against.
             metadata: codec.encodeStored(publishedMetadata),
-            installationPublicKey: new Uint8Array(decodeBase64(installation.publicKey, 'base64url')) } });
+            installationPublicKey: new Uint8Array(installationPublicKey),
+            installationXWingPublicKey: new Uint8Array(installationXWingPublicKey), installationKeySelfBindingV1 } });
         // Virtual positive process/group identities belong only to this OS
         // fixture. Unexpected process-tree targets fail without signaling a host.
         const processes = new Map<number, PtyProcess>();
