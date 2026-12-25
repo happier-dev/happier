@@ -89,6 +89,7 @@
   "plugins.social.evergreen.repost": "转发",
   "plugins.social.detail.performance": "表现",
   "plugins.social.metrics.error": "无法读取此帖子的数据",
+  "plugins.social.metrics.networkError": "无法读取平台提供的数据",
   "plugins.social.replies.scope": "此连接无法读取评论。请打开帖子查看对话。",
   "plugins.social.replies.error": "无法加载回复",
   "plugins.social.reply.start": "回复",

@@ -89,6 +89,7 @@
   "plugins.social.evergreen.repost": "Republica",
   "plugins.social.detail.performance": "Rendiment",
   "plugins.social.metrics.error": "No s’han pogut llegir les xifres d’aquesta publicació",
+  "plugins.social.metrics.networkError": "No s’han pogut llegir les xifres de la xarxa",
   "plugins.social.replies.scope": "Aquesta connexió no pot llegir comentaris. Obre la publicació per veure la conversa.",
   "plugins.social.replies.error": "No s’han pogut carregar les respostes",
   "plugins.social.reply.start": "Respon",

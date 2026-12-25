@@ -89,6 +89,7 @@
   "plugins.social.evergreen.repost": "轉貼",
   "plugins.social.detail.performance": "成效",
   "plugins.social.metrics.error": "無法讀取這則貼文的數據",
+  "plugins.social.metrics.networkError": "無法讀取平台提供的數據",
   "plugins.social.replies.scope": "此連線無法讀取留言。請開啟貼文查看對話。",
   "plugins.social.replies.error": "無法載入回覆",
   "plugins.social.reply.start": "回覆",

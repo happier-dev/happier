@@ -89,6 +89,7 @@
   "plugins.social.evergreen.repost": "Republier",
   "plugins.social.detail.performance": "Performances",
   "plugins.social.metrics.error": "Impossible de lire les chiffres de cette publication",
+  "plugins.social.metrics.networkError": "Impossible de lire les chiffres du réseau",
   "plugins.social.replies.scope": "Cette connexion ne peut pas lire les commentaires. Ouvre la publication pour voir la conversation.",
   "plugins.social.replies.error": "Impossible de charger les réponses",
   "plugins.social.reply.start": "Répondre",

@@ -274,6 +274,7 @@ export type SiteVisits = { status: 'available'; count: number; asOf: number; obs
     | { status: 'unavailable'; code?: string };
 type PublishedMetrics = { siteVisits: SiteVisits } & (
     | { status: 'unsupported' }
+    | { status: 'failed'; code: string }
     | { status: 'available'; asOf: number; counts: Record<string, number> }
 );
 const unavailableVisits = { status: 'unavailable' } as const;
@@ -381,6 +382,11 @@ export async function publishedMetrics(
             ? { status: 'available' as const, ...await adapter.readPostMetrics(input.postId) }
             : result;
     };
-    const [metrics, visits] = await Promise.all([readProviderMetrics(), siteVisits(input, context, account)]);
-    return { ...metrics, siteVisits: visits };
+    const [metrics, visits] = await Promise.allSettled([readProviderMetrics(), siteVisits(input, context, account)]);
+    if (visits.status === 'rejected') throw visits.reason;
+    if (metrics.status === 'fulfilled') return { ...metrics.value, siteVisits: visits.value };
+    context.signal.throwIfAborted();
+    // The visits our own Analytics counted do not depend on the network.
+    if (!isPluginError(metrics.reason) || visits.value.status !== 'available') throw metrics.reason;
+    return { status: 'failed', code: metrics.reason.code, siteVisits: visits.value };
 }

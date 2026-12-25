@@ -89,6 +89,7 @@
   "plugins.social.evergreen.repost": "Udostępnij ponownie",
   "plugins.social.detail.performance": "Wyniki",
   "plugins.social.metrics.error": "Nie udało się odczytać liczb tego posta",
+  "plugins.social.metrics.networkError": "Nie udało się odczytać liczb z sieci",
   "plugins.social.replies.scope": "To połączenie nie może odczytywać komentarzy. Otwórz post, aby zobaczyć rozmowę.",
   "plugins.social.replies.error": "Nie udało się wczytać odpowiedzi",
   "plugins.social.reply.start": "Odpowiedz",

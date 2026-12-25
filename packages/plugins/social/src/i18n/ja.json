@@ -89,6 +89,7 @@
   "plugins.social.evergreen.repost": "リポスト",
   "plugins.social.detail.performance": "パフォーマンス",
   "plugins.social.metrics.error": "この投稿の数値を読み込めませんでした",
+  "plugins.social.metrics.networkError": "ネットワークの数値を読み込めませんでした",
   "plugins.social.replies.scope": "この接続ではコメントを読み取れません。投稿を開いて会話を確認してください。",
   "plugins.social.replies.error": "返信を読み込めませんでした",
   "plugins.social.reply.start": "返信",

@@ -89,6 +89,7 @@
   "plugins.social.evergreen.repost": "Репост",
   "plugins.social.detail.performance": "Результаты",
   "plugins.social.metrics.error": "Не удалось получить показатели этой публикации",
+  "plugins.social.metrics.networkError": "Не удалось получить показатели соцсети",
   "plugins.social.replies.scope": "Это подключение не может читать комментарии. Откройте публикацию, чтобы увидеть обсуждение.",
   "plugins.social.replies.error": "Не удалось загрузить ответы",
   "plugins.social.reply.start": "Ответить",

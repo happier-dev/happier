@@ -2795,6 +2795,25 @@ describe('Growth: Social live published posts', () => {
     expect(byTestId('social.performance')?.textContent).toContain('45 site entries observed');
   });
 
+  it('shows the site visits when the network\u2019s numbers could not be read, and reads them again on request', async () => {
+    let failed = true;
+    const siteVisits = { status: 'available', count: 42, asOf: NOW, observedEntries: 45, goals: [{ event: 'signup', count: 3 }] };
+    const page = await livePublished({
+      'published-metrics': () => failed ? { status: 'failed', code: 'reconnect_required', siteVisits }
+        : { status: 'available', asOf: NOW, counts: { likes: 7 }, siteVisits },
+    }, true);
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    await page.press(await buttonNamed(page, 'Shipped release'));
+    await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
+    expect(document.body.textContent).toContain('Could not read the network\u2019s numbers');
+    expect(byTestId('social.performance')?.textContent).not.toContain('shares no numbers');
+    failed = false;
+    // The page's own failed fixture reads offer Retry above; the post's is the last one.
+    await page.press((await page.getAllByRole('button', { name: 'Retry' })).at(-1)!);
+    await vi.waitFor(() => expect(byTestId('social.performance')?.textContent).toMatch(/Likes\s*7/));
+    expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42');
+  });
+
   it('keeps network metrics available when a publication still needs a conversion goal', async () => {
     const sites = vi.fn(() => ({ items: [], nextCursor: null }));
     const reads: unknown[] = [];

@@ -3,6 +3,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
   ErrorState,
   LoadingState,
+  Stack,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS } from '../../actionIds.js';
@@ -15,7 +16,7 @@ import { providerOperand, socialRef, useSocialRead } from '../surfaceData.js';
 import { PerformanceFacts } from './PostDetail.js';
 import type { SocialClock } from './postWords.js';
 
-type MetricsRead = Readonly<{ metrics: SocialPostMetrics | 'unsupported'; siteVisits?: Readonly<{ visits: unknown; asOf: number }> }>;
+type MetricsRead = Readonly<{ metrics: SocialPostMetrics | 'unsupported' | 'failed'; siteVisits?: Readonly<{ visits: unknown; asOf: number }> }>;
 
 /**
  * The network's own numbers for one published post, read when its detail opens, and the site visits Happier Analytics
@@ -56,7 +57,7 @@ export function PublishedMetrics(
       // The plugin's own Action result: `{ status, asOf?, counts?, siteVisits }` from `posting.ts` `publishedMetrics`.
       const available = result.status === 'available' ? result as unknown as SocialPostMetrics : null;
       return {
-        metrics: available ? { asOf: available.asOf, counts: available.counts } : 'unsupported',
+        metrics: available ? { asOf: available.asOf, counts: available.counts } : result.status === 'failed' ? 'failed' : 'unsupported',
         siteVisits: { visits: result.siteVisits, asOf: available?.asOf ?? Date.now() },
       };
     },
@@ -77,9 +78,10 @@ export function PublishedMetrics(
       />
     );
   }
-  return (
+  const { metrics } = measured.value;
+  const facts = (
     <PerformanceFacts
-      metrics={measured.value.metrics}
+      metrics={metrics === 'failed' ? null : metrics}
       site={measured.value.siteVisits
         ? socialSiteFromVisits(measured.value.siteVisits.visits, post.site, measured.value.siteVisits.asOf)
         : post.site}
@@ -89,5 +91,16 @@ export function PublishedMetrics(
         ? { onAddAnalytics: props.onAddAnalytics }
         : {})}
     />
+  );
+  if (metrics !== 'failed') return facts;
+  return (
+    <Stack gap="small">
+      {facts}
+      <ErrorState
+        layout="line"
+        title={t('plugins.social.metrics.networkError', 'Could not read the network\u2019s numbers')}
+        onRetry={reload}
+      />
+    </Stack>
   );
 }
