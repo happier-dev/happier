@@ -89,6 +89,7 @@ const { Modal } = await import('@/modal');
 // The app root mounts the one subscriber that paints the try-on preview (app/_layout.tsx); the route relies on it.
 const { ThemeProfileRuntimeSync } = await import('@/theme/ThemeProfileRuntimeSync');
 const { ModalCardFrame } = await import('@/modal/components/card/ModalCardFrame');
+const { resolveCustomModalPresentation } = await import('@/modal/components/customModalChrome');
 
 // Measure the host's horizontal layout inputs, excluding tile-internal padding.
 function leadingInset(node: ReactTestInstance, boundary: ReactTestInstance): number {
@@ -216,7 +217,7 @@ describe('Personalize responsive route', () => {
             settingsScope: { serverId: 'home-a', accountId: 'alice' } });
         setReducedMotionPreferenceOverride(true);
         function CardProbe() {
-            const item = usePersonalizeSetupItem({ hidden: new Set(), onDismiss: () => {} });
+            const item = usePersonalizeSetupItem({ onDismiss: () => {} });
             return item?.renderTile({ open: () => {} }) ?? null;
         }
         const card = await renderScreen(<WorkspaceNavigationProvider value={workspace(true)}><CardProbe /></WorkspaceNavigationProvider>);
@@ -227,7 +228,8 @@ describe('Personalize responsive route', () => {
         function SheetHost() {
             const [chrome, setChrome] = React.useState(config.chrome);
             const publish = React.useCallback((next: typeof config.chrome | null) => setChrome(next ?? config.chrome), []);
-            return <ModalCardFrame {...chrome} presentation="sheet">
+            const { card } = resolveCustomModalPresentation(chrome, 'phone');
+            return <ModalCardFrame {...card} presentation="sheet">
                 <Content {...config.props} onClose={() => {}} setChrome={publish} />
             </ModalCardFrame>;
         }
@@ -321,7 +323,7 @@ describe('Personalize responsive route', () => {
         expect(screen.findByTestId('personalize-flow-heading')).toBeNull();
         let growsInPlace: boolean | undefined;
         function CardProbe() {
-            const item = usePersonalizeSetupItem({ hidden: new Set(), onDismiss: () => {} });
+            const item = usePersonalizeSetupItem({ onDismiss: () => {} });
             growsInPlace = Boolean(item?.renderPanel);
             return item?.renderTile({ open: () => { throw new Error('Phone card must not expand inline'); } }) ?? null;
         }

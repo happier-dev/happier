@@ -6,7 +6,7 @@ import { z } from 'zod/mini';
 import { SUPPORTERS_WALL_URL } from '@/sync/api/supporters/fetchSupportersWall';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'web' }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 const { createPlanActionDeps } = await import('./planActionDeps');
 const actionId = 'supporter.credits.list';

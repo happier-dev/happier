@@ -176,7 +176,7 @@ it('labels sparse hourly observations by their query grain', async () => {
   expect(screen.findAll(node => textIn(node) === expected).length).toBeGreaterThan(0);
 });
 
-type NamedFunnel = { id: string; name: string; steps: { event: string; propertyFilter?: { key: string; value: string } }[] };
+type NamedFunnel = { id: string; name: string; steps: { event: string; propertyFilter?: { key: string; value: string | number | boolean } }[] };
 
 /** The collector's Actions as one Environment answers them: named funnels, a receipt, and retention. */
 function machineOverview(
@@ -944,7 +944,7 @@ describe('ProductAnalyticsView', () => {
     const before = filterModel();
     expect(before).toBeTruthy();
     const minutes = data.live!.minutes.map((bucket, index, buckets) => index === buckets.length - 1
-      ? { ...bucket, visitors: bucket.visitors + 1 } : bucket);
+      ? { ...bucket, visitors: (bucket.visitors ?? 0) + 1 } : bucket);
     await screen.update(view({ data: { ...data, live: { ...data.live!, minutes } }, filters, onFiltersChange }));
     expect(filterModel()).toBe(before);
   });
@@ -1024,6 +1024,7 @@ describe('ProductAnalyticsView', () => {
       kind: 'product',
       invokedAtMs: PRODUCT_ANALYTICS_NOW,
       readTrend: async window => ({ totalEvents: window.since < live.at ? 7 : 11, uniqueActors: 2, buckets: [] }),
+      readEventBreakdown: async () => ({ rows: [], hasMore: false }),
       readProductWindow: async window => ({
         trend: { totalEvents: window.since < live.at ? 7 : 11, uniqueActors: 2 },
         breakdowns: { path: null, referrer: null, event: null, browser: null, device: null },
@@ -1109,6 +1110,7 @@ describe('ProductAnalyticsView', () => {
         kind: 'product',
         invokedAtMs: invokedAt,
         readTrend,
+        readEventBreakdown: window => store.queryBreakdown({ ...window, partition, limit: 10, dimension: { kind: 'event' } }),
         readProductWindow: async window => ({
           trend: await readTrend(window),
           breakdowns: { path: null, referrer: null, event: null, browser: null, device: null },
@@ -1151,7 +1153,8 @@ describe('ProductAnalyticsView', () => {
 
   it.each([true, false])('opens the live deploy comparison and returns to the trend (comparison series: %s)', async (hasSeries) => {
     const fixture = createProductImpactFixture();
-    const readImpact = vi.fn(() =>
+    if (fixture.kind !== 'compared') throw new Error('Expected a measured comparison');
+    const readImpact = vi.fn<NonNullable<ViewProps['readImpact']>>(() =>
       Promise.resolve({ ...fixture, trend: hasSeries ? fixture.trend : [] }),
     );
     const screen = await renderScreen(view({ readImpact }));

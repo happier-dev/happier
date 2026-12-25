@@ -123,7 +123,7 @@ describe('TeamInvitationCreateScreen', () => {
         { name: 'takes no yes while the plan is set to end', owner: true, team: { billingActions: {
             portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true } }, asks: {}, priced: false },
         { name: 'takes no yes in a Team without a paid plan', owner: true, team: { paidSeats: 0 }, asks: {}, priced: false },
-    ])('$name', async ({ owner, platform = 'web', team, asks, priced }) => {
+    ])('$name', async ({ owner, platform = 'web' as const, team, asks, priced }) => {
         const previousPlatform = Platform.OS;
         Platform.OS = platform;
         try {

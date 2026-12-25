@@ -887,7 +887,7 @@ describe('PlanSupporterScreen', () => {
         const storage = await renderScreen(<PlanHistoryBody />);
         await flush();
         await flush();
-        expect(texts(storage.root.find((node) => node.props.testID === 'plan-history-stats' && node.type === 'View') as never)).toContain(chip);
+        expect(texts(storage.root.find((node) => node.props.testID === 'plan-history-stats' && String(node.type) === 'View') as never)).toContain(chip);
         await storage.unmount();
     });
 
@@ -2248,7 +2248,7 @@ describe('PlanSupporterScreen', () => {
             expect(status).not.toContain(formatPlanDate(Date.UTC(2026, 10, 1)));
             expect(screen.findAllByTestId('plan-ladder-current-plus')).toHaveLength(0);
             // Ended, so nothing on the page still reads as a paid plan: only the history limits stay.
-            const line = texts(screen.root.find((node) => node.props.testID === 'plan-status-line' && node.type === 'View') as never);
+            const line = texts(screen.root.find((node) => node.props.testID === 'plan-status-line' && String(node.type) === 'View') as never);
             expect(line).toContain('Plus ended');
             expect(line).toContain('Your Plus history limits stay until');
             expect(line).not.toContain('You’re on');

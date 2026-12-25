@@ -100,7 +100,7 @@ describe('workflow composer accessibility', () => {
             return <WorkflowRunComposer definition={definition} inputs={definition.inputs}
                 machineId="hunt-machine" directory={directory} onChangeDirectory={onChangeDirectory} serverId="server-a"
                 startPlacement={{ target: { machineId: 'hunt-machine', directory },
-                    machineName: 'Hunt machine', onChange: target => { if ('directory' in target) onChangeDirectory(target.directory); },
+                    machineName: 'Hunt machine', onChange: target => { if (typeof target.directory === 'string') onChangeDirectory(target.directory); },
                     testID: 'hunt-where', testIDPrefix: 'hunt-where' }}
                 values={values} onChangeValues={next => { onChangeValues(next); selected(); }}
                 rawTextValues={rawTextValues} onChangeRawTextValues={onChangeRawTextValues}

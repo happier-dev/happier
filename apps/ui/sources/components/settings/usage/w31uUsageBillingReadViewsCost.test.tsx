@@ -108,6 +108,7 @@ describe('W31-U UI Usage, Plans & Billing Read-View Cost Contracts', () => {
     };
     const plans: HomePlans = {
       baseLimits: emptyLimits,
+      graceDays: 7,
       plans: Array.from({ length: 8 }, (_, i) => ({
         id: `plan-${i}`,
         name: `Plan ${i}`,

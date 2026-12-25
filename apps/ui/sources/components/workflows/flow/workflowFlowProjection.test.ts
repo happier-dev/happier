@@ -63,7 +63,7 @@ describe('definition flow projection', () => {
     expect(nodesById.get('asks')).toMatchObject({ label: asks, labelLines: 1 });
     expect(nodesById.get('check')).toMatchObject({ label: 'Approve the notes', labelLines: 1 });
     expect(nodesById.get('named')?.label).toBe('Sort the issues');
-    expect(nodesById.get('named')?.labelLines).toBeUndefined();
+    expect(nodesById.get('named')).not.toHaveProperty('labelLines');
     expect(nodesById.get('empty')?.label).toBe(t('workflows.editor.addStep'));
   });
   it('truncates the borrowed name only on its scoped node when a called Workflow reuses the step id', () => {
@@ -73,7 +73,7 @@ describe('definition flow projection', () => {
     const { nodesById } = projectWorkflowFlow(definition([root, call]), { 'external:child': child }, {}, { cardNames: true });
 
     expect(nodesById.get('shared')?.label).toBe(root.name);
-    expect(nodesById.get('shared')?.labelLines).toBeUndefined();
+    expect(nodesById.get('shared')).not.toHaveProperty('labelLines');
     expect(nodesById.get(resolveWorkflowFlowScopedNodeId('shared', ['call']))).toMatchObject({
       label: 'Read the issues in the called Workflow',
       labelLines: 1,

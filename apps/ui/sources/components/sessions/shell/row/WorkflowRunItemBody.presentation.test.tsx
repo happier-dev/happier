@@ -216,8 +216,9 @@ it.each(['default', 'minimal', 'compact'] as const)('leads every %s Run row with
 });
 
 it.each(['list', 'work'] as const)('uses the originating Bot face for a %s Run row and keeps an ordinary Session as a workflow glyph', async (presentation) => {
+    const botFace = { seed: 'release-bot-face', style: 'planet', body: 'crab', palette: 'moss' };
     const bot = createSessionFixture({ id: 'release-bot', serverId: 'home', metadata: {
-        path: '/repo', bot: { kind: 'bot' }, botFace: { seed: 'release-bot-face', style: 'planet', body: 'crab', palette: 'moss' },
+        path: '/repo', host: 'release-machine', bot: { kind: 'bot' }, botFace,
     } });
     const session = createSessionFixture({ id: 'ordinary-session', serverId: 'home' });
     storage.setState({ profileScope: RUN_SCOPE, sessions: { [bot.id]: bot, [session.id]: session } });
@@ -244,7 +245,7 @@ it.each(['list', 'work'] as const)('uses the originating Bot face for a %s Run r
     await screen.update(rows(false));
     commits = 0;
     await act(async () => { storage.setState({ sessions: { ...storage.getState().sessions,
-        [bot.id]: { ...bot, metadata: { ...bot.metadata!, botFace: { ...bot.metadata!.botFace, seed: 'updated-bot-face' } } },
+        [bot.id]: { ...bot, metadata: { ...bot.metadata!, botFace: { ...botFace, seed: 'updated-bot-face' } } },
     } }); });
     expect(commits).toBe(0);
     expect(screen.findAllByType(SessionBotFace)[0]?.props.facts.face?.seed).toBe('release-bot-face');

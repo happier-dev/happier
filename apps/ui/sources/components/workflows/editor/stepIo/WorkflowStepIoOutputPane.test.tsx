@@ -70,7 +70,6 @@ const sampleDefinition: WorkflowDefinitionV1 = {
 };
 
 const emptyHistory: WorkflowRunInvocationHistoryRead = {
-  invocations: [],
   pending: false,
   failure: null,
   attempt: 1,

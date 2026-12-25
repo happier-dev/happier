@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import type { MachineBackedDeploymentEnvironmentHeaderFixtureV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 
@@ -273,7 +274,7 @@ it('keeps the entered replacement when a backup cannot be identified and explain
     await screen.pressByTestIdAsync(`saved-secret:${entry.ref}:edit-save`);
     const { Modal } = await import('@/modal');
     await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
-    expect(Modal.show.mock.calls.at(-1)?.[0]?.props).toMatchObject({
+    expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props).toMatchObject({
         input: { value: 'synthetic-replacement', details: { backups: [], hasOtherBackups: true } },
     });
     expect(screen.findByTestId(`saved-secret:${entry.ref}:edit-input`)?.props.value).toBe('synthetic-replacement');
@@ -290,7 +291,7 @@ it('re-keys the named backup through its controller before retrying the entered 
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     let controller: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
-    let environment: ReturnType<typeof createDeploymentEnvironmentHeaderV1> | null = null;
+    let environment: MachineBackedDeploymentEnvironmentHeaderFixtureV1 | null = null;
     let serverUrl = 'https://unused.example.test';
     let rekeyed = false;
     const serverIdentityId = `srv_${'7'.repeat(32)}`;
@@ -338,7 +339,7 @@ it('re-keys the named backup through its controller before retrying the entered 
     await screen.pressByTestIdAsync(`saved-secret:${entry.ref}:edit-save`);
     const { Modal } = await import('@/modal');
     await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
-    expect(Modal.show.mock.calls.at(-1)?.[0]?.props).toMatchObject({
+    expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props).toMatchObject({
         input: { value: 'synthetic-replacement', details: { backups: [{ environmentId: 'environment-backups' }] } },
     });
     expect(home.updates).toHaveLength(0);
@@ -375,7 +376,7 @@ it.each([false, true])('confirms unreadable-reference consequences before deleti
     await waitForHomeGovernance(() => expect(censusRead).toBe(true));
     await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalled());
     expect(confirm.mock.calls[0]![1]).toContain('1');
-    await waitForHomeGovernance(() => expect(home.deletes).toHaveLength(accepted ? 1 : 0));
+    await waitForHomeGovernance(() => expect(home?.deletes).toHaveLength(accepted ? 1 : 0));
     expect(alert).not.toHaveBeenCalled();
     expect(home.resources).toHaveLength(accepted ? 0 : 1);
 });

@@ -25,6 +25,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 
 const { Modal } = await import('@/modal');
 const { ModalCardFrame } = await import('@/modal/components/card/ModalCardFrame');
+const { resolveCustomModalPresentation } = await import('@/modal/components/customModalChrome');
 const { presentConnectSheet } = await import('./ConnectedServiceSetupModal');
 const { useConnectSheetHeading } = await import('./useConnectSheetHeading');
 
@@ -52,8 +53,9 @@ describe('Connect sheet body on native', () => {
         function Host() {
             const [chrome, setChrome] = React.useState<Chrome>(shown.chrome as Chrome);
             const merge = React.useCallback((next: Chrome) => setChrome(previous => ({ ...previous, ...next })), []);
+            const { card } = resolveCustomModalPresentation({ ...chrome, kind: 'card' }, 'phone');
             return (
-                <ModalCardFrame presentation="sheet" scrollHost={chrome.scrollHost} bodyScroll={chrome.bodyScroll}
+                <ModalCardFrame presentation="sheet" scrollHost={card?.scrollHost} bodyScroll={chrome.bodyScroll}
                     title={chrome.title} dimensions={chrome.dimensions}>
                     <Content setChrome={merge} />
                 </ModalCardFrame>

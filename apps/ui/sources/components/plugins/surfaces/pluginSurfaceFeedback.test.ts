@@ -902,6 +902,8 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             confirmation: declaration.confirmation,
         });
         const instance = createTriageSourceV1Fixture().configuredInstance;
+        if (!instance.locator) throw new Error('Expected a source with a locator');
+        const { displayLabel } = instance.locator;
         const localRef = { kindId: 'pull-request', collisionScope: 'github:4210', entryId: '1284' };
         const comment = (id: string) => ({ happierCommentId: id, expectedServerRevision: 1,
             anchor: { kind: 'line', filePath: 'src/a.ts', line: 3, side: 'after' },
@@ -928,7 +930,7 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             expect(asked.chrome?.title).toBe('Publish 2 comments?');
             expect(asked.props.confirmLabel).toBe('Publish 2 comments');
             expect(asked.props.description?.split('\n')).toEqual([
-                expect.stringMatching(new RegExp(`^example/project #1284 · [^:]+: ${instance.locator.displayLabel}$`)),
+                expect.stringMatching(new RegExp(`^example/project #1284 · [^:]+: ${displayLabel}$`)),
                 'Comments: 2 · Verdict: Comment',
             ]);
             asked.props.onCancel();

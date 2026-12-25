@@ -33,6 +33,7 @@ import { useActionFieldOptionsForMachine } from './useSessionActionFieldOptions'
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { InputFieldHintSchema } from '@happier-dev/protocol/inputs/inputFields';
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
@@ -460,9 +461,10 @@ describe('qualified input field options scope', () => {
     it.each(['workspace', 'create environment'] as const)('keeps Railway %s options through unrelated keystrokes', async (scenario) => {
         const { manifest } = await import('../../../../../../packages/plugins/deploy-railway/src/manifest');
         const platformCreate = scenario === 'create environment';
-        const action = manifest.contributes.actions?.find(entry => entry.id === (platformCreate ? 'service-create' : 'project-create'));
-        const field = action?.inputHints?.fields.find(entry => entry.path === (platformCreate ? 'providerEnvironment' : 'workspaceId'));
-        if (!action || !field) throw new Error('Expected the authored Railway picker field');
+        const action = PluginActionContributionV2Schema.parse(manifest.contributes.actions?.find(
+            entry => entry.id === (platformCreate ? 'service-create' : 'project-create')));
+        const field = action.inputHints?.fields.find(entry => entry.path === (platformCreate ? 'providerEnvironment' : 'workspaceId'));
+        if (!field) throw new Error('Expected the authored Railway picker field');
         const actionId = `${manifest.id}/actions/${action.id}`;
         const origin = 'https://railway-workspace-options.example';
         const serverIdentityId = 'srv_railway_workspace_options';

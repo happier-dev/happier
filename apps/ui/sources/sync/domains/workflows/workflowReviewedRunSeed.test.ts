@@ -33,10 +33,10 @@ describe('workflow reviewed-run seed', () => {
     it('pins each accepted root step target rather than re-reading the current role runs-as', () => {
         const definition = createWorkflowDefinitionFixture();
         const seed = buildWorkflowReviewedRunSeed({ run: createWorkflowRunSummaryFixture(), definition,
-            acceptedContext: { ...ACCEPTED_CONTEXT, executionTarget: { kind: 'session' }, materializedLeaves: [{
+            acceptedContext: WorkflowRunAcceptedContextV1Schema.parse({ ...ACCEPTED_CONTEXT, executionTarget: { kind: 'session' }, materializedLeaves: [{
                 sourceKey: '$root', blockId: 'analyze', kind: 'step', selection: {}, authoredWorkspace: { kind: 'inherit' },
                 executionTarget: { kind: 'detached_run' },
-            }] } });
+            }] }) });
         expect(seed.definition.blocks[0]).toMatchObject({ execution: { executionTarget: { kind: 'detached_run' } } });
         expect(definition.blocks[0]).not.toHaveProperty('execution');
     });

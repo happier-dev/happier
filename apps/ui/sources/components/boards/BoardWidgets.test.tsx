@@ -452,7 +452,7 @@ describe('WorkBoard widgets', () => {
 
         // A Board has no Session of its own: Summary asks for one instead of borrowing.
         const summary = entry(SUMMARY.key).setup!();
-        expect(summary.resolve(summary.initial).status).toBe('selection_required');
+        expect(summary.resolve!(summary.initial).status).toBe('selection_required');
         // Even without inputs, useful size variants are chosen in the same pane.
         expect(entry(NOTES.key).setup!().sizeChoices?.sizes.length).toBeGreaterThan(1);
     });

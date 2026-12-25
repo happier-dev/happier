@@ -128,8 +128,8 @@ describe('resolveTeamOverviewAttention', () => {
         sources: [failedSource],
         invitations: [],
         seatRequests: [
-          { id: 'seat-1', accountId: 'acc-eva', requestedRole: 'member', status: 'pending_approval', createdAt: '2026-12-05T09:00:00.000Z' },
-          { id: 'seat-2', accountId: 'acc-jun', requestedRole: 'admin', status: 'pending_confirmation', createdAt: '2026-12-05T10:00:00.000Z' },
+          { id: 'seat-1', accountId: 'acc-eva', profile: { name: 'Eva', firstName: null, lastName: null, username: null, avatarUrl: null }, requestedRole: 'member', status: 'pending_approval', createdAt: '2026-12-05T09:00:00.000Z' },
+          { id: 'seat-2', accountId: 'acc-jun', profile: { name: 'Jun', firstName: null, lastName: null, username: null, avatarUrl: null }, requestedRole: 'admin', status: 'pending_confirmation', createdAt: '2026-12-05T10:00:00.000Z' },
         ],
         now: 2,
       }),

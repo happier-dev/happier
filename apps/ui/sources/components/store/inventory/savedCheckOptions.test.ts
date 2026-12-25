@@ -3,6 +3,8 @@ import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/pl
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createElement } from 'react';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
+import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
   createProviderSettingsAccountHarness,
@@ -60,7 +62,7 @@ async function savedCheck(
   name: string,
   check: Readonly<{
     kind: { pluginId: string; localId: string };
-    config: unknown;
+    config: JsonValue;
     watcherMachineId?: string;
   }>,
 ) {
@@ -69,7 +71,7 @@ async function savedCheck(
   const { AutomationDefinitionDetailSchema } =
     await import('@happier-dev/protocol/automations/automationApiV3');
   const trigger = {
-    id: `33333333-3333-4333-8333-33333333333${id}`,
+    id: AutomationTriggerIdSchema.parse(`33333333-3333-4333-8333-33333333333${id}`),
     revision: 1,
     enabled: true,
     createdAt: 1,
@@ -167,14 +169,14 @@ it('opens private Check definitions only when the cached selection has a matchin
   const credentialReads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
   const privateReads = () => credentialReads.mock.calls.filter(([url, options]) =>
     url === profile.serverUrl && options?.storageReadFailure === 'surface').length;
-  const read = await renderHook((triggerId: string) => useConfiguredCheckDefinitions(lifetime, true,
+  const read = await renderHook((triggerId: AutomationTriggerId) => useConfiguredCheckDefinitions(lifetime, true,
     { automationId: definition.id, triggerId }), { initialProps: definition.triggers[0]!.id });
   try {
     await expect.poll(() => [...read.getCurrent().byTrigger.values()][0]?.kind).toBe('available');
     expect(privateReads()).toBeGreaterThan(0);
 
     const before = privateReads();
-    await read.rerender('removed-trigger');
+    await read.rerender(AutomationTriggerIdSchema.parse('removed-trigger'));
     await expect.poll(() => read.getCurrent().read?.kind).toBe('available');
     expect(read.getCurrent().byTrigger.size).toBe(0);
     expect(privateReads() - before).toBe(0);

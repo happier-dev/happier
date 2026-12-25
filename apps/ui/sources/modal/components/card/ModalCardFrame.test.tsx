@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flattenTestStyle } from '@/dev/testkit';
+import { resolveCustomModalPresentation } from '../customModalChrome';
 import { SheetDismissProvider } from './sheetDragDismiss';
 
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
@@ -881,7 +882,7 @@ describe('ModalCardFrame', () => {
                 title: 'Add check', presentation: 'setup', footer: React.createElement('FooterActions'),
             });
             const screen = await renderScreen(React.createElement(ModalCardFrame, {
-                title: chrome.title, scrollHost: chrome.scrollHost, bodyScroll: chrome.bodyScroll,
+                title: chrome.title, scrollHost: resolveCustomModalPresentation(chrome, phone ? 'phone' : 'tablet').card?.scrollHost, bodyScroll: chrome.bodyScroll,
                 dimensions: chrome.dimensions, footer: chrome.footer, presentation: phone ? 'sheet' : 'card',
                 children: React.createElement('SetupForm'),
             }));

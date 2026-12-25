@@ -54,7 +54,7 @@ const ladder = (currentPlanId: string | null) =>
 /** A comparison row's cells, in order. */
 const rowText = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =>
   screen.findHostByTestId(`plan-ladder-compare-${id}`)!
-    .findAll((node) => node.type === 'Text')
+    .findAll((node) => String(node.type) === 'Text')
     .map((node) => [node.props.children].flat(Infinity).filter((child) => typeof child === 'string').join(''))
     .join(' | ');
 

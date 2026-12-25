@@ -284,6 +284,9 @@ const answers = (call: Call, admittedSource: DatabaseCaptureSourceV1 = source) =
   throw new Error(`unexpected ${call.actionId}`);
 };
 
+type Answer = ReturnType<typeof answers>;
+const isTraceAnswer = (answer: Answer): answer is Extract<Answer, { findings: readonly unknown[] }> => 'findings' in answer;
+
 describe('Environment Telemetry tabs', () => {
   it('explains how to recover from a signed release comparison refusal', async () => {
     const { invoke, calls } = collector(call => call.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
@@ -1227,7 +1230,7 @@ describe('Environment Telemetry tabs', () => {
         return { ok: true };
       }
       const result = answers(call);
-      if (call.actionId !== DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 || !('findings' in result) || !result.findings) return result;
+      if (call.actionId !== DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 || !isTraceAnswer(result)) return result;
       return { ...result, findings: [{
         ...result.findings[0], evidenceIdentity: repeated, kind: 'suspected_n_plus_one', title: 'Suspected N+1 queries',
         normalizedShape: 'SELECT * FROM orders WHERE id = ?', summary: { records: 1, calls: '3', totalTimeMs: 120 },
@@ -1380,7 +1383,7 @@ describe('Environment Telemetry tabs', () => {
     const createReads: Call[] = [];
     const { invoke } = collector(call => {
       const result = answers(call);
-      if (call.actionId !== DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 || !('findings' in result) || !result.findings) return result;
+      if (call.actionId !== DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 || !isTraceAnswer(result)) return result;
       const finding = { ...result.findings[0], kind: 'suspected_n_plus_one', title: 'Suspected N+1 queries', evidenceIdentity,
         normalizedShape: 'SELECT * FROM orders WHERE id = ?', summary: { records: 1, calls: '3', totalTimeMs: 120 } };
       const requested = call.input && typeof call.input === 'object' && 'workflowFindingId' in call.input;
@@ -2680,7 +2683,7 @@ describe('Environment Telemetry capability views', () => {
       } : compared ? { ...initial, browser: breakdown('Chrome') } : initial;
       const answers: Partial<Record<HostedAnalyticsQueryOperationV1, unknown>> = {
         trend,
-        breakdown: 'dimension' in request.input
+        breakdown: request.operation === 'breakdown'
           ? initial[request.input.dimension.kind as keyof typeof initial] ?? breakdown('other')
           : undefined,
         overview: { trend: compared && !before ? { ...trend, totalEvents: 24 } : trend,
@@ -2917,7 +2920,8 @@ describe('Environment Telemetry capability views', () => {
       });
       const comparisonCalls = hostedCalls.slice(beforeComparison).filter(call => call.operation !== 'retention');
       expect(comparisonCalls.map(call => call.operation).sort()).toEqual(['funnel', 'funnel', 'overview', 'overview']);
-      const windows = comparisonCalls.flatMap(call => call.operation === 'overview' ? [call.input] : []);
+      const windows = comparisonCalls.flatMap(({ operation, input }) => operation === 'overview' && input.since !== null && input.until !== null
+        ? [{ since: input.since, until: input.until }] : []);
       expect(windows).toHaveLength(2);
       const before = windows.find(window => window.until === rolloutStart)!;
       const after = windows.find(window => window.since === releaseStart)!;
@@ -2972,8 +2976,8 @@ describe('Environment Telemetry capability views', () => {
       });
       await screen.pressByTestIdAsync('project-deployments.telemetry.hosted.window:month');
       await waitForHomeGovernance(() => {
-        const monthly = hostedCalls.filter(c => c.operation === 'overview').at(-1)?.input;
-        expect(monthly && monthly.until - monthly.since).toBe(30 * 86_400_000);
+        const monthly = hostedCalls.flatMap(call => call.operation === 'overview' ? [call.input] : []).at(-1);
+        expect(Number(monthly?.until) - Number(monthly?.since)).toBe(30 * 86_400_000);
       });
       const liveReads = () => hostedCalls.filter(call => call.operation === 'live').length;
       expect(liveReads()).toBe(0);
