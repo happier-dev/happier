@@ -21,6 +21,17 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { WorkflowTriggerAddRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    // The installed daemon runs outside the worker's managed jobs slice, where it would start no Session.
+    readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/\n')
+      : actual.readFile(...args),
+  };
+});
+
 // Both targets use the same installed daemon lifetime. Its process-wide
 // plugin registry is terminal after shutdown, just as in the shipped process.
 let f: Awaited<ReturnType<typeof startInstalledDaemonFixture>>;
@@ -47,7 +58,8 @@ it('reports the Home content-root refusal at the foreground CLI boundary', async
       directory: f.directory, agentId: 'acme.project-launch/agent',
       backendTarget: { kind: 'backend', backendId: 'acme.project-launch/agent' },
     });
-    expect(birthRequests).toBe(1);
+    // The daemon confirms its own key to Home and asks once more; a Home that still refuses is reported.
+    expect(birthRequests).toBe(2);
     expect(result).toMatchObject({ ok: false, error: { kind: 'launch_error', code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } });
     if (result.ok) throw new Error('Home refused Session creation');
     expect(createForegroundAdmissionError(result.error)).toMatchObject({ code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE });
@@ -64,7 +76,8 @@ it('merges daemon-applied native factory readiness with requester physical inven
   ] });
   expect(inventory, JSON.stringify(inventory)).toMatchObject({ results: {
     'cli.acme.project-launch/agent': { ok: true, data: { available: true, installed: true,
-      signIn: { required: false } } },
+      // The fixture's Agent starts with a connected account, so it needs a sign-in.
+      signIn: { required: true } } },
     'cli.codex': { ok: true, data: { available: expect.any(Boolean) } },
   } });
 }, 120_000);
@@ -127,6 +140,14 @@ it.each(['session', 'detached_run'] as const)('completes an owner Workflow %s th
   // On a computer `view` is the stored level of "Can use": both levels start their own work there, under their own Account.
   const ownerEffects = () => f.home.readWorkflowSessionEffects().then(({ runs, ...rest }) => ({ ...rest,
     runs: runs.filter(run => run.accountId === f.home.accountId) }));
+  // The owner's Sessions, the previous case's included, finish their turns and write that they did after the answer.
+  await vi.waitFor(async () => {
+    const { pending, turns, messages } = await ownerEffects();
+    expect(pending).toEqual([]);
+    expect(turns.every(turn => turn.status === 'completed')).toBe(true);
+    expect(messages.filter(message => message.messageRole === 'event' && JSON.stringify(message.content).includes('"type":"ready"')))
+      .toHaveLength(turns.length);
+  }, { timeout: 30_000, interval: 250 });
   const ownerBefore = await ownerEffects();
   for (const accessLevel of ['view', 'admin'] as const) {
     const member = await f.home.createMachineMember(accessLevel);
