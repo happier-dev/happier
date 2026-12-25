@@ -556,8 +556,9 @@ export async function convertReleasedSessionOrganizationToPlainInTx(tx: Tx, acco
         const rowByKey = new Map(rows.map(row => [rowKey(row), row]));
         return values.flatMap(item => {
             const row = rowByKey.get(itemKey(item));
-            const stored = row && parseSessionOrganizationDisplayEnvelope(row.displayDbValue);
-            return stored?.status === "ready" && stored.display?.t === "encrypted"
+            if (!row) return [];
+            const stored = parseSessionOrganizationDisplayEnvelope(row.displayDbValue);
+            return stored.status === "ready" && stored.display?.t === "encrypted"
                 && serializeDirectiveDisplay(stored.display) === serializeDirectiveDisplay(item.expectedDisplay)
                 ? [{ row, display: item.display }] : [];
         });

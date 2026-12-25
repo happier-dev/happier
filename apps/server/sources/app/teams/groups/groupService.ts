@@ -91,13 +91,18 @@ export type TeamGroupServiceResult<T> =
     | Readonly<{ ok: true; value: T }>
     | Readonly<{ ok: false; error: TeamGroupServiceError }>;
 
-function denied(error: TeamGroupServiceError): Readonly<{ ok: false; error: TeamGroupServiceError }> {
+type TeamViewerResult =
+    | Readonly<{ ok: true; value: TeamActorContext }>
+    | Readonly<{ ok: false; error: Extract<TeamGroupServiceError,
+        "team_not_found" | "team_authentication_required" | "team_authentication_unavailable"> }>;
+
+function denied<E extends TeamGroupServiceError>(error: E): Readonly<{ ok: false; error: E }> {
     return { ok: false, error };
 }
 
 function admitTeamViewerContext(
     context: TeamActorContext | null | undefined,
-): TeamGroupServiceResult<TeamActorContext> {
+): TeamViewerResult {
     // The same read admission the roster uses: membership, or Home recovery of
     // an ownerless Team, which reaches Groups through the same overview.
     if (!context || !context.readsTeamForRecovery) return denied("team_not_found");
@@ -121,9 +126,9 @@ async function resolveTeamViewerContextInTx(
 async function resolveTeamViewerContextsInTx(
     tx: Tx,
     input: Readonly<{ teamIds: readonly string[]; actorAccountId: string }>,
-): Promise<Map<string, TeamGroupServiceResult<TeamActorContext>>> {
+): Promise<Map<string, TeamViewerResult>> {
     const contexts = await resolveTeamActorContextsInTx(tx, input);
-    const resolved = new Map<string, TeamGroupServiceResult<TeamActorContext>>();
+    const resolved = new Map<string, TeamViewerResult>();
     for (const teamId of input.teamIds) {
         if (!resolved.has(teamId)) {
             resolved.set(teamId, admitTeamViewerContext(contexts.get(teamId)));
@@ -159,8 +164,8 @@ async function qualifyTeamViewersInTx(
         authentication?: TeamOperationAuthenticationContext;
         allowHomeRecovery?: boolean;
     }>,
-): Promise<Map<string, TeamGroupServiceResult<TeamActorContext>>> {
-    const results = new Map<string, TeamGroupServiceResult<TeamActorContext>>();
+): Promise<Map<string, TeamViewerResult>> {
+    const results = new Map<string, TeamViewerResult>();
     const toQualify: TeamActorContext[] = [];
     for (const context of input.contexts) {
         if (results.has(context.team.id)) continue;

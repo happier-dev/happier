@@ -177,7 +177,7 @@ export async function readPlainArtifactRevisionBlob(input: ArtifactBlobReadConte
     return admitted.ok ? admitted.bytes : null;
 }
 
-export async function discardArtifactBlobCandidate(prepared: PreparedArtifactBlobWrite | undefined): Promise<void> {
+export async function discardArtifactBlobCandidate(prepared: Pick<PreparedArtifactBlobWrite, 'accountId' | 'row' | 'candidate'> | undefined): Promise<void> {
     if (!prepared?.candidate) return;
     // Capture before deletion: failed candidates may have no Artifact parent,
     // and a storage outage must not lose the only exact private locator.

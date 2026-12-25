@@ -59,7 +59,7 @@ export async function readHostedChannelsLogicalRowInTx(tx: Tx, input: Readonly<{
     if (!row) return { row: null, absenceEpoch };
     const decoded = decodePluginCollectionLogicalRowV1({
         contract: collection.contract, row, encryptionMode: collection.account.encryptionMode, material: null,
-        ...(resourceDataKey ? { resourceDataKey, ownerAccountId: accountId } : {}),
+        ownerAccountId: accountId, resourceDataKey,
         parseStoredLogicalValue: value => collection.isValidLogicalValue(value) ? value : null,
     });
     if (decoded.status === 'failed') throw storageUnavailable();

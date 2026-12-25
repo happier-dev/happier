@@ -69,11 +69,8 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
                     ...(guestReactions ? { guestReactions } : {}),
                     ...removedAttachmentIds(message.attachments),
                     attachments: message.attachments.filter(row => row.removedByAccountId === null).map(attachment => {
-                        const encryptionMode = attachment.encryptionMode;
-                        if ((encryptionMode !== 'plain' && encryptionMode !== 'e2ee') || encryptionMode !== row.encryptionMode) {
-                            throw new Error('Discussion attachment mode unavailable');
-                        }
-                        return { blobId: attachment.blobId, encryptionMode, storedSizeBytes: Number(attachment.storedSizeBytes) };
+                        if (attachment.encryptionMode !== mode) throw new Error('Discussion attachment mode unavailable');
+                        return { blobId: attachment.blobId, encryptionMode: mode, storedSizeBytes: Number(attachment.storedSizeBytes) };
                     }) };
             }) };
         if (taskRowId !== null) {

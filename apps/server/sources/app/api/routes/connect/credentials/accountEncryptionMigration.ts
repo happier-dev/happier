@@ -12,6 +12,7 @@ import {
 import type {
     ConnectedServiceCredentialMetadataV2,
 } from "../connectedServicesV2/credentialMetadataV2";
+import type { ConnectedServiceCredentialMetadataV3 } from "../connectedServicesV3/credentialMetadataV3";
 import {
     ConnectedServiceCredentialV3PreparationError,
     prepareConnectedServiceCredentialMutationV3,
@@ -53,7 +54,10 @@ type PreparedLegacyMigration = Readonly<{
     mutation: Omit<
         ConnectedServiceCredentialMutationParams,
         "expectedCredentialRevision"
-    > & Readonly<{ expectedCredentialRevision: string }>;
+    > & Readonly<{
+        expectedCredentialRevision: string;
+        metadata: ConnectedServiceCredentialMetadataV2 | ConnectedServiceCredentialMetadataV3;
+    }>;
 }>;
 
 export type ConnectedServicesAccountEncryptionMigrationResult =

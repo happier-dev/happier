@@ -95,7 +95,7 @@ export async function cancelArtifactBlobAccountEncryptionConversion(input: Reado
             if (!current) return null;
             await tx.uploadedFile.update({ where: { id: current.id }, data: { reuseKey: artifactBlobRejectedUploadReuseKey(artifactId) } });
             return { accountId: input.accountId, row: { id: blobId, artifactId, storageKey: candidate.path,
-                encryptionMode: parts[3]!, storedSizeBytes: BigInt(parts[4]!) }, bytes: new Uint8Array(), candidate: true };
+                encryptionMode: parts[3]!, storedSizeBytes: BigInt(parts[4]!) }, candidate: true };
         });
         if (prepared) await discardArtifactBlobCandidate(prepared);
     }
