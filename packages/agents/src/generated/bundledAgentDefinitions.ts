@@ -4717,6 +4717,12 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "missingCredentialState": "unknown",
       "support": "status_only"
     },
+    "commandPolicy": {
+      "sessionFlags": [
+        "-c",
+        "--continue"
+      ]
+    },
     "displayName": "Pi Coding Agent CLI",
     "executable": {
       "binaryName": "pi",

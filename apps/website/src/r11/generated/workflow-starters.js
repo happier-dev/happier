@@ -228,7 +228,7 @@ export const WORKFLOW_STARTERS = [
  {
   "key": "deployment-move",
   "title": "Move to another Machine",
-  "text": "Move a repository or stored Compose app without Domains or local data. Deploy saved Compose changes first. The source stays online until the destination is healthy.",
+  "text": "Move a repository or stored Compose app without Domains or local data. Deploy saved changes first. The source stays online until the destination is healthy.",
   "session": false,
   "trigger": {
    "g": "pointer",
