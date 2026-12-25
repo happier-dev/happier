@@ -919,6 +919,13 @@ vendor-required thinking keep their supported effort tiers. A Team policy
 that disallows the chosen value returns the existing reasoning-effort refusal.
 [Z.AI thinking mode](https://docs.z.ai/guides/capabilities/thinking-mode)
 
+A Provider model may list no effort levels. The Agent's optional
+`sendsUnlistedReasoningEffort` declaration says which of these models still get
+the chosen effort: `any_model` (Claude, Codex, Oh My Pi) or `reasoning_models`,
+those the Provider reports as reasoning (CodeBuddy, Pi). Otherwise start
+admission returns `provider_model_config_option_unsupported`. A reopened, reset
+or forked Session that already carries such an effort opens without it.
+
 `ProviderConnectionDetailScreen` mounts `ProviderConnectionUsageSection` for
 connections with declared usage sources. The section groups money rows by
 **This key** and **Account**, shows the observation date and Refresh, and binds

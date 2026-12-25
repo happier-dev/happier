@@ -312,6 +312,8 @@ export type ResolveProviderSpawnAuthorizationInput = Readonly<{
   selection: SessionModelSelection;
   /** Requested launch overrides only; inherited/default configuration is normalized by the runtime. */
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
+  /** The Session already ran with a Provider model, so its overrides are not a new choice. */
+  reopensSession?: true;
   machineId: string;
   /** Exact persisted backend target identity (for example `backend:codex`). */
   agentTargetKey: string;
@@ -1105,13 +1107,16 @@ export function resolveProviderSpawnSelection(
   const compatibilityResult = compatibility.result;
   const requestedEffort = input.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value;
   const effortOption = readProviderReasoningEffortOption(model);
-  // Missing model facts are unknown, not a declaration that effort is unsupported.
-  // Preserve the requested override for the Agent when the source has no exact list.
+  const sendsUnlistedEffort = adapter.support.sendsUnlistedReasoningEffort === 'any_model'
+    || adapter.support.sendsUnlistedReasoningEffort === 'reasoning_models' && model.capabilities?.reasoningControls === 'supported';
+  // Missing model facts are unknown, not a declaration that effort is unsupported. An Agent that can send
+  // such an effort gets it; for the others a new start is refused, and a Session that carries one opens without it.
   if (requestedEffort != null && (
     !canAgentApplyProviderReasoningEffort(adapter.support, requestedEffort, model,
       compatibilityResult.status === 'incompatible' ? undefined : compatibilityResult.selectedProtocol)
     || model.capabilities?.reasoningControls === 'unsupported'
-    || effortOption !== null && !effortOption.options?.some(option => option.value === requestedEffort)
+    || (effortOption === null ? !input.reopensSession && !sendsUnlistedEffort
+      : !effortOption.options?.some(option => option.value === requestedEffort))
   )) {
     return { ok: false, error: createProviderErrorV1('provider_model_config_option_unsupported', errorContext) };
   }

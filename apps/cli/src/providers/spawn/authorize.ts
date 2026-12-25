@@ -455,6 +455,7 @@ export function createProviderSpawnAuthorizationAttempt<
 export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Readonly<{
   selection: ResolveProviderSpawnAuthorizationInput['selection'];
   sessionConfigOptionOverrides?: ResolveProviderSpawnAuthorizationInput['sessionConfigOptionOverrides'];
+  reopensSession?: ResolveProviderSpawnAuthorizationInput['reopensSession'];
   machineId: string;
   agentTargetKey: string;
   agentId: string;
@@ -786,6 +787,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     const authorizationInput: Parameters<typeof prepareProviderSpawnAuthorization>[0] = {
       selection: input.selection,
       ...(input.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: input.sessionConfigOptionOverrides } : {}),
+      ...(input.reopensSession ? { reopensSession: true } : {}),
       machineId: input.machineId,
       agentTargetKey: input.agentTargetKey,
       agentId: input.agentId,

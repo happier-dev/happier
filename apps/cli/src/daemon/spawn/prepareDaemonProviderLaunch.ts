@@ -235,6 +235,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 agentTargetKey,
                 agentId,
                 sessionConfigOptionOverrides: input.options.sessionConfigOptionOverrides,
+                ...(input.persistedProviderBinding ? { reopensSession: true as const } : {}),
                 lease: appliedPluginRuntimeLease,
                 getAccountSettingsSnapshot: readAccountSettingsSnapshot,
                 runtimeStateStore: createProviderRuntimeStateStore({

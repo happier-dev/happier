@@ -154,4 +154,53 @@ describe('Session Provider effort admission through real authorization', () => {
       if (accountSource === 'active') resetActiveAccountSettingsSnapshotForTests();
     }
   });
+
+  it.each(['new', 'reopened'] as const)('decides an effort FX cannot send for a model without a list at a %s Session', async start => {
+    const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.fx'] } });
+    const scope = createProviderLaunchResourceScope();
+    try {
+      await runtime.registry.activateContributionsOnDemand([{ pluginId: 'happier.agent.fx', family: 'agents', localId: 'fx' }]);
+      const connectionId = ProviderConnectionIdSchema.parse('pc_unlisted_effort');
+      const modelId = 'no-list-01';
+      const initial = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
+        connections: [{ v: 1, id: connectionId, source: { kind: 'custom', template: normalizeCustomProviderTemplateV1({
+          name: 'Effort fixture', protocol: 'openai-chat', baseUrl: 'https://effort.example.test/v1', catalog: 'manual' }) },
+          role: 'named', displayName: 'Effort fixture', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        manualModelsByConnectionId: { [connectionId]: [{ id: modelId, addedAt: 1 }] } });
+      const resolution = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-effort', providerSettings: initial,
+        registry: { providersByContributionKey: runtime.registry.contributes.providersByContributionKey ?? new Map() },
+        dnsEvidenceByEndpointUrl: new Map([['https://effort.example.test/v1', ['1.1.1.1']]]) });
+      if (resolution.status !== 'resolved') throw new Error(`Expected connection: ${resolution.status}`);
+      const settings = ProviderSettingsV1Schema.parse({ ...initial, accountGrants: [{ v: 1, connectionId,
+        connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint, confirmedAt: 1 }] });
+      const agentTargetKey = 'agent:happier.agent.fx/fx';
+      const backendTarget = { kind: 'backend', backendId: 'fx', sourceKind: 'built_in' } as const;
+      const launch = await prepareDaemonProviderLaunch({
+        options: { directory: runtime.happyHomeDir, machineId: 'machine-effort', backendTarget,
+          sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { value: 'high', updatedAt: 1 } } } },
+        effectiveBackendTarget: backendTarget, catalogAgentId: 'fx',
+        modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId } },
+        profileEnvironmentVariables: {}, daemonSpawnHooks: null,
+        persistedProviderBinding: start === 'new' ? null : { v: 1, agentTargetKey, connectionId, contributionKey: null, endpointTemplateId: null,
+          compatibilityFingerprint: 'pcf1:earlier', bindingSecurityFingerprint: 'earlier', displayProviderName: 'Effort fixture',
+          displayModelName: modelId, model: { id: modelId, name: modelId } },
+        normalizedExistingSessionId: '',
+        pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
+        launchResourceScope: scope, resolveProvidersFeatureEnabled: () => true,
+        accountSettingsSnapshot: { source: 'network', settings: accountSettingsParse({ providerSettingsV1: settings }),
+          providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
+          settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-effort' },
+        providerRuntimeHomeDir: runtime.happyHomeDir,
+        processEnv: { [resolveAgentCliOverrideEnvKey('fx')]: await writeExecutableShim({ dir: runtime.happyHomeDir,
+          fileName: process.platform === 'win32' ? 'fx.cmd' : 'fx',
+          contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n' }) },
+      });
+      if (launch.ok) launch.attempt?.cleanupOnFailure();
+      if (start === 'reopened') expect(launch, JSON.stringify(launch)).toMatchObject({ ok: true });
+      else expect(launch).toMatchObject({ ok: false, result: { errorDetail: { providerError: { code: 'provider_model_config_option_unsupported' } } } });
+    } finally {
+      await scope.release();
+      await runtime.dispose();
+    }
+  });
 });

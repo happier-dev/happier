@@ -549,6 +549,7 @@ function lease(
   credentialSupport?: AgentProviderRequirementsV1['credentialSupport'],
   acceptsProtocols?: AgentProviderRequirementsV1['acceptsProtocols'],
   reasoningEffortValues?: readonly string[],
+  sendsUnlistedReasoningEffort: AgentProviderRequirementsV1['sendsUnlistedReasoningEffort'] | null = 'any_model',
 ): PluginRuntimeRegistryLease {
   const defaults = agentProviderSupport(
     supportsFreeformModelIds,
@@ -556,7 +557,7 @@ function lease(
     supportsNoAuth,
   );
   const support = { ...defaults, ...(credentialSupport ? { credentialSupport } : {}), ...(acceptsProtocols ? { acceptsProtocols } : {}),
-    ...(reasoningEffortValues ? { reasoningEffortValues } : {}) };
+    ...(reasoningEffortValues ? { reasoningEffortValues } : {}), ...(sendsUnlistedReasoningEffort ? { sendsUnlistedReasoningEffort } : {}) };
   const registryRuntime = {
     contributes: {
       agentDefinitionsById: new Map([['codex', {
@@ -2304,7 +2305,15 @@ describe('provider spawn authorization resolver', () => {
     { requested: 'minimal', allowed: true, declared: false, controls: 'unknown' as const },
     { requested: 'minimal', allowed: true, declared: false, controls: 'supported' as const },
     { requested: undefined, allowed: true, declared: false },
-  ])('admits explicit effort against the selected Provider model ($requested, declared=$declared)', ({ requested, allowed, declared, controls, agentValues }) => {
+    { requested: 'high', allowed: false, declared: false, sendsUnlisted: null },
+    { requested: 'high', allowed: false, declared: false, sendsUnlisted: 'reasoning_models' as const },
+    { requested: 'high', allowed: false, declared: false, controls: 'unknown' as const, sendsUnlisted: 'reasoning_models' as const },
+    { requested: 'high', allowed: true, declared: false, controls: 'supported' as const, sendsUnlisted: 'reasoning_models' as const },
+    { requested: 'high', allowed: true, declared: true, sendsUnlisted: null },
+    { requested: undefined, allowed: true, declared: false, sendsUnlisted: null },
+    { requested: 'high', allowed: true, declared: false, sendsUnlisted: null, reopensSession: true as const },
+    { requested: 'ultra', allowed: false, declared: true, sendsUnlisted: null, reopensSession: true as const },
+  ])('admits explicit effort against the selected Provider model ($requested, declared=$declared, unlisted=$sendsUnlisted, reopens=$reopensSession)', ({ requested, allowed, declared, controls, agentValues, sendsUnlisted, reopensSession }) => {
     const modelId = controls ? 'observed-model' : 'model-a';
     const settings = ProviderSettingsV1Schema.parse({ ...grantedSettings(), manualModelsByConnectionId: {
       [connectionId]: [{ id: 'model-a', addedAt: 1, ...(declared ? { reasoningEffortLevels: ['low', 'high'] } : {}) }],
@@ -2316,7 +2325,8 @@ describe('provider spawn authorization resolver', () => {
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
       accountSettings: accountSettings(settings), providerSettings: settings, registry,
       dnsEvidenceByEndpointUrl: dns, lease: lease(prepare, true, 'restart_session', registry.providersByContributionKey,
-        false, () => true, false, undefined, undefined, agentValues),
+        false, () => true, false, undefined, undefined, agentValues, sendsUnlisted),
+      ...(reopensSession ? { reopensSession } : {}),
       ...(controls ? { runtimeModelDescriptor: { id: modelId, name: modelId,
         capabilities: { reasoningControls: controls, toolRoundTrips: 'supported' as const } } } : {}),
       ...(requested !== undefined ? { sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 1,
