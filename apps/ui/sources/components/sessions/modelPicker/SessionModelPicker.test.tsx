@@ -93,7 +93,7 @@ function brokeredTeamModelFixture() {
     const active = createSessionActiveModelSelection({ selection, source: 'runtime_apply', runner: { pid: 42, processStartTimeMs: 10 },
         teamCredentialModel: { kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'resource',
             expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } });
-    if (active?.v !== 2) throw new Error('Expected canonical Team runtime fact');
+    if (active?.v !== 2 || !('teamCredentialModel' in active)) throw new Error('Expected canonical Team runtime fact');
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: { content: { t: 'plain', v: 'QA43 Leeroy brokered' }, recipientEnvelope: null, legacyPlaintext: true }, resourceRevision: 0,
         readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
         directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [{
@@ -173,7 +173,7 @@ describe('SessionModelPicker', () => {
         let favorites: FavoriteModelSelectionV1[] = [];
         const favoritePicker = (resources: readonly typeof resource[], selected: typeof teamModel | typeof selection = selection) => (
             <SessionModelPicker agentTargetKey={selection.agentTargetKey} declarationContext={{ kind: 'account' }}
-                nativeModels={[{ value: selection.modelId, label: 'Native Luna' }]} providerGroups={[]}
+                nativeModels={[{ value: selection.modelId, label: 'Native Luna' }]} providerGroups={[]} providerProjectionAuthoritative={false}
                 teamCredentialResources={resources} teamNameById={{ team: 'Studio' }} selected={selected}
                 favoriteEntries={projectFavoriteModelEntries(favorites, backend)}
                 onToggleFavorite={(modelRef) => {
@@ -524,7 +524,7 @@ describe('SessionModelPicker', () => {
 
     it('says once that one of the person\'s own computers must be turned on', async () => {
         const reason = t('settingsProviders.errors.ownComputerNeededDescription');
-        const error = { ...createProviderErrorV1('agent_error'), failureCause: { phase: 'requester.settings',
+        const error: ReturnType<typeof createProviderErrorV1> = { ...createProviderErrorV1('agent_error'), failureCause: { phase: 'requester.settings',
             errorCode: 'requester_account_material_unavailable', errorClass: 'Error', httpStatus: null,
             nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } };
         const render = async (probe: React.ComponentProps<typeof SessionModelPicker>['probe']) => await renderScreen(
