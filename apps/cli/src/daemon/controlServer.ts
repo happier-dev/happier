@@ -2547,10 +2547,11 @@ export function createDaemonControlApp({
         ...(body.resumePromptMode ? { explicit: body.resumePromptMode } : {}),
       }) ?? Promise.resolve(body.resumePromptMode ?? 'standard'));
     } catch (error) {
+      // The Agent reports a failed turn once. Whether to continue is read again before anything is sent.
       logger.warn('[CONTROL SERVER] Runtime-auth continuation policy unavailable', {
         sessionId, error: readSafeDaemonControlErrorDiagnostic(error),
       });
-      return { ok: false as const, errorCode: 'connected_service_runtime_auth_recovery_intake_failed' as const };
+      resumePromptMode = body.resumePromptMode ?? 'standard';
     }
     const deferToScheduler = sourceAuthorization?.status === 'recovery_superseded'
       && 'adoptedTarget' in sourceAuthorization

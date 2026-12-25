@@ -8890,6 +8890,32 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
+    it.each([
+        { resumePromptMode: 'off', continues: false },
+        { resumePromptMode: 'standard', continues: true },
+    ] as const)('asks the pool again whether to continue on the next account when it could not be read as the turn failed ($resumePromptMode)', async ({ resumePromptMode, continues }) => {
+        await withSessionsOnPool('direct', false, async ({ readActive, refuseCurrentAccount, reportFailedTurn }) => {
+            await refuseCurrentAccount();
+            const readHome = vi.mocked(axios.get).getMockImplementation()!;
+            let poolReads = 0;
+            vi.mocked(axios.get).mockImplementation(async (url, options) => {
+                if (!url.includes('/v4/connect/qualified/group?')) return await readHome(url, options);
+                poolReads += 1;
+                if (poolReads === 1) throw Object.assign(new Error('Request failed with status code 503'), { response: { status: 503 } });
+                return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
+                    v: 1, ref: { service: { pluginId: 'acme.accounts', localId: 'keys' }, groupId: 'two-keys' }, incarnation: 'incarnation', displayName: 'Two keys',
+                    policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, resumePromptMode },
+                    activeConnectedAccountId: 'first', generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1, members: [] }) } };
+            });
+            expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
+            expect(readActive()).toBe('second');
+            expect(poolReads).toBeGreaterThan(1);
+            // Turned off, the daemon may still ask for a message that is already queued.
+            expect(sendSessionMessageMock.mock.calls.filter(([message]) =>
+                (message as { pendingAdmissionMode?: string }).pendingAdmissionMode === 'continuation_if_no_queued_user_input')).toHaveLength(continues ? 1 : 0);
+        });
+    });
+
     it('routes a legacy-classified runtime failure through the qualified V4 group owner when V4 is advertised', async () => {
         // This dispatch assertion deliberately has no persisted session context: the
         // coordinator choice is made from the classified runtime failure and V4 support,
@@ -24201,7 +24227,8 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it('hydrates tracked temporary-throttle retries passively until a fresh manual action', async () => {
+    // The saved wait says 'standard'; the pool's setting now decides.
+    it.each(['standard', 'off'] as const)('hydrates tracked temporary-throttle retries passively until a fresh manual action (pool: %s)', async resumePromptMode => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(20_000));
         try {
@@ -24209,6 +24236,12 @@ describe('startDaemonSessionControlRuntime', () => {
             vi.mocked(materializeNextPendingQueueV2MessageViaHttp).mockClear();
             fetchSessionByIdCompatMock.mockClear();
             stoppedTurnAskedByOwner('sess-temporary-throttle-hydrated');
+            const readHome = vi.mocked(axios.get).getMockImplementation()!;
+            vi.mocked(axios.get).mockImplementation(async (url, options) => !url.includes('/v4/connect/qualified/group?') ? await readHome(url, options)
+                : { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
+                    v: 1, ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'codex-main' }, incarnation: 'incarnation', displayName: 'Pool',
+                    policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, resumePromptMode },
+                    activeConnectedAccountId: 'primary', generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1, members: [] }) } });
             const rawSession = {
                 id: 'sess-temporary-throttle-hydrated',
                 encryptionMode: 'plain',
@@ -24296,6 +24329,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     updateConnectedServiceAuthGroupActiveProfile: vi.fn(),
                 } as never,
                 connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+                resolveQualifiedConnectedAccountV4Support: () => 'advertised',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
                 trackedSessionsByKey,
@@ -24314,13 +24348,17 @@ describe('startDaemonSessionControlRuntime', () => {
 
             await vi.advanceTimersByTimeAsync(5_000);
             expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
-            sendSessionMessageMock.mockResolvedValueOnce({
+            sendSessionMessageMock.mockReset();
+            sendSessionMessageMock.mockResolvedValue({
                 ok: true, sessionId: 'sess-temporary-throttle-hydrated',
                 localId: 'connected-service-continuation:test', waited: false,
             });
             const retry = await runtime.retryTemporaryThrottleNow({ sessionId: 'sess-temporary-throttle-hydrated' });
             expect(retry, JSON.stringify(runtime.readTemporaryThrottleRecovery('sess-temporary-throttle-hydrated')))
-                .toEqual({ status: 'resumed' });
+                .toEqual({ status: resumePromptMode === 'off' ? 'terminal' : 'resumed' });
+            // Turned off, the daemon may still ask for a message that is already queued.
+            expect(sendSessionMessageMock.mock.calls.filter(([message]) =>
+                (message as { pendingAdmissionMode?: string }).pendingAdmissionMode === 'continuation_if_no_queued_user_input')).toHaveLength(resumePromptMode === 'off' ? 0 : 1);
             expect(executeSpawnSessionRequest).toHaveBeenCalledWith(expect.objectContaining({
                 options: expect.objectContaining({
                     existingSessionId: 'sess-temporary-throttle-hydrated',

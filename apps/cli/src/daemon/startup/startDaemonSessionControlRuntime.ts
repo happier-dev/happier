@@ -5724,6 +5724,18 @@ export async function startDaemonSessionControlRuntime(
                   readPersistedConnectedServiceSwitchSessionMetadata,
               });
             await assertSessionAccountCurrent(sessionId, accountContext);
+            // The person may have turned continuing off since, or the pool could not be read when the turn failed.
+            const serviceKey = readBuiltInLegacyConnectedAccountServiceKeyIngress(intent.serviceId);
+            const { groupId } = intent;
+            const resumePromptMode = !serviceKey || intent.continuation.resumePromptMode === 'off'
+              ? intent.continuation.resumePromptMode
+              : await resolveContinuationResumePromptMode({
+                  serviceId: serviceKey,
+                  groupId,
+                  readAccountSettings: accountContext ? () => accountContext.readAccountSettingsSnapshot().settings : undefined,
+                  loadGroupPolicy: groupId ? async () => (await readQualifiedConnectedServiceAuthGroup({
+                    sessionId, serviceId: serviceKey, groupId }))?.policy ?? null : undefined,
+                });
             const result = await spawnSessionForInternalResume(respawnOptions);
             if (result.type === 'success') {
               const continuationResult =
@@ -5733,7 +5745,7 @@ export async function startDaemonSessionControlRuntime(
                     attemptId: intent.issueFingerprint,
                     interruptedOriginId: intent.continuation.interruptedOriginId,
                     interruption: 'provider_failed_turn',
-                    resumePromptMode: intent.continuation.resumePromptMode,
+                    resumePromptMode,
                     customResumePrompt: intent.continuation.customResumePrompt,
                     recoveryKind: intent.continuation.recoveryKind,
                     // The person may have gone on during a long wait, also while no daemon ran.

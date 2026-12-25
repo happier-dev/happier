@@ -100,22 +100,22 @@ describe('registered runtime-auth failure recovery', () => {
       expect(scheduler.readForSession(tracked.happySessionId)[0]).toMatchObject({ status: 'recovered' });
     } finally { scheduler.dispose(); }
   });
-  it('retains an unreadable continuation policy as failed intake without starting recovery', async () => {
-    let handled = 0;
+  it.each([[undefined, 'standard'], ['off', 'off']] as const)('starts recovery when the pool that says how to continue cannot be read (report says %s)', async (reported, expected) => {
+    const handled: unknown[] = [];
     const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine', controlToken: 'token',
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {},
       resolveConnectedServiceRuntimeAuthResumePromptMode: async () => { throw new Error('Home policy unavailable'); },
-      handleConnectedServiceRuntimeAuthFailure: async () => { handled++; return { status: 'noop' }; },
+      handleConnectedServiceRuntimeAuthFailure: async ({ resumePromptMode }) => { handled.push(resumePromptMode); return { status: 'noop' }; },
     });
     try {
       const response = await app.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
-        headers: { 'x-happier-daemon-token': 'token' }, payload: { sessionId: 'waiting',
+        headers: { 'x-happier-daemon-token': 'token' }, payload: { sessionId: 'waiting', ...(reported ? { resumePromptMode: reported } : {}),
           classification: { kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex', profileId: 'primary', groupId: 'pool',
             resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' } } });
-      expect(response.json()).toMatchObject({ ok: false, errorCode: 'connected_service_runtime_auth_recovery_intake_failed' });
-      expect(handled).toBe(0);
+      expect(response.json()).toMatchObject({ ok: true, result: { status: 'noop' } });
+      expect(handled).toEqual([expected]);
     } finally { await app.close(); }
   });
   it.each(['hot_apply', 'spawn_next_turn', 'quota_reset', 'credential_refresh_same_daemon', 'credential_refresh_replacement', 'interrupted_hot_apply', 'interrupted_spawn_next_turn'] as const)(
