@@ -14,6 +14,7 @@ import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { resolveCliApprovalDecisionPlacement } from '@/session/actions/approvals/decisionPlacement';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
@@ -95,7 +96,7 @@ async function runHandover(scenario: HandoverScenario) {
         http.push(`POST ${path}`);
         if (path === '/v1/artifacts/read') return response(artifactReadResponse(body, id => artifacts.get(id) ?? null).data);
         if (path === '/v1/artifacts') {
-            const value = body as { id: string; header: string; body: string };
+            const { idScope: _requestOnly, ...value } = body as { id: string; header: string; body: string; idScope?: unknown };
             if (artifacts.has(value.id)) throw Object.assign(new Error('conflict'), { code: 'conflict' });
             artifacts.set(value.id, { ...value, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: accountId,
                 access: 'owner', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
@@ -142,6 +143,10 @@ async function runHandover(scenario: HandoverScenario) {
     const decisionExecutor = createCliActionExecutorHarness({ credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
         serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl,
         actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettings, allowEnvironmentOverride: false }),
+    }, {
+        // The daemon that keeps the waiting plugin call decides here instead of forwarding the decision.
+        admitOpenApprovalDecision: ({ request }) => resolveCliApprovalDecisionPlacement({
+            request, hostsMachineExecution: true, hasClientPort: false }).kind === 'local' ? { kind: 'local' } : null,
     }).executor;
     type Module = { state: { started?: number; result?: unknown; error?: unknown; actions?: PluginServices['actions'] }; withdraw(): void };
     const createOccurrence = async (generation: number, predecessor?: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>) => {
@@ -221,7 +226,7 @@ export function activate(api) { api.backgroundServices.register('router', async 
         const result = await decisionExecutor.execute('approval.request.decide', { artifactId, decision: scenario.decision }, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverIdentityId, runtimeAccountId: accountId,
         });
-        expect(result.ok).toBe(true);
+        expect(result, `${JSON.stringify(result)} ${http.slice(-8).join(', ')}`).toMatchObject({ ok: true });
         await vi.waitFor(async () => {
             const current = await readRequest();
             if (current.status === 'failed') throw new Error(`Publication failed: ${current.execution?.errorCode}; HTTP paths: ${[...new Set(http)].join(', ')}`);

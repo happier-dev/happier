@@ -1,7 +1,6 @@
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowReadRequestV1Schema,
   sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -23,15 +22,19 @@ import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc'
 import { encryptWithDataKey } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
+import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { prepareExternalActionRequesterAccountAuthorizationResult } from '@/api/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { createAccountSealCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from './widgetApproval.testkit';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
 it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent origin into a %s update preview and approval Artifact', async mode => {
   const app = fastify();
@@ -65,7 +68,8 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 7,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const credentials = { token, encryption: mode === 'plain' ? null : { type: 'dataKey' as const,
-    machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
+    machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot: deriveAccountContentRootV2(machineKey) } };
+  const enrolled = mode === 'e2ee' ? await createAccountSealCurrentnessFixture(credentials, homeId) : null;
   const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
@@ -73,8 +77,7 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
   const settingsContent = prepareAccountSettingsV2Content({ writePolicy, credentials, raw: {},
     envelopeKind: mode === 'e2ee' ? 'encrypted' : 'plain' });
   const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, encryptionMode: mode, settingsContent,
-    ...(credentials.encryption ? { contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-      computeContentPublicKeyFingerprint(credentials.encryption.publicKey)) } : {}) });
+    ...(enrolled ? { contentKeyFingerprint: enrolled.contentKeyFingerprint!, sealRecipient: enrolled } : {}) });
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ...features,
     features: { ...features.features, bots: { enabled: true } } }));
   const artifacts = registerAccountArtifactRoutes(app, accountId, { encryptionMode: mode });
@@ -104,8 +107,8 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
   app.get(PROFILE_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [{ id: presetId, revision: 1, content: presetContent }],
     nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } }));
   app.post(PROFILE_RECORD_READ_ROUTE_V1, async request =>
-    ProfileRowReadRequestV1Schema.parse(request.body).id === presetId
-      ? { status: 'present', revision: 1, content: presetContent } : { status: 'absent' });
+    ({ row: ProfileRowReadRequestV1Schema.parse(request.body).id === presetId
+      ? { status: 'present', revision: 1, content: presetContent } : { status: 'absent' }, transferControl: { status: 'absent' } }));
   app.get(PROFILE_REFERENCE_GUARD_ROUTE_V1, async () => ({ status: 'ready', revision: 1 }));
   app.get(PROFILE_TRANSFER_ROUTE_V1, async () => ({ status: 'absent' }));
   const metadata = createTestMetadata({ machineId, work: { templateInstance: { v: 1,
@@ -118,6 +121,10 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
     dataEncryptionKey: resource.mode === 'plain' ? null : resource.dataEncryptionKey,
     effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
       capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } }) }));
+  const roleContext = createSessionRoleContext({ readMetadata: () => metadata, readOrganization: async () => ({}),
+    readRoleSources: createRoleSourceReader({}), readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
+    readAppliedChildSelection: () => ({ status: 'applied', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+      modelId: 'fixture-model', connectedServices: null }) });
   const input = { sessionRef: { serverId: homeId, sessionId }, expectedVersion: upstream.version,
     expectedRevision: { headerVersion: 1, bodyVersion: 1 },
   };
@@ -153,11 +160,15 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
     expect(authorization.requesterAccountProjection).toBeUndefined();
     const policy = { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {
       'template.updates.apply': { approvalRequiredSurfaces: ['agent'] } } }), getAccountSettings: () => ({}) };
+    // Role reads are answered only while this Account's settings are the current ones.
+    runWithServerHttpBaseUrl(endpoint, () => publishAccountActionSettings(token, { v: 1 }));
     const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId,
       ...(resource.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
         : { mode: 'e2ee' as const, ctx: { encryptionKey: resource.dataKey, encryptionVariant: 'dataKey' as const } }),
       serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: endpoint, actionsSettingsProvider: policy,
       externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: installationId,
+      // The Session's runner has read the Account's Role changes before its Agent acts; here there are none.
+      getSessionRoleContext: () => roleContext,
     });
     const result = await runWithServerHttpBaseUrl(endpoint, () => executor.execute('template.updates.apply', input, {
       surface: 'agent', authority: 'account_automation', actionCaller: sessionActionOrigin.caller,
