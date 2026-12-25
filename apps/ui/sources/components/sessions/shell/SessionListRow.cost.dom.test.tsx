@@ -28,7 +28,7 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { storage } = await import('@/sync/domains/state/storage');
 
 const ignore = () => {};
-const overlayShared = { overlayVisible: makeMutable(0), overlayKind: makeMutable(0), overlayTop: makeMutable(0),
+const overlayShared = { overlayVisible: makeMutable(0), overlayKind: makeMutable<React.ComponentProps<typeof SessionListRow>['overlayShared']['overlayKind']['value']>(0), overlayTop: makeMutable(0),
     overlayHeight: makeMutable(0), overlayLeft: makeMutable(0), overlayRight: makeMutable(0), overlayDepth: makeMutable(0) };
 
 /**

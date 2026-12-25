@@ -289,9 +289,10 @@ describe('SessionListRowViewModelBoundary latestMessage gating (L5)', () => {
             onRegisterTreeRowBounds: NOOP, onSetTagsSessionKey: null, onTogglePinnedSessionKey: null, onUnregisterTreeRowBounds: NOOP, overlayShared: STATIC_OVERLAY,
             pinnedByKey: false, reachableSessionDisplay: undefined, resolveDropResult: RESOLVE_DROP, rowViewport: viewport, rowHeight: 64, selectedSessionId: null,
             rowTags: EMPTY_ARRAY, showPinnedServerBadge: false, showServerBadge: false, tagsEnabled: false,
-        } as unknown as Omit<React.ComponentProps<typeof SessionListRowViewModelBoundary>, 'item' | 'treeRowId'>;
+        };
+        const propsOf = (id: string) => ({ ...common, item: makeListItem(id), treeRowId: id }) as unknown as React.ComponentProps<typeof SessionListRowViewModelBoundary>;
         const screen = await renderScreen(<SessionListSurfaceDataActiveProvider dataActive>
-            {['calm', 'asking'].map(id => <SessionListRowViewModelBoundary key={id} {...common} item={makeListItem(id)} treeRowId={id} />)}
+            {['calm', 'asking'].map(id => <SessionListRowViewModelBoundary key={id} {...propsOf(id)} />)}
         </SessionListSurfaceDataActiveProvider>);
         const renders = (id: string) => capturedRowItems.get(id)?.renderCount ?? 0;
         const before = { calm: renders('calm'), asking: renders('asking') };
