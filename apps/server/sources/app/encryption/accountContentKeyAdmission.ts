@@ -280,7 +280,7 @@ async function verifyAccountPqCurrentBindingOnce(
 ): Promise<AccountPqCurrentBindingProof | null> {
     const key = createHash('sha256')
         .update(JSON.stringify([expected.homeId, expected.accountId, expected.ed25519Pk, input]))
-        .digest('latin1');
+        .digest().toString('latin1');
     const cached = verifiedPqCurrentBindings.get(key);
     if (cached) return cached;
     const proof = await verifyAccountPqCurrentBinding(input, expected);

@@ -24,7 +24,7 @@ type RestrictedMachineProofInput = Readonly<{
 
 /** Verify the exact Restricted installation and, when supplied, its first Run delivery. */
 export function verifyRestrictedMachineProof(
-    input: RestrictedMachineProofInput,
+    input: RestrictedMachineProofInput & Readonly<{ delegated?: undefined }>,
 ): Promise<MachineInstallationStoredBinding | null>;
 export function verifyRestrictedMachineProof(
     input: RestrictedMachineProofInput & Readonly<{ delegated: RestrictedArmingDelegationContextV1 }>,

@@ -391,8 +391,8 @@ function refuseExecutionAuthorizationMint(phase: string, actionId: string,
 ): ApiTokenOperationError {
     const error = new ApiTokenOperationError(code, refusal.grantReason, refusal.details, refusal.failureCause);
     const cause = refusal.cause;
-    const causeCode = cause instanceof Error && typeof (cause as { code?: unknown }).code === 'string'
-        ? (cause as { code: string }).code : undefined;
+    const causeCode = cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
+        ? cause.code : undefined;
     const issues = cause instanceof core.$ZodError
         ? cause.issues.map(issue => ({ path: issue.path.map(String).join('.'), code: issue.code })) : undefined;
     return withActionFailureDiagnostic(error, { phase, causeKind: 'access_denied' }, () => warn({

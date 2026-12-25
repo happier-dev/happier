@@ -1,5 +1,5 @@
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1 } from '@happier-dev/protocol/automations/event';
+import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -1183,7 +1183,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     type SepCandidate = Readonly<{
         item: (typeof prepared)[number];
         sourceInstanceId: string;
-        filterVersion: number | null;
+        filterVersion: NonNullable<AutomationEventTriggerDefinitionStoredPayloadV1['filter']>['v'] | null;
         overlapPolicy?: AutomationOverlapPolicyV1;
     }>;
     const candidates: SepCandidate[] = [];

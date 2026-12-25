@@ -902,7 +902,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         if ('pairingApproval' in body) {
             reply.header('Cache-Control', 'no-store');
             const { pairingApproval, ...correlation } = body;
-            let publicKey: Uint8Array;
+            let publicKey: ReturnType<typeof decodeBase64>;
             try { publicKey = decodeBase64(pairingApproval.publicKey); }
             catch { throw new ManagedMachineError('invalid_request'); }
             if (publicKey.length !== 32) throw new ManagedMachineError('invalid_request');

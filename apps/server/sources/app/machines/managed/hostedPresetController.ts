@@ -581,7 +581,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             || Buffer.from(existingGuest.installationXWingPublicKey).toString('base64url') !== verifiedRestricted.expected.installationXWingPk
             || !await (verifiedRestricted.delegated
                 ? verifyRestrictedMachineProof({ ...verifiedRestricted, delegated: verifiedRestricted.delegated, binding: existingGuest.installationBinding })
-                : verifyRestrictedMachineProof({ ...verifiedRestricted, binding: existingGuest.installationBinding })))) {
+                : verifyRestrictedMachineProof({ expected: verifiedRestricted.expected,
+                    accountMlDsa65Pk: verifiedRestricted.accountMlDsa65Pk, binding: existingGuest.installationBinding })))) {
             throw new ManagedMachineError('enrollment_retired');
         }
         const hostedBinding = hostedPlacement || privateReceipt?.kind === 'verified' ? MachineInstallationBindingV2Schema.parse(existingGuest.installationBinding) : undefined;

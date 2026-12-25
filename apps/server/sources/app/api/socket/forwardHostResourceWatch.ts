@@ -23,8 +23,8 @@ import type { ExternalActionDaemonDispatcher } from './externalActionDispatcher'
 type Continuation = NonNullable<NonNullable<Parameters<ExternalActionDaemonDispatcher>[1]>['continuation']>;
 const refused = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 
-const nativeResourceActionIds = new Set(PluginUiMachineServiceReadReferenceV1Schema.def.options
-    .map(schema => schema.shape.hostRead.def.values[0]!)
+const nativeResourceActionIds = new Set<string>(PluginUiMachineServiceReadReferenceV1Schema.def.options
+    .map(schema => schema.def.shape.hostRead.def.values[0]!)
     .map(resolvePluginUiHostReadActionIdV1));
 
 /** The mint admitted the Action. Bind that proof to this Account's live socket and exact watch receiver. */
