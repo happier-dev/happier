@@ -248,9 +248,7 @@ const ANTIGRAVITY_CORE: AgentCoreConfig = {
     permissions: {
         promptProtocol: 'codexDecision',
         permissionModeMapping: {
-  "default": [
-    "default"
-  ],
+  "default": null,
   "plan": "plan",
   "read-only": "default",
   "safe-yolo": [
@@ -688,9 +686,7 @@ const DEVIN_CORE: AgentCoreConfig = {
     permissions: {
         promptProtocol: 'codexDecision',
         permissionModeMapping: {
-  "default": [
-    "ask"
-  ],
+  "default": null,
   "plan": "plan",
   "read-only": "ask",
   "safe-yolo": "smart",
@@ -747,7 +743,7 @@ const FX_CORE: AgentCoreConfig = {
     permissions: {
         promptProtocol: 'codexDecision',
         permissionModeMapping: {
-  "default": "ask",
+  "default": "auto",
   "plan": "ask",
   "read-only": "ask",
   "safe-yolo": "auto",
@@ -804,7 +800,10 @@ const DROID_CORE: AgentCoreConfig = {
     permissions: {
         promptProtocol: 'codexDecision',
         permissionModeMapping: {
-  "default": "normal",
+  "default": [
+    "auto-medium",
+    "auto-low"
+  ],
   "plan": "spec",
   "read-only": "normal",
   "safe-yolo": [
@@ -868,7 +867,7 @@ const CODEBUDDY_CORE: AgentCoreConfig = {
     permissions: {
         promptProtocol: 'codexDecision',
         permissionModeMapping: {
-  "default": "default",
+  "default": null,
   "plan": "plan",
   "read-only": "dontAsk",
   "safe-yolo": "auto",
