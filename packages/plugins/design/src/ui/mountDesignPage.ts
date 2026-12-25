@@ -522,6 +522,10 @@ export async function mountDesignPage(context: RenderContext) {
                 element: selected,
                 opened,
                 repoProjectName: projectForRepo(ref)?.name,
+                watchReturn: listener => {
+                    onPanelActive = listener;
+                    return () => { if (onPanelActive === listener) onPanelActive = undefined; };
+                },
                 openRepoFile: () => hostApi.openResource({
                     kind: 'workspace_file', workspaceId: ref.workspaceId, machineId: ref.machineId, path: ref.path, viewer: 'text',
                 }, options),

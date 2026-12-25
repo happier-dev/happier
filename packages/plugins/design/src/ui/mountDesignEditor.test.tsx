@@ -634,7 +634,7 @@ describe('hosted Design editor mounted observation', () => {
         const ref = { kind: 'repo', machineId: 'desk', workspaceId: 'site', path: '.happier/designs/pricing/work.json' } as const;
         let token = 'blue';
         const linked = () => ({ repoSaveBasis: { manifestHash: 'a'.repeat(64), files: { 'frames/pricing.html': 'b'.repeat(64) },
-            systemFiles: { 'tokens.css': (token === 'blue' ? 'c' : 'd').repeat(64) } },
+            systemFiles: { 'tokens.css': ({ blue: 'c', green: 'd' }[token] ?? 'e').repeat(64) } },
             repoTokenModes: [{ id: 'light', name: 'Light', kind: 'light' as const, tokens: { '--sc-checkout-ink': token } }] });
         const executeAction = vi.fn(async (id: string) => {
             if (id === DESIGN_ACTION_IDS.read) return { ref, title: 'Pricing', header: { title: 'Pricing', kind: work.kind },
@@ -649,8 +649,9 @@ describe('hosted Design editor mounted observation', () => {
             host.remove();
             vi.unstubAllGlobals();
         });
+        let comeBack: (() => void) | undefined;
         await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
-            serverId: 'home', chrome: 'studio', onStatus() {},
+            serverId: 'home', chrome: 'studio', onStatus() {}, watchReturn: listener => { comeBack = listener; return () => {}; },
             opened: { ref, work, title: 'Pricing', canEdit: true, diagnostics: [],
                 breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [] }, ...linked() },
         }); });
@@ -670,6 +671,10 @@ describe('hosted Design editor mounted observation', () => {
         await click('Refresh checkout');
         expect(drawnToken()).toBe('green');
         expect(host.textContent).toContain('--sc-checkout-ink: green');
+        // Somebody pulled while another tab was in front: coming back shows the checkout as it is now.
+        token = 'red';
+        await act(async () => comeBack?.());
+        expect(drawnToken()).toBe('red');
     });
 
     it.each(['with a headline', 'without text', 'with three slides after a managed-render refusal'])('sends a checked image from a Work %s to Composer for accessible publication', async (scene) => {
@@ -1985,7 +1990,7 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => acknowledgeReply!());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.reply', {
             artifactId: 'preview-1', shareId: 'share-1', comment: { localId: expect.any(String), replyTo: 'c1',
-                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }, expect.objectContaining({ t: 'expression', attachment: expect.objectContaining({ value: sticker }) })], publicReview: { name: 'Mika Tanaka' } } } },
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle. ' }, expect.objectContaining({ t: 'expression', attachment: expect.objectContaining({ value: sticker }) })], publicReview: { name: 'Mika Tanaka' } } } },
         }, expect.anything());
         expect(composer.value).toBe('');
         expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
@@ -2752,7 +2757,7 @@ describe('hosted Studio parity', () => {
             const firstPrepared = DiscussionReplyInputV1Schema.parse(retries[0]![1]);
             expect(firstPrepared.mentionedSessionIds ?? []).toEqual([]);
             expect(firstPrepared.content).toMatchObject({ kind: 'canvas_node_comment', content: { v: 1, parts: [
-                { t: 'text', text: 'Raise contrast.' }, { t: 'expression', attachment: { value: sticker } },
+                { t: 'text', text: 'Raise contrast. ' }, { t: 'expression', attachment: { value: sticker } },
             ] } });
             for (const [, request] of retries) expect(DiscussionReplyInputV1Schema.parse(request)).toEqual(firstPrepared);
             const field = thread.querySelector<HTMLTextAreaElement>('textarea')!;

@@ -219,6 +219,8 @@ export type DesignEditorMountInput = Readonly<{
     onInvalidated: () => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
+  /** The page is in front again after another tab or page was; returns the unsubscribe. */
+  watchReturn?(listener: () => void): () => void;
   /** Follow this Work's own saved revision, so a change made elsewhere arrives while the Work is open. */
   watchRevision?(
     artifactId: string,
@@ -2633,6 +2635,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
+  /** Coming back to a design in a repository shows its files as they are now: a pull or an agent may have changed them. */
+  async function followCheckout() {
+    const settled = () => root && !input.signal.aborted && repo && !repo.refreshing && !repo.failure
+      && !writes && work === committed && !restoredCheckoutDraft();
+    if (!repo || !settled()) return;
+    const { ref, basis } = repo;
+    const current = await readRepoDesignEditor(input.executeAction, ref, input.signal);
+    if (!settled() || repo.basis !== basis || pluginJsonValuesEqual(basis, current.repoSaveBasis)) return;
+    installRepoWork(current);
+    work = current.work;
+    observeLibraries();
+    render();
+  }
+
   function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string) {
     if (!repo) return;
     layerHistory.invalidate(entry => Boolean(repo.failure) || historyLost(entry, committed, current.work, acceptedFrameId));
@@ -3579,7 +3595,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!observationSignal.aborted) await presentActionFailure(error, say('plugins.design.ui.couldNotOpenSideChat', 'Could not open Side Chat.'));
     }
   })();
+  // The files stay as shown when this read fails; saving or Refresh then names the reason.
+  const stopReturn = repo ? input.watchReturn?.(() => { void followCheckout().catch(() => undefined); }) : undefined;
   return () => {
+    stopReturn?.();
     unsubscribeAppearance?.();
     observationLifetime.abort();
     actionResults?.dispose();
