@@ -23,7 +23,7 @@ import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '../identity/
 import { readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
 import { isCurrentUiContextActionId } from './actionIds.js';
 import { resolveVoiceActionRoute, VOICE_ACTION_EXECUTE_TOOL_NAME } from '../voice/actions.js';
-import { listActionSpecMcpToolBindings, PublicActionIdSchema } from './actionSpecs.js';
+import { listActionSpecMcpToolBindings, listVoicePromptHotPathSpecs, PublicActionIdSchema } from './actionSpecs.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { prepareExternalActionResponseEnvelopeV1 } from './externalActionApi.js';
 import { compileProtocolJsonSchema } from '../plugins/actions/jsonSchemaCompiler.js';
@@ -60,18 +60,19 @@ describe('actionCatalog action-definition adapter', () => {
       const executor = createActionExecutor({});
       const scope = { surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation' } as const;
       const search = (query: string) => executor.execute('action.spec.search', { query, purpose }, scope);
-      const push = 'scm.remote.push';
-      expect(await search(push)).toMatchObject({ ok: true, result: { actionSpecs:
-        expect.not.arrayContaining([expect.objectContaining({ id: push })]),
+      // A person changes a remote's address on the page; Voice has no way to it.
+      const setUrl = 'scm.remote.setUrl';
+      expect(await search(setUrl)).toMatchObject({ ok: true, result: { actionSpecs:
+        expect.not.arrayContaining([expect.objectContaining({ id: setUrl })]),
       } });
       expect(await search('file.view.get')).toMatchObject({ ok: true, result: { actionSpecs:
         expect.arrayContaining([expect.objectContaining({ id: 'file.view.get' })]),
       } });
-      expect(searchSerializedActionSpecsForSurface({ ...scope, purpose, query: push }))
-        .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: push })]));
-      expect(await executor.execute('action.spec.search', { query: push, purpose }, { surface: 'ui' }))
+      expect(searchSerializedActionSpecsForSurface({ ...scope, purpose, query: setUrl }))
+        .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: setUrl })]));
+      expect(await executor.execute('action.spec.search', { query: setUrl, purpose }, { surface: 'ui' }))
         .toMatchObject({ ok: true, result: { actionSpecs:
-          expect.arrayContaining([expect.objectContaining({ id: push })]),
+          expect.arrayContaining([expect.objectContaining({ id: setUrl })]),
         } });
     },
   );
@@ -97,6 +98,14 @@ describe('actionCatalog action-definition adapter', () => {
       dispatch: currentUi.map(() => ({ named: false, generic: false })),
     });
   });
+
+  it.each([['scm.commit.create', 'commitChanges'], ['scm.remote.push', 'pushCommits']] as const)(
+    'gives %s its own tool in a call, and only where the call knows the repository', (id, toolName) => {
+      expect(listVoicePromptHotPathSpecs().map(spec => spec.id)).toContain(id);
+      const route = (transport: 'named_only' | 'mounted_client') => resolveVoiceActionRoute(toolName, { message: 'Fix' }, transport);
+      expect(route('mounted_client').ok).toBe(true);
+      expect(route('named_only').ok).toBe(false);
+    });
 
   it('publishes the implicit Notify destination and explains it to Workflow authors', async () => {
     const id = NOTIFICATION_NOTIFY_ME_ACTION_ID;

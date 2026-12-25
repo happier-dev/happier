@@ -159,7 +159,7 @@ function defineScmActionSpec<
   TOutput extends z.ZodMiniType,
 >(spec: Omit<ScmActionSpecDefinition<TId, TInput, TOutput>, 'outputSchema'> & { outputSchema: TOutput }): ScmActionSpecDefinition<TId, TInput, TOutput> {
   return { executionPlacement: 'machine', ...spec,
-    // `surfaces.voice` alone decides. A call finds these by search, so they add nothing to what it starts with.
+    // `surfaces.voice` alone decides. A call finds these by search; commit and push are said so often that they have their own tool.
     ...(spec.surfaces.voice && !spec.bindings?.voiceClientToolName ? { bindings: { ...spec.bindings, voiceActionById: 'mounted_client' as const } } : {}),
     // The native owner may refuse before Git runs: operation-specific result fields
     // (publication evidence, per-file results) do not exist at that boundary.
@@ -478,11 +478,12 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     examples: { voice: { argsExample: '{"message":"Fix the login button","scope":{"kind":"all-pending"}}' } },
     workspaceWrite: true,
     title: 'Commit create',
-    description: 'Commit create in the explicitly selected source-control repository.',
+    description: 'Commit changes in the selected source-control repository. In Voice this is what "commit" means: use scope {"kind":"all-pending"} unless the person chooses files, and write a short message yourself when they give none. "Tell it to commit" is a message to the Session instead.',
+    prompting: { voiceHotPath: true },
     safety: 'danger',
     approvalPolicy: { uiConfirmation: 'direct' },
     placements: [],
-    bindings: { rpcMethod: 'scm.commit.create' },
+    bindings: { rpcMethod: 'scm.commit.create', voiceClientToolName: 'commitChanges', voiceActionById: 'mounted_client' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'write', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
     inputSchema: ScmCommitCreateActionInputSchema,
@@ -1064,12 +1065,13 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     examples: { voice: { argsExample: '{}' } },
     workspaceWrite: true,
     title: 'Push commits',
-    description: 'Remote push in the explicitly selected source-control repository.',
+    description: 'Push the commits of the selected source-control repository to its remote. In Voice this is what "push" means: give no remote or branch unless the person names one. "Ask it to push" is a message to the Session instead.',
+    prompting: { voiceHotPath: true },
     safety: 'danger',
     approvalPolicy: { uiConfirmation: 'direct', uiConfirmationForInput: isScmRemoteForcePush },
     approvalPresentation: { summary: describeScmRemotePushApprovalSummary, scmRepository: 'pushes', technicalInputPaths: ['pushMode', 'expectedRemoteOid'] },
     placements: [],
-    bindings: { rpcMethod: 'scm.remote.push' },
+    bindings: { rpcMethod: 'scm.remote.push', voiceClientToolName: 'pushCommits', voiceActionById: 'mounted_client' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'external', changesAccount: false, hostingCredentials: true, localRepository: 'write',
     inputSchema: ScmRemotePushActionInputSchema,

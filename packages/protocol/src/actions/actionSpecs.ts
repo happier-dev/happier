@@ -2429,9 +2429,10 @@ function resolveVoiceActionDisposition(
   transport: VoiceActionTransport,
 ): 'named' | 'by_id' | undefined {
   if (!spec.surfaces.voice) return undefined;
-  if (transport === 'named_only' && isCurrentUiContextActionId(spec.id)) return undefined;
+  // An Action that needs the mounted client has no target without it, whatever its tool is called.
+  if (transport === 'named_only' && (isCurrentUiContextActionId(spec.id) || spec.bindings?.voiceActionById)) return undefined;
   if (spec.bindings?.voiceClientToolName) return 'named';
-  if (transport === 'mounted_client' && spec.bindings?.voiceActionById) return 'by_id';
+  if (spec.bindings?.voiceActionById) return 'by_id';
   return undefined;
 }
 

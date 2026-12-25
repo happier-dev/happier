@@ -605,6 +605,18 @@ describe('What Voice asks aloud before it does something', () => {
             const place = () => `in ${gitOnMachine.folder.split('/').at(-1)!}`;
             const commitAll = { message: 'Fix the login button', scope: { kind: 'all-pending' } };
 
+            it('commits and pushes with their own tools, read back like any other', async () => {
+                git_('remote', 'add', 'origin', remote);
+                await begin(shares, SESSION);
+                call.speakExactWords();
+                expect(await call.calls('commitChanges', commitAll)).toMatchObject({ status: 'success' });
+                expect(git_('log', '-1', '--format=%s')).toBe('Fix the login button');
+                expect(await call.calls('pushCommits', { remote: 'origin', branch: 'main' })).toMatchObject({ status: 'success' });
+                expect(git_('ls-remote', 'origin', 'refs/heads/main')).toContain(git_('rev-parse', 'HEAD'));
+                expect(call.readBacks).toHaveLength(2);
+                expect(call.requests()).toEqual([]);
+            });
+
             it('reads back how many files it commits, the branch and the repository, and only then commits', async () => {
                 git_('checkout', '-b', 'fix/login/button');
                 writeFileSync(join(gitOnMachine.folder, 'pay.txt'), 'new\n');
