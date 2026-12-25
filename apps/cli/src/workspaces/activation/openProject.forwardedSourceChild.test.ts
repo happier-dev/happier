@@ -210,17 +210,21 @@ describe('openProject as a forwarded session_project_files_source child on Boat'
       encryptionMode: 'plain',
       logger: () => {},
       authorizeRequest: request => authorizeMachineRpcRequest(request, boundary),
-      prepareRequesterAccountContext: async req => await prepareRequesterAccountActionContext({
-        ...req,
-        machineId: 'boat',
-        installationId: boatInstallationId,
-        installationPrivateKey: boatKey.secretKey,
-        serverId: homeId,
-        serverIdentityId: homeId,
-        serverHttpBaseUrl: 'https://home.invalid',
-        isCurrent: async () => true,
-        createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'forbidden', error: 'forbidden' }) }),
-      }),
+      prepareRequesterAccountContext: async req => {
+        if (!req.purpose) throw new Error('Expected a purpose for the forwarded requester');
+        return await prepareRequesterAccountActionContext({
+          ...req,
+          purpose: req.purpose,
+          machineId: 'boat',
+          installationId: boatInstallationId,
+          installationPrivateKey: boatKey.secretKey,
+          serverId: homeId,
+          serverIdentityId: homeId,
+          serverHttpBaseUrl: 'https://home.invalid',
+          isCurrent: async () => true,
+          createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'forbidden', error: 'forbidden' }) }),
+        });
+      },
     });
     let handlerCalls = 0;
     rpc.registerHandler(RPC_METHODS.PROJECTS_OPEN, async (rawParams, context) => {

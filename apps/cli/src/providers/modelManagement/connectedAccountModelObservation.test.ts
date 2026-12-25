@@ -64,7 +64,11 @@ it.each([
     resolveSelection: purposes.resolveBindingIntentSelection,
     request: { machineId: 'machine', connectedAccountTarget: { kind: 'account', account }, sourceCatalog: true },
   });
-  const admitted = projectCurrentProviderSourceModelCatalogs(result.groups);
+  const currentGroups = result.groups.map(group => {
+    if (!group.sourceRevision) throw new Error('Expected an observed source catalog revision');
+    return { ...group, sourceRevision: group.sourceRevision };
+  });
+  const admitted = projectCurrentProviderSourceModelCatalogs(currentGroups);
   const descriptors = admitted.catalogs.flatMap(catalog => catalog.rows.map(row => row.descriptor));
   expect(descriptors.map(descriptor => descriptor.id)).toEqual([gatewayModelId, gatewayModelId, gatewayModelId]);
   for (const descriptor of descriptors) {

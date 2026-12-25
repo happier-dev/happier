@@ -6,6 +6,7 @@ import { request as httpRequest } from 'node:http';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { projectSocketRpcTargetAcknowledgementV1, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createRequestOrigin, encodeRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 // Isolated Happier home: descriptors are written under the active server directory.
@@ -711,7 +712,9 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         readSessionActionRpcOrigin: () => { throw new Error('unexpected readSessionActionRpcOrigin'); },
         resolveServerRequestHeaders: () => null,
         resolveTransportForSession: async () => ({
-          ok: true as const, sessionId: SESSION, mode: 'e2ee' as const, ctx, rawSession: { agentState: null },
+          ok: true, sessionId: SESSION, mode: 'e2ee', ctx,
+          rawSession: createSessionRecordFixture({ id: SESSION, encryptionMode: 'e2ee' }),
+          accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }),
         }),
         resumeInactiveSessionTransport: async () => ({ ok: true as const }),
         withProjectHome: async fn => await fn(),

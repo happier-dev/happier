@@ -179,11 +179,22 @@ describe('Rank 7 Phase 1 — WorkspaceSyncExecutionRegistry', () => {
     const execution = makePrivateExecution({
       retainRelationship,
       release,
-      managedTarget: { workspace: managedWorkspace } as WorkspaceSyncPrivateExecution['managedTarget'],
+      managedTarget: {
+        workspace: managedWorkspace,
+        open: async () => { throw new Error('Registry indexing should not open a Machine'); },
+        close: async () => {},
+      },
       getSnapshot: () => ({
         workspaceRefs: [makeHostWorkspaceRef({ id: 'ws-alpha' }), managedWorkspace],
         relationships: [],
-      }) as ReturnType<NonNullable<WorkspaceSyncPrivateExecution['getSnapshot']>>,
+        accountMode: 'plain',
+        source: 'network',
+        rows: [],
+        organizations: [],
+        graphRevision: 'absent',
+        loadedAtMs: 0,
+        scopeKey: 'acct-1',
+      }),
     });
     const input = makeHandoffInput({
       operationId: 'op-managed',
@@ -239,9 +250,9 @@ describe('Rank 7 Phase 1 — WorkspaceSyncExecutionRegistry', () => {
       accountRowsCustody: sharedCustody,
       managedTarget: {
         workspace: managedTarget,
-        open: vi.fn(async () => ({ native: {} as PrivateProjectNativeSync })),
-        close: vi.fn(async () => undefined),
-      } as WorkspaceSyncPrivateExecution['managedTarget'],
+        open: async () => { throw new Error('Registry lookup should not open a Machine'); },
+        close: async () => {},
+      },
     });
     const execB = makePrivateExecution({ accountRowsCustody: sharedCustody });
 

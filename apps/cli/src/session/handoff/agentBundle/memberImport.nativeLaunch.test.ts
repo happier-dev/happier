@@ -1,3 +1,4 @@
+import type { BufferEncodingOption, EncodingOption, PathLike } from 'node:fs';
 import { access, mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -39,18 +40,26 @@ const memberCli = '/opt/happier-member/current/happier';
 let onStagedBundleRead: (() => void) | undefined;
 /** The one user everybody's Agents run as, when this computer has no users of their own for people. */
 let sharedUserHome: string | undefined;
-let projectExportPath: ((path: unknown) => unknown) | undefined;
-let projectExportRealpath: ((path: unknown) => unknown) | undefined;
+let projectExportPath: ((path: PathLike) => PathLike) | undefined;
+let projectExportRealpath: ((path: string) => string) | undefined;
 
 function restrictExportReads(actual: typeof import('node:fs/promises'), filesystem = actual): typeof actual {
-  const project = (path: unknown) => projectExportPath?.(path) ?? path;
+  const project = (path: PathLike) => projectExportPath?.(path) ?? path;
+  function realpath(path: PathLike, options?: EncodingOption): Promise<string>;
+  function realpath(path: PathLike, options: BufferEncodingOption): Promise<Buffer>;
+  function realpath(path: PathLike, options?: EncodingOption | BufferEncodingOption): Promise<string | Buffer>;
+  async function realpath(path: PathLike, options?: EncodingOption | BufferEncodingOption): Promise<string | Buffer> {
+    const encoding = typeof options === 'string' ? options : options?.encoding;
+    if (!projectExportPath) return filesystem.realpath(path, options);
+    if (encoding === 'buffer') return actual.realpath(project(path), 'buffer');
+    const physical = await actual.realpath(project(path), encoding);
+    return projectExportRealpath?.(physical) ?? physical;
+  }
   return {
     ...filesystem,
-    realpath: (async (path, ...args) => projectExportPath
-      ? projectExportRealpath?.(await actual.realpath(project(path) as string, ...args))
-      : filesystem.realpath(path, ...args)) as typeof actual.realpath,
-    stat: ((path, ...args) => filesystem.stat(project(path) as string, ...args)) as typeof actual.stat,
-    lstat: ((path, ...args) => filesystem.lstat(project(path) as string, ...args)) as typeof actual.lstat,
+    realpath,
+    stat: ((path, ...args) => filesystem.stat(project(path), ...args)) as typeof actual.stat,
+    lstat: ((path, ...args) => filesystem.lstat(project(path), ...args)) as typeof actual.lstat,
   };
 }
 
@@ -206,7 +215,7 @@ it.skipIf(process.platform !== 'linux').each(['own', 'native home', 'other membe
       const nativeFs: typeof import('node:fs/promises') = createRequire(import.meta.url)('node:fs/promises');
       const { realpath: originalRealpath, stat: originalStat, lstat: originalLstat } = nativeFs;
       const denied = () => Object.assign(new Error('Permission denied traversing member home'), { code: 'EACCES' });
-      projectExportPath = (path: unknown) => {
+      projectExportPath = path => {
         const value = String(path);
         const isUnder = (home: string) => value === home || value.startsWith(`${home}/`);
         if (isUnder(otherHome)) throw denied();
@@ -217,7 +226,7 @@ it.skipIf(process.platform !== 'linux').each(['own', 'native home', 'other membe
         }
         return memberHome + value.slice(daemon.home.length);
       };
-      projectExportRealpath = physical => typeof physical === 'string' && (physical === memberHome || physical.startsWith(`${memberHome}/`))
+      projectExportRealpath = physical => physical === memberHome || physical.startsWith(`${memberHome}/`)
         ? daemon.home + physical.slice(memberHome.length) : physical;
       Object.assign(nativeFs, restrictExportReads({ ...nativeFs }));
       syncBuiltinESMExports();
