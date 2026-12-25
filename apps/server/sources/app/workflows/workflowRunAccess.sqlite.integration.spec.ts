@@ -1136,6 +1136,12 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await expect(inTx(tx => resolveWorkflowRunAdmissionVisibilityInTx(tx, { ...input,
             authentication: { ...authentication, authenticationEvidence: [] },
         }))).rejects.toMatchObject({ code: "run_access_denied" });
+        // The member's own computer, connected with that sign-in, starts and reads it with no person present.
+        const byComputer = (evidence: typeof authentication.authenticationEvidence) => inTx(tx => resolveWorkflowRunAdmissionVisibilityInTx(tx, { ...input,
+            authentication: { ...authentication, authenticationAuthority: "account_automation", authenticationEvidence: evidence },
+            artifactAuthentication: { env: authentication.env, authority: "account_automation", authenticationEvidence: evidence } }));
+        expect(await byComputer(authentication.authenticationEvidence)).toBe(f.team.id);
+        await expect(byComputer([])).rejects.toMatchObject({ code: "run_access_denied" });
         // The HTTP authentication boundary stamps these verified facts; no body field supplies them.
         for (const [name, value] of Object.entries(authentication.env)) vi.stubEnv(name, value);
         try {

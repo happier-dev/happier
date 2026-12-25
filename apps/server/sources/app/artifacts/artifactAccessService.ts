@@ -154,7 +154,7 @@ export async function readArtifactPresenceViewersInTx(tx: Tx, input: Readonly<{
         const teamCredentialRefused = ownerTeam?.authenticationPolicy != null && !(await resolveQualifiedSessionTeamIdsInTx(tx, {
             teams: [ownerTeam], accountIds, authentication: backgroundDeliveryAuthentication(),
         })).has(ownerTeam.id);
-        const accessFacts = teamCredentialRefused ? { ...facts, ownerTeamCredentialRefused: 'unavailable' as const } : facts;
+        const accessFacts = teamCredentialRefused ? { ...facts, teamCredentialsRefused: new Map([[ownerTeam.id, 'unavailable' as const]]) } : facts;
         const recipientEnvelopes = new Map(row.keyEnvelopes.map(envelope => [envelope.recipientAccountId, envelope]));
         const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx,
             row.keyEnvelopes.filter(artifactEnvelopeUsesAccountRecipient).map(envelope => envelope.recipientAccountId));
@@ -500,7 +500,7 @@ export interface ArtifactForCaller {
 type ArtifactReadFailure = Readonly<{
     ok: false; error: "artifact_not_found" | "artifact_content_unavailable"; ownerAccountId?: string | null;
     reason?: typeof PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 | 'plain_account';
-    /** The caller's own Team that owns the Artifact and only asks for its sign-in. */
+    /** The caller's own Team that owns or shares the Artifact and only asks for its sign-in. */
     signInTeamId?: string;
 }>;
 function artifactWithheld(facts: Parameters<typeof resolveArtifactSignInTeamIdFromFacts>[0], actorAccountId: string): ArtifactReadFailure {

@@ -274,7 +274,7 @@ const ArtifactReadBatchRefusalV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: z.string().check(z.minLength(1)), ok: z.literal(false), error: ArtifactAccessErrorCodeV1Schema,
   status: z.union([z.literal(400), z.literal(403), z.literal(404), z.literal(409), z.literal(500)]),
   retryable: z.boolean(),
-  /** Beside `artifact_not_found`: the caller's own Team that owns it and only asks for its sign-in. */
+  /** Beside `artifact_not_found`: the caller's own Team that owns or shares it and only asks for its sign-in. */
   signInTeamId: z.optional(z.string()),
 }));
 /** Sharing and write-exposure facts from the same snapshot as the exact read. */

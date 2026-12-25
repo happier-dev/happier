@@ -13,14 +13,14 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { resolveTeamMembershipCapabilitiesV1 } from '@/app/teams/capabilities';
 import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx } from '@/app/teams/actorContext';
 import { isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
-import { resourceGrantAccessSqlPredicate, resourceGrantMembershipSqlPredicate, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts, resolveResourceGrantContributedAccessFromFacts, resolveResourceGrantTeamIdsFromFacts, resolveResourceGrantAudienceFromFacts, resolveResourceGrantContributedAudienceLevelsFromFacts, resolveResourceGrantAudienceLevelsFromFacts, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
+import { resourceGrantAccessSqlPredicate, resourceGrantMembershipSqlPredicate, resolveResourceGrantAccessFromFacts, resolveResourceGrantContributedAccessFromFacts, resolveResourceGrantTeamIdsFromFacts, resolveResourceGrantAudienceFromFacts, resolveResourceGrantContributedAudienceLevelsFromFacts, resolveResourceGrantAudienceLevelsFromFacts, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
 import { withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
-import { artifactFolderAccessSqlPredicate, artifactFolderInheritedGrants, readArtifactSharedFolderPathsInTx, type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
+import { artifactFolderAccessSqlPredicate, artifactFolderInheritedGrants, artifactGrantRelationsSelect, readArtifactSharedFolderPathsInTx, type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 
 export function artifactAccessFactsSelect(actorAccountId?: string | readonly string[]) {
     return { ...artifactAudienceFactsSelect(actorAccountId), account: { select: { encryptionMode: true } } } as const;
@@ -31,7 +31,7 @@ function artifactAudienceFactsSelect(actorAccountId?: string | readonly string[]
         : typeof actorAccountId === 'string' ? actorAccountId : { in: [...actorAccountId] };
     return { id: true, kind: true, accountId: true, ownerTeamId: true, teamEncryptionMode: true, sharedFolderId: true,
         ownerTeam: { select: artifactOwnerTeamSelect(accountId) },
-        ...resourceGrantRelationsSelect(actorAccountId) } as const;
+        grants: artifactGrantRelationsSelect(actorAccountId) } as const;
 }
 
 function artifactOwnerTeamSelect(accountId?: string | { in: string[] }) {
@@ -153,10 +153,10 @@ async function readArtifactAccessFactsBatchInTx(tx: Tx, artifactIds: readonly st
     return tx.artifact.findMany({ where: { id: { in: [...artifactIds] }, ...artifactVisibleWhere }, select: artifactAccessFactsSelect(actorAccountId) });
 }
 
-/** What keeps this credential out of the owner Team: its sign-in, or no usable way to sign in. */
-type OwnerTeamCredentialRefusal = 'authentication_required' | 'unavailable';
+/** What keeps this credential out of a Team: its sign-in, or no usable way to sign in. */
+type TeamCredentialRefusal = 'authentication_required' | 'unavailable';
 export type StoredArtifactAccessFacts = Awaited<ReturnType<typeof readArtifactAccessFactsBatchInTx>>[number];
-export type ArtifactAccessFacts = StoredArtifactAudienceFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true; folderPath?: ArtifactSharedFolderPath; ownerTeamCredentialRefused?: OwnerTeamCredentialRefusal }>;
+export type ArtifactAccessFacts = StoredArtifactAudienceFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true; folderPath?: ArtifactSharedFolderPath; teamCredentialsRefused?: ReadonlyMap<string, TeamCredentialRefusal> }>;
 
 /** Artifact ownership is an XOR persisted on the row, not a creator or grant fact. */
 export type ArtifactAccess = Readonly<{
@@ -233,8 +233,22 @@ export function resolveArtifactProvenanceRecipientAccountIdsFromFacts(
         .filter(recipient => recipient.canReadProvenance).map(recipient => recipient.accountId));
 }
 
+/** The caller's own view: a Team that refuses their credential opens nothing to them, nor does its Group. Audiences keep every grant. */
+function withoutRefusedTeamGrants(row: ArtifactAccessFacts): ArtifactAccessFacts {
+    const refused = row.teamCredentialsRefused;
+    if (!refused) return row;
+    const opens = (grant: ArtifactAccessFacts['grants'][number]) => {
+        const teamId = grant.teamId ?? grant.teamGroup?.team.id;
+        return teamId === undefined || !refused.has(teamId);
+    };
+    const openFolder = (folder: ArtifactSharedFolderPath[number]) => ({ ...folder, grants: folder.grants.filter(opens) });
+    const [folder, ...ancestors] = row.folderPath ?? [];
+    return { ...row, grants: row.grants.filter(opens), ...(folder ? { folderPath: [openFolder(folder), ...ancestors.map(openFolder)] } : {}) };
+}
+
 /** One owner decision for every Artifact reader; generic resource grants remain content-only. */
-export function resolveArtifactAccessFromFacts(row: ArtifactAccessFacts, actorAccountId: string): ArtifactAccess | null {
+export function resolveArtifactAccessFromFacts(facts: ArtifactAccessFacts, actorAccountId: string): ArtifactAccess | null {
+    const row = withoutRefusedTeamGrants(facts);
     const owner = resolveArtifactOwnerFromFacts(row);
     if (!owner) return null;
     if (owner.kind === 'account') {
@@ -242,7 +256,7 @@ export function resolveArtifactAccessFromFacts(row: ArtifactAccessFacts, actorAc
         return access ? { owner, ownerAccountId: owner.accountId, level: access.level, encryptionMode: access.encryptionMode,
             canManageGrants: access.level === 'owner' || access.level === 'admin', canDelete: access.level === 'owner' } : null;
     }
-    const membership = row.ownerTeamCredentialRefused ? null : resolveArtifactOwnerTeamMembership(row, actorAccountId);
+    const membership = row.teamCredentialsRefused?.has(owner.teamId) ? null : resolveArtifactOwnerTeamMembership(row, actorAccountId);
     const contributed = resolveResourceGrantContributedAccessFromFacts(artifactGrantContributionFacts(row), actorAccountId);
     if (!membership && !contributed) return null;
     const manager = membership?.capabilities.manageSettings === true;
@@ -251,10 +265,12 @@ export function resolveArtifactAccessFromFacts(row: ArtifactAccessFacts, actorAc
         canManageGrants: manager, canDelete: manager };
 }
 
-/** The owner Team that opens this Artifact to the caller, an active member, once they use its sign-in. */
+/** The caller's own Team, owning or sharing this Artifact, that opens it once they use its sign-in. */
 export function resolveArtifactSignInTeamIdFromFacts(row: ArtifactAccessFacts, actorAccountId: string): string | undefined {
-    return row.ownerTeamCredentialRefused === 'authentication_required' && resolveArtifactOwnerTeamMembership(row, actorAccountId)
-        ? row.ownerTeamId ?? undefined : undefined;
+    const refused = row.teamCredentialsRefused;
+    return refused && [...refused].find(([teamId, refusal]) => refusal === 'authentication_required' && resolveArtifactAccessFromFacts({
+        ...row, teamCredentialsRefused: new Map([...refused].filter(([id]) => id !== teamId)),
+    }, actorAccountId))?.[0];
 }
 
 /**
@@ -264,8 +280,8 @@ export function resolveArtifactSignInTeamIdFromFacts(row: ArtifactAccessFacts, a
 export function resolveArtifactMemberTeamIdsFromFacts(row: ArtifactAccessFacts, actorAccountId: string): string[] {
     const owner = resolveArtifactOwnerFromFacts(row);
     if (owner?.kind !== 'team') return [];
-    return [...(!row.ownerTeamCredentialRefused && resolveArtifactOwnerTeamMembership(row, actorAccountId) ? [owner.teamId] : []),
-        ...resolveResourceGrantTeamIdsFromFacts(projectResourceGrantRows(row.grants), actorAccountId)];
+    return [...(!row.teamCredentialsRefused?.has(owner.teamId) && resolveArtifactOwnerTeamMembership(row, actorAccountId) ? [owner.teamId] : []),
+        ...resolveResourceGrantTeamIdsFromFacts(projectResourceGrantRows(withoutRefusedTeamGrants(row).grants), actorAccountId)];
 }
 
 /** Link receipt custody uses this same folder enrichment before adding Source readers. */
@@ -287,22 +303,26 @@ export function artifactEnvelopeUsesAccountRecipient(key: Readonly<{
 }
 
 /**
- * Qualify the caller's Team owner arm from retained membership facts. This can
- * also run on an audience capture that has already loaded every recipient.
+ * Qualify the caller's credential for each of their Teams that owns or shares these rows, from retained
+ * membership facts. This can also run on an audience capture that has already loaded every recipient.
  */
-export async function qualifyArtifactTeamOwnerRowsInTx<Row extends StoredArtifactAudienceFacts>(
+export async function qualifyArtifactTeamOwnerRowsInTx<Row extends StoredArtifactAudienceFacts & Pick<ArtifactAccessFacts, 'folderPath'>>(
     tx: Tx, rows: readonly Row[], actorAccountId?: string, authentication?: SessionAccessAuthentication,
-): Promise<Array<Row & { ownerTeamCredentialRefused?: OwnerTeamCredentialRefusal }>> {
-    const teams = actorAccountId ? rows.flatMap(row => row.ownerTeam?.authenticationPolicy != null
-        && row.ownerTeam.memberships.some(member => member.accountId === actorAccountId) ? [row.ownerTeam] : []) : [];
-    if (!actorAccountId || teams.length === 0) return [...rows];
+): Promise<Array<Row & Pick<ArtifactAccessFacts, 'teamCredentialsRefused'>>> {
+    const isCaller = (member: { accountId: string }) => member.accountId === actorAccountId;
+    const teams = new Map((actorAccountId ? rows : []).filter(row => row.accountId !== actorAccountId).flatMap(row => [
+        ...(row.ownerTeam?.memberships.some(isCaller) ? [row.ownerTeam] : []),
+        // Server-side work that brings no request credential keeps what a Team shares; its own Artifacts stay closed.
+        ...(authentication === undefined ? [] : [...row.grants, ...(row.folderPath ?? []).flatMap(folder => folder.grants)].flatMap(grant =>
+            grant.team?.memberships.some(isCaller) ? [grant.team]
+                : grant.teamGroup?.memberships.some(member => isCaller(member.teamMembership)) ? [grant.teamGroup.team] : [])),
+    ]).flatMap(team => team.authenticationPolicy == null ? [] : [[team.id, team] as const]));
+    if (!actorAccountId || teams.size === 0) return [...rows];
     const qualifications = await qualifySessionTeamAuthenticationsInTx(tx, {
-        accountId: actorAccountId, teams, authentication: authentication ?? backgroundDeliveryAuthentication(),
+        accountId: actorAccountId, teams: [...teams.values()], authentication: authentication ?? backgroundDeliveryAuthentication(),
     });
-    return rows.map(row => {
-        const status = row.ownerTeam ? qualifications.get(row.ownerTeam.id)?.status : undefined;
-        return status === undefined || status === 'satisfied' ? row : { ...row, ownerTeamCredentialRefused: status };
-    });
+    const teamCredentialsRefused = new Map([...qualifications].flatMap(([teamId, { status }]) => status === 'satisfied' ? [] : [[teamId, status] as const]));
+    return teamCredentialsRefused.size === 0 ? [...rows] : rows.map(row => ({ ...row, teamCredentialsRefused }));
 }
 
 /** Every Artifact grant consumer receives membership and ancestry from the same batch. */
@@ -313,8 +333,9 @@ export async function withArtifactAccessFactsInTx<T extends StoredArtifactAudien
     admittedPath?: ArtifactSharedFolderPath,
 ) {
     const enriched = await withArtifactFoldersInTx(tx, rows, actorAccountId ?? audienceAccountIds, admittedPath);
-    const rowsWithReaders = await withArtifactSourceReadersInTx(tx, enriched, actorAccountId, projectSourceId);
-    const qualified = await qualifyArtifactTeamOwnerRowsInTx(tx, rowsWithReaders, actorAccountId, authentication);
+    // Source readers are only looked up for a caller nothing else admits, so the sign-in is asked first.
+    const callerRows = await qualifyArtifactTeamOwnerRowsInTx(tx, enriched, actorAccountId, authentication);
+    const qualified = await withArtifactSourceReadersInTx(tx, callerRows, actorAccountId, projectSourceId);
     const admitted: Array<(typeof qualified)[number] & { currentRecipient?: CurrentAccountResourceRecipient }> = qualified;
     if (!actorAccountId || !admitted.some(row => row.accountId !== actorAccountId
         && row.keyEnvelopes?.some(key => key.recipientAccountId === actorAccountId && artifactEnvelopeUsesAccountRecipient(key))
@@ -412,6 +433,9 @@ export async function readAccessibleArtifactIdsInTx(tx: Tx, input: Readonly<{
     const access = resourceGrantAccessSqlPredicate({ actorAccountId: input.actorAccountId,
         resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
     const companion = artifactFolderAccessSqlPredicate(input.actorAccountId);
+    // A request's own Artifacts need no more; whatever a Team shares may ask for that Team's sign-in.
+    const admittedBySql = input.authentication ? prismaRuntime.sql`a.${identifier('accountId')} = ${input.actorAccountId}`
+        : prismaRuntime.sql`(${access} OR ${companion})`;
     const admitted = new Set<string>();
     for (const ids of portableQueryChunks({ values: [...new Set(input.artifactIds)], bindingsPerValue: 1,
         fixedBindings: access.values.length + companion.values.length })) {
@@ -420,7 +444,7 @@ export async function readAccessibleArtifactIdsInTx(tx: Tx, input: Readonly<{
             WHERE a.${identifier('id')} IN (${prismaRuntime.join([...ids])})
                 AND a.${identifier('deletedAt')} IS NULL
                 AND a.${identifier('accountId')} IS NOT NULL
-                AND ${prismaRuntime.raw(artifactOrdinarySqlPredicate(mysql))} AND (${access} OR ${companion})`);
+                AND ${prismaRuntime.raw(artifactOrdinarySqlPredicate(mysql))} AND ${admittedBySql}`);
         for (const row of rows) admitted.add(row.id);
     }
     const missing = [...new Set(input.artifactIds)].filter(id => !admitted.has(id));

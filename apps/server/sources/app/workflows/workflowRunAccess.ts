@@ -385,17 +385,18 @@ export async function resolveWorkflowRunAdmissionVisibilityInTx(tx: Tx, input: R
     authentication?: TeamOperationAuthenticationContext;
     artifactAuthentication?: SessionAccessAuthentication;
 }>): Promise<string | null> {
-    if (input.sourceArtifactId && !await resolveArtifactAccessInTx(tx, {
-        actorAccountId: input.actorAccountId, artifactId: input.sourceArtifactId, authentication: input.artifactAuthentication,
-    })) {
-        throw new WorkflowRunAccessError("run_not_found");
-    }
     const sourceTeams = input.sourceArtifactId && !input.consentFor
         ? await readArtifactTeamAudiencePairsInTx(tx, { artifactIds: [input.sourceArtifactId] }) : [];
     const viewableTeamIds = await readQualifiedWorkflowAdmissionTeamsInTx(tx, {
         actorAccountId: input.actorAccountId, teamIds: sourceTeams.map(pair => pair.teamId), authentication: input.authentication,
         nativeTeamIds: new Set(sourceTeams.filter(pair => pair.relationship === 'ownership').map(pair => pair.teamId)),
     });
+    // A Team's missing sign-in has its own answer above, before the Workflow it shares counts as not found.
+    if (input.sourceArtifactId && !await resolveArtifactAccessInTx(tx, {
+        actorAccountId: input.actorAccountId, artifactId: input.sourceArtifactId, authentication: input.artifactAuthentication,
+    })) {
+        throw new WorkflowRunAccessError("run_not_found");
+    }
     const visibility = resolveWorkflowRunVisibleTeamV1(viewableTeamIds, input.visibleTeamId, input.consentFor);
     if (!visibility.ok) throw new WorkflowRunAccessError(visibility.code);
     return visibility.visibleTeamId;

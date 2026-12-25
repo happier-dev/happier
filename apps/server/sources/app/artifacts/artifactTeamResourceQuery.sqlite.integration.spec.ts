@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
 import type { AuthTokenAuthenticationEvidenceV1 } from "@happier-dev/protocol/auth/authToken";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
-import { getArtifactTeamResourceStoredKindsV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
+import { encodeArtifactKindV1, getArtifactTeamResourceStoredKindsV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from "@happier-dev/protocol/artifacts/deploymentArtifactKindsV1";
 
 import { db } from "@/storage/db";
@@ -14,7 +14,8 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
-import { admitArtifactHintBatchInTx, listArtifactAccessGrantsInTx, listArtifactHeaderPageForCaller, readArtifactBatchForCaller, readArtifactForCaller, resolveArtifactAccessInTx } from "./artifactAccessService";
+import { admitArtifactHintBatchInTx, listArtifactAccessGrantsInTx, listArtifactHeaderPageForCaller, readArtifactBatchForCaller, readArtifactForCaller, resolveArtifactAccessInTx, resolveArtifactAudiencesInTx } from "./artifactAccessService";
+import { readAccessibleArtifactIdsInTx } from "./artifactGrantStorageAdapter";
 import { countTeamSharedArtifactsInTx } from "./artifactTeamResourceQuery";
 import { updateArtifactHintsBatch } from "./artifactWriteService";
 
@@ -190,6 +191,54 @@ describe("Team shared Artifact pages on SQLite", () => {
         expect(await read(member!.id)).toEqual({ ok: false, error: "artifact_not_found", signInTeamId: team.id });
         expect(await read(member!.id, [{ kind: "home_method", methodId: "key_challenge" }])).toMatchObject({ ok: true, artifact: { id: artifact.id } });
         for (const other of [suspended!, guest!, outsider!]) expect(await read(other.id)).toEqual({ ok: false, error: "artifact_not_found" });
+    });
+
+    it.each(["team", "group", "folder"] as const)("asks for the Team's sign-in on a person's Doc shared with that %s", async (sharedWith) => {
+        const [owner, member] = await Promise.all([1, 2].map(() =>
+            db.account.create({ data: { encryptionMode: "plain", publicKey: randomUUID() } })));
+        const team = await db.team.create({ data: { name: "Signed in", authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }] } } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member!.id, role: "member" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Developers" } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id } });
+        const folder = await db.artifactSharedFolder.create({ data: { accountId: owner!.id, name: "Handbooks" } });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner!.id,
+            ...(sharedWith === "folder" ? { sharedFolderId: folder.id, kind: encodeArtifactKindV1({ kind: "prompt" }) } : {}),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: "Handbook", kind: "markdown" })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: "Welcome" })), headerVersion: 1, bodyVersion: 1,
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const principal = sharedWith === "group" ? { principalKind: "group", teamGroupId: group.id } as const
+            : { principalKind: "team", teamId: team.id } as const;
+        if (sharedWith === "folder") await db.artifactSharedFolderGrant.create({ data: { folderId: folder.id, accessLevel: "view", createdByAccountId: owner!.id, ...principal } });
+        else await db.artifactGrant.create({ data: { artifactId: artifact.id, accessLevel: "view", createdByAccountId: owner!.id, ...principal } });
+        const signedIn: AuthTokenAuthenticationEvidenceV1[] = [{ kind: "home_method", methodId: "key_challenge" }];
+        const read = (actorAccountId: string, authenticationEvidence?: AuthTokenAuthenticationEvidenceV1[]) => readArtifactForCaller({ actorAccountId,
+            artifactId: artifact.id, authentication: createPresentUserSessionAccessAuthentication({ authenticationEvidence }) });
+        const accessible = async (authenticationEvidence?: AuthTokenAuthenticationEvidenceV1[]) => [...await inReadSnapshot(tx => readAccessibleArtifactIdsInTx(tx, {
+            actorAccountId: member!.id, artifactIds: [artifact.id], authentication: createPresentUserSessionAccessAuthentication({ authenticationEvidence }) }))];
+
+        expect(await read(member!.id, signedIn)).toMatchObject({ ok: true });
+        expect(await accessible(signedIn)).toEqual([artifact.id]);
+        // Their own computer holds the sign-in it was connected with, and no person is present.
+        const computer = (authenticationEvidence?: AuthTokenAuthenticationEvidenceV1[]) => readArtifactForCaller({ actorAccountId: member!.id,
+            artifactId: artifact.id, authentication: { env: process.env, authority: "account_automation", authenticationEvidence } });
+        expect(await computer(signedIn)).toMatchObject({ ok: true });
+        expect(await computer()).toMatchObject({ ok: false, signInTeamId: team.id });
+        expect(await read(member!.id)).toEqual({ ok: false, error: "artifact_not_found", signInTeamId: team.id });
+        expect(await accessible()).toEqual([]);
+        // Its owner, and whoever is reached in the background, need no sign-in.
+        expect(await read(owner!.id)).toMatchObject({ ok: true });
+        expect(await inReadSnapshot(tx => resolveArtifactAudiencesInTx(tx, [artifact.id]))).toEqual(new Map([[artifact.id, [member!.id, owner!.id].sort()]]));
+        expect(await inReadSnapshot(tx => resolveArtifactAccessInTx(tx, { actorAccountId: member!.id, artifactId: artifact.id }))).toMatchObject({ level: "view" });
+
+        // A share of their own, or another Team's, opens it without this Team's sign-in.
+        const other = await db.team.create({ data: { name: "Open" } });
+        await db.teamMembership.create({ data: { teamId: other.id, accountId: member!.id, role: "member" } });
+        for (const way of [{ principalKind: "account", accountId: member!.id }, { principalKind: "team", teamId: other.id }] as const) {
+            const grant = await db.artifactGrant.create({ data: { artifactId: artifact.id, accessLevel: "view", createdByAccountId: owner!.id, ...way } });
+            expect(await read(member!.id)).toMatchObject({ ok: true });
+            await db.artifactGrant.delete({ where: { id: grant.id } });
+        }
     });
 
     it("tells a caller which of their own Teams reach a Team's Workflow, never a guest's Team or another share", async () => {
