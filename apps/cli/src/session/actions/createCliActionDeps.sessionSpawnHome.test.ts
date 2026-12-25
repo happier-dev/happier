@@ -14,6 +14,8 @@ import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionCon
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import nacl from 'tweetnacl';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { createPlainPublishedMachineFixture } from '@/testkit/apiMachineTransport';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
@@ -248,11 +250,11 @@ describe('Session spawn Home admission', () => {
     });
     // Only Home HTTP is replaced: the real capability reader and spawn
     // admission must refuse before target preparation or any native create.
-    const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { machine: {
-      id: 'target-machine', revokedAt: null, replacedByMachineId: null,
-      operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1] } },
-      operationProtocolCapabilitiesRevision: 1,
-    } } });
+    const readEncryption = createAccountEncryptionCurrentnessRequestFixture({ token: 'fixture-token', encryption: null });
+    vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/machines/target-machine')
+      ? { status: 200, data: { machine: createPlainPublishedMachineFixture({ id: 'target-machine',
+        operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 }) } }
+      : await readEncryption());
     const post = vi.spyOn(axios, 'post');
     const deps = createCliActionDeps({
       token: 'fixture-token', credentials: { token: 'fixture-token', encryption: null },
@@ -265,7 +267,6 @@ describe('Session spawn Home admission', () => {
       actionCaller: { kind: 'host' },
     })).resolves.toMatchObject({ type: 'error', code: 'update_required', retryable: false,
       details: { reason: 'session_spawn_authoring_origin_update_required' } });
-    expect(get).toHaveBeenCalledTimes(1);
     expect(post).not.toHaveBeenCalled();
   });
   it('admits a portable Home identity through the registered target preparation and refuses another Home', async () => {
@@ -302,7 +303,11 @@ describe('Session spawn Home admission', () => {
 
     // Home admission must also reach the actual spawn owner's capability gate.
     // A Home HTTP absence is a genuine boundary refusal; no native Session is created.
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: {} });
+    const readEncryption = createAccountEncryptionCurrentnessRequestFixture({ token: 'fixture-token', encryption: null });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).includes('/v1/machines/')) throw Object.assign(new axios.AxiosError('Not found'), { response: { status: 404, data: {} } });
+      return await readEncryption();
+    });
     const spawnInput = { ...input, creationKey: SessionCreationKeyV1Schema.parse(creationKey),
       sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'plugin:acme.channels', creationKey }),
       actionCaller: { kind: 'plugin' as const, pluginId: 'acme.channels' }, signal: lifetime.signal };
