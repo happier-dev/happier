@@ -94,12 +94,12 @@ it('attests the current development Gateway source for a peer without acquiring 
       expect(cleanups).toBe(1);
       async function launchCause(preparation: Promise<unknown>) {
         const error = await preparation.then(() => null, (failure: unknown) => failure);
-        if (!error) return;
+        if (!error) return undefined;
         const wrapped = createRunnerDaemonPluginServicesPreparationError(error, 'managed_provider');
         const response = AgentRuntimeDaemonServiceResponseV1Schema.parse({
           ok: false, error: projectRunnerDaemonPluginServicesFailure(wrapped),
         });
-        if (!response.ok) return projectSessionRuntimeFailureCause(response.error, 'client_start');
+        return response.ok ? undefined : projectSessionRuntimeFailureCause(response.error, 'client_start');
       }
       const authorityCode = 'plugin_services_managed_provider_authority_unavailable';
       expect.soft(await launchCause(createRemoteManagedProviderSessionProjection({ ...input, openBroker: undefined })))

@@ -246,10 +246,12 @@ describe('Session Team credential Provider binding', () => {
     const poolReceipt = 'opaque-admitted-request';
     const poolServer = createServer((request, response) => {
       if (request.url === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
-        return response.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' }).end();
+        response.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' }).end();
+        return;
       }
       if (!disposition.borrowed) {
-        return response.writeHead(200).end('owned output');
+        response.writeHead(200).end('owned output');
+        return;
       }
       response.writeHead(204, { 'x-happier-provider-broker-pool-usage-event': poolReceipt }).end();
     });

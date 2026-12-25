@@ -30,7 +30,7 @@ it.each([
   // A gateway such as nginx completes the handshake and answers every request without an accepted certificate with 400.
   // Behind it this Home answers the plugin read with 400 too, which says nothing about the certificate.
   const gateway = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: false }, (request, response) => {
-    if (files === 'dropped') return request.socket.destroy();
+    if (files === 'dropped') { request.socket.destroy(); return; }
     const admitted = request.socket instanceof TLSSocket && request.socket.authorized;
     response.writeHead(admitted && request.method === 'GET' ? 503 : 400).end();
   });

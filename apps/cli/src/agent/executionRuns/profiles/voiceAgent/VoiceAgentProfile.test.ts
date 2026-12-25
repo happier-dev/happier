@@ -1,4 +1,4 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -16,7 +16,7 @@ import { VoiceAgentProfile } from './VoiceAgentProfile';
 describe('VoiceAgentProfile', () => {
   const origin = 'http://voice-replay.test';
   const requesterToken = 'voice-requester-token';
-  let app: ReturnType<typeof Fastify>;
+  let app: FastifyInstance;
   let restoreHttp: (() => void) | undefined;
   const envKeys = ['HAPPIER_SERVER_URL', 'HAPPIER_HOME_DIR', 'HAPPIER_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE'] as const;
   let envScope = createEnvKeyScope(envKeys);

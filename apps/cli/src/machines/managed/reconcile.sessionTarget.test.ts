@@ -1577,7 +1577,7 @@ describe('Session placement on a managed target (driver)', () => {
                 installationId: machine.controller!.installationId, requestId: 'creation', effectActionId: 'session.spawn_new',
                 method: 'POST', path: '/v1/machines/setup/report', body,
                 signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: keys.publicKey })).toBe(true);
-            if ('bootstrapInstalled' in body) {
+            if (typeof body === 'object' && body !== null && 'bootstrapInstalled' in body) {
                 retained = ManagedMachineFullV1Schema.parse({ ...retained, bootstrapInstalled: true }); reports++;
             } else {
                 const report = body as { state: 'running' | 'succeeded' | 'failed' };

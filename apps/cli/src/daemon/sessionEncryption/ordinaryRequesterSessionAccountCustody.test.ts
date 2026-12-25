@@ -72,6 +72,7 @@ it.each([
         if (url.endsWith('/v2/account/settings')) return { status: 200, data: {
           content: rotatedCurrentness ? currentSettingsContent : { t: 'plain', v: {} }, version: homeSettingsVersion,
         } };
+        return undefined;
       },
       ...(scenario === 'guestUse' ? { machineAccess: { custodianAccountId: 'company', role: 'use' as const } } : {}) });
     const attribution = fixture.bootstrap.attribution;
