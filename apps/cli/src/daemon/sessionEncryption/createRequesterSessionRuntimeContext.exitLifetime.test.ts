@@ -389,6 +389,7 @@ it.each(['sign_in_withdrawn', 'before_exit', 'during_exit', 'before_cleanup_regi
           recoverBootstrap: admitBootstrap,
           getCreateRuntime: () => async bootstrap => {
             const recovered = await createRuntime(bootstrap);
+            if (pauseIncumbentCurrentness) return recovered;
             tracked.requesterSessionRuntimeContext = incumbentRequester;
             pauseIncumbentCurrentness = true;
             return recovered;
@@ -407,7 +408,13 @@ it.each(['sign_in_withdrawn', 'before_exit', 'during_exit', 'before_cleanup_regi
         } else {
           expect(tracked.reportMarkerCustody?.retiring).toBe(true);
           releaseIncumbentCurrentness?.();
-          expect(await pendingResolution === null, 'Collision return must not lend requester authority after observed exit begins').toBe(true);
+          const afterExit = await pendingResolution;
+          if (!afterExit) throw new Error('A start must not be refused because the last runner is just ending');
+          expect(afterExit === requester || afterExit === tracked.requesterSessionRuntimeContext,
+            'The ending runner must not lend its own sign-in').toBe(false);
+          expect(afterExit.bootstrap.attribution).toEqual(initialRequester.bootstrap.attribution);
+          expect(await afterExit.isCurrent()).toBe(true);
+          await afterExit.dispose();
         }
         releaseExitCleanup?.();
       }

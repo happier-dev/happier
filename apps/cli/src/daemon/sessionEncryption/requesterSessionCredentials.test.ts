@@ -3786,7 +3786,7 @@ describe('requester Session lifecycle custody', () => {
     }
   });
 
-  it.each(['missing', 'malformed', 'wrong-session', 'wrong-home'] as const)('recovers Pending requester birth only from absent exact custody (%s)', async state => {
+  it.each(['missing', 'missing, then again after the first one was disposed', 'malformed', 'wrong-session', 'wrong-home'] as const)('recovers Pending requester birth only from absent exact custody (%s)', async state => {
     const host = await home();
     const sealed = sealSessionRequesterBootstrapRpcRequestV1({ installationId: attribution.installationId,
       installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes,
@@ -3798,13 +3798,14 @@ describe('requester Session lifecycle custody', () => {
     const path = requesterSessionCredentialPath({ happyHomeDir: directory!, sessionId: 'session', attribution });
     if (state === 'malformed') await writePrivateOwnerFile({ path, contents: '{bad' });
     let consumed = 0;
-    const recovered = await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: directory!,
+    const recover = () => requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: directory!,
       serverId: attribution.serverId, sessionId: 'session', serverHttpBaseUrl: origin,
       machineAdmissionBoundary: { ...host.boundary, getObservedServerIdentityId: () => 'srv_original_home' },
       expectedAttribution: attribution, pendingBootstrap: { descriptor: { target: { homeId: state === 'wrong-home' ? 'srv_foreign_home' : 'srv_original_home',
         accountId: attribution.accountId, machineId: attribution.machineId, installationId: attribution.installationId,
         sessionId: 'session' }, requestId: 'pending-birth', requesterBootstrap: sealed.requesterBootstrap },
         consume: async () => {
+          if (consumed > 0) throw new Error('The Home already took this one back');
           const retained = CustodySchema.safeParse(JSON.parse(await readFile(path, 'utf8')) as unknown);
           expect(retained.success).toBe(true);
           if (!retained.success) return;
@@ -3813,7 +3814,17 @@ describe('requester Session lifecycle custody', () => {
           expect(retained.data.credentials.token === credentials.token).toBe(true);
           consumed++;
         } } });
-    if (state === 'missing') {
+    let recovered = await recover();
+    if (state === 'missing, then again after the first one was disposed') {
+      const first = recovered;
+      if (!first) throw new Error('Missing the first recovery');
+      await first.dispose();
+      expect(await first.isCurrent()).toBe(false);
+      recovered = await recover();
+      expect(await recovered?.isCurrent()).toBe(true);
+      expect(recovered?.credentials.token === credentials.token).toBe(true);
+    }
+    if (state.startsWith('missing')) {
       expect(recovered?.getBoundSessionId()).toBe('session');
       expect(recovered?.attribution).toEqual(attribution);
       expect(consumed).toBe(1);

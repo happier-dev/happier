@@ -246,7 +246,8 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
     observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot }>): Promise<AdmittedRequesterSessionBootstrap | null>;
 }>): ResolveRequesterSessionRuntimeContext {
   const trackedSessionsByKey = input.trackedSessions;
-  return async (sessionId, attribution, signal, onPreparationRefused, pendingBootstrap, observeAuthorizedSessionSnapshot) => {
+  const resolve = async (runnerMayEnd: boolean, ...request: Parameters<ResolveRequesterSessionRuntimeContext>): Promise<RequesterSessionRuntimeContext | null> => {
+    const [sessionId, attribution, signal, onPreparationRefused, pendingBootstrap, observeAuthorizedSessionSnapshot] = request;
     if (signal?.aborted) return null;
     // Exited runners no longer lend requester authority. Inactive operations
     // still recover their own temporary context through the same custody path.
@@ -279,11 +280,14 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
     const coldBootstrap = !context ? await recoverBootstrap() : null;
     stamp ??= coldBootstrap?.attribution;
     if (!stamp) return null;
+    const stillTracked = () => tracked !== undefined && tracked.reportMarkerCustody?.retiring !== true
+      && [...trackedSessionsByKey.values()].some(candidate => candidate === tracked && candidate.happySessionId === sessionId);
+    // The runner picked above ended while this was being prepared: pick once more, now without it, for the same person.
+    const withoutEndedRunner = async () => runnerMayEnd && tracked && !stillTracked() && !signal?.aborted
+      ? await resolve(false, sessionId, stamp, signal, onPreparationRefused, pendingBootstrap, observeAuthorizedSessionSnapshot) : null;
     const stillOwnsTrackedContext = (expected: RequesterSessionRuntimeContext | undefined): boolean => {
       const currentStamp = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
-      return tracked !== undefined && tracked.requesterSessionRuntimeContext === expected
-        && tracked.reportMarkerCustody?.retiring !== true
-        && [...trackedSessionsByKey.values()].some(candidate => candidate === tracked && candidate.happySessionId === sessionId)
+      return stillTracked() && tracked?.requesterSessionRuntimeContext === expected
         && (!currentStamp || isDeepStrictEqual(currentStamp, stamp));
     };
     const useWarmContext = async (warm: RequesterSessionRuntimeContext) => {
@@ -292,7 +296,7 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
         reason: 'requester-binding', token: credentials.token, serverUrl: serverHttpBaseUrl, sessionId,
         ...(signal ? { signal } : {}),
       }), sessionId) : null;
-      if (signal?.aborted || !stillOwnsTrackedContext(warm)) return null;
+      if (signal?.aborted || !stillOwnsTrackedContext(warm)) return await withoutEndedRunner();
       if (session) observeAuthorizedSessionSnapshot?.({ session, accountEncryptionMode });
       if (tracked) tracked.requesterWorkAttributionV1 = stamp;
       return warm;
@@ -324,9 +328,7 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
     if (tracked) {
       // Another caller can publish custody while this candidate checks its Home binding.
       const recoveredCurrent = await recovered.isCurrent(signal);
-      const stillTracked = tracked.reportMarkerCustody?.retiring !== true && [...trackedSessionsByKey.values()].some(candidate => candidate === tracked
-        && candidate.happySessionId === sessionId);
-      if (!stillTracked || signal?.aborted) { await recovered.dispose(); return null; }
+      if (!stillTracked() || signal?.aborted) { await recovered.dispose(); return await withoutEndedRunner(); }
       const incumbent = tracked.requesterSessionRuntimeContext;
       if (incumbent && incumbent !== context) {
         await recovered.dispose();
@@ -334,10 +336,10 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
         return incumbentStamp.serverId === stamp.serverId && incumbentStamp.accountId === stamp.accountId
           && incumbentStamp.machineId === stamp.machineId && incumbentStamp.installationId === stamp.installationId
           && incumbent.bootstrap.getBoundSessionId() === sessionId
-          && await incumbent.isCurrent(signal) ? await useWarmContext(incumbent) : null;
+          && await incumbent.isCurrent(signal) ? await useWarmContext(incumbent) : await withoutEndedRunner();
       }
       if (!recoveredCurrent || !stillOwnsTrackedContext(context)) {
-        await recovered.dispose(); return null;
+        await recovered.dispose(); return await withoutEndedRunner();
       }
       tracked.requesterSessionRuntimeContext = recovered;
       tracked.requesterWorkAttributionV1 = stamp;
@@ -350,6 +352,7 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
     }
     return recovered;
   };
+  return (...request) => resolve(true, ...request);
 }
 
 export type ReleaseRequesterSessionRuntimeContext = (context: RequesterSessionRuntimeContext) => Promise<void>;
