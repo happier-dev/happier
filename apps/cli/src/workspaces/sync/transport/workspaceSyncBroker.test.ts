@@ -564,6 +564,37 @@ describe('workspace sync broker authentication and attach rules', () => {
     } finally { await client.close(); }
   });
 
+  it.each(['while it is acquired', 'once it is acquired'] as const)('refuses an external stream its peer ends %s', async moment => {
+    // A refused carrier: the socket connects, then only its readable side ends.
+    let endPeer!: () => void;
+    const peer = createServer({ allowHalfOpen: true }, socket => { endPeer = () => socket.end(); });
+    await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+    const address = peer.address();
+    if (!address || typeof address === 'string') throw new Error('The peer has no port');
+    const accepted = once(peer, 'connection');
+    const carrier = netConnect({ host: '127.0.0.1', port: address.port, allowHalfOpen: true });
+    cleanupJobs.push(async () => { carrier.destroy(); await new Promise(resolve => peer.close(resolve)); });
+    await Promise.all([once(carrier, 'connect'), accepted]);
+    const ended = once(carrier, 'end');
+    const fixture = await useFixture(await startBroker({ openExternalStream: async () => {
+      if (moment === 'while it is acquired') { endPeer(); await ended; }
+      return carrier;
+    } }));
+    const { socket, wire } = await openAuthenticatedRawControl(fixture);
+    socket.write(encodeBrokerControlFrame({
+      t: 'open_data', requestId: 'req-ended', endpointId: deriveWorkspaceSyncEndpointId('rel-ended', 'beta'),
+      expiresAtMs: Date.now() + OPEN_REMOTE_DEADLINE_MS,
+    }));
+    if (moment === 'once it is acquired') {
+      await wire.waitFor(frame => frame.t === 'data_ready' && frame.requestId === 'req-ended', 'data_ready');
+      endPeer();
+    }
+    const refusal = wire.waitFor(frame => frame.t === 'error' && frame.requestId === 'req-ended', 'refusal');
+    await expect(refusal).resolves.toMatchObject({ t: 'error', code: 'peer_unavailable' });
+    await waitFor(() => carrier.destroyed, 'refused carrier cleanup');
+    socket.destroy();
+  });
+
   it('closes an attached external stream without sending a second terminal control response', async () => {
     const fixture = await useFixture(await startBroker());
     const { socket, wire } = await openAuthenticatedRawControl(fixture);

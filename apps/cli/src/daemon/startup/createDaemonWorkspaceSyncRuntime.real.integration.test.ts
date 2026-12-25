@@ -22,6 +22,7 @@ import {
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
+import { connect, createServer, type Socket } from 'node:net';
 import { access, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -1727,6 +1728,118 @@ describe.skipIf(runInstalledArtifactIntegration)(
         await waitForContents(join(alphaRoot, 'after-restart.txt'), 'persisted after restart\n');
       } finally {
         await runtime?.stop().catch(() => undefined);
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it('resumes a link by itself after its own daemon restarts while the other computer still holds the old stream', async () => {
+      const binaries = await requireLiveBinaries();
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'hwsr-')));
+      const machineIds = { alpha: 'machine-a', beta: 'machine-b', gamma: 'machine-c' };
+      const relationship = { ...liveRelationship({ relationshipId: 'held-stream', mode: 'keep_both_in_sync' }), controllerMachineId: machineIds.alpha };
+      const alphaRoot = join(root, 'alpha');
+      const betaRoot = join(root, 'beta');
+      const home = join(root, machineIds.beta);
+      const dataDirectory = join(home, 'mutagen', 'data');
+      await Promise.all([alphaRoot, betaRoot, dataDirectory].map(async path => await mkdir(path, { recursive: true, mode: 0o700 })));
+      const target = createWorkspaceSyncTargetAuthority({
+        localServerId: 'server-1',
+        localMachineId: machineIds.beta,
+        getProjectSnapshot: () => ({
+          source: 'network', accountMode: 'plain', graphRevision: 1, organizations: [], rows: [], loadedAtMs: 1, scopeKey: 'account-1',
+          workspaceRefs: [
+            { id: 'alpha-ref', serverId: 'server-1', machineId: machineIds.alpha, rootPath: alphaRoot, createdAtMs: 1 },
+            { id: 'beta-ref', serverId: 'server-1', machineId: machineIds.beta, rootPath: betaRoot, createdAtMs: 1 },
+          ],
+          relationships: [relationship],
+        }),
+        callMachineRpc: async () => { throw new Error('Cross-machine bootstrap RPC was not expected at this local authority'); },
+        bootstrap: {
+          materializationDirectory: join(home, 'bootstrap'),
+          rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(home, 'root-ownership') }),
+        },
+        resolutionMaterialDirectory: join(home, 'resolution-material'),
+        openRootedAgent: async request => await launchWorkspaceSyncLocalAgent({
+          executablePath: binaries.agent,
+          args: ['synchronizer', '--external', '--root', request.canonicalRoot],
+          dataDirectory,
+          ...(request.signal ? { signal: request.signal } : {}),
+        }),
+      });
+      // The network between both computers: the far side of a dropped stream stays open until the test lets go of it,
+      // and a stream the other computer refuses reaches the caller as a bare end.
+      const streams: Array<Readonly<{ near: Socket; far: Socket }>> = [];
+      const refusals: string[] = [];
+      const openMachineCarrierTunnel = (async (request: WorkspaceSyncMachineTunnelOpenInput) => {
+        const ingress = await target.acquireWorkspaceSyncMachineIngress({
+          operationId: request.operationId, sourceMachineId: request.sourceMachineId, targetMachineId: request.targetMachineId,
+        }).catch((error: unknown) => {
+          refusals.push(typeof error === 'object' && error !== null && 'workspaceSyncIngressRefusal' in error
+            ? String(error.workspaceSyncIngressRefusal) : String(error));
+          return null;
+        });
+        const server = createServer({ allowHalfOpen: true }, near => {
+          server.close();
+          near.on('error', () => undefined);
+          if (!ingress) { near.end(); return; }
+          const far = connect({ host: '127.0.0.1', port: ingress.port });
+          streams.push({ near, far });
+          far.on('error', () => undefined);
+          near.pipe(far, { end: false });
+          far.pipe(near);
+        });
+        await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('The network fixture has no port');
+        return { localPort: address.port, localCapability: ingress?.localCapability ?? '0'.repeat(64), observedPath: 'direct' as const, close: async () => undefined };
+      }) as WorkspaceSyncMachineTunnelOpen;
+      const start = async () => await startLiveRuntime({
+        root, binaries, relationship,
+        remote: {
+          localMachineId: machineIds.alpha,
+          endpointMachineIds: machineIds,
+          prepareRelationshipTarget: async (definition) => {
+            await target.prepareBootstrapHere({
+              v: 1,
+              bootstrapOperationId: definition.relationshipId,
+              owner: { kind: 'relationship', relationshipId: definition.relationshipId },
+              transientRelationship: definition,
+              targetWorkspaceRefId: definition.betaWorkspaceRefId,
+              endpointRole: 'beta',
+              policyDigest: definition.contentPolicy.policyDigest,
+              createIfMissing: true,
+              targetBootstrap: 'use_existing',
+            });
+            await target.releaseBootstrapHere({
+              v: 1,
+              bootstrapOperationId: definition.relationshipId,
+              targetWorkspaceRefId: definition.betaWorkspaceRefId,
+              reason: 'relationship_committed',
+            });
+          },
+          recoverConflictResolutionAtTarget: async request => await target.recoverConflictResolutionHere(request, request.signal),
+          openMachineCarrierTunnel,
+        },
+      });
+      let runtime: DaemonWorkspaceSyncRuntime | null = null;
+      try {
+        runtime = await start();
+        await writeFile(join(alphaRoot, 'before-restart.txt'), 'before restart\n');
+        await waitForContents(join(betaRoot, 'before-restart.txt'), 'before restart\n');
+        // Nothing the ending daemon still says gets across.
+        for (const { near, far } of streams) near.unpipe(far);
+        await runtime.stop();
+        runtime = null;
+
+        runtime = await start();
+        await expect.poll(() => refusals, { timeout: 30_000 }).toContain('ingress_active');
+        for (const { far } of streams) far.destroy();
+        await writeFile(join(alphaRoot, 'after-restart.txt'), 'after restart\n');
+        await waitForContents(join(betaRoot, 'after-restart.txt'), 'after restart\n');
+      } finally {
+        await runtime?.stop().catch(() => undefined);
+        for (const { far } of streams) far.destroy();
+        await target.releaseAllRetainedBootstraps().catch(() => undefined);
         await rm(root, { recursive: true, force: true });
       }
     });

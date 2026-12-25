@@ -570,7 +570,11 @@ export class WorkspaceSyncBroker {
       // destroyed carrier whose terminal event has already been consumed.
       const externalClosed = () => failExternal(new BrokerProtocolError('peer_unavailable', 'external stream closed'));
       external.once('close', externalClosed);
-      if ('destroyed' in external && external.destroyed === true) {
+      // A carrier the other computer refuses only ends. An empty socket reports that
+      // before anything reads it, so the pipe below would wait for bytes forever.
+      external.once('end', () => { if (!stream.attached) externalClosed(); });
+      if ('destroyed' in external && external.destroyed === true
+        || 'readableEnded' in external && external.readableEnded === true) {
         externalClosed();
         return;
       }
