@@ -96,7 +96,7 @@ export async function readUiBotTemplateAuthorDraft(input: Readonly<{
     const account = await captureLazyActionAccountContext(input.serverId, signal);
     try {
         if (account.accountId !== input.expectedAccountId) return unavailable('action_account_scope_changed');
-        const resource = await account.homeHubArtifactTransport.read(input.artifactId, { signal });
+        const resource: HomeHubArtifactV1 | null = await account.homeHubArtifactTransport.read(input.artifactId, { signal });
         account.assertCurrent(); signal?.throwIfAborted();
         if (input.allowTeamView && resource?.owner?.kind === 'team') {
             const draft = readBotTemplateArtifactV1(resource);

@@ -107,9 +107,9 @@ export async function listTeamGroupsBatch(params: Readonly<{
                 const status = teamErrorHttpStatusV1(row.error);
                 outcomes.set(row.teamId, failed({
                     kind: homeDomainFailureKindForHttpStatus(status, row.error),
-                    retryable: status >= 500 || status === 408 || status === 429,
+                    retryable: status >= 500,
                     code: row.error,
-                    status,
+                    httpStatus: status,
                 }));
             }
         }

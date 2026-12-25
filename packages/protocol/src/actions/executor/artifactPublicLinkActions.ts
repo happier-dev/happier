@@ -3,7 +3,7 @@ import { throwIfAborted } from '../../abortSignal.js';
 import { DiscussionErrorCodeV1Schema, type DiscussionErrorCodeV1 } from '../../discussions/errors.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema,
   ArtifactSignedInLinkCreateRequestV1Schema, ArtifactSignedInLinkEnsureResponseV1Schema, ArtifactSignedInLinkJoinReadV1Schema, ArtifactSignedInLinkJoinCommitInputV1Schema,
-  ArtifactSignedInLinkJoinCommitResultV1Schema, type ArtifactActionInputV1, type ArtifactSignedInLinkJoinReadV1 } from '../../artifacts/artifactActionsV1.js';
+  ArtifactSignedInLinkJoinCommitResultV1Schema, type ArtifactSignedInLinkJoinReadV1 } from '../../artifacts/artifactActionsV1.js';
 import { defaultArtifactPublicShareCommentModeV1, getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import type { ArtifactHtmlBundleV1 } from '../../artifacts/artifactHtmlV1.js';
@@ -178,7 +178,7 @@ function requiresReviewKey(error: unknown): boolean {
 
 type OwnerReviewTarget = Readonly<{ artifactId: string; shareId: string }>;
 type OwnerReviewListTarget = OwnerReviewTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number }>;
-type OwnerReviewReply = OwnerReviewTarget & Readonly<{ comment: ArtifactActionInputV1<'artifact.public_link.comments.reply'>['comment'] }>;
+type OwnerReviewReply = OwnerReviewTarget & Readonly<{ comment: ReturnType<(typeof ArtifactActionInputSchemasV1)['artifact.public_link.comments.reply']['parse']>['comment'] }>;
 type OwnerReviewModeration = OwnerReviewTarget & Readonly<{ commentId: string; hidden?: boolean }>;
 
 type OwnerReviewContent = Readonly<{

@@ -2136,7 +2136,7 @@ export class SessionDraftRepository {
         localId: string;
     }>): boolean {
         const replica = this.readReplica(params.scope, params.address);
-        const document = replica?.localRawDocument;
+        const document = replica?.localRawDocument ?? null;
         const text = getField(document, { kind: 'composer', field: 'text' });
         if (!replica || !document || !text || text.mutationId !== params.currentness.mutationIds['composer.text']) return false;
         const mentions = getField(document, { kind: 'composer', field: 'mentions' });

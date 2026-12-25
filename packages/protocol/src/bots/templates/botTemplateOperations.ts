@@ -73,7 +73,8 @@ function projectBotTemplateArtifactHeaderV1WithPublishedAs(artifact: BotTemplate
 
 export type SharedBotTemplateSummaryV1 = Readonly<{
   source: Extract<BotTemplateReleaseSourceV1, { kind: 'artifact' }>;
-  ownerAccountId: string;
+  /** Absent when a Team owns the template. */
+  ownerAccountId?: string;
   /** Null asks the presentation owner to show its localized unknown-author label. */
   ownerDisplay: string | null;
   identity: Pick<BotTemplateReleaseV1['content']['identity'], 'name' | 'description' | 'face'>;
@@ -84,7 +85,7 @@ export type SharedBotTemplateSummaryV1 = Readonly<{
 export async function listSharedBotTemplateSummariesV1(input: Readonly<{
   serverId: string;
   list(options: ArtifactListSelectionOptionsV1): Promise<Readonly<{
-    items: readonly Readonly<{ artifactId: string; ownerAccountId: string; ownerDisplayName?: string | null;
+    items: readonly Readonly<{ artifactId: string; ownerAccountId?: string; ownerDisplayName?: string | null;
       header: Readonly<Record<string, unknown>> }>[];
     nextCursor?: string; coverage?: 'complete' | 'partial'; kindCoverage?: ArtifactKindCoverageV1;
   }>>;
@@ -106,7 +107,7 @@ export async function listSharedBotTemplateSummariesV1(input: Readonly<{
     if (header.state !== 'released' || (query && !header.title.toLocaleLowerCase().includes(query)
       && !header.description.toLocaleLowerCase().includes(query))) continue;
     items.push({ source: { kind: 'artifact', serverId: input.serverId, artifactId: row.artifactId },
-      ownerAccountId: row.ownerAccountId, ownerDisplay: row.ownerDisplayName ?? null,
+      ...(row.ownerAccountId === undefined ? {} : { ownerAccountId: row.ownerAccountId }), ownerDisplay: row.ownerDisplayName ?? null,
       identity: { name: header.title, description: header.description, ...(header.face === undefined ? {} : { face: header.face }) },
       version: header.version });
   }

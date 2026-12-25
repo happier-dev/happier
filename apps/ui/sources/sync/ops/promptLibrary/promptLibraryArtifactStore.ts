@@ -77,7 +77,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
   run: (
     reader: Readonly<{
       readArtifact(
-        ref: PromptArtifactRefV1,
+        ref: Omit<PromptArtifactRefV1, 'kind'> & Readonly<{ kind?: string }>,
       ): Promise<PromptLibraryStoredArtifact | null>;
       readArtifactHeader(
         ref: PromptArtifactRefV1,
@@ -91,7 +91,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
     options?.serverId?.trim() || options?.accountContext?.serverId || getActiveServerAccountScope()?.serverId;
   const accounts = new Map<string, Promise<LazyActionAccountContext>>();
   const headers = new Map<string, Map<string, Promise<QualifiedArtifactHeader>>>();
-  const accountFor = (ref: PromptArtifactRefV1) => {
+  const accountFor = (ref: Pick<PromptArtifactRefV1, 'serverId'>) => {
     throwIfAborted(options?.signal);
     const serverId = ref.serverId?.trim() || defaultServerId;
     if (!serverId)

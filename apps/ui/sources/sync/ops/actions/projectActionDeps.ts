@@ -7,7 +7,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readAdmittedProjectActionMachineV1, resolveProjectActionMachineV1 } from '@happier-dev/protocol/actions/executor/projectActionPlacement';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { readHostReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
-import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { createProjectTrustClientForAccount } from '@/sync/api/account/apiProjectTrust';
 import { canUsePrivateProjectAccountAction } from '@/sync/api/projects/projectAccountRowsClient';
@@ -28,7 +28,7 @@ export function readAdmittedProjectActionInvocation(input: Readonly<{
     context: ActionExecutorContext;
     account: LazyActionAccountContext;
     target: Parameters<typeof projectExternalActionRequesterInvocationV1>[0]['target'];
-}>): Readonly<{ ok: true; invocation: ReturnType<typeof projectExternalActionRequesterInvocationV1> }> | Readonly<{ ok: false }> {
+}>): Readonly<{ ok: true; invocation: ExternalActionRequesterInvocationV1 | null }> | Readonly<{ ok: false }> {
     const { actionId, context } = input;
     const needsInvocation = context.presentUserConfirmation?.inputDigest !== undefined
         || context.presentUserApproval?.actionId === actionId || Boolean(readHostReviewedParentV1(context));

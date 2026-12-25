@@ -269,7 +269,7 @@ export async function readEntitledTeamCredentialCatalog(params: Readonly<{
         });
         signal.throwIfAborted();
         assertCurrent();
-        const page = readOptionalCredentialCatalogPage(TEAM_LIST_ACTION_ID_V1, outcome);
+        const page: TeamsPageV1 | null = readOptionalCredentialCatalogPage(TEAM_LIST_ACTION_ID_V1, outcome);
         if (!page) return [];
         for (const team of page.items) teamIds.push(team.id);
         cursor = page.nextCursor;

@@ -455,7 +455,7 @@ export async function machineContributionRegistryProjectionDescribe(
             readAdmission: projectionReadAdmission(scope, request),
         });
         // Existing section bytes and in-flight pages can serve later reads by digest.
-        const invokeDescribe = (request: typeof payload) => invoke(request.deferredSections === true && opts?.sections !== undefined
+        const invokeDescribe = (request: typeof payload) => invoke('deferredSections' in request && request.deferredSections === true && opts?.sections !== undefined
             && !opts.deferredProjection && !opts.sectionBodies?.size
             && !opts.sectionCache?.bodies.size && !opts.sectionCache?.pendingReads.size
             ? { ...request, sectionDemand: [...opts.sections] }
@@ -1536,7 +1536,7 @@ async function invokeOriginalAccountHostResource(
 ): Promise<HostResourceResponse> {
     const { resource, machineId } = continuation.params;
     const serverId = options.serverId ?? ('serverId' in resource.input && typeof resource.input.serverId === 'string' ? resource.input.serverId : undefined);
-    const account = await captureLazyActionAccountContext(serverId, options.signal);
+    const account = await captureLazyActionAccountContext(serverId ?? '', options.signal);
     try {
         if (options.accountId && account.accountId !== options.accountId) return {
             payload: { ok: false, code: 'action_account_scope_changed', reason: 'unavailable' },
@@ -1581,7 +1581,7 @@ async function invokeOriginalAccountHostResource(
             { ...context, actionRequestId: randomUUID() }, reviewDigest), true));
         if (result.ok) return { payload: result.result };
         const recovery = resource.hostRead === 'database.connection' && continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN
-            ? readDatabaseProviderReadRecoveryDetailsV1(result.errorCode, result.details) : undefined;
+            ? readDatabaseProviderReadRecoveryDetailsV1(result.errorCode, 'details' in result ? result.details : undefined) : undefined;
         return { payload: { ok: false, code: result.errorCode, reason: 'unavailable' }, ...(recovery ? { recovery } : {}) };
     } finally { account.dispose(); }
 }

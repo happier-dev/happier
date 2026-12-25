@@ -5,7 +5,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { projectWorkspaceFileSystemRoute, type WorkspaceFileSystemTarget } from './workspaceTarget';
+import { projectWorkspaceFileSystemRoute, type WorkspaceFileSystemRouteTarget, type WorkspaceFileSystemTarget } from './workspaceTarget';
 import type { UiFilesystemActionDelivery } from '@/sync/ops/actions/filesystemActionDeps';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -25,7 +25,7 @@ export function projectWorkspaceFileSystemActionFailure(failure: ActionExecuteFa
 
 /** One UI ingress for every filesystem Action; the caller retains result-domain parsing. */
 export async function invokeWorkspaceFileSystemAction(
-    target: WorkspaceFileSystemTarget,
+    target: WorkspaceFileSystemRouteTarget,
     actionId: FilesystemActionId,
     input: unknown,
     options?: Readonly<{ signal?: AbortSignal | null; accountId?: string; timeoutMs?: number | null; delivery?: UiFilesystemActionDelivery['execute']; callerContext?: ActionExecutorContext }>,

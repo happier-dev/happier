@@ -87,7 +87,7 @@ export function createUiConnectedAccountEstablishedMaterializer(input: Readonly<
                 } finally { network.dispose(); cancellation.dispose(); }
             } },
         };
-        return createConnectedAccountEstablishedRuntimeOwner({
+        return createConnectedAccountEstablishedRuntimeOwner<QualifiedConnectedAccountQuotaObservation, typeof registry>({
             reloadController: { async acquireRuntimeRegistry() { return { registry, async release() {} }; },
                 isRuntimeRegistryCurrent: candidate => candidate === registry && isCurrent() },
             readScope: { isAccountRuntimeCurrent: async () => isCurrent(), assertAccountRuntimeCurrent: assertCurrent,
