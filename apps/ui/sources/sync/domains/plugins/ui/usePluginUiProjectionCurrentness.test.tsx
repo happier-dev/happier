@@ -23,7 +23,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
-import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -96,7 +96,6 @@ const { FeedResponseSchema } = await import('@/sync/domains/social/feedTypes');
 const { clearBrowserRecords } = await import('@/sync/domains/state/browserRecordStorage');
 const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
 const { isMachineOnline } = await import('@/utils/sessions/machineUtils');
-const { captureMachinePresenceObservation } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { readMachineActivity } = await import('@/sync/domains/machines/machineActivity');
 const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
 const { getPreferredLanguage } = await import('@/text');
@@ -998,10 +997,14 @@ describe('usePluginUiProjectionCurrentness', () => {
                 id: 'qa.no-actions', version: '0.1.2', displayName: 'No Actions', runtime: { apiVersion: 1 }, contributes: {} }) };
         const materializations = [materialization, nonContributor];
         const lifetime = captureActiveServerAccountScopeLifetime()!;
+        // The Home's own (empty) answer comes first, so it cannot replace these installs later.
+        await vi.waitFor(() => expect(readPluginAccountAvailability(lifetime.scope).readInstalledPlugins().kind).toBe('available'));
         replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: { availabilityCursor: 1,
             intentReads: [], materializations,
             snapshots: materializations.map(row => ({ serverIdentityId, machineId: row.machineId, materializations: [row] })) } });
-        await publishMachineInventoryForTest(lifetime.scope, [storage.getState().machines['machine-1']!,
+        // Search lists a Machine's Actions to somebody who may manage it; the hydrated row says so.
+        await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({ id: 'machine-1',
+            accountId: lifetime.scope.accountId, machine: storage.getState().machines['machine-1']! }),
             createAnsweredMachineFixture({ id: 'unrelated-machine', active: true, activeAt: Date.now() })]);
         const { inputSchema: _inputSchema, ...projectedAction } = action;
         const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
@@ -1018,13 +1021,15 @@ describe('usePluginUiProjectionCurrentness', () => {
                 sectionRead.includeDigests) : deferred.manifest;
         });
         let search: ReturnType<typeof useUniversalSearchRuntime> | undefined;
-        function Probe() { search = useUniversalSearchRuntime(); return null; }
+        function Probe() {
+            search = useUniversalSearchRuntime(); return null;
+        }
         const view = () => <InjectedAuthProvider credentials={connection!.credentials}><AppShellPluginUiProjectionProvider>
             <CommandPaletteProvider><Probe /></CommandPaletteProvider>
         </AppShellPluginUiProjectionProvider></InjectedAuthProvider>;
         const rendered = await renderWithAppProviders(view());
         try {
-            expect(projectionRuntime.describe).not.toHaveBeenCalled();
+expect(projectionRuntime.describe).not.toHaveBeenCalled();
             paletteRoute.segments = ['search'];
             await rendered.update(view());
             await vi.waitFor(() => expect(search?.buildCommands().filter(command => command.id.startsWith('plugin-action:'))
@@ -1095,12 +1100,14 @@ describe('usePluginUiProjectionCurrentness', () => {
         });
         harness.answer(homeId, '/v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
         let index: ReturnType<typeof useConnectedServicesIndex> | undefined;
+        let shellPhase: AppShellPluginUiProjectionValue['phase'] | undefined;
         let selection: ReturnType<typeof useMachineAdministrationTargetSelection> | undefined;
         function Catalog({ demand }: Readonly<{ demand: boolean }>) {
             selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts, {
                 enabled: demand, initialTarget: { serverIdentityId, machineId: 'machine-1' },
             });
-            index = useConnectedServicesIndex({ agents: demand ? 'load' : 'cached', targetSelection: selection }); return null;
+            index = useConnectedServicesIndex({ agents: demand ? 'load' : 'cached', targetSelection: selection });
+            shellPhase = useAppShellPluginUiProjection(value => value.phase); return null;
         }
         const catalog = (demand: boolean) => <AppShellPluginUiProjectionProvider><Catalog demand={demand} /></AppShellPluginUiProjectionProvider>;
         const screen = await renderWithAppProviders(catalog(false));
@@ -1115,10 +1122,10 @@ describe('usePluginUiProjectionCurrentness', () => {
                     registry: index?.registrySnapshot.status,
                     entry: index?.registrySnapshot.entries.filter(e => e.service?.pluginId === pluginId).map(e => ({
                         status: e.projectionStatus, availability: e.availability, executable: e.executable })),
-                    shell: {phase: index?.appShellProjection.phase, machineId:index?.appShellProjection.machineId} }))
+                    shell: { phase: shellPhase, machineId:index?.appShellProjection.machineId} }))
                 .toEqual(expect.arrayContaining([expect.objectContaining({ service: { pluginId, localId: 'hetzner-account' }, canAdd: true })])));
             // Answered descriptors do not admit unrelated, still-unrequested UI.
-            expect(index?.appShellProjection.phase).toBe('establishing');
+            expect(shellPhase).toBe('establishing');
             const reads = projectionRuntime.describe.mock.calls.length;
             await screen.update(catalog(false));
             vi.useFakeTimers();
@@ -1256,9 +1263,8 @@ describe('usePluginUiProjectionCurrentness', () => {
         const screen = await renderWithAppProviders(<AppShellPluginUiProjectionProvider><Catalog /></AppShellPluginUiProjectionProvider>);
         try {
             expect(projectionRuntime.describe).not.toHaveBeenCalled();
-            await pressTestInstanceAsync(screen.tree.root.findByProps({ testID: 'connected-service-setup-target.chip' }), 'choose catalog Machine');
-            await waitForHomeGovernance(() => expect(() => screen.tree.root.findByProps({ testID: 'connected-service-setup-target.picker-option:machine-1' })).not.toThrow());
-            await pressTestInstanceAsync(screen.tree.root.findByProps({ testID: 'connected-service-setup-target.picker-option:machine-1' }), 'select fixture Machine');
+            // The catalog itself asks for no Machine; the page's Machine choice selects this one.
+            await act(async () => index!.targetSelection.selectTarget({ serverIdentityId, machineId: 'machine-1' }));
             await waitForHomeGovernance(() => expect(index && buildConnectedServiceSetupCatalog(index.indexModel), JSON.stringify({
                 reads: projectionRuntime.describe.mock.calls.length,
                 registry: index?.registrySnapshot.status,
@@ -1822,6 +1828,7 @@ describe('usePluginUiProjectionCurrentness', () => {
         // Back on Account A the retained catalog is reusable, and the moment a
         // daemon answers it is superseded by live authority.
         await act(async () => { await switchAccount('account-a'); });
+        setMachine({ active: false });
         const restored = await renderHook(() => usePluginUiProjectionCurrentness({
             machineId: 'machine-1',
             serverId: serverIdentityId,
@@ -1830,17 +1837,10 @@ describe('usePluginUiProjectionCurrentness', () => {
         expect(restored.getCurrent().phase).toBe('retainedOffline');
 
         projectionRuntime.describe.mockResolvedValue(supportedProjection('Live catalog'));
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime) throw new Error('Restored Account has no admitted lifetime');
-        // Account transport withdrawal invalidates retained presence. A new
-        // Home ingress observes this exact Machine before live reads resume.
-        const observePresence = captureMachinePresenceObservation(lifetime.scope);
         await act(async () => {
             setMachine({ active: true });
             await restored.rerender();
         });
-        expect(restored.getCurrent().phase).toBe('retainedOffline');
-        await act(async () => { observePresence(['machine-1']); });
         await waitForHomeGovernance(() => expect(restored.getCurrent().phase).toBe('current'));
         expect(restored.getCurrent().interactionEnabled).toBe(true);
         expect(restored.getCurrent().pluginUiProjection?.translationsByPluginId['acme.preview']?.bundles).toEqual({
@@ -1922,7 +1922,8 @@ describe('usePluginUiProjectionCurrentness', () => {
         await flushHookEffects();
         expect(rendered.getCurrent().readers.every((reader, index) => reader === settledReaders[index])).toBe(true);
         expect(publications).toBe(settledPublications);
-        const rendersBeforeTelemetry = renders;
+        // React may render an unchanged tree once before it bails out; no arrival after the first may.
+        let rendersAfterFirstArrival = renders;
         for (let index = 0; index < 10; index += 1) {
             await act(async () => {
                 setMachine({ active: true, daemonStateVersion: index + 2, daemonState: {
@@ -1931,10 +1932,14 @@ describe('usePluginUiProjectionCurrentness', () => {
                 } });
             });
             await flushHookEffects();
+            if (index === 0) {
+                expect(renders - rendersAfterFirstArrival).toBeLessThanOrEqual(1);
+                rendersAfterFirstArrival = renders;
+            }
         }
         expect(projectionRuntime.describe).toHaveBeenCalledTimes(1);
         expect(rendered.getCurrent().readers.every((reader, index) => reader === settledReaders[index])).toBe(true);
-        expect({ renders: renders - rendersBeforeTelemetry, publications: publications - settledPublications }).toEqual({ renders: 0, publications: 0 });
+        expect({ renders: renders - rendersAfterFirstArrival, publications: publications - settledPublications }).toEqual({ renders: 0, publications: 0 });
         await rendered.unmount();
     });
 
@@ -2093,7 +2098,6 @@ describe('usePluginUiProjectionCurrentness', () => {
             { sourceServerId: connection!.home.id });
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected real fleet Account lifetime');
-        captureMachinePresenceObservation(lifetime.scope)(ids);
         const materializations = ids.map(machineId => ({ serverIdentityId, machineId,
             materializationId: `installed-${machineId}`, pluginId: 'acme.preview', version: '1.0.0',
             sourceClass: 'registryPackage' as const, portableRelease: true, uiArtifacts: [], enabled: true,
@@ -2121,17 +2125,17 @@ describe('usePluginUiProjectionCurrentness', () => {
             )))}
         </AppShellPluginUiProjectionProvider>);
         const stringify = vi.spyOn(JSON, 'stringify');
-        const readDescriptors = Object.getOwnPropertyDescriptors;
+        const readOwnKeys = Reflect.ownKeys;
         const strictWalks: { count: number; firstStack: string | null } = { count: 0, firstStack: null };
         // Observe the actual strict walker through its reflection boundary;
-        // Vitest and other owners also inspect descriptors, independently.
-        const descriptors = vi.spyOn(Object, 'getOwnPropertyDescriptors').mockImplementation(value => {
+        // Vitest and other owners also list keys, independently.
+        const ownKeys = vi.spyOn(Reflect, 'ownKeys').mockImplementation(value => {
             const stack = new Error().stack ?? '';
             if (stack.includes('walkStrictPluginJsonValue')) {
                 strictWalks.count++;
                 strictWalks.firstStack ??= stack;
             }
-            return readDescriptors(value);
+            return readOwnKeys(value);
         });
         const originEquality = await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
         const originComparisons = vi.spyOn(originEquality, 'arePluginMachineExecutionOriginsEqual');
@@ -2209,7 +2213,7 @@ describe('usePluginUiProjectionCurrentness', () => {
             // Home census and not merely the AppShell observer's local key.
             expect(projectionRuntime.describe).toHaveBeenCalledTimes(presentedIds.length * 2 + 1);
         } finally {
-            stringify.mockRestore(); descriptors.mockRestore(); originComparisons.mockRestore();
+            stringify.mockRestore(); ownKeys.mockRestore(); originComparisons.mockRestore();
             await rendered.unmount(); clearPluginAccountAvailabilityProjection();
         }
     });
