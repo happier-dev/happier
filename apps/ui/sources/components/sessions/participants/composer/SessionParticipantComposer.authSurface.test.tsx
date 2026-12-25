@@ -112,13 +112,16 @@ vi.mock('@/voice/context/voiceHooks', () => ({
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createExternalActionAccountHttpBoundary, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 
 
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createMachineFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 
@@ -280,14 +283,25 @@ describe('SessionParticipantComposer auth send surface', () => {
         const accountId = 'participant-auth-account';
 
         const sessionId = 's_auth_surface';
+        const runningOn = createHydratedPlainMachineFixture({ id: 'machine-1', accountId, machine: { activeAt: Date.now(),
+            installationPublicKey: await servedMachineActionRelayInstallationPublicKey() } });
+        const refusal = createNotAuthenticatedError();
+        const send = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-auth-surface.example.test',
+            serverIdentityId: 'srv_auth_surface', accountId, machineId: 'machine-1', actionId: 'session.message.send', tokenEpoch: 0,
+            requesterInvocation: 'optional', failure: () => ({ errorCode: refusal.code, error: refusal.message }),
+            execute: input => { submittedSessionIds.push((input as { sessionId: string }).sessionId); return {}; } });
         connection = await restoreServerAccountForTest({
             serverUrl: 'https://server-auth-surface.example.test',
+            serverIdentityId: 'srv_auth_surface',
             accountId,
-            request: async (url, init) => {
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
+            request: createSessionReadBatchFetchBoundary(async (url, init) => {
                 const path = new URL(String(url)).pathname;
-
-
-
+                if (path === `/v2/sessions/${sessionId}`) return Response.json(createPlainSessionByIdResponseFixture(createActiveSession(sessionId, 'home')));
+                const sent = path.startsWith('/v1/actions/') ? await send.handle(new URL(String(url)), init) : null;
+                if (sent) return sent;
+                const machine = createPlainMachineReadHttpResponseFixture(path, init, accountId, runningOn);
+                if (machine) return machine;
                 if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
                 if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
                 if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(FeaturesResponseSchema.parse({
@@ -298,9 +312,9 @@ describe('SessionParticipantComposer auth send surface', () => {
                 const bootstrapResponse = createEmptyAccountBootstrapHttpResponse(path, init);
                 if (bootstrapResponse) return bootstrapResponse;
                 return new Response('{}', { status: 404 });
-            },
+            }),
         });
-        const activeServer = connection.home;
+        const activeServer = { id: 'srv_auth_surface' };
         const activeScope = {
             serverId: activeServer.id,
             accountId,
@@ -313,6 +327,7 @@ describe('SessionParticipantComposer auth send surface', () => {
             expect(storage.getState().profile.id).toBe(accountId);
             expect(storage.getState().settingsVersion).toBeGreaterThan(0);
         });
+        await publishMachineInventoryForTest(activeScope, [runningOn]);
         storage.getState().applySessions([createActiveSession(sessionId, activeServer.id)]);
         storage.getState().applySettingsLocal({ sessionMessageSendMode: 'agent_queue' });
 
@@ -327,11 +342,6 @@ describe('SessionParticipantComposer auth send surface', () => {
         await act(async () => {
             readLatestAgentInputProps().onChangeText('stale auth send');
         });
-
-
-
-
-
 
         await act(async () => {
             readLatestAgentInputProps().onSend();
