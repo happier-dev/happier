@@ -4,7 +4,7 @@ import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
 import { z } from 'zod/mini';
 import axios from 'axios';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountProfileSchema, AccountSettingsV2GetResponseSchema, ApprovalRequestSchema, createActionExecutor, FeaturesResponseSchema, RPC_METHODS } from '@happier-dev/protocol';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -210,6 +210,40 @@ describe('SCM Action execution at the Git backend', () => {
     if (act === 'what is staged') git('add', '.');
     expect(await run('scm.commit.create', { message: 'x', ...(act === 'everything' ? { scope: { kind: 'all-pending' } } : {}) })).toMatchObject({ success: true });
     expect(git('show', '--name-only', '--format=').trim().split('\n')).toEqual(['outside.txt', 'packages/x/inside.txt']);
+  });
+
+  it('keeps what changed after the list of everything was made, and discards the rest of it', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-scm-discard-newer-' });
+    repositories.push(fixture.rootPath);
+    const git = (...args: string[]) => runScmExecutable(fixture.rootPath, 'git', args);
+    const at = (path: string) => join(fixture.rootPath, path);
+    const tracked = ['edited.txt', 'replaced.txt', 'back.txt', 'gone.txt', 'left.txt', 'moved.txt'];
+    for (const path of tracked) await writeFile(at(path), `${path}\n`.repeat(8));
+    git('add', '.'); git('commit', '-m', 'base');
+    for (const path of ['edited.txt', 'replaced.txt', 'gone.txt', 'left.txt', 'new.txt', 'new-left.txt', 'new-gone.txt']) await writeFile(at(path), 'mine\n');
+    await rm(at('back.txt')); git('mv', 'moved.txt', 'renamed.txt');
+    const executor = createActionExecutor({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'scm.change.discard': ['cli'] } }),
+      scmActionExecute: async ({ actionId, input }) => {
+        if (actionId === 'scm.change.discard') {
+          // An Agent keeps working while the person is asked.
+          for (const path of ['edited.txt', 'new.txt', 'back.txt', 'renamed.txt']) await writeFile(at(path), 'newer\n');
+          await writeFile(at('replaced.tmp'), 'newer\n'); await rename(at('replaced.tmp'), at('replaced.txt'));
+          await rm(at('gone.txt')); await rm(at('new-gone.txt'));
+        }
+        return await executeScmActionOperation({ actionId, input, registry, workingDirectory: fixture.rootPath });
+      },
+    } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+    const result = await executor.execute('scm.change.discard', { scope: { kind: 'all-pending' } },
+      { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+    const kept = ['back.txt', 'edited.txt', 'moved.txt', 'new.txt', 'renamed.txt', 'replaced.txt'];
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { success: true,
+      outcome: { kind: 'succeeded', message: '5 files changed after they were listed and were kept.' } } });
+    const { entries } = ScmChangeDiscardResponseSchema.parse(result.ok ? result.result : null);
+    expect(entries?.map(entry => [entry.path, entry.status]).sort()).toEqual(kept.map(path => [path, 'kept_edited']));
+    expect(git('status', '--porcelain', '-uall').split('\n').map(line => line.trim().replace(/^\S+\s+/, '')).filter(Boolean).sort())
+      .toEqual(['back.txt', 'edited.txt', 'moved.txt -> renamed.txt', 'new.txt', 'replaced.txt']);
+    for (const path of ['edited.txt', 'new.txt', 'back.txt', 'renamed.txt', 'replaced.txt']) expect(await readFile(at(path), 'utf8')).toBe('newer\n');
   });
 
   it('refuses a discard whose list nobody made', async () => {

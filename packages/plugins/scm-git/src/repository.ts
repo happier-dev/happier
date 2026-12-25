@@ -134,6 +134,8 @@ export async function getGitSnapshot(input: {
     resolveHostingProviderRegistry?: () => Promise<PullRequestStatusProjectionRegistry>;
 }): Promise<ScmStatusSnapshotResponse> {
     const { context, request } = input;
+    // Before the first read: what changes while Git reads is newer than this answer.
+    const fetchedAt = Date.now();
     const repoRoot = context.detection.rootPath ?? context.cwd;
     // A facts reader (checkout picker) reads root, branch, worktrees and remotes: answer from
     // ref queries and never walk the working copy (no status, numstat or untracked reads).
@@ -301,7 +303,7 @@ export async function getGitSnapshot(input: {
 
     const baseSnapshot = buildGitSnapshot({
         projectKey: context.projectKey,
-        fetchedAt: Date.now(),
+        fetchedAt,
         rootPath: context.detection.rootPath,
         currentWorktreePath: context.cwd,
         mainWorktreePath,

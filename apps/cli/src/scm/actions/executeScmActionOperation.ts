@@ -38,6 +38,7 @@ import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { resolveCwd, describeScmGitIdentity } from '@/scm/runtime';
 import { createNonRepositoryScmSnapshotResponse, notRepositoryResponse, runScmRoute } from '@/scm/rpc/dispatch';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonFile, readCapturedScmComparisonPage, readCurrentWholeWorkingTreeComparisonId } from '@/scm/comparisons/captureScmComparison';
 import { findCapturedComparisonFile, projectCapturedComparison, projectCapturedScmOutput } from '@/scm/comparisons/projectCapturedComparison';
 import type { ReadRepositoryCheckpointTranscriptPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
@@ -88,6 +89,33 @@ const namedChangePaths = ({ paths = [], patch }: scm.ScmChangeApplyRequest) => [
 function folderInRepository({ cwd, detection }: ScmBackendContext): string {
     const folder = relative(detection.rootPath ?? cwd, cwd).replace(/\\/g, '/');
     return folder.startsWith('..') ? '' : folder;
+}
+
+type PlainOrComparisonDiscard = scm.ScmChangeDiscardRequest['entries'][number];
+
+/** Sorts out what changed after the list was made. A renamed file is one file under two names, listed one after the other. */
+async function selectUnchangedSince(context: ScmBackendContext, listed: readonly PlainOrComparisonDiscard[], since: number) {
+    const root = context.detection.rootPath ?? context.cwd;
+    const changedAt = await Promise.all(listed.map(async ({ path }) => {
+        try { return (await currentWorkspaceSource().lstat(resolve(root, path))).ctimeMs; }
+        catch (error) {
+            if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
+            throw error;
+        }
+    }));
+    const newer = changedAt.map(at => at !== null && at > since);
+    let files = 0;
+    listed.forEach(({ kind }, index) => {
+        const pair = kind === 'renamed' && listed[index + 1]?.kind === 'deleted';
+        if (pair) newer[index] = newer[index + 1] = newer[index]! || newer[index + 1]!;
+        if (newer[index] && !(kind === 'deleted' && listed[index - 1]?.kind === 'renamed')) files += 1;
+    });
+    return {
+        kept: listed.filter((_, index) => newer[index]),
+        // A new file that is gone already needs nothing more.
+        entries: listed.filter(({ kind }, index) => !newer[index] && !(kind === 'untracked' && changedAt[index] === null)),
+        sentence: files === 1 ? '1 file changed after it was listed and was kept.' : `${files} files changed after they were listed and were kept.`,
+    };
 }
 
 export type ExecuteScmDiffSummaryAction = (input: Readonly<{
@@ -548,7 +576,10 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
             // The Action's executor lists the files before anybody is asked; nothing is listed here any more.
             if (!request.entries) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, error: 'A discard needs its list of files.' };
             const headNoteEvidence: { changedPaths: readonly string[] | null } = { changedPaths: null };
-            const result = await runMutation(async () => runScmRoute<scm.ScmChangeDiscardRequest, scm.ScmChangeDiscardResponse>({
+            let pending: readonly PlainOrComparisonDiscard[] = request.entries;
+            let kept: readonly PlainOrComparisonDiscard[] = [];
+            let keptSentence = '';
+            const discarded = await runMutation(async () => runScmRoute<scm.ScmChangeDiscardRequest, scm.ScmChangeDiscardResponse>({
                 request,
                 ...routeBase,
                 onNonRepository: async () => notRepositoryResponse<scm.ScmChangeDiscardResponse>(),
@@ -569,12 +600,18 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                         if (misread) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.NOT_FOUND,
                             error: `Paths count from the repository's folder, and ${misread.path} has no changes there. ${folder}/${misread.path} has.` };
                     }
-                    if (request.entries.every(entry => entry.kind !== 'comparison')) return selection.backend.changeDiscard
-                        ? await selection.backend.changeDiscard({ context: atRepositoryRoot(context, request.entries.map(entry => entry.path)),
-                            request: { ...request, entries: request.entries } })
+                    if (request.unchangedSince !== undefined) {
+                        const selected = await selectUnchangedSince(context, pending, request.unchangedSince);
+                        ({ entries: pending, kept } = selected);
+                        keptSentence = selected.sentence;
+                        if (!pending.length) return { success: true };
+                    }
+                    if (pending.every(entry => entry.kind !== 'comparison')) return selection.backend.changeDiscard
+                        ? await selection.backend.changeDiscard({ context: atRepositoryRoot(context, pending.map(entry => entry.path)),
+                            request: { ...request, entries: [...pending] } })
                         : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' };
                     // Admit every retained Session namespace before any entry can mutate the tree.
-                    for (const entry of request.entries) {
+                    for (const entry of pending) {
                         if (entry.kind !== 'comparison') continue;
                         const sourceSessionId = entry.against.source.kind === 'session' || entry.against.source.kind === 'turnCheckpoint'
                             ? entry.against.source.sessionId : undefined;
@@ -586,7 +623,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                         }
                     }
                     const prepared: PreparedComparisonDiscard[] = [];
-                    for (const entry of request.entries) {
+                    for (const entry of pending) {
                         if (entry.kind === 'comparison') {
                             const sessionId = entry.against.sessionId
                                 ?? (entry.against.source.kind === 'session' || entry.against.source.kind === 'turnCheckpoint'
@@ -643,11 +680,14 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                         ...(failure?.error ? { error: failure.error } : {}) };
                 },
             }));
+            const result: scm.ScmChangeDiscardResponse = !kept.length ? discarded : { ...discarded,
+                entries: [...(discarded.entries ?? []), ...kept.map(({ path }) => ({ path, status: 'kept_edited' as const, hashBefore: null, hashAfter: null }))],
+                ...(discarded.success ? { outcome: { v: 1, kind: 'succeeded', nextActions: [], message: keptSentence } } : {}) };
             if (params.emitFileReviewNote) {
                 const bySession = new Map<string, FileReviewNoteOperationV1[]>();
                 let noteDeliveryFailed = false;
-                for (const [index, entry] of request.entries.entries()) {
-                    const outcome = result.entries?.[index];
+                for (const [index, entry] of pending.entries()) {
+                    const outcome = discarded.entries?.[index];
                     if (outcome ? outcome.status === 'refused' || outcome.status === 'kept_edited' : !result.success) continue;
                     const source = entry.kind === 'comparison' ? entry.against.source : undefined;
                     const sessionId = (entry.kind === 'comparison' ? entry.against.sessionId : undefined)

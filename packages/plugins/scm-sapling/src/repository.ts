@@ -166,6 +166,8 @@ export async function getSaplingSnapshot(input: {
     projectKey: string;
     detection: ScmRepoDetection;
 }): Promise<ScmWorkingSnapshot> {
+    // Before the first read: what changes while Sapling reads is newer than this answer.
+    const fetchedAt = Date.now();
     const repoRoot = input.detection.rootPath ?? input.cwd;
     // Launch all five independent read-only Sapling commands in parallel while preserving exact
     // invocation order and checking fatal errors (`status`, then `paths`) in deterministic order.
@@ -278,7 +280,7 @@ export async function getSaplingSnapshot(input: {
 
     return {
         projectKey: input.projectKey,
-        fetchedAt: Date.now(),
+        fetchedAt,
         repo: {
             isRepo: true,
             rootPath: input.detection.rootPath,

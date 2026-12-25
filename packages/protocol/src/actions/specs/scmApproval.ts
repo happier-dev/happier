@@ -44,7 +44,8 @@ async function readRepository(deps: Pick<ActionExecutorDeps, 'scmActionExecute'>
 
 /**
  * "Discard everything" becomes the list of files that have changes now, once, before anybody is asked. That list is what
- * is asked about and what is discarded, whoever calls: a file that changes later stays. It holds the files the App lists.
+ * is asked about and what is discarded, whoever calls. A file that changes later stays: a new one is not in the list, and
+ * a listed one is kept as it is then. It holds the files the App lists.
  */
 export async function listPendingScmDiscard({ deps, input, context }: Readonly<{
   deps: Pick<ActionExecutorDeps, 'scmActionExecute'>; input: unknown; context: ActionExecutorContext;
@@ -53,7 +54,7 @@ export async function listPendingScmDiscard({ deps, input, context }: Readonly<{
   if (scope === undefined) return { ok: true, input };
   const repository = await readRepository(deps, operands, context, { operationStateVersion: 1 });
   if ('ok' in repository) return repository;
-  const { entries, operationState, hasConflicts } = repository.snapshot;
+  const { entries, fetchedAt, operationState, hasConflicts } = repository.snapshot;
   // The open merge would stay, and the next commit would finish it without the other side's changes.
   if (operationState || hasConflicts) {
     return refuseInWords(SCM_OPERATION_ERROR_CODES.BRANCH_OPERATION_IN_PROGRESS, operationState
@@ -63,7 +64,7 @@ export async function listPendingScmDiscard({ deps, input, context }: Readonly<{
   const listed = entries.filter(({ path }) => !isDirectoryLikeScmPath(path)).flatMap(({ path, previousPath, kind }) =>
     [{ path, kind }, ...(kind === 'renamed' && previousPath ? [{ path: previousPath, kind: 'deleted' as const }] : [])]);
   if (!listed.length) return refuseInWords(SCM_OPERATION_ERROR_CODES.NOT_FOUND, 'There are no changes to discard.');
-  return { ok: true, input: { ...operands, entries: listed } };
+  return { ok: true, input: { ...operands, entries: listed, unchangedSince: fetchedAt } };
 }
 
 /**

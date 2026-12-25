@@ -449,6 +449,8 @@ export type ScmChangeDiscardResultEntry = z.infer<typeof ScmChangeDiscardResultE
 
 export const ScmChangeDiscardRequestSchema = lazyZodSchema(() => z.extend(ScmRequestBaseSchema, {
   entries: z.array(ScmChangeDiscardEntrySchema).check(z.minLength(1)),
+  /** When the list was made, by the clock of the computer that discards: a listed file that changed later is kept. */
+  unchangedSince: z.optional(z.number()),
 }));
 export type ScmChangeDiscardRequest = z.infer<typeof ScmChangeDiscardRequestSchema>;
 

@@ -408,7 +408,12 @@ its comparison arm supplies guarded per-change or whole-file restoration and
 Undo data. A caller names files in `entries` or passes `scope: { kind: 'all-pending' }`.
 The executor turns that scope into the list of files with changes before anybody
 is asked (`listPendingScmDiscard`), for every caller; exactly that list is asked
-about and discarded, new files included. An open merge, rebase, revert or
+about and discarded, new files included. The list carries the time it was made
+(`unchangedSince`, the status snapshot's `fetchedAt`): a listed file whose change
+time on disk is later is kept, answered as `kept_edited`, and the outcome's
+`message` says how many were. Paths in every list, diff and write count from the
+repository's own folder, also for a Session in a folder inside it; a discard that
+names a file from the Session's folder instead is refused with both names. An open merge, rebase, revert or
 cherry-pick, or a file in conflict, refuses it. A Machine refuses a discard without a
 list. A present person's reversible Discard uses direct confirmation while
 automated callers retain normal approval. Selection Ask reuses the existing
