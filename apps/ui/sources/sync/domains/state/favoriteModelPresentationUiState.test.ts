@@ -30,6 +30,9 @@ async function loadFavoritePresentationOwner() {
         readFavoriteModelPresentation: (scope: typeof scopeA, modelRef: typeof ref) => unknown;
         rememberFavoriteModelPresentation: (scope: typeof scopeA, input: Readonly<{
             ref: typeof ref;
+            catalogAgentId?: string | null;
+            builtInAgentId?: string | null;
+            providerDisplaySnapshot?: null;
             modelLabel?: string;
             backendLabel?: string;
         }>) => void;
@@ -53,6 +56,14 @@ describe('favoriteModelPresentationUiState', () => {
             admitted = owner.migrateFavoriteModelPresentationsFromSettings(scopeA, settings);
         }).not.toThrow();
         expect(admitted).toBe(settings);
+    });
+
+    it('remembers a favorite of an Agent that has no bundled identity and no Provider name', async () => {
+        const owner = await loadFavoritePresentationOwner();
+        if (!owner) throw new Error('Expected the device presentation owner');
+        owner.rememberFavoriteModelPresentation(scopeA, { ref, catalogAgentId: null, builtInAgentId: null,
+            providerDisplaySnapshot: null, modelLabel: 'Plugin model', backendLabel: 'Plugin Agent' });
+        expect(owner.readFavoriteModelPresentation(scopeA, ref)).toMatchObject({ modelLabel: 'Plugin model', backendLabel: 'Plugin Agent' });
     });
 
     it('moves a legacy favorite presentation into the scoped device owner across reopen without crossing Homes or Accounts', async () => {

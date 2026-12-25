@@ -182,8 +182,6 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
         rememberFavoriteModelPresentation(accountScope, {
             ref: input.ref,
             catalogAgentId: agentEntry.catalogAgentId,
-            builtInAgentId: agentEntry.builtInAgentId,
-            configuredBackendId: agentEntry.kind === 'configuredBackend' ? agentEntry.backendId : null,
             modelLabel: input.modelLabel,
             backendLabel: agentEntry.title,
             providerDisplaySnapshot: input.providerDisplaySnapshot,

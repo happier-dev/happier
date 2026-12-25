@@ -52,14 +52,24 @@ export function useFavoriteModelPresentations(
     return usePersistentUiStateValue(presentations, scope ? scopeKey(scope) : null) ?? EMPTY_PRESENTATIONS;
 }
 
+/** What a picker knows about a favorite. A plugin Agent has no catalog identity, a Machine's own model no Provider name. */
+type FavoriteModelPresentationFacts = Omit<FavoriteModelPresentationV1, 'catalogAgentId' | 'providerDisplaySnapshot'> & Readonly<{
+    catalogAgentId?: FavoriteModelPresentationV1['catalogAgentId'] | null;
+    providerDisplaySnapshot?: FavoriteModelPresentationV1['providerDisplaySnapshot'] | null;
+}>;
+
 /** Remember current presentation locally; the Account favorite Action remains its membership and effort owner. */
 export function rememberFavoriteModelPresentation(
     scope: AccountSettingsScope | null | undefined,
-    input: FavoriteModelPresentationV1 & Readonly<{ ref: FavoriteModelRef }>,
+    input: FavoriteModelPresentationFacts & Readonly<{ ref: FavoriteModelRef }>,
 ): void {
     if (!scope) return;
-    const { ref, ...inputPresentation } = input;
-    const presentation = FavoriteModelPresentationV1Schema.parse(inputPresentation);
+    const { ref, catalogAgentId, providerDisplaySnapshot, ...facts } = input;
+    const presentation = FavoriteModelPresentationV1Schema.parse({
+        ...facts,
+        ...(catalogAgentId ? { catalogAgentId } : {}),
+        ...(providerDisplaySnapshot ? { providerDisplaySnapshot } : {}),
+    });
     if (Object.keys(presentation).length === 0) return;
     const key = scopeKey(scope);
     const identity = favoriteModelRefIdentityKey(ref);
