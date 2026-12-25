@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
+import { WorkspaceRefV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createProjectAccountRowsDomain, readCurrentProjectAccountRows, readProjectWorkspaceRefs, type ProjectAccountRowsDomain } from '@/sync/store/domains/projectAccountRows';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -243,9 +244,12 @@ describe('UI local-services runtime action executor', () => {
     it('refuses to move a service of a Workspace that no computer holds', async () => {
         const { createLocalServicesRuntimeActionExecutor } = await import('./runtimeActionExecutor');
         const executeOnMachine = vi.fn();
+        const ref = WorkspaceRefV1Schema.parse({
+            v: 2, kind: 'managed', id: 'remote-ref', serverId: 'source-home', rootPath: '/source', createdAtMs: 1,
+            managedId: 'guest-workspace', controller: { machineId: 'source-controller', installationId: 'source-installation' },
+        });
         const execute = createLocalServicesRuntimeActionExecutor({ resolveMachineId: () => 'session-machine', executeOnMachine,
-            readWorkspaceRefs: () => ({ serverId: 'source-home', accountId: 'account-a',
-                refs: [{ id: 'remote-ref', serverId: 'source-home', rootPath: '/source', createdAtMs: 1 }] }) });
+            readWorkspaceRefs: () => ({ serverId: 'source-home', accountId: 'account-a', refs: [ref] }) });
         const workspace = { serverId: 'source-home', refId: 'remote-ref' };
         await expect(execute(runtimeArgs({ actionId: 'projects.service.relocate', input: { workspace, sourceMachineId: 'source-controller',
             serviceName: 'web', requestId: 'move-1', currentTarget: { kind: 'managed_service', managedServiceId: 'native-old', machineId: 'source-controller' },

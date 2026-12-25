@@ -71,6 +71,8 @@ describe('overlapped prepare + server_rpc / acquireHome capability id binding (B
             request: {
                 t: 'session_attachment_upload_v1',
                 workingDirectory: '/repo',
+                workspaceRootPath: '/repo',
+                sessionId: 'hosted-session',
                 messageLocalId: 'msg-1',
                 fileName: 'file.txt',
                 sizeBytes: 5,

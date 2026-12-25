@@ -1,18 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
-import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { renderHook } from '@/dev/testkit';
-import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { describeApprovalActionFields, type ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
-import { createManagedPresetRecipientCensusFixture, seedMachinePresetProvisionerFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
-
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
+const { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } =
+    await import('@/dev/testkit/harness/homeGovernanceHarness');
+const { renderHook } = await import('@/dev/testkit');
+const { standardCleanup } = await import('@/dev/testkit/cleanup/standardCleanup');
+const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
+const { createManagedPresetRecipientCensusFixture, seedMachinePresetProvisionerFixture } =
+    await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { useApprovalReferenceReading, readApprovalReferenceForConfirmation } = await import('./approvalReferenceReading');

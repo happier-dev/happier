@@ -110,7 +110,7 @@ describe('openMachinePathBrowserModal', () => {
             prepare: {
                 name: 'api-dev',
                 serverId: 'server-1',
-                run: async () => ({ kind: 'failed', code: 'provider_unavailable', message: null }),
+                run: async () => ({ kind: 'failed' as const, code: 'provider_unavailable', message: null }),
             },
         });
         const preparedConfig = showModalMock.mock.calls[1]?.[0] as {

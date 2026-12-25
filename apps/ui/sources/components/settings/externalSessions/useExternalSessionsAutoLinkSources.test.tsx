@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { ExternalSessionsAutoLinkSourcePolicyV1Schema } from '@happier-dev/protocol';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, standardCleanup } from '@/dev/testkit';
@@ -17,8 +18,12 @@ const { useExternalSessionsAutoLinkSources } = await import('./useExternalSessio
 afterEach(standardCleanup);
 
 const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
-const policy = { machineId: 'machine-one', qualifiedIdentity: { v: 1 as const, agent,
-    source: { kind: 'codexHome', contractVersion: 1 } }, sourcePolicyId: `es-source-policy:v1:${'d'.repeat(64)}`, enabledAtMs: 100 };
+const policy = ExternalSessionsAutoLinkSourcePolicyV1Schema.parse({
+    machineId: 'machine-one',
+    qualifiedIdentity: { v: 1, agent, source: { kind: 'codexHome', contractVersion: 1 } },
+    sourcePolicyId: `es-source-policy:v1:${'d'.repeat(64)}`,
+    enabledAtMs: 100,
+});
 const knownAgents = [{ agent, agentTitle: 'Codex' }];
 const externalSettings = { v: 1, keepPassivelyFollowingAfterRestart: false, autoLinkSourcePolicies: [policy] };
 

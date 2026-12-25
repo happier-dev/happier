@@ -2819,8 +2819,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const serverId = getActiveServerSnapshot().serverId;
         const session = createExternalSession(sessionId);
         const { externalSessionV1: linked, ...metadata } = session.metadata!;
-        if (!linked) throw new Error('Expected the native source fixture');
-        const { machineId, remoteSessionId, source } = linked;
+        const { CompatibleLinkedExternalSessionV1Schema } = await import('@happier-dev/protocol/sessions/external/linked-metadata');
+        const { machineId, remoteSessionId, source } = CompatibleLinkedExternalSessionV1Schema.parse(linked);
         storage.getState().applySessions([{ ...session, serverId, metadata: {
             ...metadata, flavor: 'codex', codexSessionId: remoteSessionId,
             runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {},
