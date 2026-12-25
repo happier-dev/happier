@@ -1,17 +1,18 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
-import {
-  AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS,
-  type AgentConnectedAccountProviderOutcomeInputV1,
-  type AgentConnectedAccountProviderOutcomeTargetV1,
-  type AgentConnectedAccountProviderOutcomeVerificationResultV1,
-  type AgentConnectedAccountRuntimeAuthAdapterResultV1,
-  type AgentConnectedAccountRuntimeAuthFailureKind,
-  type AgentConnectedAccountRuntimeAuthSelectionV1,
-  type AgentConnectedAccountRuntimeFailureClassificationV1,
-  type AgentConnectedAccountRuntimeFailureInputV1,
-  type AgentSessionRuntimeAuthApplyResult,
-  type AgentConnectedAccountTransitionVerificationResultV1,
+// From Protocol: the SDK's runtime barrel also loads the model price table, which a starting daemon never reads.
+import { AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS } from '@happier-dev/protocol/connect/connectedServiceLimitCategory';
+import type {
+  AgentConnectedAccountProviderOutcomeInputV1,
+  AgentConnectedAccountProviderOutcomeTargetV1,
+  AgentConnectedAccountProviderOutcomeVerificationResultV1,
+  AgentConnectedAccountRuntimeAuthAdapterResultV1,
+  AgentConnectedAccountRuntimeAuthFailureKind,
+  AgentConnectedAccountRuntimeAuthSelectionV1,
+  AgentConnectedAccountRuntimeFailureClassificationV1,
+  AgentConnectedAccountRuntimeFailureInputV1,
+  AgentSessionRuntimeAuthApplyResult,
+  AgentConnectedAccountTransitionVerificationResultV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedServiceCredentialRecordV1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {

@@ -6,7 +6,7 @@ import * as comparison from '../comparisons/captureScmComparison';
 import type { ScmComparisonOperations } from '../comparisons/comparisonOperations';
 import type { StoredScmComparison } from '../comparisons/comparisonStorage';
 import { executeScmCommitPlanAction, type ScmCommitPlanResultStore } from '../commitPlans/executeScmCommitPlanAction';
-import { createWorkspaceEffectScmRegistry, type AdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
+import type { AdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
 import { runMemberScmEffect } from './memberScmRead';
 import { buildScmComparisonIdentity, ScmComparisonSourceSchema } from '@happier-dev/protocol/scm/comparison';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
@@ -163,6 +163,8 @@ export async function executeMemberScmComparison(effect: MemberScmComparisonEffe
   services: MemberScmComparisonServices): Promise<unknown> {
   const folder = resolveCwd(effect.input.cwd, effect.workspaceRoot, { kind: 'restrictedRoots', roots: [effect.workspaceRoot] });
   if (!folder.ok) throw new PluginError({ code: SCM_OPERATION_ERROR_CODES.INVALID_PATH, message: folder.error });
+  // Loads the plugin manager: only this member child needs it, not a starting daemon.
+  const { createWorkspaceEffectScmRegistry } = await import('@/workspaces/activation/workspaceEffect');
   const registry = await createWorkspaceEffectScmRegistry(effect.scm, {});
   try {
     return await comparison.runWithScmComparisonShelf(services.comparisonShelf, async () => {

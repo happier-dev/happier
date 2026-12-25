@@ -1,6 +1,6 @@
 import { JSONRPCMessageSchema } from "@/mcp/sdk/core";
 import { StreamableHTTPClientTransport, ProtocolError, isJSONRPCErrorResponse, isJSONRPCNotification, isJSONRPCRequest, isJSONRPCResultResponse, ProtocolErrorCode, SdkErrorCode, SdkError, SdkHttpError } from "@/mcp/sdk/client";
-import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { fetchWithCredentialRedirectRefusal } from '@happier-dev/release-runtime/httpRedirects';
 import type { FetchLike, Transport, JSONRPCMessage, JSONRPCRequest, RequestId, TransportSendOptions } from "@/mcp/sdk/client";
 import {
   createMcp2026HttpRequestHeadersV1,
@@ -10,7 +10,6 @@ import {
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { createOutboundMcpTransport, type OutboundMcpPeer, type OutboundMcpTransport } from './outboundMcpTransport';
-import { logger } from '@/ui/logger';
 
 type McpHttpHeaders = Parameters<typeof createMcp2026HttpRequestHeadersV1>[1];
 type HttpOptions = Readonly<{ headers?: McpHttpHeaders; fetch?: FetchLike }>;
@@ -96,7 +95,10 @@ function createModernHttpTransport(url: URL, options: HttpOptions) {
     const parameters = argumentHeaders(definition.inputSchema);
     if (parameters === undefined) {
       known.delete(definition.name);
-      logger.debug(`[MCP] Excluding ${kind} with invalid x-mcp-header annotations`, { [kind]: definition.name });
+      // Loaded when needed: the logger brings the configuration, which a starting MCP bridge does without.
+      const excluded = { [kind]: definition.name };
+      void import('@/ui/logger').then(({ logger }) =>
+        logger.debug(`[MCP] Excluding ${kind} with invalid x-mcp-header annotations`, excluded)).catch(() => {});
       return false;
     }
     known.set(definition.name, parameters);

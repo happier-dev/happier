@@ -5,6 +5,7 @@ import type {
   ConnectedServiceLimitCategoryV1,
   ProviderAccountUsageQuotaScopeV1,
 } from '@happier-dev/protocol';
+import { AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS } from '@happier-dev/protocol/connect/connectedServiceLimitCategory';
 import type { ConnectedServiceCredentialRecordV1 } from '../connectedAccounts.js';
 import type { JsonValue } from '../identity.js';
 import type { AgentAccountUsageSnapshot } from './accountUsage.js';
@@ -20,21 +21,7 @@ export type AgentConnectedAccountCredentialRevisionV1 = string;
 /** Canonical Connected Account limit category reported by an Agent runtime. */
 export type AgentConnectedAccountRuntimeLimitCategoryV1 = ConnectedServiceLimitCategoryV1;
 
-export const AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS = [
-  'usage_limit',
-  'rate_limit',
-  'temporary_throttle',
-  'capacity',
-  'dependency_failure',
-  'auth_expired',
-  'account_changed',
-  'refresh_failed',
-  'permission_denied',
-  'plan',
-  'validation',
-  'account_disabled',
-  'unknown',
-] as const;
+export { AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS };
 
 export type AgentConnectedAccountRuntimeAuthFailureKind =
   typeof AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS[number];

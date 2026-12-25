@@ -78,7 +78,8 @@ describe('W30-C CLI & MCP cold-start and hot-loop cost contracts', () => {
       ['src/mcp/mcpToolCallRequestOptions.ts', 10, [
         'src/configuration.ts',
       ]],
-      ['src/mcp/bridges/registerHappierBridgeTools.ts', 120, [
+      // 157 modules, all but a few from the MCP client package itself: its Zod (95) and OpenTelemetry (44) modules.
+      ['src/mcp/bridges/registerHappierBridgeTools.ts', 160, [
         'src/ui/logger.ts',
         'src/configuration.ts',
       ]],

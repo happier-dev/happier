@@ -1,4 +1,3 @@
-import { logger } from '@/ui/logger';
 import { createMcpHandler, InMemoryServerEventBus, SUBSCRIPTION_ID_META_KEY, SERVER_INFO_META_KEY } from '@/mcp/sdk/server';
 import type { McpServer, Server, McpServerFactory, McpHttpHandler, CreateMcpHandlerOptions, ServerEvent, Notification, SubscriptionFilter, Transport } from '@/mcp/sdk/server';
 import { SubscriptionsListenRequestSchema } from '@/mcp/sdk/core';
@@ -62,9 +61,14 @@ function changeEvent(notification: Notification): ServerEvent | undefined {
   }
 }
 
+/** Loaded on the first failure: the logger brings the configuration, which a starting MCP bridge does without. */
+function logSubscriptionFeedFailure(error: Error): void {
+  void import('@/ui/logger').then(({ logger }) => logger.debug('[happierMCP] Subscription feed failed', error)).catch(() => {});
+}
+
 /** Native HTTP serving; each request bus listener owns its domain feed lifetime. */
 export function createMcpHttpHandler(factory: McpServerFactory, options: Pick<CreateMcpHandlerOptions, 'onerror'> = {}): McpHttpHandler {
-  const reportError = options.onerror ?? ((error: Error) => logger.debug('[happierMCP] Subscription feed failed', error));
+  const reportError = options.onerror ?? logSubscriptionFeedFailure;
   const bus = new InMemoryServerEventBus();
   const handlers = new Set<McpHttpHandler>();
   const notifier = createMcpHandler(factory, { bus, onerror: reportError });
@@ -134,7 +138,7 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
   const reportError = (error: unknown) => {
     const cause = error instanceof Error ? error : new Error(String(error));
     if (options.onerror) options.onerror(cause);
-    else logger.debug('[happierMCP] Subscription feed failed', cause);
+    else logSubscriptionFeedFailure(cause);
   };
   const refresh = () => {
     // Keep each honored URI/category alive until its last SDK listener leaves.

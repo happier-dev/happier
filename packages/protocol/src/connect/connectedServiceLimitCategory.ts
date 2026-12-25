@@ -13,6 +13,23 @@ const connectedServiceLimitCategoryCanonicalValues = [
     'unknown',
 ] as const;
 
+/** Why an Agent runtime could not use its connected account. The plugin SDK publishes this list. */
+export const AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS = [
+    'usage_limit',
+    'rate_limit',
+    'temporary_throttle',
+    'capacity',
+    'dependency_failure',
+    'auth_expired',
+    'account_changed',
+    'refresh_failed',
+    'permission_denied',
+    'plan',
+    'validation',
+    'account_disabled',
+    'unknown',
+] as const;
+
 const connectedServiceLimitCategoryLegacyAliasValues = [
     'quota',
     'auth',

@@ -36,16 +36,16 @@ const HOST_NEVER_RUN_DAEMON_OWNERS = [
   'src/daemon/service/cli.ts',
 ] as const;
 
-// Eager modules and source bytes measured on 2026-11-28 after the CLI deferrals.
+// Eager modules and source bytes measured on 2026-12-25, with a require() in our own modules counted as lazy.
 // Headroom is just under the smallest recorded start-graph win (BOOT-STRUCTURE: 46 daemon modules /
 // 0.30 MiB out of the host), so re-adding a waste of that size fails while smaller growth passes.
 // Growth with a real start-time consumer raises the measured value in the same change and names the
 // consumer; anything else belongs behind a dynamic import.
 const HEADROOM = { modules: 45, sourceBytes: 0.29 * 1024 * 1024 };
 const MEASURED_START: Record<Role, { modules: number; sourceBytes: number }> = {
-  preload: { modules: 4_193, sourceBytes: 36_700_000 },
-  host: { modules: 6_333, sourceBytes: 58_570_255 },
-  daemon: { modules: 8_613, sourceBytes: 83_953_821 },
+  preload: { modules: 2_282, sourceBytes: 17_919_973 },
+  host: { modules: 5_585, sourceBytes: 54_610_659 },
+  daemon: { modules: 8_467, sourceBytes: 83_902_472 },
 };
 // The host runs no daemon owner of its own; daemon modules reach it only through shared owners.
 const HOST_DAEMON_MODULE_BUDGET = 201;

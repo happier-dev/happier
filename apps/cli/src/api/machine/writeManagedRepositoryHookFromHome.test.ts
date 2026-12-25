@@ -11,11 +11,18 @@ import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rp
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
+import { SdkErrorCode, SdkHttpError, UnauthorizedError } from '@/mcp/sdk/client';
 import { createDeferred } from '@/testkit/async/deferred';
 
 import { registerManagedRepositoryHookFromHome } from './writeManagedRepositoryHookFromHome';
 
-it('settles an authenticated SEP-3415 renewal when its Machine disconnects during catalog hydration', async () => {
+type Handle = (signal: AbortSignal) => Promise<unknown>;
+
+/** Registers the real handler for one authenticated SEP-3415 renewal and serves the Home's encryption state. */
+async function withRenewal(input: Readonly<{
+    connectMcpEventServer: () => Promise<null>;
+    awaitMcpEventSourcesReady: () => Promise<void>;
+}>, run: (handle: Handle) => Promise<void>): Promise<void> {
     const home = createServer((request, response) => {
         if (request.url !== ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
             response.writeHead(404).end();
@@ -49,10 +56,6 @@ it('settles an authenticated SEP-3415 renewal when its Machine disconnects durin
                     displayLabel: 'Publisher event', filter: null, maximumObservationAgeMs: null },
             }),
         });
-        const controller = new AbortController();
-        const entered = createDeferred<'waiting'>();
-        const hydration = createDeferred();
-        const connectMcpEventServer = vi.fn(async () => null);
         const registered = createDeferred<(context: RpcHandlerContext) => unknown>();
         const rpc: RpcHandlerRegistrar = {
             registerHandler: (method, handler) => {
@@ -60,19 +63,30 @@ it('settles an authenticated SEP-3415 renewal when its Machine disconnects durin
                 registered.resolve(context => Reflect.apply(handler, undefined, [request, context]));
             },
         };
-        // Keep the extra dependency in a variable so the same test compiles on RED.
-        const dependencies = {
-            rpc, readCredentials: async () => ({ token: 'fixture-token', encryption: null }),
-            connectMcpEventServer,
-            awaitMcpEventSourcesReady: () => { entered.resolve('waiting'); return hydration.promise; },
-        };
-        registerManagedRepositoryHookFromHome(dependencies);
+        registerManagedRepositoryHookFromHome({
+            rpc, readCredentials: async () => ({ token: 'fixture-token', encryption: null }), ...input,
+        });
         const handle = await registered.promise;
-        const pending = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => await handle({
+        await run(signal => runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => await handle({
             authorization: { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.MANAGED_PLUGIN_WEBHOOK_SERVER_ORIGIN,
                 accountId: 'account-one', machineId: 'machine-one' },
-            signal: controller.signal,
-        }));
+            signal,
+        })));
+    } finally {
+        await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+    }
+}
+
+it('settles an authenticated SEP-3415 renewal when its Machine disconnects during catalog hydration', async () => {
+    const controller = new AbortController();
+    const entered = createDeferred<'waiting'>();
+    const hydration = createDeferred();
+    const connectMcpEventServer = vi.fn(async () => null);
+    await withRenewal({
+        connectMcpEventServer,
+        awaitMcpEventSourcesReady: () => { entered.resolve('waiting'); return hydration.promise; },
+    }, async handle => {
+        const pending = handle(controller.signal);
         try {
             expect(await Promise.race([entered.promise, pending.then(() => 'settled')])).toBe('waiting');
             controller.abort(new Error('Machine disconnected'));
@@ -81,7 +95,19 @@ it('settles an authenticated SEP-3415 renewal when its Machine disconnects durin
         } finally {
             hydration.resolve();
         }
-    } finally {
-        await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
-    }
+    });
+});
+
+it.each([
+    ['a missing sign-in', new UnauthorizedError(), 'mcp_sign_in_required'],
+    ['a 401 answer', new SdkHttpError(SdkErrorCode.ClientHttpAuthentication, 'refused', { status: 401 }), 'mcp_sign_in_required'],
+    ['a 403 answer', new SdkHttpError(SdkErrorCode.ClientHttpForbidden, 'refused', { status: 403 }), 'mcp_webhook_subscription_forbidden'],
+    ['any other failure', new Error('refused'), 'target_unavailable'],
+])('names why the MCP server refused the subscription after %s', async (_name, error, code) => {
+    await withRenewal({
+        connectMcpEventServer: async () => null,
+        awaitMcpEventSourcesReady: async () => { throw error; },
+    }, async handle => {
+        await expect(handle(new AbortController().signal)).resolves.toEqual({ kind: 'unavailable', code });
+    });
 });

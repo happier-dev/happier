@@ -18,11 +18,7 @@ import {
 } from '@/workspaces/activation/workspaceEffectProcess';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { expandHomeDirPath, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
-import {
-  createWorkspaceEffectScmRegistry,
-  prepareAdmittedScmEffect,
-  type AdmittedScmEffect,
-} from '@/workspaces/activation/workspaceEffect';
+import type { AdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
 import { resolveCwd } from '@/scm/runtime';
 import type { ExecuteScmActionOperationParams } from '@/scm/actions/executeScmActionOperation';
 import { createMemberWorkspaceReadServices, type MemberWorkspaceReadServices } from '@/workspaces/activation/memberWorkspaceSource';
@@ -69,6 +65,8 @@ export async function runMemberScmEffect<T>(input: Readonly<{
   if (!executable) throw unavailable();
   const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
   try {
+    // Loads the plugin manager, so it stays out of daemon start until a member uses source control.
+    const { prepareAdmittedScmEffect } = await import('@/workspaces/activation/workspaceEffect');
     const admitted = await prepareAdmittedScmEffect({ registry: lease.registry });
     const launch = await authorizeWorkspaceEffectLaunch({
       agentIsolation: input.agentIsolation, requesterIdentity: input.requesterIdentity, signal: input.signal,
@@ -172,6 +170,7 @@ export async function executeMemberScmRead(
     };
   // The worker bound another person's scope (`requesterCredentials`): only their brokered accounts authenticate.
   const connectedAccounts = readScmRequesterCredentials()?.connectedAccounts;
+  const { createWorkspaceEffectScmRegistry } = await import('@/workspaces/activation/workspaceEffect');
   const registry = await createWorkspaceEffectScmRegistry(effect.scm, connectedAccounts ? { connectedAccounts } : {});
   try {
     if (effect.method === RPC_METHODS.SCM_WORKSPACE_WATCH) {
