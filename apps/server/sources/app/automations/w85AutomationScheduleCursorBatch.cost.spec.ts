@@ -116,6 +116,7 @@ describe("W85 server automation terminal schedule cursor batching cost contract"
                     return [];
                 }),
             },
+            managedMachine: { findMany: vi.fn(async () => []) },
             accountChange: {
                 upsert: vi.fn(async () => ({ cursor: 1 })),
                 findMany: vi.fn(async () => []),

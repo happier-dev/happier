@@ -202,6 +202,7 @@ describe('W31-Y Server machines SQL N+1 & narrow scalar select cost contracts', 
         update: machineUpdate,
         updateMany: machineUpdateMany,
       },
+      managedMachine: { findMany: vi.fn(async () => []) },
     } as unknown as Tx;
 
     await applyMachineReplacement({
