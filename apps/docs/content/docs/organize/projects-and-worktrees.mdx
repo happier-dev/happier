@@ -785,6 +785,10 @@ List other files a command reads in `workspace.setupInputs`:
 }
 ```
 
+When a Session comes back by itself, for example after a crash or a restart of the
+computer, nobody is there to ask. It then starts without setup that you haven't
+agreed to or that hasn't run yet, and without the Project's toolchain.
+
 In the 0.3 development removal flow, an accepted checkout's teardown runs inside
 the removal operation before its files are removed. A cleanup failure preserves
 the checkout. A person can explicitly skip cleanup; unattended removal uses only

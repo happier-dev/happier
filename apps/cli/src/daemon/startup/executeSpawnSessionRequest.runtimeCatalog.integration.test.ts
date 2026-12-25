@@ -4547,6 +4547,42 @@ describe('executeSpawnSessionRequest', () => {
     }));
   });
 
+  it.each([
+    { start: 'a Session that starts again', options: {}, reopens: true },
+    { start: 'the first start of a Session created just before', options: { freshSessionCreation: true }, reopens: undefined },
+  ])('tells the running Session whether it came back: $start', async ({ options, reopens }) => {
+    hoisted.requireCatalogEntry.mockReturnValue({});
+    hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
+      ok: true,
+      normalizedExistingSessionId: 'existing-session-1',
+      effectiveResume: '',
+      effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
+      sessionAttachPayload: { v: 2, encryptionMode: 'plain' },
+      catalogAgentId: 'codex',
+    });
+    hoisted.ensureSessionDirectory.mockResolvedValueOnce({ ok: true, directoryCreated: false });
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    const { createSessionAttachFile } = await import('../sessionAttachFile');
+    const { resolveSpawnChildEnvironment } = await import('../spawn/resolveSpawnChildEnvironment');
+    const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+    vi.mocked(createSessionAttachFile).mockResolvedValueOnce({ filePath: '/tmp/session-attach.json', cleanup: vi.fn(async () => undefined) });
+    vi.mocked(resolveSpawnChildEnvironment).mockResolvedValueOnce({
+      ok: true, cleanupOnFailure: null, cleanupOnExit: null, expandedEnvironmentVariables: {}, extraEnvForChild: {},
+    });
+    const tracked: TrackedSession = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(4124), pid: 4124, happySessionId: 'existing-session-1' };
+    const { createSpawnLifecycleCallbacks } = await import('../spawn/createSpawnLifecycleCallbacks');
+    vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async () => {
+      vi.mocked(createSpawnLifecycleCallbacks).mock.lastCall![0].onTrackedSessionRegistered?.(tracked);
+      return { type: 'success', sessionId: 'existing-session-1' };
+    });
+    const result = await executeSpawnSessionRequest({
+      ...createParams(),
+      options: { ...createParams().options, resume: undefined, existingSessionId: 'existing-session-1', ...options },
+    });
+    expect(result).toEqual({ type: 'success', sessionId: 'existing-session-1' });
+    expect(tracked.reopensSession).toBe(reopens);
+  });
+
   it('uses a daemon-certified materialization identity repair for existing connected-service spawns', async () => {
     hoisted.requireCatalogEntry.mockReturnValue({});
     hoisted.vendorResumeSupport.mockReturnValue(true);

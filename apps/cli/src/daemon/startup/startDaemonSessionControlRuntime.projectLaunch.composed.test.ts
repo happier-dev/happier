@@ -1458,6 +1458,32 @@ it.each(['ordinary owner', 'retained requester', 'incomplete retained source'] a
   expect(h.nativeEffects()).toBe(0);
 }, 120_000);
 
+it.each([
+  { session: 'one whose Agent was open before', open: true, starts: true },
+  { session: 'one that starts again by itself', reopensSession: true, starts: true },
+  { session: 'one that a person resumes and waits for', reopensSession: true, asks: true, starts: false },
+  { session: 'a new one', starts: false },
+] as const)("leaves out setup steps nobody agreed to when a Session comes back with nobody to ask, and only then ($session)", async ({ starts, ...session }) => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined, {
+    externalActionAccountId: 'requester', ordinaryAccountSession: true,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_native_owner', machineId: 'machine' }),
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+  });
+  if ('open' in session) h.tracked.agentRuntimeDaemonServiceSessionOpenAttestation = { request: { kind: 'create', sessionId: h.sessionId, cwd: h.cwd }, providerSessionId: 'opened-before' };
+  if ('reopensSession' in session) h.tracked.reopensSession = true;
+  // The operation of the person's own resume. Nobody answers it here, so the question itself comes back.
+  if ('asks' in session) h.tracked.projectSetupOperation = { signal: h.signal, actionRequestId: 'resume',
+    operationProgress: { update: () => {} }, operationOwnerUpdate: { update: () => {} } };
+  await h.requireSetup('printf must-not-run');
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase('comes-back') })).toMatchObject({ ok: true });
+  const launch = await h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...h.operationBase('comes-back'), agentLaunchKind: 'exec',
+    launch: { command: process.execPath, args: [], cwd: h.cwd, env: {} } });
+  expect(launch).toMatchObject(starts ? { ok: true } : { ok: false, error: { code: 'project_setup_consent_required' } });
+  // Neither the steps nor the Project's own tools ran.
+  expect(h.nativeEffects()).toBe(0);
+  await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase('comes-back') });
+}, 120_000);
+
 it('reports the same Project setup readiness through Account, agent and MCP ingress', async () => {
   const loopbackFetch = globalThis.fetch;
   const diagnostic = vi.spyOn(logger, 'debug');

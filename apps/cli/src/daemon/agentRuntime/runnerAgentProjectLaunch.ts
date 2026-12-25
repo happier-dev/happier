@@ -92,6 +92,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     ingress?: RpcHandlerContext;
     /** Original startup/Run occurrence, retained by its existing lifecycle owner. */
     operation?: ProjectSetupOperationContext;
+    /** Whether this launch brings the Session back with nobody to ask. */
+    reopensUnasked?(): boolean;
     /** Exact admitted root and existing executable child port, retained only for this launch. */
     setupAutostart?: import('@/workspaces/projectSetup/projectSetupAutostart').ProjectSetupAutostartContext;
     /** Host-authored identity and control of the existing Session-owned Run. */
@@ -169,6 +171,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             owner ??= createScopedSessionProjectLaunchOwner({ ...await observe('runtime_resolution', () => readProject(signal)),
                 cwd: input.cwd, signal: input.signal, startNames, environment, assertCurrent,
                 ...(input.operation ? { operation: input.operation } : {}),
+                ...(input.reopensUnasked ? { reopensUnasked: input.reopensUnasked } : {}),
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
             const prepared = await observe('project_preparation', () => owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess));
             return { ...prepared, gitIdentity: await resolveLaunchGitIdentity({ person: gitIdentity ?? null, isCustodian: false }) };
@@ -217,6 +220,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             } }, ingress, cwd: input.cwd,
                 ...(input.setupAutostart ? { setupAutostart: input.setupAutostart } : {}),
                 ...(operation ? { operation } : {}),
+                ...(input.reopensUnasked ? { reopensUnasked: input.reopensUnasked } : {}),
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 async resolveSecretInputs(projectBindings, requirements) {
                     await assertCurrent();

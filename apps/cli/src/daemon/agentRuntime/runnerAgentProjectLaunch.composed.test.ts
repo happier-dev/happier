@@ -353,7 +353,19 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
     if (!authorized) throw new Error('Original launch did not complete');
     return authorized;
   };
-  return { launch, launchWithOperation, spawned, autostarts, cwd, admission, scope, invocation,
+  /** The Session's own restart: no start is waiting for it, so nobody can be asked. */
+  const launchReopened = async () => {
+    const reopened = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', reopensUnasked: () => true,
+      requester: { bootstrap: f.bootstrap, isCurrent: requesterIsCurrent }, isCurrent: () => true,
+      resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context) });
+    onTestFinished(() => reopened.disposeProjectAgentLaunch());
+    const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+      resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
+      prepareAgentNativeLaunch: reopened.prepareAgentNativeLaunch });
+    return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
+      { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
+  };
+  return { launch, launchReopened, launchWithOperation, spawned, autostarts, cwd, admission, scope, invocation,
     async launchRun(isForAnotherPerson: boolean) {
       const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', isCurrent: () => true,
         requester: { bootstrap: f.bootstrap, isCurrent: requesterIsCurrent },
@@ -405,8 +417,8 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
     async launchScopedSession(gitIdentity?: Readonly<{ name: string; email: string }>, brought?: Readonly<{
-      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>>; withoutSignIn?: true }>, operation?: ProjectSetupOperationContext) {
-      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, ...(operation ? { operation } : {}), scopedSession: { accountId: 'guest', gitIdentity,
+      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>>; withoutSignIn?: true; reopensUnasked?: true }>, operation?: ProjectSetupOperationContext) {
+      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, ...(operation ? { operation } : {}), reopensUnasked: () => Boolean(brought?.reopensUnasked), scopedSession: { accountId: 'guest', gitIdentity,
         ...(brought ? { startNames: brought.startNames, readProject: async () => {
           // What the Home and the sealed grant gave this computer for the guest's Session, and the computer's own runtime facts.
           const host = await factory({ operationRuntime, terminalSessions }, { signal });
@@ -1078,6 +1090,40 @@ it('refuses trusted unfinished setup when the original Session operation is unav
   const h = await harness({ setup: true });
   await expect(h.launch()).rejects.toMatchObject({ code: 'project_setup_operation_unavailable' });
   expect(h.nativeEffects()).toBe(0);
+});
+
+it.each(['skipped', 'changed', 'agreed but never run'] as const)('brings a Session back after a crash without its setup steps when they are %s', async steps => {
+  const h = await harness({ setup: true, trusted: steps === 'agreed but never run' });
+  if (steps !== 'agreed but never run') {
+    const launching = h.launchWithOperation();
+    void launching.catch(() => {});
+    await expect.poll(() => h.operation()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+    await h.decide(h.operation()!.setupReview!.reviewedEffectDigest, steps === 'skipped');
+    if (steps === 'changed') {
+      await expect.poll(() => h.spawned.length).toBe(1);
+      h.spawned[0]!.exit(0);
+    }
+    await (await launching).release();
+    if (steps === 'changed') await h.changeSetup();
+  }
+  const before = h.spawned.length;
+  const back = await h.launchReopened();
+  await back.release();
+  expect(h.spawned).toHaveLength(before);
+});
+
+it("brings another person's Session back after a crash without the setup steps they skipped", async () => {
+  const h = await harness({ setup: true });
+  const project: StartProjectV1 = { rows: {
+    workspaceRefs: [{ id: 'guest-folder', serverId: 'session-home', machineId: 'machine', rootPath: h.cwd, createdAtMs: 1, projectKey: 'guest-project' }] } };
+  const started = await h.startScopedSession(project);
+  void started.launched.catch(() => {});
+  await expect.poll(() => started.asked()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+  await started.decide(started.asked()!.setupReview!.reviewedEffectDigest, true);
+  await (await started.launched).release();
+  const back = await h.launchScopedSession(undefined, { project, reopensUnasked: true });
+  await back.release();
+  expect(h.spawned).toHaveLength(0);
 });
 
 it.each(['missing', 'child'] as const)('refuses %s native preparation without returning an Agent launch', async state => {

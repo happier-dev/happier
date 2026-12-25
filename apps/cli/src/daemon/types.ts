@@ -94,6 +94,8 @@ export interface TrackedSession {
   pluginProjectRefusals?: ReadonlyMap<string, import('@happier-dev/protocol/plugins/availability/v1').PluginProjectAdmissionRefusalV1>;
   /** Original startup operation while the native Agent has not opened; never marker-persisted. */
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
+  /** This launch starts an existing Session again, not a new one. In memory only; afterwards its open Agent tells the same. */
+  reopensSession?: boolean;
   /** Generation-bound pre-exit chain observations; ephemeral evidence, never marker-persisted. */
   ownerRemainderCapture?: OwnerRemainderCapture;
   /** Live private Account ports; never serialized in a marker or respawn descriptor. */

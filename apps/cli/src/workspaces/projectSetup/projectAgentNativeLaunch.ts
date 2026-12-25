@@ -32,6 +32,8 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
     setupAutostart?: ProjectSetupAutostartContext;
     /** Nobody can answer a question on this start: tools and setup steps its person hasn't agreed to stay out. */
     onlyAgreedSetup?: boolean;
+    /** Whether this launch brings a Session back with nobody to ask. Setup that would still have to be agreed to or run then stays out. */
+    reopensUnasked?(): boolean;
     resolveSecretInputs?: NonNullable<ProjectAgentLaunchPreparationInput['resolveSecretInputs']>;
 }>) {
     const { runtime, ingress } = input;
@@ -126,7 +128,10 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 ...(ingress.localActionContext ? { approvalContext: ingress.localActionContext } : {}), signal,
             }, presentation);
             let prepared = await read();
-            if (input.onlyAgreedSetup && prepared.kind === 'prepared' && prepared.outcome.kind === 'pendingApproval') {
+            const needsSetup = ({ outcome }: Extract<ProjectAgentLaunchPreparation, { kind: 'prepared' }>) => outcome.kind === 'pendingApproval'
+                || outcome.kind === 'prepared' && !outcome.previousSuccess && outcome.plan.commands.length > 0;
+            if (prepared.kind === 'prepared' && (input.onlyAgreedSetup && prepared.outcome.kind === 'pendingApproval'
+                || needsSetup(prepared) && input.reopensUnasked?.())) {
                 leavesSetupOut = true;
                 prepared = await read();
             }
@@ -159,9 +164,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 return outcome;
             };
             const operation = input.operation;
-            const needsSetup = prepared.outcome.kind === 'pendingApproval'
-                || prepared.outcome.kind === 'prepared' && !prepared.outcome.previousSuccess && baseline.commands.length > 0;
-            if (needsSetup) {
+            if (needsSetup(prepared)) {
                 if (!operation || !(operation.operationAcceptance?.operationId ?? operation.actionRequestId)) {
                     return prepared.outcome.kind === 'pendingApproval'
                         ? fail(prepared.outcome.code, pending(prepared.outcome)) : fail('project_setup_operation_unavailable');
