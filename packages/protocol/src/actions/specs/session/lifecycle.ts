@@ -345,6 +345,7 @@ function createSessionLifecycleActionSpecs() {
     },
     outputSchema: StrictJsonValueSchema,
     inputSchema: SessionOpenInputSchema,
+    invocationServerIdForInput: actionInputServerId(SessionOpenInputSchema, input => input.serverId),
     cli: { commands: [{ path: ['session', 'open'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
