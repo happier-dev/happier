@@ -13,6 +13,7 @@ import { createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessio
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { openSessionEncryptionContextFromCredentials, openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createDiscussionFollowInputIntake } from './discussionFollowInput';
 import type { FollowEventV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -696,8 +697,25 @@ it.each(['typed', 'text'] as const)('refuses a non-Session Workflow producer wit
   expect(http.request.mock.calls.some(([request]) => new URL(request.url).pathname.endsWith('/participants'))).toBe(false);
 });
 
-it('returns a published answer to the asking Session as next-Turn information even under Everything', async () => {
+it.each(['plain', 'e2ee'] as const)('returns a published answer to the asking %s Session as next-Turn information even under Everything', async mode => {
   const reviewerId = 'c223456789012345678901234';
+  const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+  const machineKey = new Uint8Array(32).fill(41);
+  const contentRoot = new Uint8Array(32).fill(42);
+  const credentials: Credentials = { token, encryption: { type: 'dataKey', machineKey, contentRoot,
+    publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
+  const askingSession = createEncryptedSessionContentFixture({ sessionId, metadata: { machineId: 'machine', path: '/repo' }, machineKey, contentRoot,
+    keyMadeByAccount: true });
+  if (mode === 'e2ee') {
+    const sessionTransport = http.get.getMockImplementation()!;
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+    http.get.mockImplementation(async (url: string, ...options: unknown[]) => {
+      if (new URL(url).pathname === '/v1/account/encryption/currentness') return await readCurrentness();
+      const response = await sessionTransport(url, ...options);
+      return new URL(url).pathname === `/v2/sessions/${sessionId}`
+        ? { ...response, data: { session: { ...response.data.session, ...askingSession } } } : response;
+    });
+  }
   const resourceTransport = http.request.getMockImplementation()!;
   http.request.mockImplementation(async (request: { url: string }) => {
     const response = await resourceTransport(request);
@@ -716,16 +734,18 @@ it('returns a published answer to the asking Session as next-Turn information ev
     getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
     runSessionFollowSourceRequest: ({ request }) => request(),
   } });
-  const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
   const spawnSession = vi.fn(async () => { throw new Error('An answer must not start its asking Session'); });
-  const intake = createDiscussionFollowInputIntake({ session, credentials: { token, encryption: null }, spawnSession });
+  const intake = createDiscussionFollowInputIntake({ session, credentials: mode === 'e2ee' ? credentials : { token, encryption: null }, spawnSession });
   expect(await intake({ observation: { source: { kind: 'discussion', discussionId: addressing.discussionId }, destinationSessionId: sessionId,
     addressing, policy: { preset: 'everything' }, event: { kind: 'update_posted' } }, signal: new AbortController().signal })).toBe(true);
   expect(admission).toHaveBeenCalledWith(expect.objectContaining({ sessionId, localId, requestedAction: { v: 1, kind: 'enqueue' },
     reply: { mode: 'return', discussion: addressing } }), expect.anything());
   const content = admission.mock.calls[0]![0].content;
-  if (content.t !== 'plain') throw new Error('Expected plain input');
-  const body = content.v as { content: { text: string }; meta: unknown };
+  expect(content.t).toBe(mode === 'e2ee' ? 'encrypted' : 'plain');
+  // The Home holds only ciphertext; the asking Session opens it with its own key.
+  if (mode === 'e2ee') expect(JSON.stringify(admission.mock.calls)).not.toContain('smaller change');
+  const sessionKey = await openSessionEncryptionContextFromCredentials(credentials, { id: sessionId, ...askingSession });
+  const body = openSessionMessageContent({ ...(mode === 'e2ee' ? { mode, ctx: sessionKey } : { mode }), content }) as { content: { text: string }; meta: unknown };
   expect(body.content.text).toBe('Use the smaller change.');
   expect(readSessionInputRequest(body.meta)).toMatchObject({ discussionAddressing: addressing, returnedAnswer: {
     requestSessionId: reviewerId, requestLocalId: 'review-input', outcome: 'answer', delivery: 'next_turn', senderSessionId: reviewerId } });
