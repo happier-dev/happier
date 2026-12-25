@@ -1,0 +1,126 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { projectRequesterRolesV1, RequesterRolesV1Schema } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import { projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { ApiSessionClient } from '@/api/session/sessionClient';
+import { reloadConfiguration } from '@/configuration';
+import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
+import { readAdmittedRoleOverrides } from '@/daemon/agentRuntime/readAdmittedRoleOverrides';
+import { readAdmittedRoleSources } from '@/daemon/agentRuntime/readAdmittedRoleSources';
+import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
+import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { createAdmittedRoleOverridesSource } from '@/session/roles/admittedRoleOverrides';
+import { createRoleSourceReader } from '@/session/roles/roleSources';
+import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { createSessionRpcAuthorization } from '../sessionRpcAuthorization';
+import { registerSessionClientRuntimeHandlers } from './registerSessionClientRuntimeHandlers';
+
+afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
+
+// The runner of a guest's Session can't open their Account; the background program there answers from what their start brought.
+const delegate = { intent: 'delegate', instructions: 'Look around.' } as const;
+const review = { intent: 'review', instructions: 'Read it.' } as const;
+it.each([
+    { asks: 'the built-in Scout of a guest who never changed a Role', start: { ...delegate, roleId: 'scout' },
+        overrides: { status: 'ready', overrides: {} }, reaches: 'no_agents_installed' },
+    { asks: 'a Role the guest made', start: { ...delegate, roleId: 'own-scout' }, overrides: { status: 'ready', overrides: {} }, reaches: 'no_agents_installed' },
+    { asks: 'a Review by a Reviewer the guest changed', start: { ...review, roleId: 'reviewer' },
+        overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', workspaceWrites: 'deny' } } }, reaches: 'no_agents_installed' },
+    { asks: 'a Role when the start could not read the guest’s', start: { ...delegate, roleId: 'scout' },
+        overrides: { status: 'unavailable', reason: 'unreachable' }, reaches: 'target_unavailable' },
+] satisfies ReadonlyArray<{ asks: string; start: object; overrides: AccountRoleOverridesReadV1; reaches: string }>)(
+'starts a Run with a Role in a guest’s Session: $asks', async ({ start, overrides, reaches }) => {
+    await withTempDir('happier-guest-role-', async (directory) => {
+        vi.stubEnv('HAPPIER_HOME_DIR', directory);
+        vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
+        reloadConfiguration();
+        const [accountId, machineId, homeId, sessionId] = ['guest-account', 'owner-machine', 'home', 'guest-session'];
+        const serverUrl = 'http://127.0.0.1:1';
+        const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+        const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
+        const metadata = createTestMetadata({ path: directory, machineId, flavor: 'codex' });
+        const settings = accountSettingsParse({});
+        const startRoles = RequesterRolesV1Schema.parse(JSON.parse(JSON.stringify(projectRequesterRolesV1({ overrides,
+            inventory: { status: 'ready', diagnostics: [], entries: [{ roleId: 'own-scout', shared: false, viewOnly: false, migratedFromV0_2: false,
+                role: RoleArtifactV1Schema.parse({ ...BUILT_IN_ROLES_V1.scout, name: 'Own Scout' }) }] } }))));
+        // The computer's background program is another process. Its Role answer is the real one.
+        const authority = await createSessionDaemonAuthorityFixture({ sessionId, dispatchService: async ({ operation }) =>
+            operation.kind === 'agent_start.policy.read'
+                ? { ok: true, result: { kind: 'agent_start.policy', policy: projectRequesterAgentStartPolicyV1(settings) } }
+                : { ok: false, error: { code: 'no_agents_installed', message: operation.kind } },
+            execute: async () => { throw new Error('Unexpected Action'); } });
+        const readAdmittedFacts = async (demand: RunnerAdmittedFactsDemand): Promise<RunnerAdmittedFacts> => {
+            if (demand.kind === 'execution_run_settings') return { kind: demand.kind,
+                settings: projectProtectedSessionRunSettings({ settings, settingsWithheld: true, rolesLeftOut: startRoles.leftOut }) };
+            const input = { sessionId, startRoles, isCurrent: async () => true, bootstrap: {
+                attribution: { accountId }, settingsWithheld: true, isCurrent: async () => true } as never };
+            if (demand.kind !== 'role_overrides' && demand.kind !== 'role_sources') throw new Error(`Unexpected demand ${demand.kind}`);
+            const answer = demand.kind === 'role_overrides' ? await readAdmittedRoleOverrides(input)
+                : await readAdmittedRoleSources({ ...input, roleIds: demand.roleIds });
+            if (!answer.ok || answer.result.kind !== 'admitted_facts') throw new Error('Missing Role answer');
+            return answer.result.facts;
+        };
+        const roles = createAdmittedRoleOverridesSource(readAdmittedFacts, accountId);
+        const readAppliedChildSelection = async () => ({ status: 'applied', backendTarget, modelId: 'gpt-6.1-terra', connectedServices: null }) as const;
+        const roleContext = createSessionRoleContext({ readMetadata: () => metadata, readOrganization: async () => ({}),
+            readRoleSources: createRoleSourceReader({ readAdmittedAccountSources: async (_signal, options) => {
+                const facts = await readAdmittedFacts({ kind: 'role_sources', ...(options?.roleIds ? { roleIds: [...options.roleIds] } : {}) });
+                if (facts.kind !== 'role_sources') throw new Error('Missing Role sources');
+                return facts.inventory;
+            } }), readOperationContext: () => undefined,
+            readAccountRoleOverrides: roles.read, prepareAccountRoleOverrides: roles.prepare,
+            readDefaultEngine: () => ({ agentTargetKey: buildBackendTargetKeyV2(backendTarget) }), readAppliedChildSelection });
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected Session write'); };
+        const environment = { ...process.env };
+        const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain',
+            authorizeRequest: createSessionRpcAuthorization({ sessionId, localMachineId: machineId, serverUrl,
+                isClosed: () => false, readHomeServerIdentityId: () => homeId }), logger: () => {} });
+        const { parent, registration } = hostedSessionScope.run({
+            sessionId, environment, termination: undefined, runtimeConfiguration: new SessionRuntimeConfiguration(environment),
+            protectedRequesterLaunch: { projection: { accountId, sessionId, serverId: homeId, versionFloor: 0 } },
+        }, () => {
+            const socket = createApiSessionSocketStub();
+            const parent = new ApiSessionClient(credentials.token, createPlainSessionFixture({ id: sessionId, metadata, workDepth: 0 }), {
+                metadataAuthority: { kind: 'owner', credentials }, transport: { serverId: homeId, serverUrl,
+                    createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) } });
+            return { parent, registration: registerSessionClientRuntimeHandlers({
+                rpcHandlerManager: rpc, sessionId, serverId: homeId, serverUrl, localMachineId: machineId, token: credentials.token,
+                session: applyRunnerMcpSessionContext(parent, { getSessionRoleContext: () => roleContext, getBackendTarget: () => backendTarget }),
+                metadata, metadataPath: directory, getSessionMetadata: () => metadata, readOwnerAccountCredentials: async () => credentials,
+                sessionRuntimeControls: { readAppliedChildSelection, resolveAccountSettingsSnapshot: Object.assign(unexpected, { readAdmittedFacts }) as never },
+                enqueueSessionUserMessage: unexpected, enqueueUserTextMessageCommitted: unexpected,
+                enqueueAgentMessageCommitted: unexpected, enqueueVoiceAgentTranscriptTurnCommitted: unexpected,
+                sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
+                getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
+                persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+            }) };
+        });
+        try {
+            // Past Role preparation the start reaches the Run host, which has no installed Agents here.
+            expect(await rpc.handleRequest({
+                method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, callerAuthority: 'present_user',
+                params: { ...start, backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+                authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+            }, undefined, 'authenticated_home_socket')).toMatchObject({ ok: false, errorCode: reaches });
+        } finally {
+            await registration.dispose();
+            await parent.close();
+            await authority.close();
+        }
+    });
+});

@@ -2,7 +2,7 @@ import { createActionExecuteFailureError, isActionExecuteFailure } from '@happie
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { isOriginalExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
-import { readHostedSessionScope, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { mapSessionUpdatePostRpcRequest } from '@/session/services/cliMetadataActionDeps';
 import { registerDiscussionAgentPublisher } from '@/discussions/discussionAgentPublisher';
 import { registerSessionMessageReplyObservation } from '@/rpc/handlers/sessionMessageReply';
@@ -467,6 +467,7 @@ export function registerSessionClientRuntimeHandlers(
     const resolveOwnerAccountSettings = async (demand?: Parameters<AccountSettingsSnapshotResolver>[0]): Promise<AccountSettings | null> => {
         return (await resolveOwnerAccountSettingsSnapshot(demand))?.settings ?? null;
     };
+    const runnerEnvironment = sessionProcessEnvironment();
     const launch = readHostedSessionScope()?.protectedRequesterLaunch;
     const protectedRequesterLaunch = launch?.projection.sessionId === params.sessionId ? launch : undefined;
     // The protected Session's admitted facts belong to its requester. Work another
@@ -1105,6 +1106,17 @@ export function registerSessionClientRuntimeHandlers(
         logger.infoFile('[Session] Role Action refused', readSessionPreparationFailureDiagnostic(error));
         return null;
     };
+    // This process holds no Settings of its requester. The background program answers for their Roles and start limits.
+    const createWithheldRoleOperationContext = async (credentials: StoredCredentials) => {
+        const [{ createInvocationSavedSecretOperationContextV1 }, { createWithheldRequesterAccountSettings }] = await Promise.all([
+            import('@/settings/secrets/savedSecretOperationContext'), import('@/settings/accountSettings/withheldRequesterAccountSettings')]);
+        return createInvocationSavedSecretOperationContextV1({ credentials, settingsWithheld: true, serverHttpBaseUrl: approvalServerApiUrl,
+            snapshot: { ...createWithheldRequesterAccountSettings(credentials, 0), scopeKey: roleAccountScopeKey }, isCurrent: async () => {
+                // The daemon renews this sign-in while the Session runs, so the person counts here, not the token.
+                const current = await readOwnerAccountCredentials();
+                return !disposed && current !== null && readAccountIdFromToken(current.token) === runtimeAccountId;
+            } });
+    };
     const resolveCredentialedRoleParams = async (signal?: AbortSignal) => runWithServerHttpBaseUrl(approvalServerApiUrl, async () => {
         const credentials = await readOwnerAccountCredentials();
         if (!credentials || readAccountIdFromToken(credentials.token) !== runtimeAccountId) {
@@ -1115,7 +1127,8 @@ export function registerSessionClientRuntimeHandlers(
         // The Session's prepared Account holder is authoritative once installed.
         // Finite/standalone receivers retain their existing credentialed holder.
         if (!sessionRoles && !await resolveOwnerAccountSettings()) return roleOverridesUnavailable('source-unavailable');
-        const operationContext = sessionRoles ? sessionRoles.readOperationContext?.() : ownerAccountOperationContext;
+        const operationContext = sessionRoles ? sessionRoles.readOperationContext?.() ?? (protectedRequesterLaunch
+            ? await createWithheldRoleOperationContext(credentials) : undefined) : ownerAccountOperationContext;
         if (!operationContext) return roleOverridesUnavailable('source-unavailable');
         if (operationContext.credentials.token !== credentials.token
             || operationContext.readSnapshot()?.scopeKey !== roleAccountScopeKey
@@ -1176,6 +1189,9 @@ export function registerSessionClientRuntimeHandlers(
             }),
             ...(sessionRoles ? { getSessionRoleContext: () => sessionRoles } : {}),
             readReadyAccountRoleOverrides,
+            ...(operationContext.settingsWithheld ? { readAgentStartPolicy: async (readSignal?: AbortSignal) =>
+                await (await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient'))
+                    .readCurrentRunnerAgentStartPolicyV1(params.sessionId, readSignal, runnerEnvironment) } : {}),
             savedSecretOperationContext: operationContext };
     }).catch((error: unknown) => {
         const diagnostic = readSessionPreparationFailureDiagnostic(error);
