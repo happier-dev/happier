@@ -26,9 +26,10 @@ import {
  * an Action that failed before dispatch because its target Machine was offline (the coordinator's
  * `machine_unavailable` cause and message, WF-PREDISPATCH-1110), with Run again offered.
  * And an interrupted Run whose cloud computer sleeps, whose one way on is Retry.
- * `?scene=failed|succeeded|offline|asleep`. No RPC is issued.
+ * And a paused Run whose cloud computer, made for only this Run, keeps using hours.
+ * `?scene=failed|succeeded|offline|asleep|paused`. No RPC is issued.
  */
-export type WorkflowRunSpecimenScene = 'failed' | 'succeeded' | 'offline' | 'asleep';
+export type WorkflowRunSpecimenScene = 'failed' | 'succeeded' | 'offline' | 'asleep' | 'paused';
 
 const definition = createWorkflowDefinitionFixture({
   blocks: [
@@ -75,7 +76,7 @@ const definition = createWorkflowDefinitionFixture({
  * Every Run has one root invocation; its steps are its members. Without it each step projects
  * as the Run itself and every Activity row reads "Untitled run".
  */
-function rootInvocation(lifecycle: 'completed' | 'failed') {
+function rootInvocation(lifecycle: 'completed' | 'failed' | 'running') {
   return createWorkflowInvocationIndexFixture({
     id: 'inv-root',
     sequence: '0',
@@ -182,6 +183,25 @@ function asleepSceneData() {
   };
 }
 
+function pausedSceneData() {
+  return {
+    run: createWorkflowRunSummaryFixture({
+      id: 'run-specimen-paused',
+      state: 'paused',
+      availability: { pause: false, cancel: true, resumeBoundary: true },
+    }),
+    invocations: [
+      rootInvocation('running'),
+      createWorkflowInvocationIndexFixture({ id: 'inv-gather', parentRecordId: 'inv-root', sequence: '1', memberOrdinal: '0',
+        lifecycle: 'completed' }),
+    ],
+    byId: new Map<string, WorkflowProgressEnvelopeV1>([
+      ['inv-root', rootProgress],
+      ['inv-gather', progress('gather', 'inv-gather', { result: 'Found 500 closed issues and 1,284 commits.' })],
+    ]),
+  };
+}
+
 /** Each invocation belongs to its scene's Run, as the Run read returns them, so Activity reads its own rows. */
 function sceneData(scene: WorkflowRunSpecimenScene) {
   const data = sceneRecords(scene);
@@ -191,6 +211,7 @@ function sceneData(scene: WorkflowRunSpecimenScene) {
 function sceneRecords(scene: WorkflowRunSpecimenScene) {
   if (scene === 'offline') return offlineSceneData();
   if (scene === 'asleep') return asleepSceneData();
+  if (scene === 'paused') return pausedSceneData();
   const failed = scene === 'failed';
   const invocations = [
     rootInvocation(failed ? 'failed' : 'completed'),
@@ -287,8 +308,9 @@ export function WorkflowRunSpecimen(
   }, [data, scope]);
   const offline = props.scene === 'offline';
   const asleep = props.scene === 'asleep';
+  const paused = props.scene === 'paused';
   const [selected, setSelected] = React.useState<string | null>(
-    offline ? 'inv-close' : asleep ? 'inv-command' : 'inv-tests',
+    offline ? 'inv-close' : asleep ? 'inv-command' : paused ? 'inv-gather' : 'inv-tests',
   );
   const [view, setView] = React.useState<WorkflowRunDetailView>('activity');
   return (
@@ -297,13 +319,14 @@ export function WorkflowRunSpecimen(
         active={false}
         run={data.run}
         title={offline ? 'Close preview pr-482' : asleep ? 'Ask command' : 'Prepare the 0.3 release'}
-        machineName={asleep ? 'B cloud · f7dd' : 'MacBook Pro'}
+        machineName={asleep || paused ? 'B cloud · f7dd' : 'MacBook Pro'}
         machineReachable={!offline && !asleep}
         {...(asleep ? {
           machineStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: t('managedPower.asleep'), glyph: 'pause' } as const,
           waitingMachine: { title: '', tone: 'neutral', action: { label: t('workflows.recovery.retry'), onPress: () => {} } } as const,
           onCancel: () => {},
         } : {})}
+        {...(paused ? { ownComputerHours: { kind: 'home', size: 'small' } as const, onResume: () => {}, onCancel: () => {} } : {})}
         definition={offline ? offlineDefinition : asleep ? asleepDefinition : definition}
         invocations={data.invocations}
         invocationsLoaded

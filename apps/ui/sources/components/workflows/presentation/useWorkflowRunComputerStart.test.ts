@@ -13,7 +13,8 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { t } from '@/text';
-import { useWorkflowRunComputerStart } from './useWorkflowRunComputerStart';
+import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
+import { readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart } from './useWorkflowRunComputerStart';
 
 installApprovalCommonModuleMocks();
 
@@ -22,6 +23,19 @@ afterEach(async () => {
     retireActiveServerAccountScopeLifetime();
     resetRuntimeFetch();
     invalidateAccountEncryptionModeCache();
+});
+
+it.each([
+    ['made for this Run and on', {}, { kind: 'home', size: 'small' }],
+    ['made for another Run', { creationRequestId: 'run-2' }, null],
+    ['stopped', { observation: { observedAt: 1, availability: 'present', power: 'stopped' } }, null],
+    ['told to stop', { desired: 'stop' }, null],
+    ['being deleted', { desired: 'delete' }, null],
+    ['kept after the Run', { homeStop: undefined, homePower: true }, null],
+    ['the person made', { homeStop: undefined, creationRequestId: undefined }, null],
+] as const)('reads the hours only of a computer that ends with the Run: %s', async (_case, facts, hours) => {
+    const computer = await openHomeProvidedComputer({ homePower: undefined, homeStop: true, creationRequestId: 'run-1', ...facts });
+    expect(readWorkflowRunOwnComputerHours(computer, 'run-1')).toEqual(hours);
 });
 
 it('follows the computer made for a waiting Run through each step as the Home pushes it', async () => {

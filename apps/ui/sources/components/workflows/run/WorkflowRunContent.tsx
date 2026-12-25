@@ -9,6 +9,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import type { PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
+import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/managedMachineReadBasis';
 import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
 import { HappierPressable, projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
 import {
@@ -181,6 +182,8 @@ export type WorkflowRunOperationKind =
 export type WorkflowRunContentProps = Readonly<{
     /** What happens to the cloud computer being made for this waiting Run (`useWorkflowRunComputerStart`). */
     computerStart?: string | null;
+    /** The hours that a computer made for only this Run uses while it is on (`readWorkflowRunOwnComputerHours`). */
+    ownComputerHours?: ManagedMachineIncludedHoursV1 | null;
     /** No map can be shown: its content is sealed from this device, or there is none to show. */
     mapUnavailable?: 'locked' | 'absent';
     /** Occurrence-owned delivery recovery and immutable cause/history, within this page's scroll owner. */
@@ -1140,6 +1143,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         machineReachable: props.machineReachable,
     }), [derivedStructure, props.definition, props.frozenChildren, props.invocationHistoryComplete, props.invocations,
         props.invocationsLoaded, props.machineReachable, props.run]);
+    const outcomeIsAttention = workflowRunOutcomeIsAttention({
+        ...props.run, cancelRequested: props.cancelRequested, coverage,
+        inAttentionWindow: props.run.attentionRequired === true || attentionRows.length > 0,
+    });
+    // Only the person ends this wait, and its computer uses hours until then.
+    const computerHoursUntil = !props.ownComputerHours || props.cancelRequested ? null
+        : props.run.state === 'paused' ? 'resume' : outcomeIsAttention ? 'answer' : null;
     const outcomePresentation = describeWorkflowRunState(props.run, {
         word: outcomeWord,
         cancelRequested: props.cancelRequested,
@@ -1148,10 +1158,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         machineStatus: props.machineStatus,
         approvalOnly: props.run.state === 'running' && coverage.approvalOnly,
         // A live Run whose own outcome is not a hold keeps its calm mark even when a separate item asks for attention.
-        inAttentionWindow: isTerminalWorkflowRunState(props.run.state) ? props.run.attentionRequired : workflowRunOutcomeIsAttention({
-            ...props.run, cancelRequested: props.cancelRequested, coverage,
-            inAttentionWindow: props.run.attentionRequired === true || attentionRows.length > 0,
-        }),
+        inAttentionWindow: isTerminalWorkflowRunState(props.run.state) ? props.run.attentionRequired : outcomeIsAttention,
         outcome: props.run.state === 'succeeded' && coverage.knownFailure ? 'completed_with_failures' : undefined,
     });
     // A Run made only of Machine setup steps says what they installed instead of counting steps.
@@ -1642,6 +1649,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {/* The quiet second line: what keeps going and what waits on it (lab run-A). */}
                 {consequence === null ? null : <Text testID={`${testIDPrefix}-consequence`} style={[styles.provenance, styles.outcomeDetail]}>
                     {consequence}
+                </Text>}
+                {computerHoursUntil === null ? null : <Text testID={`${testIDPrefix}-computer-hours`} style={[styles.provenance, styles.outcomeDetail]}>
+                    {t('cloudComputers.staysOnForRun', { until: computerHoursUntil,
+                        payer: props.ownComputerHours?.teamId ? 'team' : props.ownComputerHours?.kind ? 'own' : 'unknown' })}
                 </Text>}
                 {failureReason ? <Text testID={`${testIDPrefix}-failure-reason`} style={[styles.provenance, styles.outcomeDetail]}>
                     {failureReason}

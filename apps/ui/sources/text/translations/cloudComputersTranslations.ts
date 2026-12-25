@@ -26,6 +26,8 @@ const en = {
   rateHalf: 'This size uses hours half as fast',
   rateTimes: ({ times }: { times: string }) => `This size uses hours ${times} times as fast`,
   hoursWhileOn: 'It uses hours only while it is on.',
+  staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+    `Its cloud computer stays on and uses ${{ own: 'your hours', team: 'the Team’s hours', unknown: 'hours' }[payer]} until you ${until === 'resume' ? 'resume or stop' : 'answer or stop'} the Run.`,
   keptAfterStop: ({ days }: { days: number }) => `After it stops, its files stay for ${days} days, then they are deleted.`,
   filesDeletedOn: ({ date }: { date: string }) => `Its files are deleted on ${date}`,
   teamHoursGone: 'The Team hours that paid for this computer are no longer available to you',
@@ -67,6 +69,8 @@ export const cloudComputersTranslations = {
     rateHalf: 'Aquesta mida gasta les hores la meitat de ràpid',
     rateTimes: ({ times }: { times: string }) => `Aquesta mida gasta les hores ${times} vegades més ràpid`,
     hoursWhileOn: 'Només gasta hores mentre està en marxa.',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `El seu ordinador al núvol continua en marxa i gasta ${{ own: 'les teves hores', team: 'hores de l’equip', unknown: 'hores' }[payer]} fins que ${until === 'resume' ? 'reprenguis o aturis' : 'responguis o aturis'} l’execució.`,
     keptAfterStop: ({ days }: { days: number }) => `Quan s’atura, els seus fitxers es conserven ${days} dies i després s’eliminen.`,
     filesDeletedOn: ({ date }: { date: string }) => `Els seus fitxers s’eliminen el ${date}`,
     teamHoursGone: 'Les hores de l’equip que pagaven aquest ordinador ja no estan disponibles per a tu',
@@ -103,6 +107,8 @@ export const cloudComputersTranslations = {
     rateHalf: 'Diese Größe verbraucht Stunden halb so schnell',
     rateTimes: ({ times }: { times: string }) => `Diese Größe verbraucht Stunden ${times}-mal so schnell`,
     hoursWhileOn: 'Er verbraucht nur Stunden, solange er läuft.',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `Der Cloud-Computer dieser Ausführung bleibt an und verbraucht ${{ own: 'deine Stunden', team: 'Team-Stunden', unknown: 'Stunden' }[payer]}, bis du ${until === 'resume' ? 'sie fortsetzt oder stoppst' : 'antwortest oder sie stoppst'}.`,
     keptAfterStop: ({ days }: { days: number }) => `Nach dem Stoppen bleiben die Dateien ${days} Tage erhalten, danach werden sie gelöscht.`,
     filesDeletedOn: ({ date }: { date: string }) => `Seine Dateien werden am ${date} gelöscht`,
     teamHoursGone: 'Die Team-Stunden, die diesen Computer bezahlt haben, stehen dir nicht mehr zur Verfügung',
@@ -139,6 +145,8 @@ export const cloudComputersTranslations = {
     rateHalf: 'Este tamaño gasta las horas a la mitad de velocidad',
     rateTimes: ({ times }: { times: string }) => `Este tamaño gasta las horas ${times} veces más rápido`,
     hoursWhileOn: 'Solo consume horas mientras está encendido.',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `Su ordenador en la nube sigue encendido y consume ${{ own: 'tus horas', team: 'horas del equipo', unknown: 'horas' }[payer]} hasta que ${until === 'resume' ? 'reanudes o detengas' : 'respondas o detengas'} la ejecución.`,
     keptAfterStop: ({ days }: { days: number }) => `Cuando se detiene, sus archivos se conservan ${days} días y luego se eliminan.`,
     filesDeletedOn: ({ date }: { date: string }) => `Sus archivos se eliminan el ${date}`,
     teamHoursGone: 'Las horas del equipo que pagaban este ordenador ya no están disponibles para ti',
@@ -175,6 +183,8 @@ export const cloudComputersTranslations = {
     rateHalf: 'Cette taille utilise les heures deux fois moins vite',
     rateTimes: ({ times }: { times: string }) => `Cette taille utilise les heures ${times} fois plus vite`,
     hoursWhileOn: 'Il n’utilise des heures que lorsqu’il est allumé.',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `Son ordinateur cloud reste allumé et utilise ${{ own: 'tes heures', team: 'les heures de l’équipe', unknown: 'des heures' }[payer]} jusqu’à ce que tu ${until === 'resume' ? 'reprennes ou arrêtes' : 'répondes ou arrêtes'} l’exécution.`,
     keptAfterStop: ({ days }: { days: number }) => `Après l’arrêt, ses fichiers sont conservés ${days} jours, puis supprimés.`,
     filesDeletedOn: ({ date }: { date: string }) => `Ses fichiers sont supprimés le ${date}`,
     teamHoursGone: 'Les heures de l’équipe qui payaient cet ordinateur ne te sont plus accessibles',
@@ -211,6 +221,8 @@ export const cloudComputersTranslations = {
     rateHalf: 'Questa dimensione usa le ore a metà velocità',
     rateTimes: ({ times }: { times: string }) => `Questa dimensione usa le ore ${times} volte più velocemente`,
     hoursWhileOn: 'Consuma ore solo mentre è acceso.',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `Il suo computer cloud resta acceso e consuma ${{ own: 'le tue ore', team: 'le ore del team', unknown: 'ore' }[payer]} finché non ${until === 'resume' ? 'riprendi o fermi' : 'rispondi o fermi'} l’esecuzione.`,
     keptAfterStop: ({ days }: { days: number }) => `Dopo l’arresto, i suoi file restano per ${days} giorni, poi vengono eliminati.`,
     filesDeletedOn: ({ date }: { date: string }) => `I suoi file vengono eliminati il ${date}`,
     teamHoursGone: 'Le ore del team che pagavano questo computer non sono più disponibili per te',
@@ -247,6 +259,8 @@ export const cloudComputersTranslations = {
     rateHalf: 'このサイズは時間の消費が半分の速さです',
     rateTimes: ({ times }: { times: string }) => `このサイズは時間の消費が ${times} 倍の速さです`,
     hoursWhileOn: '時間を使うのは起動している間だけです。',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `${until === 'resume' ? '実行を再開または停止する' : '回答するか実行を停止する'}まで、この実行のクラウドコンピューターは稼働し続け、${{ own: '自分の時間', team: 'チームの時間', unknown: '時間' }[payer]}を使います。`,
     keptAfterStop: ({ days }: { days: number }) => `停止後、ファイルは ${days} 日間保存され、その後削除されます。`,
     filesDeletedOn: ({ date }: { date: string }) => `ファイルは ${date} に削除されます`,
     teamHoursGone: 'このコンピューターの支払いに使われていたチームの時間は、もう利用できません',
@@ -283,6 +297,8 @@ export const cloudComputersTranslations = {
     rateHalf: 'Ten rozmiar zużywa godziny o połowę wolniej',
     rateTimes: ({ times }: { times: string }) => `Ten rozmiar zużywa godziny ${times} razy szybciej`,
     hoursWhileOn: 'Zużywa godziny tylko wtedy, gdy działa.',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `Jego komputer w chmurze pozostaje włączony i zużywa ${{ own: 'twoje godziny', team: 'godziny zespołu', unknown: 'godziny' }[payer]}, dopóki nie ${until === 'resume' ? 'wznowisz lub nie zatrzymasz' : 'odpowiesz lub nie zatrzymasz'} uruchomienia.`,
     keptAfterStop: ({ days }: { days: number }) => `Po zatrzymaniu pliki są przechowywane przez ${days} dni, a potem usuwane.`,
     filesDeletedOn: ({ date }: { date: string }) => `Jego pliki zostaną usunięte ${date}`,
     teamHoursGone: 'Godziny zespołu, które opłacały ten komputer, nie są już dla ciebie dostępne',
@@ -319,6 +335,8 @@ export const cloudComputersTranslations = {
     rateHalf: 'Este tamanho usa as horas na metade da velocidade',
     rateTimes: ({ times }: { times: string }) => `Este tamanho usa as horas ${times} vezes mais rápido`,
     hoursWhileOn: 'Só usa horas enquanto está ligado.',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `O computador na nuvem dela continua ligado e usa ${{ own: 'suas horas', team: 'horas da equipe', unknown: 'horas' }[payer]} até você ${until === 'resume' ? 'retomar ou parar' : 'responder ou parar'} a execução.`,
     keptAfterStop: ({ days }: { days: number }) => `Depois de parar, os arquivos ficam guardados por ${days} dias e então são excluídos.`,
     filesDeletedOn: ({ date }: { date: string }) => `Os arquivos dele são excluídos em ${date}`,
     teamHoursGone: 'As horas da equipe que pagavam este computador não estão mais disponíveis para você',
@@ -355,6 +373,8 @@ export const cloudComputersTranslations = {
     rateHalf: 'Этот размер расходует часы вдвое медленнее',
     rateTimes: ({ times }: { times: string }) => `Этот размер расходует часы в ${times} раза быстрее`,
     hoursWhileOn: 'Он расходует часы, только пока включён.',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `Облачный компьютер этого запуска остаётся включённым и расходует ${{ own: 'ваши часы', team: 'часы команды', unknown: 'часы' }[payer]}, пока вы не ${until === 'resume' ? 'продолжите или не остановите' : 'ответите или не остановите'} запуск.`,
     keptAfterStop: ({ days }: { days: number }) => `После остановки файлы хранятся ${days} дней, затем удаляются.`,
     filesDeletedOn: ({ date }: { date: string }) => `Его файлы будут удалены ${date}`,
     teamHoursGone: 'Часы команды, оплачивавшие этот компьютер, вам больше недоступны',
@@ -391,6 +411,8 @@ export const cloudComputersTranslations = {
     rateHalf: '此规格消耗时长的速度减半',
     rateTimes: ({ times }: { times: string }) => `此规格消耗时长的速度是 ${times} 倍`,
     hoursWhileOn: '只有在运行时才会消耗小时数。',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `在你${until === 'resume' ? '继续或停止' : '回复或停止'}此次运行之前，它的云电脑会一直开着并消耗${{ own: '你的时长', team: '团队时长', unknown: '时长' }[payer]}。`,
     keptAfterStop: ({ days }: { days: number }) => `停止后，文件会保留 ${days} 天，然后删除。`,
     filesDeletedOn: ({ date }: { date: string }) => `其文件将于 ${date} 删除`,
     teamHoursGone: '为这台电脑付费的团队时长已不再供你使用',
@@ -427,6 +449,8 @@ export const cloudComputersTranslations = {
     rateHalf: '此規格消耗時數的速度減半',
     rateTimes: ({ times }: { times: string }) => `此規格消耗時數的速度是 ${times} 倍`,
     hoursWhileOn: '只有在執行時才會消耗時數。',
+    staysOnForRun: ({ payer, until }: { payer: 'own' | 'team' | 'unknown'; until: 'resume' | 'answer' }) =>
+      `在你${until === 'resume' ? '繼續或停止' : '回覆或停止'}此次執行之前，它的雲端電腦會一直開著並消耗${{ own: '你的時數', team: '團隊時數', unknown: '時數' }[payer]}。`,
     keptAfterStop: ({ days }: { days: number }) => `停止後，檔案會保留 ${days} 天，然後刪除。`,
     filesDeletedOn: ({ date }: { date: string }) => `其檔案將於 ${date} 刪除`,
     teamHoursGone: '為這台電腦付費的團隊時數已不再供你使用',

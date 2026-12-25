@@ -5,7 +5,7 @@ import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { openSideChatFromUi, presentSideChatOpenResult } from '@/components/sessions/sideChat/openSideChatFromUi';
 import * as React from 'react';
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
-import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
+import { readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
 import { View } from 'react-native';
@@ -1175,10 +1175,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const managedHomeId = activelyViewed && runMachineId !== null && !runMachineConfirmedUnmanaged ? activeAccountScope?.serverId ?? null : null;
     const managedHomes = React.useMemo(() => managedHomeId ? [managedHomeId] : [], [managedHomeId]);
     const managedInventory = useManagedMachineInventory(managedHomes, undefined, undefined, false, runMachineId ?? undefined);
+    const runManagedMachine = runMachineId !== null && activeAccountScope
+        ? managedInventory.machinesByEnrolledMachineIdByServerId[activeAccountScope.serverId]?.[runMachineId] : undefined;
     const runMachineStatus = runMachineId !== null && activeAccountScope ? resolveManagedMachineWorkStatus({
         machineId: runMachineId, revokedAt: runMachineRevokedAt, online: runMachineReachable ?? null,
         nativeState: runMachinePresence.nativeState, machineName: runMachineName ?? '',
-        managedMachine: managedInventory.machinesByEnrolledMachineIdByServerId[activeAccountScope.serverId]?.[runMachineId],
+        managedMachine: runManagedMachine,
     }) ?? undefined : undefined;
     const computerStart = useWorkflowRunComputerStart(activeAccountScope?.serverId, summary, activelyViewed);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
@@ -2672,6 +2674,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 onOpenSourceRun={(sourceRunId) => router.push(createWorkflowRunRoute(sourceRunId, activeAccountScope?.serverId) as never)}
                 machineName={runMachineName}
                 computerStart={computerStart}
+                ownComputerHours={readWorkflowRunOwnComputerHours(runManagedMachine, summary.id)}
                 sessionPlacement={visibleAcceptedContext?.workspaceTarget?.sessionPlacement}
                 machineNamePending={summary.machineId !== null && runMachineName === undefined}
                 machineLastSeenAt={runMachineLastSeenAt}

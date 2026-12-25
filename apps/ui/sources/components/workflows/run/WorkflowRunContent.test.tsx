@@ -692,6 +692,26 @@ describe('WorkflowRunContent', () => {
     expect(screen.findByTestId('workflow-run-failure-reason')?.props.children).toContain('errors.sessionHeldByPerson');
   });
 
+  it.each([
+    ['paused', { kind: 'home', size: 'small' }, { until: 'resume', payer: 'own' }],
+    ['paused', { kind: 'home', size: 'small', teamId: 'team-a' }, { until: 'resume', payer: 'team' }],
+    ['waiting_for_review', {}, { until: 'answer', payer: 'unknown' }],
+    ['running', { kind: 'home', size: 'small' }, null],
+    ['succeeded', { kind: 'home', size: 'small' }, null],
+    ['paused', null, null],
+  ] as const)('says that the computer made for a %s Run keeps using hours (%o)', async (state, ownComputerHours, said) => {
+    const screen = await renderContent({ run: createWorkflowRunSummaryFixture({ state }), ownComputerHours });
+    const line = screen.findHostByTestId('workflow-run-computer-hours');
+    if (said === null) expect(line).toBeNull();
+    else expect(line?.props.children).toBe(`cloudComputers.staysOnForRun:${JSON.stringify(said)}`);
+  });
+
+  it('no longer says it once the Run was told to stop', async () => {
+    const screen = await renderContent({ run: createWorkflowRunSummaryFixture({ state: 'paused' }), cancelRequested: true,
+      ownComputerHours: { kind: 'home', size: 'small' } });
+    expect(screen.findHostByTestId('workflow-run-computer-hours')).toBeNull();
+  });
+
   it('makes Stop the one primary of an interrupted Run with nothing to resume (FIN-DESIGN-REVIEW H3)', async () => {
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({

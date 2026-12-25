@@ -3897,6 +3897,24 @@ describe('WorkflowRunScreen', () => {
         });
     });
 
+    it('says that the computer the Home made for only this paused Run keeps using hours', async () => {
+        const { answerHomeProvidedComputer } = await import('@/dev/testkit/fixtures/homeProvidedComputerFixture');
+        const run = createWorkflowRunSummaryFixture({ state: 'paused', origin: { kind: 'direct' }, workflowCustodyState: 'settled' });
+        const computer = answerHomeProvidedComputer({ homeId: 'srv_workflow_run_screen', custodianAccountId: 'account-a',
+            enrollmentAccountId: 'account-a', enrolledMachineId: run.machineId!, homePower: undefined, homeStop: true, creationRequestId: run.id });
+        homeComputer = path => path === '/v1/machines/managed/actions/list' ? { machines: [computer] } : undefined;
+        const screen = await renderRunScreen({ run });
+        await vi.waitFor(() => expect(readContentProps()).toBeTruthy());
+        const machine = { ...getStorage().getState().machines[run.machineId!]!,
+            managedMachineRef: { homeId: computer.machine.homeId, managedId: computer.machine.id } };
+        await vi.waitFor(async () => {
+            // The page's own Machine list read can still answer after this record and replace it.
+            await act(async () => getStorage().getState().applyMachines([machine], false,
+                { sourceServerId: servedHomeId, sourceAccountId: 'account-a' }));
+            expect(screen.findHostByTestId('workflow-run-computer-hours')?.props.children).toBe('cloudComputers.staysOnForRun');
+        });
+    });
+
     it.each([
         { width: 'phone', press: true }, { width: 'desktop', press: true }, { width: 'desktop', press: false },
     ] as const)('goes on with an interrupted Run on a sleeping computer with one press on Retry ($width, pressed here: $press)', async ({ width, press }) => {

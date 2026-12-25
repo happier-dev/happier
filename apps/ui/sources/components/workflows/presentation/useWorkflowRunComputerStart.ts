@@ -9,7 +9,17 @@ import { presentManagedCreationRun } from '@/components/settings/machines/manage
 import { isManagedMachineResourceAbsent } from '@/components/settings/machines/managed/managedMachineResource';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { readManagedMachineIncludedHours, type ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/managedMachineReadBasis';
 import { t } from '@/text';
+
+/**
+ * The hours that a computer made for only this Run uses while it is on. Null for every other computer: one that is off,
+ * one the person keeps after the Run, and one that was made for another Run.
+ */
+export function readWorkflowRunOwnComputerHours(machine: ManagedMachineReadSnapshotV1 | undefined, runId: string): ManagedMachineIncludedHoursV1 | null {
+    return machine?.homeStop && machine.creationRequestId === runId && machine.archivedAt === undefined
+        && machine.desired === 'start' && machine.observation?.power === 'running' ? readManagedMachineIncludedHours(machine) : null;
+}
 
 /** What the Home's own row says about a computer it is still starting. Null once it is no longer on its way. */
 function readComputerStartProgress(machine: ManagedMachineReadSnapshotV1): ManagedMachineCreationProgress | null {
