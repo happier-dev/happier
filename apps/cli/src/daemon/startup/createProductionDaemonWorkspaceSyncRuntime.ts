@@ -1507,8 +1507,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     if (!snapshot) throw compositionError('workspace_sync_settings_unavailable', 'Workspace sync settings are unavailable');
     return snapshot;
   };
-  const readHandoffChildMachines = async (machineIds: readonly string[], signal?: AbortSignal, context?: RpcHandlerContext,
-    physicalSourceAuthority?: WorkspaceSyncSourceContextV1) => {
+  const readHandoffChildMachines = async (machineIds: readonly string[], signal?: AbortSignal, context?: RpcHandlerContext) => {
     const authorization = context?.callerInputAuthorization;
     if (authorization && (isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId) || isProjectPreparation(context))
       && !authorization.binding.workspaceSyncAdmission) {
@@ -1518,7 +1517,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       ? readRequesterAccountActionContext(authorization) : null;
     // A handoff admitted for a requester (HANDOFF-SYNC-CHILD-1124): this daemon's bound Machine is
     // read with its own custody and every other endpoint with the requester's, never this owner's.
-    const handoffRequester = !authorization && !physicalSourceAuthority ? context?.requesterSessionBootstrap : undefined;
+    const handoffRequester = !authorization ? context?.requesterSessionBootstrap : undefined;
     if (handoffRequester) {
       const readWith = async (ids: readonly string[], credentials: StoredCredentials, serverHttpBaseUrl: string) => ids.length === 0
         ? [] : await readWorkspaceSyncChildMachineFacts({ serverId: semanticServerId, credentials, serverHttpBaseUrl,
@@ -1534,9 +1533,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     return await readWorkspaceSyncChildMachineFacts({ serverId: semanticServerId,
       ...(authorization?.binding.workspaceSyncAdmission ? { authorization, effectActionId: authorization.binding.actionId,
         purpose: 'admitted_mapping' as const, relationshipId: authorization.binding.workspaceSyncAdmission.relationshipId }
-        : physicalSourceAuthority && context?.verifyMachineAdmissionCurrent ? { credentials: input.credentials,
-        controllerOwnedChild: { controllerMachineId: input.localMachineId, admission: physicalSourceAuthority.machineAdmission,
-          verifyCurrent: context.verifyMachineAdmissionCurrent } }
         : authorization ? { authorization, effectActionId: authorization.binding.actionId,
         purpose: 'admitted_mapping' as const,
         relationshipId: authorization.binding.workspaceSyncAdmission?.relationshipId,
@@ -1748,34 +1744,24 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const binding = candidate && (isProjectWorkspaceSyncOpenActionV1(candidate.actionId)
         || isProjectWorkspaceSyncPreparationActionV1(candidate.actionId)) ? candidate : undefined;
       const routing = context?.workspaceSyncSourceRouting;
-      const logicalSource = routing ? { machineId: routing.sourceMachineId, rootPath: routing.sourceRootPath }
-        : { machineId: request.sourceMachineId, rootPath: request.sourceRootPath };
       const relationshipId = request.action.kind === 'relationship' ? request.action.relationshipId
         : isProjectPreparation(context) ? binding?.workspaceSyncAdmission?.relationshipId
           : deriveWorkspaceSyncRelationshipId(request.operationId);
-      const admitted = binding && relationshipId ? readWorkspaceSyncSourceAdmissionV1(binding,
-        { serverId, relationshipId, machineId: logicalSource.machineId,
-          ...(request.sourceMachineId === logicalSource.machineId && request.sourceWorkspaceRefId
+      const admitted = binding && routing && relationshipId ? readWorkspaceSyncSourceAdmissionV1(binding,
+        { serverId, relationshipId, machineId: routing.sourceMachineId,
+          ...(request.sourceMachineId === routing.sourceMachineId && request.sourceWorkspaceRefId
             ? { workspaceRefId: request.sourceWorkspaceRefId } : {}) }) : null;
-      if (binding && !admitted) {
+      if (!routing || !admitted) {
         throw compositionError('workspace_sync_source_admission_unavailable', 'The admitted Sync source facts are unavailable');
       }
-      if (admitted ? !isDeepStrictEqual(admitted.source, physicalSourceAuthority.machineAdmission)
-        : !context?.verifyMachineAdmissionCurrent || !await context.verifyMachineAdmissionCurrent()) {
+      const logicalSource = { machineId: routing.sourceMachineId, rootPath: routing.sourceRootPath };
+      if (!isDeepStrictEqual(admitted.source, physicalSourceAuthority.machineAdmission)) {
         throw compositionError('workspace_sync_child_unavailable', 'Physical source admission is no longer current');
       }
       const snapshot = await readHandoffProjectSnapshot(request.signal);
-      const childMachines = await readHandoffChildMachines([logicalSource.machineId], request.signal, context, physicalSourceAuthority);
-      const child = childMachines.find(child => child.machineId === logicalSource.machineId && child.serverId === serverId);
-      if (!admitted && (!child || child.projection.observation.storage.kind !== 'bind'
-        || child.controller.machineId !== input.localMachineId
-        || (routing ? child.installationId : child.controller.installationId)
-          !== physicalSourceAuthority.machineAdmission.installationId)) {
-        throw compositionError('workspace_sync_child_unavailable', 'The admitted child does not resolve to this physical source');
-      }
+      const childMachines = await readHandoffChildMachines([logicalSource.machineId], request.signal, context);
       const logicalRef = resolveWorkspaceRefV1(snapshot.workspaceRefs, { serverId, ...logicalSource });
-      const endpointInput = { workspaceRefs: snapshot.workspaceRefs, childMachines,
-        ...(admitted ? { purpose: 'admitted_mapping' as const } : {}) };
+      const endpointInput = { workspaceRefs: snapshot.workspaceRefs, childMachines, purpose: 'admitted_mapping' as const };
       const resolved = logicalRef.kind === 'resolved' ? resolveWorkspaceSyncEndpoint({ ...endpointInput, workspace: logicalRef.ref })
         : resolveWorkspaceSyncEndpoint({ ...endpointInput, namespace: { serverId, ...logicalSource } });
       if (!resolved.ok || resolved.endpoint.machineId !== input.localMachineId
@@ -1830,26 +1816,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         sourceRootPath: sourceEndpoint.rootPath } : {}),
       ...(targetEndpoint ? { targetWorkspaceRefId: targetEndpoint.id, targetMachineId: targetEndpoint.machineId,
         targetRootPath: targetEndpoint.rootPath } : {}) } };
-  };
-  const assertOriginalTargetAuthority = (
-    request: Parameters<DaemonWorkspaceSyncRuntimeDependencies['bootstrap']>[0],
-    execution: Parameters<DaemonWorkspaceSyncRuntimeDependencies['bootstrap']>[0],
-    authority?: WorkspaceSyncSourceContextV1,
-    context?: RpcHandlerContext,
-  ) => {
-    // Native placement proves storage custody, not permission on an independently
-    // chosen target. A delegated source cannot borrow this daemon's Account for it.
-    if (authority && (request.action.kind === 'copy_once' || request.action.kind === 'create_relationship')
-      && !(execution.sourceMachineId === execution.targetMachineId
-        && execution.sourceRootPath === execution.targetRootPath)
-      // A Home-verified original Root must use the independently admitted D
-      // purpose. It cannot fall through to ambient custodian transport; the
-      // target owner refuses until that exact requester path is available.
-      && !(context?.callerInputAuthorization && context.workspaceSyncSourceRouting)
-      && (authority.callerAuthority !== 'present_user'
-        || authority.machineAdmission.actorAccountId !== readAccountIdFromToken(input.credentials.token))) {
-      throw compositionError('workspace_sync_update_required', 'The original target requester transport is unavailable');
-    }
   };
   const createInstalledTargetCleanupContext = (
     source: NonNullable<RpcHandlerContext['workspaceSyncSourceRouting']>,
@@ -2080,7 +2046,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         installation ? { machineId: input.localMachineId, installationId: installation.installationId } : undefined);
     }
     const accepted = await readHandoffExecutionBasis(request, context, authority);
-    assertOriginalTargetAuthority(request, accepted.input, authority, context);
     const requester = readRequesterAccountActionContext(context?.callerInputAuthorization);
     if (!executionRegistry()?.hasOperation(request.operationId)
       && request.action.kind !== 'copy_once' && request.action.kind !== 'none'
@@ -3933,32 +3898,20 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         throw compositionError('workspace_sync_child_unavailable', 'Physical source admission is unavailable');
       }
       context.signal.throwIfAborted();
-      let authority: WorkspaceSyncSourceContextV1;
-      const delegated = context.workspaceSyncSourceRouting !== undefined;
-      if (delegated) {
-        const routing = WorkspaceSyncSourceRoutingV1Schema.parse(context.workspaceSyncSourceRouting);
-        const original = routing.sourceContext;
-        if (!original || routing.accountServerId !== serverId || routing.phase !== request.phase
-          || routing.operationId !== request.input.operationId
-          || routing.sourceMachineId !== request.input.sourceMachineId
-          || routing.sourceRootPath !== request.input.sourceRootPath
-          || routing.sourceSessionId !== request.input.sourceSessionId
-          || admission.machineId !== request.input.sourceMachineId
-          || !isDeepStrictEqual(original.machineAdmission, admission)
-          || original.callerAuthority !== context.callerAuthority
-          || !isDeepStrictEqual(original.sessionActionOrigin, context.sessionActionOrigin)
-          || !isDeepStrictEqual(original.callerInputConstraints, context.callerInputConstraints)) {
-          throw compositionError('workspace_sync_child_unavailable', 'Physical source routing does not match the original admission');
-        }
-        authority = original;
-      } else {
-        // Direct Account calls keep their existing local manage admission. A
-        // delegated child never borrows this parent Account authority.
-        if (admission.machineId !== input.localMachineId || admission.role !== 'manage'
-          || context.callerAuthority !== 'present_user' || context.sessionActionOrigin !== undefined) {
-          throw compositionError('workspace_sync_child_unavailable', 'Physical source admission is unavailable');
-        }
-        authority = { machineAdmission: admission, callerAuthority: context.callerAuthority };
+      // The RPC receiver refuses a call without a source route.
+      const routing = WorkspaceSyncSourceRoutingV1Schema.parse(context.workspaceSyncSourceRouting);
+      const authority = routing.sourceContext;
+      if (!authority || routing.accountServerId !== serverId || routing.phase !== request.phase
+        || routing.operationId !== request.input.operationId
+        || routing.sourceMachineId !== request.input.sourceMachineId
+        || routing.sourceRootPath !== request.input.sourceRootPath
+        || routing.sourceSessionId !== request.input.sourceSessionId
+        || admission.machineId !== request.input.sourceMachineId
+        || !isDeepStrictEqual(authority.machineAdmission, admission)
+        || authority.callerAuthority !== context.callerAuthority
+        || !isDeepStrictEqual(authority.sessionActionOrigin, context.sessionActionOrigin)
+        || !isDeepStrictEqual(authority.callerInputConstraints, context.callerInputConstraints)) {
+        throw compositionError('workspace_sync_child_unavailable', 'Physical source routing does not match the original admission');
       }
       if (request.phase === 'prepare' || request.phase === 'finalize') {
         const actionInput = { workspaceAction: request.input.action };

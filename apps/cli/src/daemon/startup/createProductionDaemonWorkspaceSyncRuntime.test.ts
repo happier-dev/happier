@@ -2969,7 +2969,7 @@ describe('source handoff through real daemon controllers', () => {
       verifyMachineAdmissionCurrent: async () => true };
     // Home admitted the borrower only on the source. The daemon's own custodian
     // can reach the target too, but that access is never lent to the borrower.
-    await expect(receiver(request, context)).rejects.toMatchObject({ code: 'workspace_sync_child_unavailable' });
+    await expect(receiver(request, context)).rejects.toMatchObject({ code: 'workspace_sync_source_admission_unavailable' });
     await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
     for (const probe of [fixture.probeSource, fixture.probeTarget]) {

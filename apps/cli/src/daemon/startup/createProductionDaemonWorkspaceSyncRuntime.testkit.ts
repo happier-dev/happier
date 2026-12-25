@@ -21,7 +21,7 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createSocketRpcContinuation, socketRpcCodec, type SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
@@ -254,7 +254,6 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     mockImplementation(implementation: (url: string, socketOptions?: { auth?: { token?: string } }) => ReturnType<typeof createApiSessionSocketStub>): unknown;
     mockReset(): unknown;
   }>;
-  sourcePhaseUnavailable?: boolean;
   separateTargetParent?: boolean;
   /** Ordinary D owns the existing target row directly, without a managed Parent route. */
   ordinaryTarget?: boolean;
@@ -966,23 +965,10 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     targetParentHandlers.set(method, (raw, context) => handler(raw as Parameters<typeof handler>[0], context));
   } }, service: physicalTarget.workspaceSync });
   const rootOwner = createWorkspaceRootOwnershipManager({ lockDirectory });
-  const callWorkspaceSourcePhase = async (input: Readonly<{ machineId: string; request: unknown; signal?: AbortSignal }>) => {
-    if (input.machineId !== sourceRef.machineId) throw new Error('Wrong physical source controller');
-    const receiver = handlers.get('daemon.workspaceSync.handoffSourcePhase.v1');
-    if (!receiver || options.sourcePhaseUnavailable) throw new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND);
-    // Account copy transport fixture; Session causal admission/ordering is covered by the composed Session owner suite.
-    return await receiver(input.request, {
-      signal: input.signal ?? new AbortController().signal,
-      callerAuthority: 'present_user',
-      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: sourceRef.machineId,
-        installationId: 'parent-installation', role: 'manage', encryptionMode: 'plain' },
-      verifyMachineAdmissionCurrent: async () => true,
-    });
-  };
   const prepareInput = { operationId: 'bind-child-copy', accountServerId: serverId, action: { kind: 'copy_once' as const, contentPolicy },
     sourceMachineId: childRef.machineId, targetMachineId: targetRef.machineId,
     sourceWorkspaceRefId: childRef.id, targetWorkspaceRefId: targetRef.id,
-    sourceRootPath: childRef.rootPath, targetRootPath: targetRef.rootPath, callWorkspaceSourcePhase };
+    sourceRootPath: childRef.rootPath, targetRootPath: targetRef.rootPath };
   const probeSource = async () => await rootOwner.tryAcquire({ ownerId: 'source-custody-probe', canonicalRoot: sourcePath, operation: 'handoff' });
   // The real bootstrap may not have created the target yet, or abort may have
   // restored its original absence. Probe its root loan without inventing bytes.
@@ -1001,7 +987,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       }
       await Promise.all([...daemonRuntimes.values()].map(runtime => runtime.whenProjectsSettled()));
     },
-    sourceRef, childRef, childInstallationId, targetRef, projection, managedChild, callWorkspaceSourcePhase, parentRpcHandlers: handlers,
+    sourceRef, childRef, childInstallationId, targetRef, projection, managedChild, parentRpcHandlers: handlers,
     get targetParent() { return targetParent; },
     openSourceNativeStream: async (endpointId: string) => {
       if (!sourceBrokerClient) throw new Error('Source native process boundary is unavailable');
