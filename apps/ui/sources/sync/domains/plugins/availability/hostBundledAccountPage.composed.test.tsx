@@ -1939,6 +1939,89 @@ it('opens an installed Review page and its daemon document on the addressed Home
     } finally { await screen.unmount(); }
 });
 
+it('presents a finding and its reviewer options with the plugins of the Review’s own Home, not of the focused one', async () => {
+    const { ReviewFindingPluginContent, ReviewEngineOptionsPluginContent } = await import('@/components/reviews/plugins/ReviewPluginContent');
+    const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
+    const { createPluginContributionIdentity } = await import('@happier-dev/protocol/plugins/contribution-identity');
+    const { createStablePluginDeclarativeModel, projectPluginUiPresentationEntriesV1 } =
+        await import('@happier-dev/protocol/plugins/contributions/ui');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const installed = (home: string, serverIdentityId: string) => {
+        const pluginId = `acme.${home}-evidence`;
+        const machineId = `${home}-evidence-machine`;
+        const occurrenceId = `${home}-evidence-installation`;
+        const custody = { kind: 'development' as const, registeredRootId: `${home}-evidence-source` };
+        const origin = { serverIdentityId, sourceRef: { machineId, pluginId, sourceCustody: custody } };
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version: '1.0.0',
+            displayName: `${home} evidence`, runtime: { apiVersion: 1 }, contributes: { ui: {
+                views: [{ id: 'finding', title: 'Evidence', container: 'reviewFinding', target: { kind: 'app' }, renderer: 'finding' },
+                    { id: 'options', title: 'Options', container: 'reviewEngineOptions', target: { kind: 'app' }, renderer: 'options' }],
+                renderers: ['finding', 'options'].map(id => ({ id, kind: 'declarative', root: { kind: 'text', text: `${home} ${id}` } })),
+            } } });
+        const toContribution = <T extends Readonly<{ id: string }>>(definition: T) => ({ pluginId, pluginVersion: manifest.version, definition,
+            identity: createPluginContributionIdentity({ pluginId, localId: definition.id }) });
+        const { views, renderers } = manifest.contributes.ui;
+        const entries: Record<string, import('@happier-dev/protocol/plugins/contributions/ui').PluginUiProjectedEntryCandidate> = {};
+        projectPluginUiPresentationEntriesV1({
+            registry: { uiRenderersV2: renderers.map(toContribution), uiViewsV2: views.map(toContribution) }, entriesById: entries,
+            modelsByRendererKey: Object.fromEntries(renderers.map(renderer => [`${pluginId}\0${renderer.id}`, createStablePluginDeclarativeModel({
+                pluginId, occurrenceId, renderer, settings: [], actions: [], destinations: [] })])),
+        });
+        const materialization = PluginMachineMaterializationV1Schema.parse({ pluginId, version: manifest.version, machineId,
+            serverIdentityId, materializationId: occurrenceId, sourceClass: 'localPath', portableRelease: false, enabled: true,
+            trustState: 'trusted', observedAt: 1, uiArtifacts: [], declaredManifest: manifest,
+            declaredUiEntries: projectPluginPortableUiDeclarationsV1(manifest, [], occurrenceId) });
+        const wire = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: manifest.displayName, version: manifest.version, enabled: true,
+                source: { kind: 'localPath', locator: custody.registeredRootId }, occurrenceId, executionOrigin: origin,
+                sourceCustody: custody, declaresContributionPoints: false } },
+            familiesById: { pluginUi: { family: 'pluginUi', entriesById: Object.fromEntries(Object.entries(entries).map(([id, entry]) =>
+                [id, { ...entry, occurrenceId, executionOrigin: origin }])) } } });
+        const answer = (serverId: string) => {
+            account.home.answer(serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`, {
+                body: { availabilityCursor: 1, pluginIds: [], intentReads: [], failedPluginIds: [], nextCursor: null } });
+            account.home.answer(serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`, {
+                body: { availabilityCursor: 1, inventoryComplete: true, releases: [],
+                    snapshots: [{ serverIdentityId, machineId, materializations: [materialization] }] } });
+        };
+        return { pluginId, machineId, serverIdentityId, wire, answer, machine: createMachineFixture({ id: machineId, active: true, activeAt: Date.now() }) };
+    };
+    const focused = installed('focused', 'srv_focused_evidence');
+    const review = installed('review', 'srv_review_evidence');
+    const { serverId: focusedServerId } = await account.restore({ accountId: 'focused-reader', machines: [focused.machine],
+        features: enabledPluginFeatures, serverIdentityId: focused.serverIdentityId });
+    const reviewServerId = await account.addHome({ name: 'Evidence reviews', serverUrl: 'https://evidence-reviews.test',
+        accountId: 'evidence-owner', serverIdentityId: review.serverIdentityId, active: false,
+        features: enabledPluginFeatures, machines: [review.machine] });
+    focused.answer(focusedServerId);
+    review.answer(reviewServerId);
+    packaged.machineRpc.mockImplementation(request => {
+        const home = areServerProfileIdentifiersEquivalent(request.serverId, reviewServerId) ? review : focused;
+        return request.machineId === home.machineId && request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+            ? { protocolVersion: 1, projection: home.wire } : undefined;
+    });
+    const extensions = { [focused.pluginId]: { note: 'one' }, [review.pluginId]: { note: 'two' } };
+    const render = (serverId: string) => <AppPaneProvider><AppShellPluginUiProjectionProvider>
+        <ReviewFindingPluginContent key={serverId} reviewId="review" commentId="finding" serverId={serverId} extensions={extensions} />
+        {[focused, review].map(home => <ReviewEngineOptionsPluginContent key={`${serverId}:${home.pluginId}`} pluginId={home.pluginId}
+            engineId={`${home.pluginId}:engine`} profileId="profile" options={{}} serverId={serverId} />)}
+    </AppShellPluginUiProjectionProvider></AppPaneProvider>;
+    const screen = await renderScreen(render(focusedServerId));
+    try {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('focused finding'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('focused options'));
+        expect(screen.getTextContent()).not.toContain('review finding');
+        await screen.update(render(reviewServerId));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('review finding'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('review options'));
+        expect(screen.getTextContent()).not.toContain('focused finding');
+        expect(screen.getTextContent()).not.toContain('focused options');
+        // What the other tool noted stays one press away: nothing on this Home presents it.
+        expect(screen.findByTestId(`review-finding-extension-fallback:${focused.pluginId}`)).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
+
 it('refreshes the addressed Home census after a plugin change while its Machine inventory is incomplete', async () => {
     const { readPluginAccountAvailability, usePluginAccountUiProjectionInputs } = await import('./projection');
     const { readCurrentServerCredentialAccountScopeLifetime } = await import('@/sync/domains/scope/serverCredentialAccountScope');

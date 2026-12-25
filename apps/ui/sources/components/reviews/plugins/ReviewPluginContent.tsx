@@ -2,7 +2,7 @@ import * as React from 'react';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { Text } from '@/components/ui/text/Text';
 import type { PluginUiReviewContextV1 } from '@happier-dev/protocol/plugins/ui';
-import { useAppShellPluginUiPageProjection, useAppShellPluginUiProjection, useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellPluginUiPageProjection, useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { DetailsPaneSlotHost } from '@/components/appShell/panes/details/DetailsPaneSlot';
 import { resolvePluginPageForRoute, selectPluginPagePlacements, usePluginPages, type PluginPage } from '@/components/plugins/pages/pluginPages';
 import { buildPluginPageRoutePath, type PluginPageTarget, type PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
@@ -14,10 +14,11 @@ import { PluginInlineSurfaceHost } from '@/components/plugins/surfaces/PluginSur
 import { selectRenderablePluginInlineSurfacePlacementsForRole } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { PluginUiProjectionMachineObservers } from '@/components/appShell/plugins/PluginUiProjectionMachineObservers';
-import { ScopedPluginUiOriginPublicationContext, useScopedPluginAccountUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
+import { ScopedPluginUiOriginPublicationContext, useScopedPluginAccountUiProjection, useScopedPluginUiPublicationProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 const PluginPageContent = React.lazy(() => import('@/components/plugins/pages/PluginPageContent')
@@ -30,22 +31,58 @@ type OptionsContext = Extract<PluginUiReviewContextV1, { kind: 'engineOptions' }
 export function ReviewFindingPluginContent(props: Readonly<{
   reviewId: string; commentId: string; extensions: Readonly<Record<string, FindingContext['extension']>>; serverId: string;
 }>) {
-  const runtime = useAppShellPluginUiProjectionCurrentness();
   const contexts = React.useMemo(() => Object.entries(props.extensions).map(([namespace, extension]): FindingContext =>
     ({ kind: 'finding', reviewId: props.reviewId, commentId: props.commentId, namespace, extension })),
   [props.extensions, props.reviewId, props.commentId]);
-  return <>{contexts.map(review => <ReviewPluginSurfaceBinding
-    key={review.namespace} runtime={runtime} serverId={props.serverId} review={review} />)}</>;
+  return contexts.length === 0 ? null : <ReviewHomePlugins serverId={props.serverId}>
+    {runtime => contexts.map(review => <ReviewPluginSurfaceBinding
+      key={review.namespace} runtime={runtime} serverId={props.serverId} review={review} />)}
+  </ReviewHomePlugins>;
 }
 
 export function ReviewEngineOptionsPluginContent(props: Readonly<{
   pluginId: string; engineId: string; profileId: string; options: OptionsContext['options']; serverId: string;
 }>) {
-  const runtime = useAppShellPluginUiProjectionCurrentness();
   const review = React.useMemo((): OptionsContext => ({ kind: 'engineOptions', engineId: props.engineId,
     profileId: props.profileId, options: props.options }), [props.engineId, props.profileId, props.options]);
-  return <ReviewPluginSurfaceBinding runtime={runtime} serverId={props.serverId} pluginId={props.pluginId}
-    review={review} />;
+  return <ReviewHomePlugins serverId={props.serverId}>
+    {runtime => <ReviewPluginSurfaceBinding runtime={runtime} serverId={props.serverId} pluginId={props.pluginId}
+      review={review} />}
+  </ReviewHomePlugins>;
+}
+
+type HomePluginsContent = (projection: ReturnType<typeof useAppShellPluginUiPageProjection>) => React.ReactNode;
+
+/** The plugins of the Home a Review belongs to: the shell's while that Home has focus, else those its page already reads. */
+function ReviewHomePlugins(props: Readonly<{ serverId: string; children: HomePluginsContent }>) {
+  const shellLifetime = useAppShellPluginUiProjection(value => value.accountLifetime);
+  const page = React.useContext(ScopedPluginUiOriginPublicationContext);
+  const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+  if (!binding?.isCurrent() || areServerAccountScopesEqual(binding.scope, shellLifetime?.scope ?? null)) {
+    return <FocusedHomePlugins>{props.children}</FocusedHomePlugins>;
+  }
+  return page && areServerAccountScopesEqual(page.accountLifetime.scope, binding.scope)
+    ? <AddressedPagePlugins page={page}>{props.children}</AddressedPagePlugins>
+    : <AddressedHomePlugins accountLifetime={binding}>{props.children}</AddressedHomePlugins>;
+}
+
+function FocusedHomePlugins(props: Readonly<{ children: HomePluginsContent }>) {
+  return <>{props.children(useAppShellPluginUiPageProjection())}</>;
+}
+
+function AddressedPagePlugins(props: Readonly<{
+  page: Parameters<typeof useScopedPluginUiPublicationProjection>[0]; children: HomePluginsContent;
+}>) {
+  return <>{props.children(useScopedPluginUiPublicationProjection(props.page).projection)}</>;
+}
+
+function AddressedHomePlugins(props: Readonly<{ accountLifetime: ServerAccountScopeLifetime; children: HomePluginsContent }>) {
+  const { binding, projection, targets } = useScopedPluginAccountUiProjection(props.accountLifetime);
+  return <ScopedPluginUiOriginPublicationContext.Provider value={binding}>
+    <PluginUiProjectionMachineObservers addressed accountLifetime={binding.accountLifetime}
+      serverId={binding.accountLifetime.scope.serverId} targets={targets} publication={binding.publication} />
+    {props.children(projection)}
+  </ScopedPluginUiOriginPublicationContext.Provider>;
 }
 
 type ReviewPageProps = Readonly<{
@@ -58,7 +95,9 @@ export function ReviewPagePluginContent(props: ReviewPageProps) {
   const shellLifetime = useAppShellPluginUiProjection(value => value.accountLifetime);
   const lifetime = props.accountLifetime;
   if (lifetime?.isCurrent() && !areServerAccountScopesEqual(lifetime.scope, shellLifetime?.scope ?? null)) {
-    return <AddressedReviewPageCatalog {...props} accountLifetime={lifetime} />;
+    return <AddressedHomePlugins accountLifetime={lifetime}>
+      {projection => <ReviewPageCatalog {...props} projection={projection} />}
+    </AddressedHomePlugins>;
   }
   return <FocusedReviewPageCatalog {...props} />;
 }
@@ -70,15 +109,6 @@ function FocusedReviewPageCatalog(props: ReviewPageProps) {
       ? areServerProfileIdentifiersEquivalent(projection.accountLifetime.scope.serverId, props.serverId)
       : areServerAccountScopesEqual(projection.accountLifetime.scope, props.accountLifetime?.scope ?? null));
   return <ReviewPageCatalog {...props} projection={matches ? projection : { ...projection, pluginUiProjection: null, accountLifetime: null }} />;
-}
-
-function AddressedReviewPageCatalog(props: ReviewPageProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>) {
-  const { binding, projection, targets } = useScopedPluginAccountUiProjection(props.accountLifetime);
-  return <ScopedPluginUiOriginPublicationContext.Provider value={binding}>
-    <PluginUiProjectionMachineObservers addressed accountLifetime={binding.accountLifetime}
-      serverId={binding.accountLifetime.scope.serverId} targets={targets} publication={binding.publication} />
-    <ReviewPageCatalog {...props} projection={projection} />
-  </ScopedPluginUiOriginPublicationContext.Provider>;
 }
 
 function ReviewPageCatalog(props: ReviewPageProps & Readonly<{
