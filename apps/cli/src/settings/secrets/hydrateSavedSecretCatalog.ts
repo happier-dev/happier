@@ -65,11 +65,11 @@ export type { SavedSecretOperationAdmissionFailureReason } from './savedSecretCa
 type SharedSavedSecretPromoteInputV1 = ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>;
 
 export async function refreshSavedSecretCatalogAdmissionForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<SavedSecretCatalogOperationAdmissionV1 & Readonly<{
-  /** This operation's own rows. The live snapshot's keys are retired by any later refresh. */
+  /** This operation's own rows. The live snapshot's keys are retired when a later read finds them changed or gone. */
   material: Pick<ActiveAccountSettingsSnapshot, 'savedSecretResources' | 'savedSecretCatalogState'>;
 }>> {
   const admission = await readSavedSecretCatalogAdmissionForOperation(input);
-  // Capture before the next await: another read can retire the live rows and their keys.
+  // Capture before the next await: another read can find the key changed and retire it.
   const material = captureInvocationSecretMaterial(admission.snapshot);
   return { ...admission, material: {
     savedSecretResources: material.savedSecretResources, savedSecretCatalogState: material.savedSecretCatalogState } };

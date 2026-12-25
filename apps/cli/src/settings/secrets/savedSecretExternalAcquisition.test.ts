@@ -126,7 +126,7 @@ describe('external Saved Secret operation acquisition', () => {
     let operationContext: SavedSecretOperationContextV1;
     const fixture = await createSecretSourceHostFixture({ runtime: { async acquire() {
       // The inline service-token read uses this same catalog refresh owner.
-      operationContext.beginRefresh();
+      operationContext.withdrawCatalog();
       operationContext.commitCatalog({ state: 'ready', resources: [{ ...resource, resourceDataKey: refreshedKey },
         { ...inlineResource, resourceDataKey: refreshedInlineKey }] });
       return { ok: true, value: 'acquired-with-inline-service-token' };

@@ -37,7 +37,7 @@ import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
 import { createProviderOperationLifetime } from '@/providers/operationLifetime';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { beginActiveSavedSecretCatalogRefresh, getActiveAccountSettingsSnapshot,
+import { withdrawActiveSavedSecretCatalog, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createSessionSpawnComposedBoundary } from '@/session/creation/sessionSpawnComposed.testkit';
@@ -469,9 +469,9 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
         if (requester.readAccountSettingsSnapshot().savedSecretCatalogState !== 'ready') {
           throw new Error('Requester fixture private Saved Secret admission did not succeed');
         }
-        if (!beginActiveSavedSecretCatalogRefresh({ scopeKey,
+        if (!withdrawActiveSavedSecretCatalog({ scopeKey,
           lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() })) {
-          throw new Error('Requester fixture ambient Saved Secret refresh did not begin');
+          throw new Error('Requester fixture ambient Saved Secret catalog did not withdraw');
         }
         if (getActiveAccountSettingsSnapshot()?.savedSecretCatalogState !== 'temporarily_unavailable') {
           throw new Error('Requester fixture ambient Saved Secret catalog was not withdrawn');

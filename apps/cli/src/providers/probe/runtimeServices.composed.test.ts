@@ -1741,7 +1741,7 @@ describe('runtime provider services', () => {
     });
     const admitted = services.refreshUsage({ connectionId, machineId: 'machine-a' });
     await dialing.promise;
-    // The sibling's read withdraws the live row and zeroes its opened key until the Home answers.
+    // The sibling's read is still waiting for the Home.
     const home = createDeferred<typeof material>();
     get.mockImplementation(() => home.promise);
     const sibling = hydrateSavedSecretCatalog({ token });

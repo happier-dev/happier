@@ -14,7 +14,7 @@ import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import {
-  beginActiveSavedSecretCatalogRefresh,
+  withdrawActiveSavedSecretCatalog,
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
   resetActiveAccountSettingsSnapshotForTests,
@@ -83,7 +83,7 @@ it.each(['ready', 'temporarily_unavailable', 'selected-requester', 'missing-bind
         materializeAccount: unusedBoundary, projectTargetAccounts: unusedBoundary,
         assertTargetAccountMaterializable: unusedBoundary,
       });
-      expect(beginActiveSavedSecretCatalogRefresh({
+      expect(withdrawActiveSavedSecretCatalog({
         scopeKey: captured.scopeKey,
         lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
       })).toBe(true);

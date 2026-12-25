@@ -182,7 +182,7 @@ describe('personal Saved Secret key rotation', () => {
                 ['item-2'], ['item-2'], ['item-3'], ['item-4']]);
         } finally { await source.dispose(); }
     });
-    it('exports both E2EE items when native store refreshes and zeroes the operation catalog keys (K1)', async () => {
+    it('exports both E2EE items when the operation catalog keys are withdrawn and read again during a native store (K1)', async () => {
         const fixture = await finiteFixture('e2ee');
         let writes = 0;
         let retiredKey: Uint8Array | undefined;
@@ -192,6 +192,7 @@ describe('personal Saved Secret key rotation', () => {
                 if (writes === 1) {
                     retiredKey = operationContext.readSnapshot()?.savedSecretResources?.[0]?.resourceDataKey ?? undefined;
                     expect(retiredKey?.some(byte => byte !== 0)).toBe(true);
+                    operationContext.withdrawCatalog();
                     await readSavedSecretCatalogForOperation({ operationContext, refreshCatalog: true,
                         expectedScopeKey: resolveAccountSettingsScopeKeyForToken(fixture.credentials.token) });
                     expect(retiredKey?.every(byte => byte === 0)).toBe(true);

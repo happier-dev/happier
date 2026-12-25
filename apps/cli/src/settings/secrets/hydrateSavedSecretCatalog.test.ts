@@ -770,6 +770,76 @@ describe('Saved Secret catalog hydration', () => {
     });
   });
 
+  it.each(['daemon', 'one person\'s operation'] as const)('keeps an admitted encrypted key through overlapping reads of the same Account: %s', async holder => {
+    const token = 'account-token';
+    const resourceId = 'resource-overlapping';
+    const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
+    const machineKey = new Uint8Array(32).fill(11);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const credentials = { token, encryption: { type: 'dataKey' as const, machineKey, publicKey } };
+    persistenceMocks.readStoredCredentials.mockResolvedValue(credentials);
+    const rowWithValue = (value: string, revision: number, keySeed: number) => {
+      const resourceDataKey = new Uint8Array(32).fill(keySeed);
+      return { resourceId, encryptionMode: 'e2ee' as const,
+        entry: { ref, source: 'shared_resource' as const, relationship: 'owner' as const, name: 'Team key', kind: 'apiKey' as const,
+          ownerAccountId: 'owner-account', revision, materialStatus: 'ready' as const,
+          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
+          content: { v: 1, name: 'Team key', kind: 'apiKey', value }, randomBytes: length => new Uint8Array(length).fill(3) }),
+        recipientEnvelope: { recipientContentPublicKeyFingerprint: 'owner-content-key',
+          encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
+            recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(13) })).toString('base64') } };
+    };
+    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const initial = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
+      settingsSecretsReadKeys: [], scopeKey };
+    setActiveAccountSettingsSnapshot(initial);
+    const operationContext = holder === 'daemon' ? undefined : createInvocationSavedSecretOperationContextV1({ credentials,
+      snapshot: initial, serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true });
+    const read = (signal?: AbortSignal) => refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, references: [{ ref }],
+      ...(operationContext ? { operationContext } : {}), ...(signal ? { signal } : {}) });
+    const value = (snapshot: NonNullable<ReturnType<typeof getActiveAccountSettingsSnapshot>>) =>
+      createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext }).resolve(ref);
+    vi.mocked(axios.get).mockImplementation(async () => ({ status: 200, data: { resources: [rowWithValue('team-value', 1, 7)] } }));
+    const admitted = await read();
+    expect(value(admitted)).toMatchObject({ status: 'ready', value: 'team-value' });
+
+    // A sibling read of the same key is on its way to the Home, then answers with the same key.
+    let answer = (): void => undefined;
+    vi.mocked(axios.get).mockImplementation(async () => {
+      await new Promise<void>(resolve => { answer = resolve; });
+      return { status: 200, data: { resources: [rowWithValue('team-value', 1, 7)] } };
+    });
+    const siblings = Promise.all([read()]);
+    await vi.waitFor(() => expect(axios.get).toHaveBeenCalledTimes(2));
+    expect(value(admitted)).toMatchObject({ status: 'ready', value: 'team-value' });
+    answer();
+    await siblings;
+    expect(value(admitted)).toMatchObject({ status: 'ready', value: 'team-value' });
+
+    // A read that also asks who uses the key says more about the row, not another key. The key stays open;
+    // a materializer that compares whole rows still asks its operation to read again.
+    vi.mocked(axios.get).mockImplementation(async () => {
+      const row = rowWithValue('team-value', 1, 7);
+      return { status: 200, data: { resources: [{ ...row, entry: { ...row.entry, deploymentReferenceState: 'referenced' } }] } };
+    });
+    await hydrateSavedSecretCatalog({ token, credentials, includeReferenceCensus: true, ...(operationContext ? { operationContext } : {}) });
+    expect(admitted.savedSecretResources?.[0]?.resourceDataKey).toEqual(new Uint8Array(32).fill(7));
+
+    // A sibling that is cancelled observed nothing about the key.
+    const cancelled = new AbortController();
+    vi.mocked(axios.get).mockImplementation(async () => { cancelled.abort(); throw new DOMException('cancelled', 'AbortError'); });
+    await expect(read(cancelled.signal)).rejects.toThrow();
+    expect(admitted.savedSecretResources?.[0]?.resourceDataKey).toEqual(new Uint8Array(32).fill(7));
+
+    // Rotation and withdrawal still end what was admitted before.
+    vi.mocked(axios.get).mockImplementation(async () => ({ status: 200, data: { resources: [rowWithValue('rotated-value', 2, 8)] } }));
+    expect(value(await read())).toMatchObject({ status: 'ready', value: 'rotated-value' });
+    expect(value(admitted).status).not.toBe('ready');
+    vi.mocked(axios.get).mockImplementation(async () => ({ status: 200, data: { resources: [] } }));
+    await expect(read()).rejects.toMatchObject({ reason: 'reference_forbidden' });
+  });
+
   it('withdraws and zeroes an opened resource DEK when refresh loses authoritative observation', async () => {
     const token = 'account-token';
     const resourceDataKey = new Uint8Array(32).fill(19);
@@ -1422,10 +1492,10 @@ describe('Saved Secret catalog hydration', () => {
       expect(resolveActive()).toMatchObject({ status: 'ready', value: 'shared-value' });
 
       // An AccountChange wake or an operation admission that observes the same
-      // authorized catalog must not wake any consumer. While the Home is being
-      // observed, a synchronous reader still sees the material withdrawn.
+      // authorized catalog must not wake any consumer, nor withdraw the material
+      // another operation was admitted with while the Home is being observed.
       vi.mocked(axios.get).mockImplementation(async (_url, config) => {
-        expect(resolveActive()).toEqual({ status: 'temporarily_unavailable' });
+        expect(resolveActive()).toMatchObject({ status: 'ready', value: 'shared-value' });
         return { status: 200, data: { resources: isRecord(config?.params) && config.params.resourceIds ? [row] : [row, unrelatedRow] } };
       });
       await hydrateSavedSecretCatalog({ token });

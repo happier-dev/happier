@@ -28,7 +28,7 @@ import {
   getActiveAccountSettingsSnapshotLifetimeToken,
   beginActivePromptLibraryCatalogRefresh,
   beginActiveProfileCatalogRefresh,
-  beginActiveSavedSecretCatalogRefresh,
+  withdrawActiveSavedSecretCatalog,
   clearActiveAccountSettingsSnapshot,
   setActiveAccountSettingsSnapshot,
   subscribeActiveAccountSettingsSnapshot,
@@ -487,7 +487,7 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
   it.each([
     beginActivePromptLibraryCatalogRefresh,
     beginActiveProfileCatalogRefresh,
-    beginActiveSavedSecretCatalogRefresh,
+    withdrawActiveSavedSecretCatalog,
   ])('does not retire a Settings publication when a subscriber refreshes an independent catalog in the same Account (%#)', async beginRefresh => {
     const unsubscribe = subscribeActiveAccountSettingsSnapshot((_previous, next) => {
       if (next?.scopeKey) beginRefresh({ scopeKey: next.scopeKey,

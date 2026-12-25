@@ -48,14 +48,14 @@ it.each(['initial', 'source-rebase', 'settings-replacement'] as const)(
     const secondReader = createSavedSecretMaterializerFromSnapshotV1(secondSnapshot, { operationContext: second });
     expect(firstReader.resolveContent(ref).status).toBe('ready');
     expect(secondReader.resolveContent(ref).status).toBe('ready');
-    first.beginRefresh();
+    first.withdrawCatalog();
     expect(firstReader.resolveContent(ref).status).toBe('temporarily_unavailable');
     expect(secondReader.resolveContent(ref).status).toBe('ready');
     expect(createSavedSecretMaterializerFromSnapshotV1(source).resolveContent(ref).status).toBe('ready');
     // Retiring the source must likewise leave the independent invocation usable.
     withdrawSavedSecretCatalogInSnapshot(source);
     expect(secondReader.resolveContent(ref).status).toBe('ready');
-    second.beginRefresh();
+    second.withdrawCatalog();
     expect(secondReader.resolveContent(ref).status).toBe('temporarily_unavailable');
   },
 );

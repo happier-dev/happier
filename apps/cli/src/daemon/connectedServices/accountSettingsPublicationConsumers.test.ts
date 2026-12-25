@@ -173,11 +173,10 @@ describe('Account Settings publication consumers', () => {
       // The reconciler's own source admission re-hydrates the catalog; an
       // unchanged answer must not start another reconciliation.
       vi.mocked(axios.get).mockImplementation(async () => {
-        // The transport response races a projection notification while shared
-        // material is withdrawn. Only the settled catalog may be published.
-        expect(getActiveAccountSettingsSnapshot()?.savedSecretCatalogState).toBe('temporarily_unavailable');
+        // The transport response races a projection notification. The settled
+        // catalog stays in force until this read settles.
         notifyActiveAccountConnectedServicesProjection(resolveAccountSettingsScopeKeyForToken(token));
-        expect(getActiveAccountSettingsSnapshot()?.savedSecretCatalogState).toBe('temporarily_unavailable');
+        expect(getActiveAccountSettingsSnapshot()?.savedSecretCatalogState).toBe('ready');
         return { status: 200, data: { resources: [sharedRow] } };
       });
       for (let index = 0; index < 25; index++) {

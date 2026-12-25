@@ -16,7 +16,7 @@ import { resolveProviderContributionRegistryView } from '@/providers/registry/co
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
-  beginActiveSavedSecretCatalogRefresh,
+  withdrawActiveSavedSecretCatalog,
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
   resetActiveAccountSettingsSnapshotForTests,
@@ -205,9 +205,9 @@ it('reads a Team Provider source whose Saved Secret catalog an overlapping refre
       },
     });
 
-    // Any other operation's refresh withdraws the shared catalog until it commits.
+    // Another operation's read the Home didn't answer withdraws the shared catalog.
     expect(
-      beginActiveSavedSecretCatalogRefresh({
+      withdrawActiveSavedSecretCatalog({
         scopeKey,
         lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
       }),
@@ -216,6 +216,26 @@ it('reads a Team Provider source whose Saved Secret catalog an overlapping refre
       'temporarily_unavailable',
     );
 
+    // A member's start asks this computer for the models behind the Team key.
+    const projection = () => services.projectModels({
+      machineId: fixture.machineId,
+      agentTargetKey: 'agent:happier.agent.pi/pi',
+      sourceCatalog: true,
+      refreshPolicy: 'current_only',
+      providerConnection: {
+        connectionId,
+        expectedConnectionSecurityFingerprint:
+          resolved.record.connectionSecurityFingerprint,
+      },
+    });
+    for (const projected of await Promise.all(Array.from({ length: 25 }, projection))) {
+      expect(projected.status === 'error' ? projected.error : null).toBeNull();
+    }
+
+    withdrawActiveSavedSecretCatalog({
+      scopeKey,
+      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+    });
     const source = await services.readSourceModelCatalogs({
       machineId: fixture.machineId,
       refreshPolicy: 'current_only',

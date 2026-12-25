@@ -673,6 +673,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           lease.registry.generation, lease.registry.readPluginOccurrenceId);
         const observation = await readProviderConnectionSourceCatalog({ machineId: request.machineId,
           source: request.providerConnection, snapshot, registry, runtime: sourceRuntime, lifetime: operationLifetime,
+          readAdmittedSnapshot: () => readAdmittedSnapshot(accountContext, operationLifetime.signal, false),
           accountScope: {
             resolveContributedCatalogParsers: leasedCatalogParserResolver(lease),
             ...(accountContext ? {

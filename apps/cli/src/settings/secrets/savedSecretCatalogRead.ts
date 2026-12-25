@@ -23,7 +23,7 @@ import { resolveServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 
-import { beginActiveSavedSecretCatalogRefresh, commitActiveSavedSecretCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resolveActiveSavedSecretCatalogCollisionState, withdrawActiveSavedSecretCatalog, type ActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
+import { commitActiveSavedSecretCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resolveActiveSavedSecretCatalogCollisionState, withdrawActiveSavedSecretCatalog, type ActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSavedSecretMaterializerFromSnapshotV1, savedSecretOperationAdmissionReason, type SavedSecretOperationAdmissionFailureReason, type SavedSecretCatalogResourceInputV1, type SavedSecretCatalogState } from "./savedSecretCatalog";
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -121,23 +121,18 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
     for (const id of retiredIds) merged.delete(id);
     return [...merged.values()];
   };
-  const commitCatalog = async (catalog: Readonly<{ resources: readonly SavedSecretCatalogResourceInputV1[]; state: SavedSecretCatalogState }>) => {
-    if (input.signal?.aborted) return false;
-    if (context) return await context.isCurrent(input.signal) && context.commitCatalog(catalog);
-    return commitActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken!, ...catalog,
-      ...(selected ? { settledResourceIds: selected } : {}) });
+  // Rows merge at the commit itself, so a sibling read that settled meanwhile keeps its rows.
+  const commitResources = async (resources: readonly SavedSecretCatalogResourceInputV1[]) => {
+    if (input.signal?.aborted || (context && !await context.isCurrent(input.signal))) return false;
+    const catalog = { resources: withUnselectedRows(resources), state: 'ready' as const };
+    return context ? context.commitCatalog(catalog)
+      : commitActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken!, ...catalog });
   };
   // The Home's resource owner authorizes personal and granted material.
   // Teams availability controls Team audiences, not private resource access.
   if (!snapshot || snapshot.scopeKey !== scopeKey) throw new Error('saved_secret_account_snapshot_unavailable');
-  // A refresh is an authorization observation boundary. Keep display metadata
-  // for recovery, but retire all opened material before waiting on the Home.
-  // Listeners are woken once, by the refresh's outcome, and only when the
-  // authorized catalog changed.
-  if (!(context ? context.beginRefresh(selected) : beginActiveSavedSecretCatalogRefresh({ scopeKey, lifetimeToken: lifetimeToken!,
-    ...(selected ? { resourceIds: selected } : {}) }))) {
-    throw new Error('saved_secret_account_lifetime_changed');
-  }
+  // The Home's answer decides, not the question: rows other operations were admitted
+  // with stay usable until this read observes them changed, withdrawn or unreadable.
   const serverBaseUrl = context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const resources: SavedSecretCatalogResourceInputV1[] = [];
   let settled = false;
@@ -217,19 +212,22 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
     } else {
       await openRows();
     }
-    const catalogResources = withUnselectedRows(resources);
-    if (!await commitCatalog({ resources: catalogResources, state: 'ready' })) {
+    if (!await commitResources(resources)) {
       throw new Error('saved_secret_account_lifetime_changed');
     }
     settled = true;
-    return Object.freeze({ resources: Object.freeze(catalogResources), state: 'ready' });
+    const committed = (context ? context.readSnapshot() : getActiveAccountSettingsSnapshot())?.savedSecretResources ?? [];
+    return Object.freeze({ resources: Object.freeze([...committed]), state: 'ready' });
   } finally {
     // Any unsettled refresh (transport failure, non-success or malformed Home
     // answer, unopenable envelope) ends with the fail-closed state published.
     if (!settled) {
       for (const resource of resources) resource.resourceDataKey?.fill(0);
-      if (context) context.withdrawCatalog();
-      else withdrawActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken! });
+      // A canceled read observed nothing about the material others hold.
+      if (!input.signal?.aborted) {
+        if (context) context.withdrawCatalog();
+        else withdrawActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken! });
+      }
     }
   }
 }

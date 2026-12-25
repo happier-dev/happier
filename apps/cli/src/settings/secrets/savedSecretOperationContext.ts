@@ -63,7 +63,6 @@ export type SavedSecretOperationContextV1 = Readonly<{
   commitConnectedAccountCatalog(input: Readonly<{ key: ConnectedAccountCatalogKeyV1; catalog: ConnectedAccountCatalogSnapshotV1 }>): Promise<boolean>;
   commitPromptLibraryCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: PromptLibraryCatalogSnapshotV1;
     launchReads?: PromptLibraryLaunchReads; signal?: AbortSignal }>): Promise<boolean>;
-  beginRefresh(resourceIds?: readonly string[]): boolean;
   commitCatalog(input: Readonly<{ resources: readonly SavedSecretCatalogResourceInputV1[]; state: SavedSecretCatalogState }>): boolean;
   withdrawCatalog(): void;
 }>;
@@ -189,12 +188,13 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       return null;
     }
     if (next !== sourceSnapshot) {
-      const refreshed = captureInvocationSecretMaterial(
+      const captured = captureInvocationSecretMaterial(
         preserveAccountCatalogsInSnapshot(snapshot, next, sourceSnapshot ?? undefined), snapshot.savedSecretResources);
+      const { savedSecretResources } = replaceSavedSecretCatalogInSnapshot(snapshot, { resources: captured.savedSecretResources ?? [], state: captured.savedSecretCatalogState ?? 'temporarily_unavailable' });
+      const refreshed = captured.savedSecretResources ? { ...captured, savedSecretResources } : captured;
       const admission = refreshed.acpCatalog ? resolveAcpCatalogRevisionAdmission({ catalog: refreshed.acpCatalog,
         retainedRevision: acpRevision, settingsVersion: refreshed.settingsVersion }) : null;
       sourceSnapshot = next;
-      replaceSavedSecretCatalogInSnapshot(snapshot, { resources: refreshed.savedSecretResources ?? [], state: refreshed.savedSecretCatalogState ?? 'temporarily_unavailable' });
       replaceSnapshot(admission?.status === 'stale' ? { ...refreshed, acpCatalog: snapshot.acpCatalog } : refreshed);
       if (admission?.status === 'admitted') acpRevision = admission.revision;
       if (snapshot.mcpServerCatalog?.status === 'ready' && typeof snapshot.mcpServerCatalog.revision === 'number') {
@@ -287,11 +287,6 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
         retainedRevision: acpRevision, settingsVersion: refreshed.settingsVersion }) : null;
       replaceSnapshot(admission?.status === 'stale' ? { ...refreshed, acpCatalog: snapshot.acpCatalog } : refreshed);
       if (admission?.status === 'admitted') acpRevision = admission.revision;
-      return true;
-    },
-    beginRefresh: (resourceIds?: readonly string[]) => {
-      if (!snapshot) return false;
-      replaceSnapshot(withdrawSavedSecretCatalogInSnapshot(snapshot, resourceIds));
       return true;
     },
     commitProfileCatalog: async (profile: Parameters<SavedSecretOperationContextV1['commitProfileCatalog']>[0]) => {

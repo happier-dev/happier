@@ -238,7 +238,7 @@ export function createRuntimeProviderProbeAuthorizationPort(input: Readonly<{
         }),
       };
     }
-    const capturedSnapshot = { ...operationScope.admittedSnapshot ?? snapshot, settings: admittedSettingsBasis?.accountSettings ?? snapshot.settings };
+    const capturedSnapshot = { ...snapshot, settings: admittedSettingsBasis?.accountSettings ?? snapshot.settings };
     const authorized = resolveProviderProbeAuthorization({
       request,
       accountSettings: capturedSnapshot.settings,

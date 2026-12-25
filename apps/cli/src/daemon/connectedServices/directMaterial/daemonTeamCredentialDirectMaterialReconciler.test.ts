@@ -44,7 +44,6 @@ import { createDaemonTeamCredentialDirectMaterialReconciler, subscribeTeamCreden
 import {
   beginActiveConnectedAccountCatalogRefresh,
   beginActiveProviderConnectionsCatalogRefresh,
-  beginActiveSavedSecretCatalogRefresh,
   clearActiveAccountSettingsSnapshot,
   commitActiveAcpCatalog,
   commitActiveNotificationChannelCatalog,
@@ -407,9 +406,7 @@ describe('daemon Team credential direct-material reconciler', () => {
         notifyActiveAccountConnectedServicesProjection(incumbent.scopeKey);
         expect(getActiveAccountSettingsSnapshot()?.connectedConfigurationCatalog?.status).toBe('loading');
         commitActiveConnectedAccountCatalog({ ...incumbent, key: 'configurations', catalog: structuredClone(configurationCatalog) });
-        beginActiveSavedSecretCatalogRefresh(incumbent);
         notifyActiveAccountConnectedServicesProjection(incumbent.scopeKey);
-        expect(getActiveAccountSettingsSnapshot()?.savedSecretCatalogState).toBe('temporarily_unavailable');
         commitActiveSavedSecretCatalog({ ...incumbent, resources: [], state: 'ready' });
         commitActiveNotificationChannelCatalog({ ...incumbent, catalog: { status: 'ready', revision: index, channels: [], diagnostics: [] } });
         commitActiveProviderConnectionsCatalog({ ...incumbent, catalog: { ...providerCatalog,
@@ -421,13 +418,11 @@ describe('daemon Team credential direct-material reconciler', () => {
         // transient withdrawals as credential changes.
         beginActiveProviderConnectionsCatalogRefresh(incumbent);
         beginActiveConnectedAccountCatalogRefresh({ ...incumbent, key: 'configurations' });
-        beginActiveSavedSecretCatalogRefresh(incumbent);
         commitActiveNotificationChannelCatalog({ ...incumbent, catalog: {
           status: 'ready', revision: 100 + index, channels: [], diagnostics: [],
         } });
         expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog?.status).toBe('loading');
         expect(getActiveAccountSettingsSnapshot()?.connectedConfigurationCatalog?.status).toBe('loading');
-        expect(getActiveAccountSettingsSnapshot()?.savedSecretCatalogState).toBe('temporarily_unavailable');
         commitActiveAcpCatalog({ ...incumbent, catalog: {
           status: 'ready', revision: index + 1, record: { v: 1, definitions: [] },
         } });
