@@ -25,6 +25,13 @@ const { createSdkHandleConnection } = await import(/* @vite-ignore */ hostConnec
   createSdkHandleConnection: Parameters<typeof createElevenLabsSdkConnection>[0]['createSdkHandleConnection'];
 }>;
 
+const { createVoiceConversationController } = await import(/* @vite-ignore */ new URL(
+  '../../../../../../../apps/ui/sources/voice/runtime/controller/VoiceConversationController.ts', import.meta.url,
+).href) as Readonly<{ createVoiceConversationController: CreateVoiceConversationController }>;
+const { createRealtimeToolBarrier } = await import(/* @vite-ignore */ new URL(
+  '../../../../../../../apps/ui/sources/voice/tools/realtimeToolBarrier.ts', import.meta.url,
+).href) as Readonly<{ createRealtimeToolBarrier: typeof CreateRealtimeToolBarrier }>;
+
 const liveKit = vi.hoisted(() => ({
   rooms: [] as Array<{
     name: string;
@@ -193,12 +200,6 @@ describe('createElevenLabsSdkConnection', () => {
   });
 
   it('recovers from real SDK late tool-result delivery failure with a fresh Retry and no replay', async () => {
-    const { createVoiceConversationController } = await import(/* @vite-ignore */ new URL(
-      '../../../../../../../apps/ui/sources/voice/runtime/controller/VoiceConversationController.ts', import.meta.url,
-    ).href) as Readonly<{ createVoiceConversationController: CreateVoiceConversationController }>;
-    const { createRealtimeToolBarrier } = await import(/* @vite-ignore */ new URL(
-      '../../../../../../../apps/ui/sources/voice/tools/realtimeToolBarrier.ts', import.meta.url,
-    ).href) as Readonly<{ createRealtimeToolBarrier: typeof CreateRealtimeToolBarrier }>;
     const { RoomEvent } = await import('livekit-client');
     const runtime = createElevenLabsVoiceProviderRuntime({ loadConversationSdk: () => import('@elevenlabs/client') });
     const failures: string[] = [];

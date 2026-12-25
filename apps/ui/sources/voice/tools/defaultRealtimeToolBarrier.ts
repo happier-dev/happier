@@ -21,6 +21,7 @@ import {
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
+import { isMessageNotDelivered, readGitReport, resolveSpokenActionOutcome } from '@/voice/context/spokenActionOutcome';
 import { isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
@@ -109,6 +110,11 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
       ? redactVoiceActionExecutionResultForProvider : redactVoiceToolResultForProvider)(
       resolveVoiceExecutionSpec(call.toolName, call.arguments)?.id ?? call.toolName, value, deps.readRedactionPrefs(),
     ),
+    shouldSpeakSuccessSummary: (output) => isMessageNotDelivered(output) || readGitReport(output)?.worked === true,
+    doesToolSpeakItsOwnAnswer: (output, call) => {
+      const outcome = resolveSpokenActionOutcome({ t: call.toolName, args: call.arguments, result: output });
+      return outcome !== null && typeof outcome !== 'string' && outcome.kind === 'delegated_reply';
+    },
     summarizeResult: (value, call) => {
       const prefs = deps.readRedactionPrefs();
       return resolveVoiceToolResultHumanSummary({ toolName: call.toolName,
