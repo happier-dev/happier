@@ -22301,6 +22301,7 @@ const ja: VoiceSettingsPagesCopy = {
       pay: ({ amount }) => `${amount} を支払う`,
       addPack: ({ minutes, amount }) => `${minutes} 分を追加 · ${amount}`,
       packFine: '決済を開きます · 自動更新なし',
+      packConnectionFine: '接続が切れた場合、会話は終了するまで(最長で約 30 秒後まで)カウントされます。',
       addonFine: 'プランと一緒に請求 · いつでも解約可能',
       pendingTitle: '決済を完了しています',
       pendingLede: 'ブラウザで決済が開いています。支払いが確認されるとすぐに分数が追加されます。',

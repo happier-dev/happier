@@ -22365,6 +22365,7 @@ const it: VoiceSettingsPagesCopy = {
       pay: ({ amount }) => `Paga ${amount}`,
       addPack: ({ minutes, amount }) => `Aggiungi ${minutes} min · ${amount}`,
       packFine: 'Apre il pagamento · non si rinnova mai',
+      packConnectionFine: 'Se cade la connessione, la conversazione conta finché non termina, al massimo circa 30 secondi dopo.',
       addonFine: 'Addebitato con il tuo piano · annulla quando vuoi',
       pendingTitle: 'Completamento del pagamento',
       pendingLede: 'Il pagamento è aperto nel browser. I minuti arrivano appena viene confermato.',

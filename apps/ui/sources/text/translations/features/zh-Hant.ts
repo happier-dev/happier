@@ -22261,6 +22261,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       pay: ({ amount }) => `支付 ${amount}`,
       addPack: ({ minutes, amount }) => `新增 ${minutes} 分鐘 · ${amount}`,
       packFine: '開啟結帳 · 不會續訂',
+      packConnectionFine: '如果連線中斷，對話會計時到結束為止，最多約 30 秒後結束。',
       addonFine: '隨方案計費 · 隨時可取消',
       pendingTitle: '正在完成結帳',
       pendingLede: '結帳頁面已在瀏覽器中開啟。付款確認後分鐘數會立即到帳。',

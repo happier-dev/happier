@@ -22378,6 +22378,7 @@ const ca: VoiceSettingsPagesCopy = {
       pay: ({ amount }) => `Paga ${amount}`,
       addPack: ({ minutes, amount }) => `Afegeix ${minutes} min · ${amount}`,
       packFine: 'Obre el pagament · no es renova mai',
+      packConnectionFine: 'Si es talla la connexió, la conversa compta fins que acaba, uns 30 segons més tard com a màxim.',
       addonFine: 'Facturat amb el teu pla · cancel·la quan vulguis',
       pendingTitle: 'Acabant el pagament',
       pendingLede: 'El pagament és obert al navegador. Els minuts arriben tan bon punt es confirma.',

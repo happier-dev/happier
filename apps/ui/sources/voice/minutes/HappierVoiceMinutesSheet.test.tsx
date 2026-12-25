@@ -172,6 +172,8 @@ describe('HappierVoiceMinutesSheet', () => {
     expect(screen.getTextContent()).toContain('€8.75');
     await press(screen, 'voice-minutes-pack-size:240');
     expect(screen.getTextContent()).toContain('€21.95');
+    // What a dropped connection costs is said before paying.
+    expect(screen.getTextContent()).toContain('If your connection drops, the call counts until it ends, about 30 seconds later at most.');
     // The one action names what it charges, and follows the chosen pack.
     expect(screen.root.findAll((node) => node.props.testID === 'voice-minutes-pay' && node.props.title !== undefined)
       .map((node) => node.props.title)).toContain(t('settingsVoice.pages.minutes.pay', { amount: '€21.95' }));

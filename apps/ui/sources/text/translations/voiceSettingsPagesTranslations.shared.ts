@@ -51,6 +51,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       pay: (params: { amount: string }) => string;
       addPack: (params: { minutes: number; amount: string }) => string;
       packFine: string;
+      packConnectionFine: string;
       addonFine: string;
       pendingTitle: string;
       pendingLede: string;
@@ -395,6 +396,7 @@ export const en: VoiceSettingsPagesCopy = {
       pay: ({ amount }) => `Pay ${amount}`,
       addPack: ({ minutes, amount }) => `Add ${minutes} min · ${amount}`,
       packFine: 'Opens checkout · never renews',
+      packConnectionFine: 'If your connection drops, the call counts until it ends, about 30 seconds later at most.',
       addonFine: 'Billed with your plan · cancel any time',
       pendingTitle: 'Finishing checkout',
       pendingLede: 'Checkout is open in your browser. Your minutes arrive as soon as the payment is confirmed.',

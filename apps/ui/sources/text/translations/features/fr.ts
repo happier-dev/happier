@@ -22438,6 +22438,7 @@ const fr: VoiceSettingsPagesCopy = {
       pay: ({ amount }) => `Payer ${amount}`,
       addPack: ({ minutes, amount }) => `Ajouter ${minutes} min · ${amount}`,
       packFine: 'Ouvre le paiement · jamais renouvelé',
+      packConnectionFine: 'Si la connexion est coupée, la conversation compte jusqu’à sa fin, environ 30 secondes plus tard au maximum.',
       addonFine: 'Facturé avec votre forfait · résiliable à tout moment',
       pendingTitle: 'Finalisation du paiement',
       pendingLede: 'Le paiement est ouvert dans votre navigateur. Vos minutes arrivent dès sa confirmation.',

@@ -22393,6 +22393,7 @@ const pl: VoiceSettingsPagesCopy = {
       pay: ({ amount }) => `Zapłać ${amount}`,
       addPack: ({ minutes, amount }) => `Dodaj ${minutes} min · ${amount}`,
       packFine: 'Otwiera płatność · nigdy się nie odnawia',
+      packConnectionFine: 'Jeśli połączenie zostanie przerwane, rozmowa liczy się do jej zakończenia, najwyżej około 30 sekund dłużej.',
       addonFine: 'Rozliczane z planem · anuluj w dowolnej chwili',
       pendingTitle: 'Kończenie płatności',
       pendingLede: 'Płatność jest otwarta w przeglądarce. Minuty pojawią się, gdy tylko zostanie potwierdzona.',

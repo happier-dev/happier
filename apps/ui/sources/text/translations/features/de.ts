@@ -21880,6 +21880,7 @@ const de: VoiceSettingsPagesCopy = {
       pay: ({ amount }) => `${amount} zahlen`,
       addPack: ({ minutes, amount }) => `${minutes} Min. hinzufügen · ${amount}`,
       packFine: 'Öffnet den Checkout · verlängert sich nie',
+      packConnectionFine: 'Bricht die Verbindung ab, zählt das Gespräch, bis es beendet ist, höchstens etwa 30 Sekunden länger.',
       addonFine: 'Mit deinem Plan abgerechnet · jederzeit kündbar',
       pendingTitle: 'Checkout wird abgeschlossen',
       pendingLede: 'Der Checkout ist in deinem Browser geöffnet. Deine Minuten kommen, sobald die Zahlung bestätigt ist.',

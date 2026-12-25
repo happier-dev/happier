@@ -420,6 +420,7 @@ function AddMinutesPane(
               theme={pluginTheme}
               testID="voice-minutes-rate"
             />
+            <Text style={styles.fine}>{t('settingsVoice.pages.minutes.packConnectionFine')}</Text>
           </View>
           <View style={[styles.recap, { borderColor: theme.colors.border.default }]}>
             <HappierMetadata
