@@ -318,7 +318,7 @@ function createMachineConnectionActionSpecs() {
     inputHints: { description: 'See existing runs and process markers you can access on this Machine.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
-    id: 'machines.metadata.update', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'required'}, title: 'Update machine details',
+    id: 'machines.metadata.update', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['plugin'], directSurfaces: ['mcp'] }, approval: {result: 'required'}, title: 'Update machine details',
     description: 'Change the machine name or Windows session launch mode through versioned Machine metadata.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: false },

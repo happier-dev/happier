@@ -85,7 +85,8 @@ describe('notification signing secret Action input', () => {
       } as ActionExecutorDeps);
       for (const surface of ['agent', 'mcp'] as const) {
         const context = { surface, authority: 'account_automation', actionCaller: { kind: 'host' } } as const;
-        expect(await executor.execute(actionId, {}, context)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+        const asks = normalizeActionsSettingsV1({ v: 1, actions: surface === 'mcp' ? { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } : {} });
+        expect(await executor.execute(actionId, {}, { ...context, actionsSettings: asks })).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
         expect(effects).toEqual([]);
         const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
         expect(await executor.execute(actionId, {}, { ...context, actionsSettings })).toEqual({ ok: true, result });

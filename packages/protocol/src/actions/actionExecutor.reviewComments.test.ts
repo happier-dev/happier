@@ -901,11 +901,13 @@ describe('createActionExecutor (review comments)', () => {
   it('lets an assistant without a Session address one named Review as its signed-in Account', async () => {
     const reviewCommentAction = vi.fn<NonNullable<ActionExecutorDeps['reviewCommentAction']>>(async () => ({ items: [], cursor: null }));
     let approval: ApprovalRequest | null = null;
+    let settings = ActionsSettingsV1Schema.parse({ v: 1 });
     const executor = createActionExecutor(createDeps({ reviewCommentAction,
       approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'approval' }; },
       approvalsGet: async () => approval,
       approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,
+      readActionsSettings: context => context.actionsSettings ?? settings,
     }));
     const home = { serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account' };
     const assistant = { ...home, surface: 'mcp', authority: 'account_automation', actionRequestId: 'request' } as const;
@@ -918,7 +920,7 @@ describe('createActionExecutor (review comments)', () => {
     // Without a Review the refusal names what is missing.
     const unnamed = await executor.execute('reviews.comments.list', { projectId: 'project-1' }, { surface: 'mcp' });
     expect(unnamed).toMatchObject({ ...refused, error: expect.stringContaining('reviewId') });
-    // By default every change asks the person first: no verdict and no answer is written before their yes.
+    // Where the person chose Ask first, no verdict and no answer is written before their yes.
     const changes = [
       ['reviews.comments.transition', { ...review, commentId: 'comment', expectedServerRevision: 1, expectedState: 'open', toState: 'dismissed',
         reason: 'Not a problem', clientMutationId: 'transition' }],
@@ -928,6 +930,8 @@ describe('createActionExecutor (review comments)', () => {
         reason: 'Fix it', clientMutationId: 'disposition' }],
       ['reviews.comments.reply', reply],
     ] as const;
+    settings = ActionsSettingsV1Schema.parse({ v: 1,
+      actions: Object.fromEntries(changes.map(([actionId]) => [actionId, { approvalRequiredSurfaces: ['mcp'] }])) });
     for (const [actionId, input] of changes) {
       await expect(executor.execute(actionId, input, assistant), actionId)
         .resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });

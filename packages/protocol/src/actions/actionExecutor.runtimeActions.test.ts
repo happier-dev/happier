@@ -354,7 +354,7 @@ describe('createActionExecutor (runtime-unification actions)', () => {
     });
   });
 
-  it('asks before browser cancellation and native target close unless the user waived that surface', async () => {
+  it('asks an Agent before browser cancellation and native target close, and a connected assistant only where the person chose it', async () => {
     const rows = [
       { id: 'browser.automation.cancelActive', input: { browserSessionId: 'browser_session_1', viewId: 'view_1' },
         output: { v: 1, outcome: 'canceled', canceledCount: 1, completion: 'stopped' } },
@@ -370,7 +370,9 @@ describe('createActionExecutor (runtime-unification actions)', () => {
       }));
       for (const surface of ['agent', 'mcp'] as const) {
         const context = { surface, authority: 'account_automation', defaultSessionId: 'session_1', actionCaller: { kind: 'host' } } as const;
-        expect(await executor.execute(row.id, row.input, context)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+        const asks = ActionsSettingsV1Schema.parse({ v: 1,
+          actions: surface === 'mcp' ? { [row.id]: { approvalRequiredSurfaces: ['mcp'] } } : {} });
+        expect(await executor.execute(row.id, row.input, { ...context, actionsSettings: asks })).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
         expect(effects).toEqual([]);
         const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [row.id]: [surface] } });
         expect(await executor.execute(row.id, row.input, { ...context, actionsSettings })).toEqual({ ok: true, result: row.output });

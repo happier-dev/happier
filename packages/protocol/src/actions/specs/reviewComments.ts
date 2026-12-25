@@ -86,8 +86,8 @@ const REVIEW_COMMENT_REFERENCE_PATHS: ReadonlySet<string> = new Set(['commentId'
 
 export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1): PreNormalizedActionSpec {
   const isRead = actionId === 'reviews.comments.list' || actionId === 'reviews.comments.get';
-  // Everything else stays inside Happier and can be changed back, so neither a person nor their Agent is asked first.
-  // An outside assistant writes in the person's own name, so it asks unless the person allowed it.
+  // Everything else stays inside Happier and can be changed back, so nobody is asked first: not a person, their Agent
+  // or an assistant they connected.
   const isDangerous = actionId === 'reviews.comments.redact' || actionId === 'reviews.comments.claimPublicationDispatch';
   const isPublicCommentAction = actionId !== 'reviews.comments.claimPublicationDispatch';
   return {
@@ -100,7 +100,6 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
     ...REVIEW_COMMENT_ACTION_PRESENTATION[actionId],
     description: REVIEW_COMMENT_ACTION_AGENT_DESCRIPTIONS[actionId] ?? REVIEW_COMMENT_ACTION_SUMMARIES[actionId],
     safety: isDangerous ? 'danger' : 'safe',
-    ...(isRead || isDangerous ? {} : { approvalPolicy: { requiredSurfaces: ['mcp' as const] } }),
     placements: [],
     bindings: {
       rpcMethod: REVIEW_COMMENT_ACTION_RPC_METHODS[actionId],

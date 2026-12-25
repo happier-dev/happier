@@ -272,7 +272,8 @@ describe('native computer route authority', () => {
         return { decision: 'approve', request };
       } });
       const pending = executor.execute('computer.clipboard.write', { machineId: 'machine', text: 'COMPUTER-FIX-1107-canary' },
-        { ...agentContext, surface: 'mcp' });
+        { ...agentContext, surface: 'mcp', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+          actions: { 'computer.clipboard.write': { approvalRequiredSurfaces: ['mcp'] } } }) });
       await waiting;
       approve();
       const replay = await pending;
@@ -317,7 +318,9 @@ describe('native computer route authority', () => {
     try {
       for (const actionId of ['computer.clipboard.read', 'computer.clipboard.write'] as const) {
         const input = { machineId: 'machine', ...(actionId === 'computer.clipboard.write' ? { text: '' } : {}) };
-        expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+        // A connected assistant pastes unasked, so its Ask here is one the person chose.
+        const asks = ActionsSettingsV1Schema.parse({ v: 1, actions: surface === 'mcp' ? { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } : {} });
+        expect(await executor.execute(actionId, input, { ...context, actionsSettings: asks })).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
         expect(native.tools).toEqual([]);
       }
       const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {

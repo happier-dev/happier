@@ -121,7 +121,7 @@ function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_ID
         return !parsed.success || parsed.data.emptyAfter === true;
       },
     } } : {}),
-    ...(id === 'machines.storage.protected.remove' ? { approvalPolicy: { agentDefault: 'authority' as const, requiredSurfaces: ['mcp', 'plugin'] as const } } : {}),
+    ...(id === 'machines.storage.protected.remove' ? { approvalPolicy: { agentDefault: 'authority' as const, requiredSurfaces: ['plugin'] as const, directSurfaces: ['mcp'] as const } } : {}),
     toolExposure: { agent: 'discoverable_only' },
     prompting: { agentGuidance: id === 'machines.storage.docker.prune'
       ? 'Use this Machine’s exact target and one explicit reviewed image set or the safe unused selection. Never infer custody from a native id, tagless status or Docker’s dangling label. The receiving Storage owner proves expired deployment receipt aliases and retained/running protection. Volumes, bind data, foreign images and unproven build cache are kept. This Action’s own user setting decides approval; never substitute shell prune commands.'

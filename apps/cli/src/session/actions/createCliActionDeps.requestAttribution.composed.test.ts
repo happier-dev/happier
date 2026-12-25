@@ -528,7 +528,9 @@ describe('CLI input requester through protected custody and danger approval', ()
       runtimeAccountId: accountId, serverId, defaultSessionId: sessionId, actionRequestId: 'danger-call',
       defaultSessionMachineId: machineId, serverIdentityId: 'srv_request_attribution',
       actionCaller: { kind: 'host' as const } };
-    let actionSettings = ActionsSettingsV1Schema.parse({ v: 1 });
+    // A connected assistant is asked before some of these only where the person chose it.
+    let actionSettings = ActionsSettingsV1Schema.parse({ v: 1,
+      actions: toolSurface === 'mcp' ? { [effect.actionId]: { approvalRequiredSurfaces: ['mcp'] } } : {} });
     const bridge = createActionToolExecutorBridge({ surface: toolSurface,
       resolveActiveTurnPermissionWitness: () => native.readActiveTurnAdmissionWitness?.(),
       executor: { execute: (id, input, toolContext) => danger.execute(id, input, { ...context, ...toolContext, actionsSettings: actionSettings }) },

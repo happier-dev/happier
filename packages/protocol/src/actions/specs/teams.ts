@@ -2018,7 +2018,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
   }),
   teamProvisioningActionRow({
     id: 'teams.directory.sources.remove.preview', approval: {result: 'required'},
-    approvalPolicy: { requiredSurfaces: ['agent', 'mcp', 'plugin'] },
+    approvalPolicy: { requiredSurfaces: ['agent', 'plugin'] },
     mcp: true,
     method: 'GET',
     path: TEAM_DIRECTORY_ACTION_PATHS_V1['teams.directory.sources.remove.preview'],

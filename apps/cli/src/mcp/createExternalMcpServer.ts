@@ -2,6 +2,7 @@ import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/com
 import type { McpServer } from "@/mcp/sdk/server";
 import { randomUUID } from 'node:crypto';
 
+import { asksAgentButNotConnectedAssistantByDefaultV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { getActionSpec, hasDeclaredActionDaemonIngress, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -19,7 +20,7 @@ import { readDaemonState, type StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createMcpActionSettingsProvider } from '@/mcp/server/createMcpActionEnablementCore';
 import { assembleExternalMcpServer, createExternalPatMcpServer } from './createExternalPatMcpServer';
-import { readAgentShellSignInRefusal } from '@/session/actions/agentShellAction';
+import { executeAgentShellAction, readAgentShellSignInRefusal } from '@/session/actions/agentShellAction';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals/hostOriginCurrentness';
 import { readControllerDeploymentDispatch } from '@/session/actions/controllerDeploymentDispatch';
@@ -277,6 +278,12 @@ export function createExternalMcpServer(params: Readonly<{
             // An Agent can keep this server running across turns, so each call asks whose turn it is.
             const refusal = await readAgentShellSignInRefusal(params.credentials);
             if (refusal) return { ok: false as const, errorCode: 'access_denied', error: `${refusal} Use this Session's own Happier tools.` };
+            // An Agent that calls through this server is asked what an Agent is asked: its own Session takes the call.
+            const calledActionId = ActionIdSchema.safeParse(actionId);
+            if (calledActionId.success && asksAgentButNotConnectedAssistantByDefaultV1(getActionSpec(calledActionId.data))) {
+              const asked = await executeAgentShellAction(actionId, input, context);
+              if (asked) return asked;
+            }
             if (actionId === 'machines.managed.acquire') {
               const invocation = readExternalActionRequesterInvocation({ ...context,
                 surface: 'mcp', authority: context?.authority ?? 'account_automation' });

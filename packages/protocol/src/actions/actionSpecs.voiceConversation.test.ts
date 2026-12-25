@@ -65,7 +65,7 @@ describe('local Voice Action contract', () => {
     }
   });
 
-  it('watches a Session, a Run or the marked region, and asks the person unless their own words started it', () => {
+  it('watches a Session, a Run or the marked region, and asks the person unless their own words or an assistant they connected started it', () => {
     const actionId = ActionIdSchema.parse('ui.voice_global.watch.start');
     const spec = getActionSpec(actionId);
     expect(spec).toMatchObject({ executionPlacement: 'client', sideEffectClass: 'write',
@@ -77,7 +77,7 @@ describe('local Voice Action contract', () => {
       expect(spec.inputSchema.safeParse({ target }).success).toBe(false);
     }
     for (const surface of ['voice', 'agent', 'mcp', 'plugin'] as const) {
-      expect(resolveActionApprovalRouting({ actionId, spec, context: { surface, authority: 'account_automation' } }).required, surface).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId, spec, context: { surface, authority: 'account_automation' } }).required, surface).toBe(surface !== 'mcp');
     }
   });
 

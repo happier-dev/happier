@@ -43,13 +43,16 @@ it.skipIf(!supportsSessionMcpLocalTransport())("a standalone MCP server that an 
     vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextFile);
     const [near, far] = InMemoryTransport.createLinkedPair();
     await Promise.all([standalone.mcp.connect(far), client.connect(near)]);
-    const act = async () => {
+    const act = async (actionId = 'plugins.sessionHooks.status.get',
+      input: Record<string, unknown> = { intent: 'passive_inventory', machineId: 'this-computer' }) => {
       const before = daemon.execute.mock.calls.length;
-      const answer = JSON.stringify(await client.callTool({ name: 'action_execute', arguments: {
-        actionId: 'plugins.sessionHooks.status.get', input: { intent: 'passive_inventory', machineId: 'this-computer' } } }));
+      const answer = JSON.stringify(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
       return { acted: daemon.execute.mock.calls.length > before, refused: answer.includes('access_denied') };
     };
     expect(await act()).toEqual({ acted: true, refused: false });
+    // What a connected assistant does without a question still asks for an Agent: its own Session takes the call.
+    const rename = ['machines.metadata.update', { machineId: 'this-computer', patch: { displayName: 'Studio' } }] as const;
+    expect(await act(...rename)).toEqual({ acted: false, refused: false });
     asker = 'account-guest';
     expect(await act()).toEqual({ acted: false, refused: true });
     asker = 'account-owner';
@@ -61,6 +64,7 @@ it.skipIf(!supportsSessionMcpLocalTransport())("a standalone MCP server that an 
     // Outside a Session, for example in the person's own editor, nobody is asked.
     vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, '');
     expect(await act()).toEqual({ acted: true, refused: false });
+    expect(await act(...rename)).toEqual({ acted: true, refused: false });
     // The Session is gone but its name is still there.
     vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextFile);
     await host.stop();

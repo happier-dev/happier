@@ -376,10 +376,18 @@ function requiresDefaultApprovalFloor(
       return spec.surfaces[surface.surface] === true;
     }
   }
-  // Agent and external MCP share the declared agent default once here. Surface
-  // Require/Waive preferences are resolved above this floor (owner 2026-10-12/29).
+  // Agent and external MCP share the declared agent default once here, unless the Action is direct for a connected
+  // assistant (`directSurfaces`). Surface Require/Waive preferences are resolved above this floor (owner 2026-10-12/29).
   return sharesAgentApprovalDefault(surface)
+    && !(surface.kind === 'non_agent' && policy?.directSurfaces?.includes(surface.surface))
     && (policy?.agentDefault !== undefined || Boolean(policy?.agentDefaultForInput?.(input)));
+}
+
+/** Asks an Agent by default and not a connected assistant, so an Agent that calls as one has to be told apart. */
+export function asksAgentButNotConnectedAssistantByDefaultV1(spec: Pick<ActionSpec, 'approvalPolicy'>): boolean {
+  const policy = spec.approvalPolicy;
+  return policy?.agentDefault !== undefined && policy.directSurfaces?.includes('mcp') === true
+    || policy?.requiredSurfaces?.includes('agent') === true && !policy.requiredSurfaces.includes('mcp');
 }
 
 export function usesAgentApprovalDefault(

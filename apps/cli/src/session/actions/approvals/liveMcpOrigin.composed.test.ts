@@ -4,11 +4,13 @@ import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import * as controlHttp from '@/daemon/controlHttp';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '../widgetApproval.testkit';
@@ -26,7 +28,9 @@ it('resumes private clipboard input in its original MCP process with unchanged M
   const app = fastify();
   const sockets = new Server(app.server, { path: '/v1/updates' });
   const registrations = new Map<string, Socket>();
-  const features = registerAccountHomeHttp(app, { accountId, serverId: homeId });
+  // The person chose Ask first for their connected assistant.
+  const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, settings: { actionsSettingsV1:
+    ActionsSettingsV1Schema.parse({ v: 1, actions: { 'computer.clipboard.write': { approvalRequiredSurfaces: ['mcp'] } } }) } });
   const artifacts = registerPlainArtifactRoutes(app, accountId);
   app.get('/v1/features', async () => features);
   app.get('/v1/features/authenticated', async () => features);
@@ -68,6 +72,8 @@ it('resumes private clipboard input in its original MCP process with unchanged M
     effects.push(body);
     return { result: { ok: true } };
   });
+  // `happier mcp serve` reads the Account's Settings before it starts the server.
+  await runWithServerHttpBaseUrl(endpoint, () => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force' }));
   const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({ credentials,
     machineId, defaultSessionId: sessionId, daemonControlTarget: null,
     serverFeaturesSnapshot: { status: 'ready', provenance: 'authenticated', features } }));

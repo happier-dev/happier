@@ -579,14 +579,27 @@ it.each(['ui', 'cli'] as const)(
   },
 );
 
+/** What a connected assistant does without a question, and whether a Session's own Agent is asked for it. */
+const DIRECT_FOR_CONNECTED_ASSISTANT = [
+  ['reviews.comments.create', false], ['reviews.comments.transition', false], ['reviews.comments.edit', false],
+  ['reviews.comments.reply', false], ['reviews.comments.setDisposition', false], ['reviews.comments.attachEvidence', false],
+  ['reviews.comments.bulkTransition', false], ['notifications.desktop.permission.request', true],
+  ['notifications.push.permission.request', true], ['screenCapture.permissions.request', true],
+  ['screenCapture.addToDraft', true], ['screenCapture.recent.list', true], ['machines.metadata.update', true],
+  ['machines.storage.protected.remove', true], ['machines.roles.set', true], ['machines.guard.sessionCeiling.set', true],
+  ['ui.voice_global.watch.start', true], ['pet.import', true], ['browser.automation.cancelActive', true],
+  ['computer.clipboard.write', true], ['computer.target.close', true], ['teams.directory.sources.remove.preview', true],
+] as const satisfies readonly (readonly [ActionId, boolean])[];
+const isDirectForConnectedAssistant = (actionId: ActionId) => DIRECT_FOR_CONNECTED_ASSISTANT.some(([direct]) => direct === actionId);
+
 it('shares agent default Ask with external MCP at the policy floor and keeps surface waivers configurable (PARITY F-A)', () => {
   // Owner 2026-10-12/29: one default for agent/MCP, including incumbent MCP Actions.
   for (const actionId of ACTION_IDS.filter(id => getActionSpec(id).surfaces.mcp && getActionSpec(id).surfaces.agent)) {
     const agentAsk = isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface: 'agent', authority: 'account_automation' });
     if (!agentAsk) continue;
-    // The existing signed external Stop has direct MCP and API defaults.
+    // The existing signed external Stop has direct MCP and API defaults; the listed Actions are direct for a connected assistant.
     expect.soft(isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface: 'mcp', authority: 'account_automation' }), actionId)
-      .toBe(actionId !== ACTION_OPERATION_CANCEL_ACTION_ID_V1);
+      .toBe(actionId !== ACTION_OPERATION_CANCEL_ACTION_ID_V1 && !isDirectForConnectedAssistant(actionId));
   }
   for (const actionId of ['computer.targets.list', 'links.openExternal'] as const) {
     const waived = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] } });
@@ -926,7 +939,8 @@ describe('isApprovalRequiredByActionsSettings', () => {
     expect(spec.safety).toBe('safe');
     for (const surface of ['agent', 'mcp', 'plugin'] as const) {
       const context = { surface, authority: 'account_automation' } as const;
-      expect(resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS, context }).required, surface).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS, context }).required, surface)
+        .toBe(surface !== 'mcp' || !isDirectForConnectedAssistant(actionId));
       const waived = normalizeActionsSettingsV1({ v: 1, actions: {},
       approvalWaivedSurfaces: { [actionId]: [surface] } });
       expect(resolveActionApprovalRouting({ actionId, spec, settings: waived, context }).required, surface).toBe(false);
@@ -1322,13 +1336,6 @@ describe('isApprovalRequiredByActionsSettings', () => {
           }).required,
         ).toBe(false);
       }
-      // An outside assistant writes in the person's own name.
-      expect(
-        resolveActionApprovalRouting({
-          actionId, spec, settings: EMPTY_SETTINGS,
-          context: { surface: 'mcp', authority: 'account_automation' },
-        }).required,
-      ).toBe(true);
       const askAgents = normalizeActionsSettingsV1({
         v: 1,
         actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
@@ -3054,7 +3061,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
             context,
           }).required,
           `${actionId}:${surface}`,
-        ).toBe(true);
+        ).toBe(surface !== 'mcp' || !isDirectForConnectedAssistant(actionId));
         const settings = normalizeActionsSettingsV1({
           v: 1,
           approvalWaivedSurfaces: { [actionId]: [surface] },
@@ -3386,7 +3393,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
             settings: EMPTY_SETTINGS,
             context: { surface, authority: 'account_automation' },
           }).required,
-        ).toBe(true);
+        ).toBe(surface !== 'mcp' || !isDirectForConnectedAssistant(actionId));
         expect(
           resolveActionApprovalRouting({
             actionId,
@@ -6034,6 +6041,27 @@ describe('plugin-surface approval posture (§4.1)', () => {
   });
 });
 
+describe('a connected assistant, which the person connected themselves', () => {
+  const required = (actionId: ActionId, surface: string, settings: ActionsSettingsV1 = EMPTY_SETTINGS) =>
+    resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings, context: approvalContext(surface) }).required;
+
+  it.each(DIRECT_FOR_CONNECTED_ASSISTANT)('is not asked before %s, and a Session’s own Agent keeps its rule', (actionId, agentAsked) => {
+    expect(required(actionId, 'mcp')).toBe(false);
+    expect(required(actionId, 'agent')).toBe(agentAsked);
+    const askFirst = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } });
+    expect(required(actionId, 'mcp', askFirst)).toBe(true);
+  });
+
+  it.each([
+    'billing.checkout.open', 'billing.plan.change', 'billing.plan.cancel', 'billing.restore', 'teams.billing.checkout.open',
+    'supporter.profile.update', 'supporter.ring.set', 'notifications.test', 'notifications.webhooks.test',
+    'machines.isolation.set', 'machines.agentIsolation.set', 'machines.setup.adminAccess.set', 'machines.resources.policy.set',
+    'session.approval_profile.set', 'session.permission.respond', 'pet.delete', 'screenCapture.send', 'screenCapture.start',
+    'screenCapture.copy', 'screenCapture.targets.list', 'screenCapture.windowText.read', 'computer.clipboard.read',
+  ] as const)('is still asked before %s', actionId => {
+    expect(required(actionId, 'mcp')).toBe(true);
+  });
+});
 
 describe('F1 person-decider routing', () => {
   const actionId = 'review.apply';

@@ -913,6 +913,15 @@ session. The person's own app and CLI requests keep their surface defaults.
 The daemon's placement owner (`prepareSessionTargetPlacement`) only consumes
 an already-admitted request; it does not decide approval a second time.
 
+An assistant shares the Agent default (`agentDefault`) unless the Action lists
+`mcp` in `approvalPolicy.directSurfaces`. The person connected that assistant, so
+a change that can be undone, such as a review comment, a computer's name or its
+roles, runs without a question. An Action that deletes for good, costs money,
+reaches other people, changes access or hands over the screen or clipboard keeps
+its question, and a saved Ask first or Read only always counts. A Session's Agent
+keeps its own default: when it calls through `happier mcp serve`,
+`createExternalMcpServer` passes these Actions to its Session.
+
 The development Account reader normalizes predecessor `session_agent` policy to
 `agent` at the shared Action-settings owner, including explicit Require, disable
 and tool-exposure preferences. Existing UI/voice aliases use that same reader;

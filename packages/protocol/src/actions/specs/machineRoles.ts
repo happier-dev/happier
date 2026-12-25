@@ -53,7 +53,7 @@ function createMachineRolesActionSpecs() {
       inputHints: { description: 'A machine’s saved role set, also while it is offline.', fields },
     },
     {
-      id: 'machines.roles.set', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: { result: 'required' },
+      id: 'machines.roles.set', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['plugin'], directSurfaces: ['mcp'] }, approval: { result: 'required' },
       title: 'Change machine roles',
       toolExposure: { agent: 'discoverable_only' },
       prompting: { agentGuidance: 'Read machines.roles.get first, then submit the whole new active set with expectedPolicy and expectedMetadataVersion. Change only the roles the person asked to change. Turning Sessions off lets running Sessions finish and refuses new ones.' },

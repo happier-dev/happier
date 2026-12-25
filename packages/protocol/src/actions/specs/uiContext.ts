@@ -74,7 +74,7 @@ function createUiContextActionSpecs() {
     id: PET_IMPORT_ACTION_ID_V1, title: 'Add to my pets',
     description: 'Import a pet package from a Machine or a Store registry into the Account pet library. Returns the Account pet identity for choosing a companion or Bot face.',
     approval: { result: 'required' },
-    approvalPolicy: { uiConfirmation: 'direct', agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] },
+    approvalPolicy: { uiConfirmation: 'direct', agentDefault: 'authority', requiredSurfaces: ['agent', 'plugin', 'api'], directSurfaces: ['mcp'] },
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', requiredAuthority: 'account_automation',
     placements: [], bindings: { mcpToolName: 'pet_import' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },

@@ -251,7 +251,7 @@ function createVoiceConversationActionSpecs() {
   id, approval: { result: 'required' },
   // The person's own words in the call start a watch; anyone else asks them first.
   approvalPolicy: id === 'ui.voice_global.watch.start'
-    ? { uiConfirmation: 'direct', agentDefault: 'egress', requiredSurfaces: ['voice', 'agent', 'mcp', 'plugin'] } : { uiConfirmation: 'direct' },
+    ? { uiConfirmation: 'direct', agentDefault: 'egress', requiredSurfaces: ['voice', 'agent', 'plugin'], directSurfaces: ['mcp'] } : { uiConfirmation: 'direct' },
   ...(id === 'ui.voice_global.history.clear' ? {
     hostReviewedChildren: [{ action: 'session.delete', role: 'delete' }],
   } : {}),
