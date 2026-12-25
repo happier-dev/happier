@@ -732,6 +732,7 @@ export const en = {
         runSheetTitle: 'Run this workflow',
         runSheetBody: 'Supply the values this workflow declares, then run it.',
         missingRequired: 'This value is required.',
+        needsNewAgent: 'This step works in its own folder. Choose an Agent or a model, not an existing Session.',
         wrongType: ({ type }: { type: string }) => `This value must be a ${type}.`,
     },
 

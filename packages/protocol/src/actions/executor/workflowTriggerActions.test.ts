@@ -180,6 +180,41 @@ it('schedules a Workflow whose title is longer than an Automation name', async (
     .toMatchObject({ errorCode: 'invalid_input' });
 });
 
+it('refuses a saved Session for a step with its own worktree, and still lets an old one be turned off', async () => {
+  const { resolveBuiltinWorkflowDefinitionV1 } = await import('../../workflows/builtins/catalog.js');
+  const { deps, rows } = fixture(resolveBuiltinWorkflowDefinitionV1('parallel-implementations')!.definition);
+  const actions = createWorkflowTriggerActions(deps);
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const session = { kind: 'session', session: { serverId: 'home', sessionId: 'session-one' } };
+  const agent = { kind: 'agent', choice: { kind: 'preset', presetId: 'builder' },
+    placement: { executionTarget: { serverId: 'home', machineId: project.machineId }, directory: { kind: 'path', path: project.directory } } };
+  const inputs = { request: 'Build it', first: agent, second: agent, third: agent };
+  const target = { kind: 'workflow' as const, ref: workflow };
+  const refusal = { ok: false, errorCode: 'invalid_input', error: expect.stringMatching(/own folder.*Agent or a model/u),
+    details: { issues: [{ path: '/inputs/second', blockId: 'implement-second' }] } };
+  const refused = (action: Promise<unknown>, id: string) => action.then(() => 'saved', error => normalizeWorkflowActionThrownError(error, undefined, true, id));
+
+  expect(await refused(actions.add({ target, project, trigger, inputs: { ...inputs, second: session } }, caller), 'workflow.trigger.add')).toMatchObject(refusal);
+  expect(rows.size).toBe(0);
+
+  const { set } = await actions.add({ target, project, trigger, inputs }, caller);
+  const change = async (patch: Parameters<typeof actions.update>[0]['patch']) => {
+    const current = (await actions.list({ automationId: set.automationId })).sets[0]!;
+    return actions.update({ automationId: set.automationId, expectedRevision: current.revision, patch }, caller);
+  };
+  expect(await refused(change({ inputs: { ...inputs, second: session } }), 'workflow.trigger.update')).toMatchObject(refusal);
+  expect((await actions.list({ automationId: set.automationId })).sets[0]?.context?.inputs).toEqual(inputs);
+
+  // Saved before this was refused: it can still be turned off.
+  const row = structuredClone(rows.get(set.automationId)!);
+  const stored = row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'plain' ? row.executionRecipe.workflow.v as { inputs?: unknown } : null;
+  if (!stored) throw new Error('Expected a plain stored Workflow');
+  stored.inputs = { ...inputs, second: session };
+  rows.set(row.id, row);
+  expect((await change({ enabled: false })).set).toMatchObject({ enabled: false });
+  expect(await refused(change({ enabled: true }), 'workflow.trigger.update')).toMatchObject(refusal);
+});
+
 it('saves where a Workflow runs before its first trigger exists', async () => {
   const { deps, rows } = fixture();
   const actions = createWorkflowTriggerActions(deps);

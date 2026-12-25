@@ -25372,6 +25372,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         runSheetTitle: '執行這個工作流程',
         runSheetBody: '填入這個工作流程宣告的值，然後執行它。',
         missingRequired: '這個值是必填的。',
+        needsNewAgent: '此步驟在自己的資料夾中工作。請選擇代理或模型，而不是現有工作階段。',
         wrongType: ({ type }) => `這個值必須是 ${type}。`,
     },
 

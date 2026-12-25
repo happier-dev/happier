@@ -8,6 +8,8 @@ import type { WorkflowAcceptedSnapshotV1 } from './workflowDefinitionV1.js';
 import type { ActionSessionAddressV1 } from '../actions/sessionTargetV1.js';
 import { validateInputFieldSchema } from '../inputs/inputTypeRuntime.js';
 import { workflowInputToFieldHint, type WorkflowValidationIssue } from './workflowV1.js';
+import { findWorkflowStepRefusingSessionV1 } from './workflowInputSessionV1.js';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
 
@@ -33,9 +35,25 @@ export function resolveWorkflowContextInputDefaultsV1(definition: Pick<WorkflowD
   return inputs;
 }
 
+type WorkflowInputStepsV1 = Pick<WorkflowDefinitionV1, 'inputs'> & Partial<Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd'>>;
+
+/** Refuses an existing Session chosen for a step that works somewhere else. A Run and a saved trigger ask the same. */
+export function assertWorkflowInputSessionsV1(definition: WorkflowInputStepsV1, inputs: Readonly<Record<string, JsonValue>> | undefined): void {
+  const { blocks, defaults } = definition;
+  if (!blocks || !defaults) return;
+  for (const field of definition.inputs) {
+    if (!field.inputType || !('hostType' in field.inputType) || field.inputType.hostType !== 'agentParticipant') continue;
+    const value = inputs?.[field.name] ?? field.default;
+    if (![value].flat().some(choice => normalizeAuthoredExecutableParticipantSelectionV1(choice)?.kind === 'session')) continue;
+    const blockId = findWorkflowStepRefusingSessionV1({ ...definition, blocks, defaults }, field.name);
+    if (blockId !== undefined) throw new WorkflowInputErrorV1(field.name, 'invalid_input', { blockId,
+      message: 'This step works in its own folder, such as a new worktree. Choose an Agent or a model for it, not an existing Session.' });
+  }
+}
+
 /** Exact source binding shared by direct, trigger and nested-frame admission. */
 export async function resolveWorkflowContextInputsV1(params: Readonly<{
-  definition: Pick<WorkflowDefinitionV1, 'inputs'>; inputs: Readonly<Record<string, JsonValue>> | undefined;
+  definition: WorkflowInputStepsV1; inputs: Readonly<Record<string, JsonValue>> | undefined;
   originSessionId?: string; resolveSessionTarget?: ResolveWorkflowSessionTargetV1;
 }>): Promise<Record<string, JsonValue>> {
   let origin: WorkflowResolvedSessionTargetV1 | null | undefined;
@@ -70,6 +88,7 @@ export async function resolveWorkflowContextInputsV1(params: Readonly<{
       }
     }
   }
+  assertWorkflowInputSessionsV1(params.definition, inputs);
   return inputs;
 }
 
@@ -77,13 +96,14 @@ export class WorkflowInputErrorV1 extends Error {
   readonly code = 'invalid_input';
   readonly issues: readonly WorkflowValidationIssue[];
   readonly details: Readonly<{ issues: readonly WorkflowValidationIssue[] }>;
-  constructor(name: string, issueCode: 'invalid_input' | 'missing_reference') {
+  constructor(name: string, issueCode: 'invalid_input' | 'missing_reference', refusal?: Readonly<{ message: string; blockId: string }>) {
     const missingInput = issueCode === 'missing_reference'
       ? `Choose a value for the required Workflow input "${name}".` : undefined;
-    super(missingInput ?? 'invalid_input');
+    super(refusal?.message ?? missingInput ?? 'invalid_input');
     this.issues = [{ code: issueCode,
       path: `/inputs/${name.replace(/~/g, '~0').replace(/\//g, '~1')}`, severity: 'error',
-      message: missingInput ?? 'The selected input is unavailable or invalid.' }];
+      message: refusal?.message ?? missingInput ?? 'The selected input is unavailable or invalid.',
+      ...(refusal ? { blockId: refusal.blockId } : {}) }];
     this.details = { issues: this.issues };
   }
 }

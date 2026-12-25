@@ -25515,6 +25515,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         runSheetTitle: 'Запустить этот рабочий процесс',
         runSheetBody: 'Укажите значения, которые объявляет этот рабочий процесс, и запустите его.',
         missingRequired: 'Это значение обязательно.',
+        needsNewAgent: 'Этот шаг работает в отдельной папке. Выберите агента или модель, а не существующую сессию.',
         wrongType: ({ type }) => `Это значение должно быть типа ${type}.`,
     },
 

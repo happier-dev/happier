@@ -78,7 +78,7 @@ import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowDefinitionCreateRequestV1 } from '../../workflows/actionsV1.js';
 import { placeWorkflowPoolRunV1, resolveWorkflowProjectTargetMachineV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowProjectTargetV1, type WorkflowRunsOnTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
 import { collectWorkflowLeavesV1, resolveWorkflowDestinationsV1 } from '../../workflows/workflowDestinationsV1.js';
-import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
+import { assertWorkflowInputSessionsV1, resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { ActionExecutorDeps, WorkflowActionExecuteArgs } from './types.js';
 import { admitActionAgentStartV1, isActionCallerOwnSessionV1, resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
 import { randomBytes } from '@noble/hashes/utils.js';
@@ -952,8 +952,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     return resolved;
   };
-  const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowRunsOnTargetV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1, savedAudience?: string | null) => {
+  const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowRunsOnTargetV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1, savedAudience?: string | null,
+    savesInputs = true) => {
     const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject, sessionContentPlacement, acceptedDefinition, savedAudience);
+    if (savesInputs) assertWorkflowInputSessionsV1(source.definition, context.inputs);
     if (!acceptedDefinition && !runNow) bindSavedTarget(context, target, source.owner);
     if (!runNow) await bindSavedPreset(context, caller);
     const useScheduledRoleAgentDefaults = targetProject?.machineId !== undefined && hasEnabledSchedule(triggerWrites);
@@ -2472,7 +2474,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (target.kind === 'inline' && context.visibleTeamId !== undefined) refuseInput('inline_trigger_team_not_allowed');
       const admittedSource = await assertWrite(target, context, targetProject, caller, scope?.sessionId, false, false, scope, triggerEvents, triggerWrites,
         armingRequest.armingCustody === 'hosted' ? 'restricted' : cloudGrowth ? 'unavailable' : undefined,
-        undefined, nextTarget ? undefined : current.context.visibleTeamId);
+        undefined, nextTarget ? undefined : current.context.visibleTeamId,
+        // An older choice this step can't use never keeps a trigger from being renamed or turned off.
+        'inputs' in contextPatch || nextTarget !== undefined || trigger !== undefined || enabled === true);
       if (input.triggerId !== undefined) await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target,
         triggerKind: trigger?.kind ?? previousTrigger?.kind,
         triggerId: input.triggerId, enabled: setEnabled && (enabled ?? row.triggers.find(item => item.id === input.triggerId)?.enabled ?? false),

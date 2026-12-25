@@ -836,9 +836,7 @@ function WorkflowTriggerSetRows(props: WorkflowTriggerSectionProps & Readonly<{
 }>) {
     const change = props.onChangeDraft;
     const setContext = (context: WorkflowTriggerSetContextDraft) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context }));
-    const readDefinition = () => props.definitionSource?.get() ?? props.definition;
-    const definition = React.useSyncExternalStore(props.definitionSource?.subscribe ?? subscribeToNoDefinition,
-        readDefinition, readDefinition);
+    const definition = useTriggerSetDefinition(props);
     const roleIds = React.useMemo(() => definition ? workflowUsedRoleIds(definition) : [], [definition]);
     const overrides = props.draft.context?.roleOverrides ?? props.set?.context?.roleOverrides ?? [];
     const [rolesOpen, setRolesOpen] = React.useState(false);
@@ -895,13 +893,20 @@ function WorkflowTriggerAudienceRow(props: WorkflowTriggerSectionProps): React.R
     );
 }
 
+/** The Workflow as the editor holds it now. */
+function useTriggerSetDefinition(props: Pick<WorkflowTriggerSectionProps, 'definition' | 'definitionSource'>) {
+    const readDefinition = () => props.definitionSource?.get() ?? props.definition;
+    return React.useSyncExternalStore(props.definitionSource?.subscribe ?? subscribeToNoDefinition, readDefinition, readDefinition);
+}
+
 /** The inputs the trigger set gives every run, asked for by the same fields a start by hand has. */
 function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<{ machineId: string | null }>): React.ReactElement | null {
     const values: Readonly<Record<string, JsonValue>> = props.draft.context?.inputs ?? props.set?.context?.inputs ?? EMPTY_INPUTS;
     // Text as it was typed, so a value that can't be used yet stays in its field.
     const [rawTextValues, setRawTextValues] = React.useState<Readonly<Record<string, string>>>({});
-    const fields = React.useMemo(() => projectWorkflowRunInputFields({ inputs: props.inputs, values, rawTextValues }),
-        [props.inputs, values, rawTextValues]);
+    const definition = useTriggerSetDefinition(props);
+    const fields = React.useMemo(() => projectWorkflowRunInputFields({ inputs: props.inputs, definition, values, rawTextValues }),
+        [props.inputs, definition, values, rawTextValues]);
     if (!fields.some(field => isWorkflowPersonInput(field.definition))) return null;
     const changeValue = (name: string, value: JsonValue | undefined) => {
         const { [name]: _previous, ...rest } = values;

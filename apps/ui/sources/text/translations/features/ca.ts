@@ -25493,6 +25493,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         runSheetTitle: 'Executa aquest flux de treball',
         runSheetBody: 'Dona els valors que declara aquest flux de treball i executa’l.',
         missingRequired: 'Aquest valor és obligatori.',
+        needsNewAgent: 'Aquest pas treballa en una carpeta pròpia. Tria-hi un agent o un model, no una sessió existent.',
         wrongType: ({ type }) => `Aquest valor ha de ser de tipus ${type}.`,
     },
 

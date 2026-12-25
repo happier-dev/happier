@@ -25352,6 +25352,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         runSheetTitle: '运行这个工作流',
         runSheetBody: '填写这个工作流声明的值，然后运行它。',
         missingRequired: '这个值是必填的。',
+        needsNewAgent: '此步骤在自己的文件夹中工作。请选择代理或模型，而不是现有会话。',
         wrongType: ({ type }) => `这个值必须是 ${type}。`,
     },
 

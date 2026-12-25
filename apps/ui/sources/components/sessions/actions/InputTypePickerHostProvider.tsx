@@ -46,6 +46,7 @@ type HostProps = InputTypePickerHostContext & Readonly<{
     isCurrent?: () => boolean;
     /** Supplied only by the demanded participant control; selection itself never starts a Session. */
     pickAgentParticipant?: (request: Readonly<{
+        field: string;
         selected?: AuthoredExecutableParticipantSelectionV1 | readonly AuthoredExecutableParticipantSelectionV1[];
         multiple: boolean;
         serverId: string;
@@ -171,7 +172,7 @@ export function InputTypePickerHostProvider(props: HostProps): React.ReactElemen
                     if (!pick) return { kind: 'cancelled' };
                     const selected = request.value === undefined ? undefined : normalizeParticipantChoice(request.value);
                     if (request.value !== undefined && selected === null) return { kind: 'cancelled' };
-                    const choice = await pick({ ...(selected === undefined ? {} : { selected: selected! }),
+                    const choice = await pick({ field: field.path, ...(selected === undefined ? {} : { selected: selected! }),
                         multiple: field.widget === 'multiselect',
                         machineId: admitted.props.machineId ?? admitted.machineId,
                         serverId: admitted.accountLifetime.scope.serverId, accountLifetime: admitted.accountLifetime,

@@ -168,10 +168,10 @@ describe('Workflow inputs through real Action option resolution', () => {
         return { composer, serverId, homeFixtureId };
     }
 
-    it.each(['session', 'model'] as const)('keeps participant Browse inline and commits the %s input port result after Back', async (kind) => {
-        const fieldName = kind === 'model' ? 'participants' : 'answerer';
+    it.each(['session', 'model', 'own worktree'] as const)('keeps participant Browse inline and commits the %s input port result after Back', async (kind) => {
+        const fieldName = kind === 'model' ? 'participants' : kind === 'session' ? 'answerer' : 'first';
         const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
-        const workflow = kind === 'model' ? 'builtin:debate' : 'builtin:answer-and-review';
+        const workflow = kind === 'model' ? 'builtin:debate' : kind === 'session' ? 'builtin:answer-and-review' : 'builtin:parallel-implementations';
         const definition = getBuiltinWorkflowCatalogV1().find(entry => entry.id === workflow)!.definition;
         const { act } = await import('react-test-renderer');
         const { WorkflowAccountLifetimeProvider } = await import('@/components/workflows/workflowAccountScope');
@@ -207,7 +207,7 @@ describe('Workflow inputs through real Action option resolution', () => {
         const lifetime = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
         await waitForHomeGovernance(() => expect(lifetime.getCurrent().binding?.isCurrent()).toBe(true));
         const values = {};
-        const fields = projectWorkflowRunInputFields({ inputs: definition.inputs!.filter(input => input.name === fieldName),
+        const fields = projectWorkflowRunInputFields({ definition, inputs: definition.inputs!.filter(input => input.name === fieldName),
             values, rawTextValues: {} });
         const change = vi.fn();
         const screen = await renderScreen(<WorkflowAccountLifetimeProvider value={lifetime.getCurrent().binding}>
@@ -222,6 +222,18 @@ describe('Workflow inputs through real Action option resolution', () => {
                 screen.getTextContent()).toBe(false);
         });
         await act(async () => { screen.pressByTestId(`workflow-participant-${fieldName}-picker`); });
+        if (kind === 'own worktree') {
+            // Its step works in a new worktree, where the Workflow refuses an existing Session.
+            await act(async () => storage.getState().applySessions([session]));
+            await waitForHomeGovernance(() => expect(harness.requests.some(request => request.path.startsWith('/v2/sessions/query'))).toBe(true));
+            await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent'), screen.getTextContent()).not.toBeNull());
+            expect(screen.findByTestId('second-opinion.reviewer:workflow-reviewer')).toBeNull();
+            const chosen = { kind: 'session' as const, session: { serverId, sessionId: session.id } };
+            expect(projectWorkflowRunInputFields({ definition, inputs: definition.inputs!.filter(input => input.name === fieldName), values: { [fieldName]: chosen } }))
+                .toMatchObject([{ blocking: true, errorCode: 'invalid_input' }]);
+            await screen.unmount();
+            return;
+        }
         await waitForHomeGovernance(() => expect(screen.findByTestId('second-opinion.reviewer:workflow-reviewer')).not.toBeNull());
         await screen.pressByTestIdAsync('executable-participant-picker-back');
         expect(change).not.toHaveBeenCalled();

@@ -25412,6 +25412,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         runSheetTitle: 'このワークフローを実行',
         runSheetBody: 'このワークフローが求める値を入力してから実行してください。',
         missingRequired: 'この値は必須です。',
+        needsNewAgent: 'このステップは専用のフォルダーで動作します。既存のセッションではなく、エージェントかモデルを選んでください。',
         wrongType: ({ type }) => `この値は ${type} である必要があります。`,
     },
 

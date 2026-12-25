@@ -53,6 +53,7 @@ import type { ManagedSessionDefaultsContext } from '../teams/managedDefaults.js'
 import { SessionSpawnNewSelectionV2Schema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
+import { workflowStepAcceptsExistingSessionV1 } from './workflowInputSessionV1.js';
 import { resolveWorkflowContextInputsV1, workflowInputErrorV1, WorkflowInputErrorV1, type ResolveWorkflowSessionTargetV1, type WorkflowResolvedSessionTargetV1 } from './workflowStartPreparationV1.js';
 import { requiresReviewWorkflowCompositionV1, readReviewSessionScopeAddressesV1 } from '../reviews/reviewStart.js';
 import { ReviewSessionInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
@@ -711,7 +712,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         inputs: input.context.inputs, originSessionId: input.context.origin?.originSessionId,
         resolveSessionTarget }) } };
     } catch (error) {
-      if (error instanceof WorkflowInputErrorV1) return invalidInput(undefined, error.issues);
+      if (error instanceof WorkflowInputErrorV1) return invalidInput(error.issues[0]?.blockId, error.issues);
       throw error;
     }
   }
@@ -774,7 +775,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             // Session context defaults must be concrete at parent admission.
             const contextFields = child.inputs.filter(field => field.defaultFrom
               || field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'agentParticipant');
-            Object.assign(inputs, await resolveWorkflowContextInputsV1({ definition: { inputs: contextFields },
+            Object.assign(inputs, await resolveWorkflowContextInputsV1({ definition: { ...child, inputs: contextFields },
               inputs: Object.fromEntries(contextFields.filter(field => Object.hasOwn(inputs, field.name)).map(field => [field.name, inputs[field.name]!])),
               originSessionId: input.context.origin?.originSessionId, resolveSessionTarget }));
           } catch (error) {
@@ -1119,7 +1120,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               if (value.kind === 'session') {
                 // Existing Sessions retain their authenticated cwd; fresh models
                 // can instead be placed in the step's explicitly chosen workspace.
-                if (leaf.execution?.workspace && leaf.execution.workspace.kind !== 'inherit') return invalidInput(leaf.id);
+                if (!workflowStepAcceptsExistingSessionV1(leaf.execution)) return invalidInput(leaf.id);
                 const target = await resolveSessionTarget?.(value.session);
                 if (!target || !sameStrictJsonValue(target.address, value.session) || !target.machineId.trim()) return invalidInput(leaf.id);
                 if (accepted && (accepted.participant.kind !== 'session' || accepted.participant.machineId !== target.machineId)) return invalidInput(leaf.id);

@@ -35,6 +35,7 @@ export function describeWorkflowInputValueType(
 export function describeWorkflowInputRepair(params: Readonly<{
     valueType: WorkflowInputDefinition['valueType'];
     errorCode: WorkflowRunInputFieldState['errorCode'];
+    needsNewAgent?: true;
 }>): string | null {
     switch (params.errorCode) {
         case null:
@@ -42,7 +43,7 @@ export function describeWorkflowInputRepair(params: Readonly<{
         case 'missing_required_input':
             return t('workflows.inputs.missingRequired');
         case 'invalid_input':
-            return t('workflows.inputs.wrongType', {
+            return params.needsNewAgent ? t('workflows.inputs.needsNewAgent') : t('workflows.inputs.wrongType', {
                 type: describeWorkflowInputValueType(params.valueType),
             });
     }

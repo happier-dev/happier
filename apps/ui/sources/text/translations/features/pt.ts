@@ -25461,6 +25461,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         runSheetTitle: 'Executar este fluxo de trabalho',
         runSheetBody: 'Informe os valores que este fluxo de trabalho declara e execute-o.',
         missingRequired: 'Este valor é obrigatório.',
+        needsNewAgent: 'Esta etapa trabalha numa pasta própria. Escolha um agente ou um modelo, não uma sessão existente.',
         wrongType: ({ type }) => `Este valor precisa ser do tipo ${type}.`,
     },
 

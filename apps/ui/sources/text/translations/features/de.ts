@@ -24991,6 +24991,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         runSheetTitle: 'Diesen Workflow ausführen',
         runSheetBody: 'Gib die Werte an, die dieser Workflow verlangt, und führe ihn dann aus.',
         missingRequired: 'Dieser Wert ist erforderlich.',
+        needsNewAgent: 'Dieser Schritt arbeitet in einem eigenen Ordner. Wähle dafür einen Agenten oder ein Modell, keine bestehende Session.',
         wrongType: ({ type }) => `Dieser Wert muss vom Typ ${type} sein.`,
     },
 

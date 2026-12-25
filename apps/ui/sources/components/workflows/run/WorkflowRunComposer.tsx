@@ -525,11 +525,12 @@ export function WorkflowRunComposer(
     () =>
       projectWorkflowRunInputFields({
         inputs: props.inputs,
+        definition: props.definition,
         values,
         rawTextValues,
         originSession: props.originSession,
       }),
-    [props.inputs, values, props.originSession, rawTextValues],
+    [props.inputs, props.definition, values, props.originSession, rawTextValues],
   );
   const reviewCompositionValues = React.useMemo(
     () => reviewCompositionInputs === null ? EMPTY_VALUES : buildWorkflowRunStartInputs(fields) ?? EMPTY_VALUES,
@@ -1474,6 +1475,9 @@ export function WorkflowRunInputs(
       ),
     [props.fields],
   );
+  const pick = props.pickAgentParticipant ?? participantPicker.pick;
+  const pickAgentParticipant: typeof pick = (request) => pick({ ...request,
+    needsNewAgent: fields.some((field) => field.needsNewAgent && field.definition.name === request.field) });
   const requests = fields.map(({ definition }) => ({
     field: workflowInputToFieldHint(definition, resolveWorkflowInputCopy),
     draftInput: props.values,
@@ -1500,9 +1504,7 @@ export function WorkflowRunInputs(
     <InputTypePickerHostProvider
       enabled={fields.some((field) => field.definition.inputType !== undefined)}
       {...resolveOptions.pickerContext}
-      pickAgentParticipant={
-        props.pickAgentParticipant ?? participantPicker.pick
-      }
+      pickAgentParticipant={pickAgentParticipant}
       contextKey={JSON.stringify([
         props.optionsConsumer,
         props.values,
@@ -1527,6 +1529,7 @@ export function WorkflowRunInputs(
                 : describeWorkflowInputRepair({
                     valueType: definition.valueType,
                     errorCode: field.errorCode,
+                    needsNewAgent: field.needsNewAgent,
                   });
             // A choice or yes/no control already shows its default selected, so only a field that cannot show it says it.
             const controlShowsDefault = isWorkflowChoiceInput(definition) || definition.valueType === 'boolean';

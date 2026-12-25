@@ -21,11 +21,14 @@ export type ExecutableParticipantPickerInput = Readonly<{
   /** The invoking Run's machine, rather than its plugin projection relay. */
   machineId?: string | null;
   selected?: ExecutableParticipantChoice;
+  /** The work starts somewhere else, so existing Sessions and Bots aren't offered. */
+  needsNewAgent?: boolean;
 }>;
 
 const WORKFLOW_PARTICIPANTS = {
   who: ['role', 'preset', 'newAgent', 'session', 'bot'], machine: 'fixed', folder: 'fixed',
 } as const satisfies ContextualStartAdmissibleSet;
+const NEW_WORKFLOW_PARTICIPANTS = { ...WORKFLOW_PARTICIPANTS, who: ['role', 'preset', 'newAgent'] } as const satisfies ContextualStartAdmissibleSet;
 const WORKFLOW_START_AS = { kinds: ['role', 'preset'] } as const;
 const noChange = () => undefined;
 
@@ -56,7 +59,8 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
     preferredMachineId: props.machineId, sessionsContext: t('workflows.start.participantSession'),
     selected: chosen, onChoose, onReplace, startAs: WORKFLOW_START_AS, question: '', onQuestionChange: noChange,
     showWhere: false, onProject: noChange });
-  const model = useContextualStartComposer({ ...source, question: undefined }, WORKFLOW_PARTICIPANTS);
+  const model = useContextualStartComposer({ ...source, question: undefined },
+    props.needsNewAgent ? NEW_WORKFLOW_PARTICIPANTS : WORKFLOW_PARTICIPANTS);
   return <View testID="executable-participant-picker">
     <TextLinkButton testID="executable-participant-picker-back" label={t('common.back')} onPress={() => onResolve(null)} controlRef={props.backRef} />
     <ContextualStartComposerBody model={model} />

@@ -23,6 +23,8 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { resolveWorkflowContextInputDefaultsV1 } from '@happier-dev/protocol/workflows';
+import { findWorkflowStepRefusingSessionV1 } from '@happier-dev/protocol/workflows/workflowInputSessionV1';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { validateInputFieldSchema } from '@happier-dev/protocol/inputs/runtime';
 import type { WorkflowReferenceScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { workflowBlockReferenceLabel } from './workflowBlockLabel';
@@ -502,6 +504,8 @@ export type WorkflowRunInputFieldState = Readonly<{
   errorCode: 'missing_required_input' | 'invalid_input' | null;
   /** The start fills this Session in when it happens; a chosen one still wins. */
   filledByOriginSession?: true;
+  /** A step works somewhere else with this choice, so an existing Session can't be it. */
+  needsNewAgent?: true;
 }>;
 
 /**
@@ -510,6 +514,8 @@ export type WorkflowRunInputFieldState = Readonly<{
  */
 export function projectWorkflowRunInputFields(params: Readonly<{
   inputs: readonly WorkflowInputDefinition[];
+  /** The Workflow these inputs belong to: its steps decide whether an Agent input may be an existing Session. */
+  definition?: Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd'>;
   values: Readonly<Record<string, JsonValue | undefined>>;
   /** Uncommitted text buffers; seeded values above are already semantic JSON. */
   rawTextValues?: Readonly<Record<string, string>>;
@@ -523,10 +529,12 @@ export function projectWorkflowRunInputFields(params: Readonly<{
     params.originSession);
   return params.inputs.map((definition): WorkflowRunInputFieldState => {
     const filledByOriginSession = params.deferOriginSessionDefault === true && definition.defaultFrom === 'origin_session';
-    const filled = filledByOriginSession ? { filledByOriginSession } as const : {};
+    const needsNewAgent = params.definition !== undefined && definition.inputType !== undefined && 'hostType' in definition.inputType
+      && definition.inputType.hostType === 'agentParticipant' && findWorkflowStepRefusingSessionV1(params.definition, definition.name) !== undefined;
+    const filled = { ...(filledByOriginSession ? { filledByOriginSession } as const : {}), ...(needsNewAgent ? { needsNewAgent } as const : {}) };
     const rawText = params.rawTextValues?.[definition.name];
     const draft = rawText === undefined ? null : parseWorkflowInputTextDraft(definition, rawText);
-    if (draft?.invalid) return { definition, value: undefined, blocking: true, errorCode: 'invalid_input' };
+    if (draft?.invalid) return { definition, value: undefined, blocking: true, errorCode: 'invalid_input', ...filled };
     const supplied = draft === null ? values[definition.name] : draft.value;
     const value = supplied === undefined ? definition.default : supplied;
     if (value === undefined) {
@@ -542,7 +550,8 @@ export function projectWorkflowRunInputFields(params: Readonly<{
       || (definition.valueType === 'string' && typeof value === 'string')
       || (definition.valueType === 'number' && typeof value === 'number')
       || (definition.valueType === 'boolean' && typeof value === 'boolean');
-    const matches = matchesValueType && (!definition.inputType || !('hostType' in definition.inputType)
+    const matches = matchesValueType
+      && !(needsNewAgent && [value].flat().some(choice => normalizeAuthoredExecutableParticipantSelectionV1(choice)?.kind === 'session')) && (!definition.inputType || !('hostType' in definition.inputType)
       || validateInputFieldSchema({ field: workflowInputToFieldHint(definition), value }).status === 'valid');
     return {
       definition,

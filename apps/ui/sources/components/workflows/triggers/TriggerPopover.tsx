@@ -478,6 +478,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const inputFields = React.useMemo(() => projectSessionTriggerWorkflowInputFields({
         when,
         inputs: inlineDefinition?.inputs ?? workflow.definition?.inputs ?? [],
+        definition: inlineDefinition ?? workflow.definition ?? undefined,
         values: then.kind === 'runWorkflow' || then.kind === 'kept' ? then.inputs : {},
         rawTextValues: rawInputText,
         ...(props.sessionId && originServerId ? { originSession: {

@@ -25476,6 +25476,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         runSheetTitle: 'Esegui questo flusso di lavoro',
         runSheetBody: 'Fornisci i valori dichiarati da questo flusso di lavoro, poi eseguilo.',
         missingRequired: 'Questo valore è obbligatorio.',
+        needsNewAgent: 'Questo passaggio lavora in una cartella propria. Scegli un agente o un modello, non una sessione esistente.',
         wrongType: ({ type }) => `Questo valore deve essere di tipo ${type}.`,
     },
 

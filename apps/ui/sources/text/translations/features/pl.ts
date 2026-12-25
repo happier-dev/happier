@@ -25504,6 +25504,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         runSheetTitle: 'Uruchom ten przepływ pracy',
         runSheetBody: 'Podaj wartości, których wymaga ten przepływ pracy, a potem go uruchom.',
         missingRequired: 'Ta wartość jest wymagana.',
+        needsNewAgent: 'Ten krok pracuje we własnym folderze. Wybierz agenta lub model, a nie istniejącą sesję.',
         wrongType: ({ type }) => `Ta wartość musi być typu ${type}.`,
     },
 
