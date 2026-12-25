@@ -44,7 +44,7 @@ function useNoColumnChoice(): null {
 export function useCollectionShownFields<Field extends ChoiceField>(
   fields: readonly Field[] | undefined,
   binding: CollectionColumnsBinding | undefined,
-): Readonly<{ fields: readonly Field[] | undefined; pinnedKeys: ReadonlySet<string> }> {
+): Readonly<{ fields: readonly Field[] | undefined; pinnedKeys: ReadonlySet<string>; hiddenKeys: ReadonlySet<string> }> {
   const host = useOptionalPluginUiPresentationHost();
   // The host and the binding are fixed for a mounted Collection, so this is the same hook on every render.
   const useShownFieldKeys =
@@ -66,6 +66,8 @@ export function useCollectionShownFields<Field extends ChoiceField>(
   const shownSignature = choice?.shownKeys.join('\u0000') ?? null;
   const pinnedSignature = choice?.pinnedKeys.join('\u0000') ?? '';
   const pinnedKeys = useMemo(() => new Set(pinnedSignature === '' ? [] : pinnedSignature.split('\u0000')), [pinnedSignature]);
+  const hiddenSignature = choice?.hiddenKeys.join('\u0000') ?? '';
+  const hiddenKeys = useMemo(() => new Set(hiddenSignature === '' ? [] : hiddenSignature.split('\u0000')), [hiddenSignature]);
   const shown = useMemo(
     () =>
       fields === undefined
@@ -80,5 +82,5 @@ export function useCollectionShownFields<Field extends ChoiceField>(
           ),
     [fields, shownSignature],
   );
-  return { fields: shown, pinnedKeys };
+  return { fields: shown, pinnedKeys, hiddenKeys };
 }

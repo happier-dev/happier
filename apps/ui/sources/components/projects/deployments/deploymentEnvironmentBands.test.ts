@@ -78,17 +78,17 @@ describe('deploymentEnvironmentRowLine (Services → Apps line 2, lab envRow)', 
     const { deploymentEnvironmentRowLine } = await import('./DeploymentEnvironmentRows');
     const row = { deploymentTitle: 'fix(invoices): round VAT per line', runtimeKind: 'Compose', runsOn: 'hetzner-fsn1',
       lastDeploy: '2h', steps: null, stepCaption: null, liveAddress: null };
-    expect(deploymentEnvironmentRowLine(row, 'Ana', { columns: true, hereMachine: false })).toBe('fix(invoices): round VAT per line · Ana');
-    expect(deploymentEnvironmentRowLine({ ...row, deploymentTitle: null }, null, { columns: true, hereMachine: false })).toBeNull();
+    expect(deploymentEnvironmentRowLine(row, 'Ana', { cause: true, runsOn: false, lastDeploy: false })).toBe('fix(invoices): round VAT per line · Ana');
+    expect(deploymentEnvironmentRowLine({ ...row, deploymentTitle: null }, null, { cause: true, runsOn: false, lastDeploy: false })).toBeNull();
   });
 
   it('folds the columns into a phone line, most important first: the step at work, what was deployed, who, where, when', async () => {
     const { deploymentEnvironmentRowLine } = await import('./DeploymentEnvironmentRows');
     const row = { deploymentTitle: 'docs: faster search', runtimeKind: 'Compose', runsOn: 'vps-ams', lastDeploy: '5h',
       steps: null, stepCaption: null, liveAddress: null };
-    expect(deploymentEnvironmentRowLine(row, 'Jon', { columns: false, hereMachine: false })).toBe('docs: faster search · Jon · vps-ams · 5h');
+    expect(deploymentEnvironmentRowLine(row, 'Jon', { cause: true, runsOn: true, lastDeploy: true })).toBe('docs: faster search · Jon · vps-ams · 5h');
     expect(deploymentEnvironmentRowLine({ ...row, steps: [] as never, stepCaption: 'Build · 31s' }, null,
-      { columns: false, hereMachine: true })).toBe('Build · 31s · docs: faster search');
+      { cause: true, runsOn: false, lastDeploy: true })).toBe('Build · 31s · docs: faster search');
   });
 });
 
@@ -129,9 +129,9 @@ describe('deploymentEnvironmentRowLine folds the address (UI refinements 11-16)'
     const { deploymentEnvironmentRowLine } = await import('./DeploymentEnvironmentRows');
     const row = { deploymentTitle: 'fix: cart', runsOn: 'vps-ams', lastDeploy: '2h', steps: null, stepCaption: null,
       liveAddress: 'https://shop.example.com' };
-    expect(deploymentEnvironmentRowLine(row, 'Ana', { columns: true, hereMachine: false }))
+    expect(deploymentEnvironmentRowLine(row, 'Ana', { cause: true, runsOn: false, lastDeploy: false }))
       .toBe('shop.example.com · fix: cart · Ana');
-    expect(deploymentEnvironmentRowLine({ ...row, liveAddress: null }, null, { columns: true, hereMachine: false }))
+    expect(deploymentEnvironmentRowLine({ ...row, liveAddress: null }, null, { cause: true, runsOn: false, lastDeploy: false }))
       .toBe('fix: cart');
   });
 });

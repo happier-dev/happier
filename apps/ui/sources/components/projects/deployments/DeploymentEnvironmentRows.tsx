@@ -273,26 +273,29 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       .filter(Boolean).join(', '),
     glyph: row => <DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} catalog={row.catalog} />,
     titleMetaAlign: 'row',
-    titleMeta: row => {
+    titleMeta: (row, layout) => {
+      if (layout?.hiddenColumnKeys?.has('state')) return null;
       const state = renderDeploymentEnvironmentState(row, testID(row));
       return state ? <View testID={`${testID(row)}:column:state`}>{state}</View> : null;
     },
     byline: (row, layout) => {
       const columns = layout?.fieldColumns === true;
-      const facts = columns
-        ? contributed.byline.filter(fact => !layout.shownColumnKeys?.has(fact.field.id))
-        : contributed.byline.slice(0, 2);
+      const foldsColumn = (key: string) => !layout?.shownColumnKeys?.has(key) && !layout?.hiddenColumnKeys?.has(key);
+      const foldedFacts = contributed.byline.filter(fact => foldsColumn(fact.field.id));
+      const facts = columns ? foldedFacts : foldedFacts.slice(0, 2);
       const deploying = row.steps?.some(step => step.state === 'running') === true;
       const caption = deploying ? formatDeployingRowStepCaption(row.steps, row.stepCaption) : row.stepCaption;
       const author = deploying && row.author === t('projects.deployments.byYou') ? `started ${row.author}` : row.author;
-      const cause = !columns ? row.state?.causeTitle ?? null : null;
+      const showState = !layout?.hiddenColumnKeys?.has('state');
+      const cause = !columns && showState ? row.state?.causeTitle ?? null : null;
       const lineRow = caption === row.stepCaption ? row : { ...row, stepCaption: caption };
-      const line = deploymentEnvironmentRowLine(
-        cause === null ? lineRow : { ...lineRow, state: undefined },
-        author,
-        { columns, hereMachine },
-      );
-      const age = !columns && !row.steps ? row.lastDeployAtMs : null;
+      const lastDeploy = foldsColumn('lastDeploy');
+      const line = deploymentEnvironmentRowLine(lineRow, author, {
+        cause: showState && cause === null,
+        runsOn: !hereMachine && foldsColumn('runsOn'),
+        lastDeploy,
+      });
+      const age = lastDeploy && !row.steps ? row.lastDeployAtMs : null;
       if (cause === null && age === null && line === null && facts.length === 0) return null;
       const rowId = testID(row);
       const onOpen = () => openEnvironment(row);
@@ -425,15 +428,19 @@ type LineRow = Pick<Row, 'deploymentTitle' | 'runsOn' | 'steps' | 'stepCaption' 
  * ("Compose") is never the line; nothing known draws no line.
  */
 export function deploymentEnvironmentRowLine(row: LineRow, author: string | null,
-  layout: Readonly<{ columns: boolean; hereMachine: boolean }>): string | null {
+  layout: Readonly<{ cause: boolean; runsOn: boolean; lastDeploy: boolean }>): string | null {
   // Where it answers (its live address's host) leads: no Address column is drawn for the few rows that have one
   // (UI refinements 11-16).
   const address = row.liveAddress ? formatDeploymentLiveAddress(row.liveAddress) : null;
-  const cause = row.state?.causeTitle;
-  const facts = layout.columns
-    ? [cause, row.steps ? row.stepCaption : null, address, row.deploymentTitle, author]
-    : [cause, row.steps ? row.stepCaption : null, address, row.deploymentTitle, author,
-        layout.hereMachine ? null : row.runsOn, row.steps ? null : row.lastDeploy];
+  const facts = [
+    layout.cause ? row.state?.causeTitle : null,
+    row.steps ? row.stepCaption : null,
+    address,
+    row.deploymentTitle,
+    author,
+    layout.runsOn ? row.runsOn : null,
+    layout.lastDeploy && !row.steps ? row.lastDeploy : null,
+  ];
   const line = facts.filter(Boolean).join(' · ');
   return line === '' ? null : line;
 }

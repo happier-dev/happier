@@ -2155,9 +2155,11 @@ the end-aligned `titleMeta` ("4.1 GB"). Keep the figure and the name in
 scrolls with its page (`presentation="list"`, `scroll="page"`) can line figures up
 in columns: mark a field `listColumn: true` and wide rows draw it as its own end
 column at the field's `minWidth`, with the column titles once at the top of the
-first sheet (a service's Ports, Memory and Up). A phone draws no columns; your
-`byline` receives `{ fieldColumns }` so it can say those facts on the row's second
-line instead. While the columns show, a row-aligned `titleMeta`
+first sheet (a service's Ports, Memory and Up). A phone draws no columns.
+The list-row `byline` receives `fieldColumns` and `shownColumnKeys` so it can
+show facts from columns that could not fit. In matching 0.3 development builds,
+`hiddenColumnKeys` identifies columns the person explicitly hid. Use it to keep
+those facts out of the byline. While the columns show, a row-aligned `titleMeta`
 (`titleMetaAlign: 'row'`) gives its place to them, so declare that fact as a
 field too. Groups that share one page section (`section` on each group) sit on one
 sheet under sub-headings that keep their end: "customer-portal · Production"

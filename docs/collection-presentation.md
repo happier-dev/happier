@@ -329,13 +329,12 @@ A Resource-backed `byline: true` field uses the same demand batch and scalar
 admission in the byline and the column. A declaration with `source.fact`
 reads that named entry from the row's `facts` map. A missing entry displays
 as unknown. A declaration that omits `source.fact` reads the row's top-level
-scalar and provenance. Collection gives `byline` and `bylineLead` the displayed
-`layout.shownColumnKeys` after preferences and width fit. Beside its columns,
-Services omits any byline fact already shown in a column. A fact still appears
-in the byline if its column is hidden or does not fit.
-The folded Services row keeps its
-shipped facts and appends up to two declared facts in declaration order,
-independent of wide column choices. Each added fact supplies its full scalar
+scalar and provenance. Collection gives list-row `byline`, `bylineLead` and
+`titleMeta` the fitted `layout.shownColumnKeys` and the explicitly hidden
+`layout.hiddenColumnKeys`. Services skips facts from explicitly hidden columns
+and facts already shown in fitted columns. A byline fact can appear when its
+column does not fit. The folded Services row keeps its eligible built-in facts
+and appends up to two eligible contributed facts in declaration order. Each added fact supplies its full scalar
 for the accessible label. A list anatomy with focusable facts sets
 `bylineHasControls` so Collection places those controls beside the row’s
 primary press target. The custom byline passes pointer events to the row

@@ -7,12 +7,14 @@ import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v
 import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
 import { createServiceColumnSource } from '../../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/list-extension-source';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments/contracts/v1';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -91,7 +93,7 @@ it('draws Services Apps columns in the saved order', async () => {
   expect(columns.map(node => node.props.testID.slice(prefix.length))).toEqual(['state', 'lastDeploy', 'runsOn']);
 });
 
-it('keeps a contributed byline until its column is actually shown', async () => {
+it('folds a contributed byline only while its column is allowed and does not fit', async () => {
   const serverId = await homes.addHome({ name: 'Services', serverUrl: 'https://services-byline.test', accountId: 'viewer' });
   storage.setState({ profileScope: { serverId, accountId: 'viewer' } });
   homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
@@ -115,7 +117,12 @@ it('keeps a contributed byline until its column is actually shown', async () => 
   const columns = { collectionId: SERVICES_APPS_COLLECTION_ID };
   const setPlacement = (placement: 'pinned' | 'hidden') => storage.setState({ settings: settingsParse({
     collectionColumnPreferencesV1: {
-      [SERVICES_APPS_COLLECTION_ID]: { orderedIds: ['state', field], placements: { [field]: placement } },
+      [SERVICES_APPS_COLLECTION_ID]: {
+        orderedIds: ['state', field],
+        placements: placement === 'hidden'
+          ? { [field]: placement, state: 'hidden', runsOn: 'hidden', lastDeploy: 'hidden' }
+          : { [field]: placement },
+      },
     },
   }) });
   setPlacement('pinned');
@@ -143,13 +150,23 @@ it('keeps a contributed byline until its column is actually shown', async () => 
   const column = () => screen.findByTestId(`${base}:column:${field}`);
   // The mounted consumer opens scalar demand. The live replay supplies its real collector value.
   const byline = () => screen.findAllByType(ServiceBylineFact).filter(node => node.props.testID === `${base}:byline:${field}`);
-  await resize(1100);
+  await resize(1440);
   expect(column()).not.toBeNull();
   expect(byline()).toHaveLength(0);
 
   await act(async () => setPlacement('hidden'));
+  const preference = storage.getState().settings.collectionColumnPreferencesV1;
   expect(column()).toBeNull();
-  expect(byline()).toHaveLength(1);
+  await resize(390);
+  expect(byline()).toHaveLength(0);
+  await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { persist: false }));
+  expect(byline()).toHaveLength(0);
+  await resize(1440);
+  expect(column()).toBeNull();
+  expect(byline()).toHaveLength(0);
+  expect(storage.getState().settings.collectionColumnPreferencesV1).toEqual(preference);
+
+  await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1 }, { persist: false }));
 
   await act(async () => setPlacement('pinned'));
   await resize(600);
@@ -163,6 +180,55 @@ it('keeps a contributed byline until its column is actually shown', async () => 
   await resize(1100);
   expect(column()).not.toBeNull();
   expect(byline()).toHaveLength(0);
+});
+
+it.each([true, false])('keeps built-in column choices across width and text size changes (hide all: %s)', async hideAll => {
+  const machineName = 'Studio';
+  storage.getState().applyMachines([createMachineFixture({
+    id: 'machine-a', installationId: 'installation-a', metadata: createMachineMetadataFixture({ displayName: machineName }),
+  })], true);
+  const items: EnvironmentItem[] = [{
+    environment: createDeploymentEnvironmentHeaderV1({ id: 'plain-app', serverId: 'services' }),
+    runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ environmentId: 'plain-app', activeDeploymentId: undefined }),
+    title: 'Plain App',
+    currentDeployment: createDeploymentReceiptHeaderV1({ state: 'succeeded' }),
+  }];
+  const placeColumns = () => storage.setState({ settings: settingsParse({ collectionColumnPreferencesV1: {
+    [SERVICES_APPS_COLLECTION_ID]: { orderedIds: [], placements: {
+      state: 'hidden', runsOn: 'hidden', ...(hideAll ? { lastDeploy: 'hidden' } : {}),
+    } },
+  } }) });
+  const screen = await renderScreen(
+    <AllDeploymentsGroups items={items} serverId="services" lifetime={null} columns={{ collectionId: SERVICES_APPS_COLLECTION_ID }} />,
+  );
+  const base = 'all-deployments.row.plain-app';
+  const stage = screen.findHostByTestId('all-deployments.table:stage');
+  expect(stage).not.toBeNull();
+  const resize = (width: number) => act(async () => {
+    stage!.props.onLayout({ nativeEvent: { layout: { width, height: 100, x: 0, y: 0 } } });
+  });
+  const state = () => screen.findByTestId(`${base}:column:state`);
+  const lastDeploy = () => screen.findByTestId(`${base}:column:lastDeploy`);
+  const byline = () => screen.findByTestId(`${base}.byline`);
+  await resize(1440);
+  expect(lastDeploy()).not.toBeNull();
+  expect(screen.getTextContent()).toContain(machineName);
+  await act(async () => placeColumns());
+  const preference = storage.getState().settings.collectionColumnPreferencesV1;
+  await resize(390);
+  expect(lastDeploy()).toBeNull();
+  expect(byline() !== null).toBe(!hideAll);
+  expect(state()).toBeNull();
+  expect(screen.getTextContent()).not.toContain(machineName);
+  await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { persist: false }));
+  expect(lastDeploy()).toBeNull();
+  expect(byline() !== null).toBe(!hideAll);
+  expect(state()).toBeNull();
+  expect(screen.getTextContent()).not.toContain(machineName);
+  await resize(1440);
+  expect(lastDeploy() !== null).toBe(!hideAll);
+  expect(state()).toBeNull();
+  expect(storage.getState().settings.collectionColumnPreferencesV1).toEqual(preference);
 });
 
 it('registers Requests only for the Apps viewport and releases them on scroll and hide', async () => {

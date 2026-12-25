@@ -92,7 +92,7 @@ function mount(
           collectionColumns: {
             useShownFieldKeys: ({ collectionId }) => {
               reads.push(collectionId);
-              return input.shownKeys == null ? null : { shownKeys: input.shownKeys, pinnedKeys: input.shownKeys };
+              return input.shownKeys == null ? null : { shownKeys: input.shownKeys, pinnedKeys: input.shownKeys, hiddenKeys: [] };
             },
           },
         }),
@@ -286,7 +286,7 @@ it('decides table columns from loaded rows once and holds the focused column acr
   };
   const host: PluginUiPresentationHost = {
     renderMarkdown: () => null, renderCodeBlock: () => null, renderPopover: () => null, renderIcon: () => null,
-    collectionColumns: { useShownFieldKeys: () => ({ shownKeys: ['deploy', 'requests', 'state', 'runsOn'], pinnedKeys: ['requests'] }) },
+    collectionColumns: { useShownFieldKeys: () => ({ shownKeys: ['deploy', 'requests', 'state', 'runsOn'], pinnedKeys: ['requests'], hiddenKeys: [] }) },
   };
   function Rows({ bound }: { bound: boolean }) {
     const [items, update] = useState<readonly Row[]>(loaded);

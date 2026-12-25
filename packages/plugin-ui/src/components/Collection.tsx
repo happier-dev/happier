@@ -215,7 +215,12 @@ export type CollectionField<Item> = Readonly<{
   listColumn?: boolean;
 }>;
 
-type CollectionBylineLayout = Readonly<{ fieldColumns: boolean; shownColumnKeys?: ReadonlySet<string> }>;
+type CollectionBylineLayout = Readonly<{
+  fieldColumns: boolean;
+  shownColumnKeys?: ReadonlySet<string>;
+  /** Column keys explicitly hidden in the person's Columns preferences. */
+  hiddenColumnKeys?: ReadonlySet<string>;
+}>;
 
 /** The one item anatomy every presentation draws from. Renderers are pure. */
 export type CollectionAnatomy<Item> = Readonly<{
@@ -345,6 +350,7 @@ export type CollectionAnatomy<Item> = Readonly<{
    * Oduya"). Defaults to `where`. `layout.fieldColumns` says whether the row also draws its `listColumn`
    * fields as columns; when it doesn't (a phone), the byline is where those facts go. The optional
    * `layout.shownColumnKeys` carries the keys actually drawn after the person's choice and the width fit.
+   * `layout.hiddenColumnKeys` identifies explicitly hidden columns so their facts can stay hidden here too.
    */
   byline?: (item: Item, layout?: CollectionBylineLayout) => ReactNode;
   /**
@@ -377,7 +383,7 @@ export type CollectionAnatomy<Item> = Readonly<{
    * gives way first, and when the two cannot share the line (`resolveHappierRowTitleMetaPlacement`) the meta wraps
    * under the title, end-aligned. The table draws it as an end-aligned column titled `columnTitles.titleMeta`.
    */
-  titleMeta?: (item: Item) => ReactNode;
+  titleMeta?: (item: Item, layout?: CollectionBylineLayout) => ReactNode;
   /**
    * Where a two-line list row draws its `titleMeta`: `title` (the default) at the title line's end; `row` as the
    * row's own end column, centred on both lines, the way the table draws its column (a service's port beside its
@@ -2069,7 +2075,7 @@ function ListCells<Item>(props: Readonly<{
   // Nothing to say beneath the title: one line, with the title suffix and meta on it (see `titleSuffix`).
   const singleLine = !catalog && isSingleLineListAnatomy(anatomy);
   // A row-aligned meta gives its place to the field columns while they are drawn (see `listColumn`).
-  const titleMeta = props.bylineLayout.fieldColumns && anatomy.titleMetaAlign === 'row' ? null : anatomy.titleMeta?.(item);
+  const titleMeta = props.bylineLayout.fieldColumns && anatomy.titleMetaAlign === 'row' ? null : anatomy.titleMeta?.(item, props.bylineLayout);
   const meta = titleMeta === undefined || titleMeta === null || titleMeta === false ? null : titleMeta;
   const badge = anatomy.glyphBadge?.(item) ?? null;
   const leadingControl = anatomy.leadingControl?.(item) ?? null;
@@ -2812,7 +2818,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const ringMarksChoice = props.presentation === 'grid';
   // The person's Columns choice picks and orders the fields once, here; the table, the list's end columns and the
   // byline then draw the chosen fields unchanged, and the width owner still decides which of them fit.
-  const { fields: shownFields, pinnedKeys } = useCollectionShownFields(props.anatomy.fields, props.columns);
+  const { fields: shownFields, pinnedKeys, hiddenKeys: hiddenColumnKeys } = useCollectionShownFields(props.anatomy.fields, props.columns);
   const chosenAnatomy = useMemo<HostCollectionAnatomy<Item>>(() => shownFields === props.anatomy.fields ? props.anatomy
     : { ...props.anatomy, fields: shownFields }, [props.anatomy, shownFields]);
   // In selection mode every row leads with the selection mark in the glyph's column (a table gains that column while
@@ -3235,7 +3241,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const bylineLayout = useMemo<CollectionBylineLayout>(() => ({
     fieldColumns: listColumns.length > 0,
     shownColumnKeys: new Set(listColumns.map((field) => field.key)),
-  }), [listColumns]);
+    hiddenColumnKeys,
+  }), [hiddenColumnKeys, listColumns]);
   const catalogList = rowRole === 'catalogRow' && rowGeometry === 'list' && !pageSections;
   const catalogSideList = catalogList && !wrapTitles;
   // Peeks exist in the resting table; while the table fades out (reduced motion) they stay and fade with it.

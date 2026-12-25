@@ -49,5 +49,6 @@ export function useCollectionShownFieldKeys(input: Readonly<{ collectionId: stri
     return React.useMemo(() => ({
         shownKeys: resolveCollectionColumns(input.fields.map(field => ({ id: field.key, title: field.key, defaultHidden: field.defaultHidden })), preferences).visibleIds,
         pinnedKeys: input.fields.filter(field => preferences.placements[field.key] === 'pinned').map(field => field.key),
+        hiddenKeys: input.fields.filter(field => preferences.placements[field.key] === 'hidden').map(field => field.key),
     }), [input.fields, preferences]);
 }
