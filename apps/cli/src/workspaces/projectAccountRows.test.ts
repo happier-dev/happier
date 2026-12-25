@@ -12,6 +12,7 @@ import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { createProjectWorkspaceRetirement } from './projectWorkspaceRetirement';
+import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol';
 import type { ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary as boundary } from './projectAccountRows.testkit';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -451,7 +452,7 @@ describe('Project snapshot refresh availability', () => {
         : failure === 'invalid content'
           ? { status: 200, data: { status: 'present', row: { ...row, content: { t: 'encrypted', c: 'invalid' } } } }
           : { status: 200, data: { status: 'account-mode-mismatch' } });
-      const mutate = vi.fn(<Value,>(value: Value) => value);
+      const mutate = vi.fn((value: ProjectAccountOrganizationV1) => value);
       const code = failure === 'mode authentication' ? 'project_account_mode_unavailable'
         : failure === 'row authentication' ? 'access_denied'
           : failure === 'invalid content' ? 'project_account_mode_mismatch' : 'project_account_rows_account-mode-mismatch';

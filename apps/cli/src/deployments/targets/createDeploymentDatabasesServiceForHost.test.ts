@@ -1047,7 +1047,10 @@ describe('managed database attachment at the deployment owner', () => {
                 const port = createManagedPostgresBackupPortForHost({ ...host,
                     async acquirePluginRuntimeRegistryLease() {
                         return { registry: { withManagedDataEndpoint: service.withManagedDataEndpoint,
-                            targetActionInvocations: noActions, contributes: { backupDestinations: [] },
+                            targetActionInvocations: { ...noActions,
+                                readCurrentGithubPreviewSource: async () => { throw new Error('unexpected_current_github_preview_source'); },
+                                writeManagedGithubRepositoryHook: async () => { throw new Error('unexpected_managed_github_repository_hook'); } },
+                            contributes: { backupDestinations: [] },
                             async activateContributionsOnDemand() { return []; } }, release() {} };
                     },
                 });

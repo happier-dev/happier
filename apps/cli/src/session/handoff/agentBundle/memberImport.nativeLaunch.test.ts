@@ -46,9 +46,9 @@ let projectExportRealpath: ((path: string) => string) | undefined;
 function restrictExportReads(actual: typeof import('node:fs/promises'), filesystem = actual): typeof actual {
   const project = (path: PathLike) => projectExportPath?.(path) ?? path;
   function realpath(path: PathLike, options?: EncodingOption): Promise<string>;
-  function realpath(path: PathLike, options: BufferEncodingOption): Promise<Buffer>;
-  function realpath(path: PathLike, options?: EncodingOption | BufferEncodingOption): Promise<string | Buffer>;
-  async function realpath(path: PathLike, options?: EncodingOption | BufferEncodingOption): Promise<string | Buffer> {
+  function realpath(path: PathLike, options: BufferEncodingOption): Promise<NonSharedBuffer>;
+  function realpath(path: PathLike, options?: EncodingOption | BufferEncodingOption): Promise<string | NonSharedBuffer>;
+  async function realpath(path: PathLike, options?: EncodingOption | BufferEncodingOption): Promise<string | NonSharedBuffer> {
     const encoding = typeof options === 'string' ? options : options?.encoding;
     if (!projectExportPath) return encoding === 'buffer' ? filesystem.realpath(path, 'buffer') : filesystem.realpath(path, encoding);
     if (encoding === 'buffer') return actual.realpath(project(path), 'buffer');

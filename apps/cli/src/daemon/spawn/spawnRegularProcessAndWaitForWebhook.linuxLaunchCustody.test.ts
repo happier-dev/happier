@@ -232,7 +232,7 @@ describe('fresh Linux launch custody', () => {
           ...shared,
           terminalRequest: { requested: 'tmux', tmux: { sessionName: 'fixture', isolated: true, tmpDir: null, source: 'typed' } },
           effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
-          sessionControlArgs: [],
+          sessionControlArgs: [], withholdsHostEnvironment: false,
         }) : spawnAdapterHostedSessionAndWaitForWebhook({
           ...shared, happyHomeDir: configuration.happyHomeDir,
           terminalRequest: { requested: 'herdr', herdr: { sessionName: 'fixture', socketPath: herdrSocketPath } },

@@ -1147,7 +1147,7 @@ describe('workflow coordinator', () => {
     const conversations: unknown[] = [];
     const run = async (heldOrigin?: Readonly<{ sessionId: string; machineId: string }>) => await createWorkflowCoordinator({
       store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
-      executeStep: async ({ execution }) => { conversations.push(execution.conversation); return { kind: 'succeeded', result: { version: 1, type: 'text', value: 'done' } }; },
+      executeStep: async ({ execution }) => { conversations.push(execution.conversation); return { kind: 'completed', result: 'done' }; },
     }).run({ runId: 'held-origin', definition: definition([{ ...step('work'), execution: { conversation: { kind: 'origin_session' } } }]),
       inputs: {}, executionTarget, authorization, originSessionId: 'origin', ...(heldOrigin ? { heldOrigin } : {}) });
     await run();

@@ -1056,7 +1056,9 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
       })),
       checkCurrentPublisherAuthority: async () => true, authorize,
       publishIntent: async requested => {
-        const candidate = createModelIntentMetadataCasCandidate({ selection: requested, nowMs: () => 20 });
+        const candidate = 'source' in requested
+          ? createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 0, ref: requested }, nowMs: () => 20 })
+          : createModelIntentMetadataCasCandidate({ selection: requested, nowMs: () => 20 });
         await session.updateMetadata(candidate.update);
         return { accepted: candidate.readState().accepted, updatedAt: candidate.readState().updatedAt! };
       }, applyRuntime: async () => { throw new Error('Carried model must not be reapplied'); },

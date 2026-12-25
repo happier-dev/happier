@@ -287,7 +287,7 @@ async function startThatNamesNothing(context: ActionExecutorContext, machineId: 
     directory: { kind: 'managed' }, ...(machineId === machine.machineId ? {} : { executionTarget: { serverId: home.serverId, machineId } }) }, context));
   const creationKey = SessionCreationKeyV1Schema.parse('names-nothing');
   const settled = machineId !== machine.machineId ? undefined : await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => deps.sessionSpawnNew!({
-    ...SessionSpawnNewInputV2Schema.parse({ ...prepared.input, creationKey }),
+    ...SessionSpawnNewInputV2Schema.parse({ ...prepared.input, creationKey }), creationKey,
     // The computer says that the Agent is installed.
     invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [{ agentId: 'muse', title: 'Muse', installed: true, version: null, latestVersion: null,
       update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },

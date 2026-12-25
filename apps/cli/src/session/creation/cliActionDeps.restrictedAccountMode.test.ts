@@ -7,9 +7,11 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { retainPlainStartingRole, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
@@ -127,7 +129,7 @@ describe("another person's Restricted start on this Machine", () => {
     }, ...(mode === 'e2ee' ? { requesterAccountContext: { kind: 'installation_sealed_v1', installationId, ciphertext: 'sealed-start' } } : {}) });
     if (mode === 'e2ee') retainRestrictedSessionBirthCarrier(authorization, {
       birth: { sessionId: 'guest-bot', ownerMetadata: { t: 'encrypted', c: 'sealed' }, dataEncryptionKey: 'wrapped', sessionDataKey: 'key' } });
-    const creationKey = `guest-bot-${mode}`;
+    const creationKey = SessionCreationKeyV1Schema.parse(`guest-bot-${mode}`);
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId }, identity: { bot: { kind: 'bot' } },
       directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       connectedServices: { v: 2, bindingsByServiceId: {} } });
@@ -191,7 +193,7 @@ describe("another person's Restricted start on this Machine", () => {
     if (!opened?.restrictedSessionBirth) throw new Error('Expected the opened start');
     expect(JSON.stringify(opened)).not.toContain('Stays with the guest');
     retainRestrictedSessionBirthCarrier(sealed, { birth: opened.restrictedSessionBirth, startValues: opened.startValues });
-    const creationKey = `guest-role-${brings}-${startsAs}`;
+    const creationKey = SessionCreationKeyV1Schema.parse(`guest-role-${brings}-${startsAs}`);
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId }, roleId: startsAs,
       directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       connectedServices: { v: 2, bindingsByServiceId: {} } });
@@ -255,7 +257,7 @@ describe("another person's Restricted start on this Machine", () => {
       externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
       // The changes of whoever is signed in here: the owner changed the built-in Role too.
       actionsSettingsProvider: { ...createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
-        getAccountRoleOverrides: () => ({ status: 'ready' as const, overrides: restricted ? { reviewer: { roleId: 'reviewer',
+        getAccountRoleOverrides: (): AccountRoleOverridesReadV1 => ({ status: 'ready', overrides: restricted ? { reviewer: { roleId: 'reviewer',
           instructionsOverride: [{ kind: 'inline' as const, id: 'owner', scope: 'session' as const, text: 'Of the owner' }] } } : {} }) },
       sessionSpawnDirectTargetTransport: { machineId,
         readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
@@ -272,7 +274,7 @@ describe("another person's Restricted start on this Machine", () => {
     if (brings) retainPlainStartingRole(authorization, projectRequesterRolesV1({ roleIds: startsAs, overrides: { status: 'ready', overrides: {} },
       inventory: { status: 'ready', diagnostics: [], entries: [{ roleId: startsAs, shared: false, viewOnly: false, migratedFromV0_2: false,
         role: { ...BUILT_IN_ROLES_V1.builder, name: 'Of the guest' } }] } }));
-    const creationKey = `plain-role-${restricted}-${startsAs}-${brings}`;
+    const creationKey = SessionCreationKeyV1Schema.parse(`plain-role-${restricted}-${startsAs}-${brings}`);
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId }, roleId: startsAs,
       directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       connectedServices: { v: 2, bindingsByServiceId: {} } });

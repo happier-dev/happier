@@ -1849,7 +1849,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         const paths: string[] = [];
         const authorizationValues: string[] = [];
         const isCurrent = vi.fn(async () => true);
-        const fetch = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const fetch = vi.fn(async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
             paths.push(new URL(String(input)).pathname);
             authorizationValues.push(new Headers(init?.headers).get('authorization') ?? '');
             return responses.shift() ?? new Response('', { status: 500 });

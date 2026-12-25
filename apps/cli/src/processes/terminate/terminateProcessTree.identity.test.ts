@@ -15,6 +15,7 @@ const moduleOwner = createRequire(import.meta.url)(resolveCliRuntimeAssetPath('s
     createProcessTreeOwner(adapters: Record<string, unknown>): {
         terminateProcessTree(root: { pid: number; start?: ProcessCensusRow['start']; exitCode?: number }, options?: { graceMs: number; ownedProcessGroup?: boolean; endsWholeProcessGroup?: true }): Promise<unknown>;
         captureTargets(root: { pid: number; start?: ProcessCensusRow['start'] }): Promise<{ status: string; capturedTargets: readonly { pid: number; start: ProcessCensusRow['start'] }[] }>;
+        captureEndedGroup(pgid: number): Promise<readonly { pid: number; start: ProcessCensusRow['start'] }[]>;
         terminateTargets(input: ProcessTreeTerminationInput): Promise<{ status: string; outcomes: readonly { pid: number; outcome: string }[]; capturedTargets?: readonly { pid: number; start: ProcessCensusRow['start'] }[] }>;
     };
 };

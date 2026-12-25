@@ -83,7 +83,7 @@ describe('daemon own_conversation where Agents run as a separate user', () => {
       }),
     };
     const trackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon' as const, happySessionId: sessionId, pid: process.pid, ...(scoped ? { scopedSessionRequester: { attribution, homeServerIdentityId: 'home' } }
-      : { requesterWorkAttributionV1: attribution }), requesterSessionRuntimeContext: requesterRuntime };
+      : { requesterWorkAttributionV1: attribution }) };
     const trackedSessionsByKey = new Map([
       [trackedSession.trackingKey, trackedSession],
     ]);

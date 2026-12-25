@@ -554,6 +554,7 @@ type CliActionExecutorTestOverrides = Partial<Pick<
   'happyHomeDir' | 'listContributedActionDefinitions' | 'pluginActionExecutionOwner' | 'rawSession'
   | 'serverIdentityId' | 'externalActionMachineRequestPrivateKey' | 'externalActionMachineInstallationId'
   | 'token' | 'credentials' | 'workflowRequesterCustody' | 'machineActionDirectTargetTransport'
+  | 'runtimeActionMachineId'
 >>;
 
 const unavailableAutomationNotices = [{ code: 'action_automations_not_checked',
