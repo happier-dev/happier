@@ -20,6 +20,14 @@ it('explains document creation in German on an approval card', async () => {
     expect(summary).toBe('Speichere ein neues Dokument in deinem Konto.');
 });
 
+it('translates a saved approval consequence whose source omits the final period', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const request = { actionId: 'session.bot.set', actionArgs: { sessionId: 'session', bot: null }, status: 'open' as const };
+    const summary = readApprovalPreviewSummary({ summary: 'Make this Bot a regular Session and clear its pause' }, request);
+    expect(summary).toBe('Wandle diesen Bot in eine normale Session um und hebe die Pause auf.');
+});
+
 it('translates a generated consequence sentence in the existing ordinary row', async () => {
     await preloadTranslations('fr');
     setPreferredLanguageFromSettings('fr');

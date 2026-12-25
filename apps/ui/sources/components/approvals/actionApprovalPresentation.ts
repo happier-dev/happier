@@ -585,10 +585,11 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const generatedSummary = authoredSummary && `${authoredSummary}.` === summarySource ? authoredSummary : summarySource;
     const distinctAuthoredSummary = authoredSummary && !agentInstructions && authoredSummary !== generatedSummary
         && authoredSummary !== canonicalCopySummary ? authoredSummary : null;
+    const translatedSummary = !english && !distinctAuthoredSummary ? resolveActionSummary(spec.id, summarySource, input.actionArgs) : summarySource;
     const summary = distinctAuthoredSummary ? distinctAuthoredSummary
         : t('actionPresentation.summary', { actionId: spec.id,
             source: summarySource === `${spec.title}.` ? `${titleSource}.`
-                : english ? generatedSummary : resolveActionSummary(spec.id, generatedSummary, input.actionArgs), subject, role: roleIdentity });
+                : translatedSummary === summarySource ? generatedSummary : translatedSummary, subject, role: roleIdentity });
     const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(input.preview).accountErasure);
     const shareLoss = erasure.success ? erasure.data.sharedEnvironments.map(row => t('homeGovernance.erasureSharedEnvironment', row)) : [];
     const remaining = erasure.success ? erasure.data.remainingDeployments ?? [] : [];

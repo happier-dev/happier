@@ -27,7 +27,7 @@ export function resolveActionSummary(actionId: string, source: string, actionArg
     if (actionId === 'deployments.domains.add') return describeAddressRequest(actionArgs);
     if (Object.hasOwn(ACTION_SUMMARY_KEYS, actionId)) {
         const mayStillStart = 'workflows.triggers.custody.turnOffPending.deleteBody';
-        const key = actionId === 'workflow.trigger.remove' && source === getTranslationValue(mayStillStart, 'en') ? mayStillStart
+        const key = (actionId === 'workflow.trigger.remove' || actionId === 'workflow.definition.delete') && source === getTranslationValue(mayStillStart, 'en') ? mayStillStart
             : ACTION_SUMMARY_KEYS[actionId as keyof typeof ACTION_SUMMARY_KEYS];
         if (source === getTranslationValue(key, 'en')) return t(key);
     }
