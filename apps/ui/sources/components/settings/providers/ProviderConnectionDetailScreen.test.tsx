@@ -711,7 +711,7 @@ describe('ProviderConnectionDetailScreen', () => {
             probeObservationIdentity: ProviderProbeObservationIdentityV1Schema.parse('probe-observation:v1:gateway-custody'),
             deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null },
             gatewayPlacement: saved.gatewayPlacement,
-            // The connection is enabled on its hub, not the machine inspected by this page.
+            // On for the Account, so also on the machine inspected by this page; it runs on its hub.
             grants: { accountEnabled: true, enabledMachineIds: ['machine-b'], accountState: 'valid',
                 machineState: 'absent', effectiveState: 'absent' },
             managedLocalOption: { targetMachineId: 'machine-a', connectedAccountPurposes: [{ purpose: 'upstream',
@@ -773,7 +773,7 @@ describe('ProviderConnectionDetailScreen', () => {
         vi.mocked(Modal.show).mock.calls.at(-1)?.[0].onRequestClose?.();
         await flushHookEffects();
         expect(screen.findByTestId('provider-connection-enabled')?.props).toMatchObject({
-            value: false, accessibilityLabel: 'settingsProvidersCollection.onMachine(machine=Mac)',
+            value: true, accessibilityLabel: 'settings.account',
         });
         await waitForHomeGovernance(() => expect(providerHarness.state.requests.some(request =>
             request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE
@@ -958,13 +958,13 @@ describe('ProviderConnectionDetailScreen', () => {
         await account.home.selectHomes([account.serverId]);
         await account.selectMachine(account.serverId, 'machine-a');
         if (guest) recordMachineRequestFailed({ serverId: account.serverId, accountId, machineId: 'machine-a' });
-        // Admitted for the Account, but enabled on no machine: it runs nowhere yet.
+        // On nowhere yet: the header turns it on for the selected Machine alone.
         state.connection = createProviderConnectionViewFixture({ connectionId: saved.id,
             contributionKey: saved.source.kind === 'contribution' ? saved.source.contributionKey : null,
             revision: saved.revision, displayName: saved.displayName, displayNameMode: saved.displayNameMode, role: saved.role,
             deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null },
             gatewayPlacement: saved.gatewayPlacement,
-            grants: { accountEnabled: true, enabledMachineIds: [], accountState: 'valid',
+            grants: { accountEnabled: false, enabledMachineIds: [], accountState: 'absent',
                 machineState: 'absent', effectiveState: 'absent' },
             managedLocalOption: { targetMachineId: 'machine-a', connectedAccountPurposes: [{ purpose: 'upstream',
                 service: { pluginId: 'happier.connected-account.openai', localId: 'openai' }, required: false }] },
@@ -1025,7 +1025,9 @@ describe('ProviderConnectionDetailScreen', () => {
         }
     });
 
-    it.each(['machine-a', null] as const)('turns a gateway off with the displayed scope (%s)', async selectedMachineId => {
+    // The Account's yes holds on every one of the person's own Machines, so there its switch is the Account's.
+    it.each([['machine-a', false], ['machine-a', true], [null, true]] as const)(
+        'turns a gateway off with the displayed scope (selected %s, on for the Account: %s)', async (selectedMachineId, accountOn) => {
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         const connectionId = 'pc_gateway';
         let catalog = ProviderConnectionsCatalogV1Schema.parse({
@@ -1048,10 +1050,10 @@ describe('ProviderConnectionDetailScreen', () => {
             readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
             writeCatalog: async (input) => { catalog = input.catalog; return { status: 'updated' }; },
         });
-        expect(await execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
+        if (accountOn) expect(await execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
             action: 'setEnabled', connectionId, scope: 'account', enabled: true,
         }), {})).toMatchObject({ ok: true });
-        await account.restore({ accountId: `account-gateway-off-${selectedMachineId}`, catalog,
+        await account.restore({ accountId: `account-gateway-off-${selectedMachineId}-${accountOn}`, catalog,
             machines: selectedMachineId ? machines : [], waivedActions: ['providers.connections.enabled.set'] });
         await account.home.selectHomes([account.serverId]);
         await account.selectMachine(account.serverId, selectedMachineId);
@@ -1061,16 +1063,24 @@ describe('ProviderConnectionDetailScreen', () => {
             revision: saved.revision, displayName: saved.displayName, displayNameMode: saved.displayNameMode, role: saved.role,
             deployment: { kind: 'managedLocal', targetMachineId: 'machine-b', effects: null },
             gatewayPlacement: saved.gatewayPlacement,
-            grants: { accountEnabled: true, enabledMachineIds: ['machine-a', 'machine-b'], accountState: 'valid',
+            grants: { accountEnabled: accountOn, enabledMachineIds: ['machine-a', 'machine-b'], accountState: accountOn ? 'valid' : 'absent',
                 machineState: 'valid', effectiveState: 'valid' },
         });
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={connectionId} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('provider-connection-enabled')?.props.value).toBe(true));
-        expect(screen.findByTestId('provider-connection-enabled')?.props.accessibilityLabel).toBe(selectedMachineId
-            ? 'settingsProvidersCollection.onMachine(machine=Mac)' : 'settings.account');
+        expect(screen.findByTestId('provider-connection-enabled')?.props.accessibilityLabel).toBe(accountOn
+            ? 'settings.account' : 'settingsProvidersCollection.onMachine(machine=Mac)');
+        if (accountOn && selectedMachineId) {
+            await openAdvanced(screen);
+            await waitForHomeGovernance(() => {
+                const row = screen.findAllByType(Item).find(item => item.props.title === 'Mac');
+                expect(row?.props).toMatchObject({ detail: 'settingsProviders.detail.onForAllMachines' });
+                expect(row?.props.rightElement).toBeUndefined();
+            });
+        }
         const turnOff = async () => { await act(async () => { screen.findByTestId('provider-connection-enabled')?.props.onValueChange(false); }); };
 
-        if (selectedMachineId === null) {
+        if (accountOn) {
             confirm.mockResolvedValueOnce(false);
             await turnOff();
             expect(confirm).toHaveBeenCalledExactlyOnceWith('settingsProvidersCollection.turnOffAccountScope(count=2)', undefined,
@@ -1082,10 +1092,10 @@ describe('ProviderConnectionDetailScreen', () => {
         await turnOff();
 
         await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
-        expect(stored.catalog.accountGrants).toEqual(selectedMachineId ? catalog.accountGrants : []);
-        expect(stored.catalog.machineGrants).toEqual(selectedMachineId
+        expect(stored.catalog.accountGrants).toEqual([]);
+        expect(stored.catalog.machineGrants).toEqual(!accountOn
             ? catalog.machineGrants.filter(grant => grant.machineId !== selectedMachineId) : []);
-        expect(confirm).toHaveBeenCalledTimes(selectedMachineId ? 0 : 1);
+        expect(confirm).toHaveBeenCalledTimes(accountOn ? 1 : 0);
     });
 
     it('explains why a Restricted Machine cannot check the saved connection', async () => {
@@ -1192,11 +1202,23 @@ describe('ProviderConnectionDetailScreen', () => {
         const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
             source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
             role: 'named', displayName: 'Subscriptions', displayNameMode: 'custom',
-            deployment: { kind: 'managedLocal' }, revision: 3, createdAt: 1, updatedAt: 1 });
+            deployment: { kind: 'managedLocal' }, gatewayPlacement: { kind: 'machine', machineId: 'machine-b' }, revision: 3, createdAt: 1, updatedAt: 1 });
         let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] });
+        // On for single computers only: the person's own and a friend's, each for the gateway's present place.
+        const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+        expect(await createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+            readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+            readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+            writeCatalog: async (input) => { catalog = input.catalog; return { status: 'updated' }; },
+        })(parseProviderActionRequestV1('providers.connections.enabled.set', { action: 'setEnabled', connectionId: saved.id,
+            scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
+        const formerGrant = catalog.accountGrants[0]!;
+        catalog = { ...catalog, accountGrants: [], machineGrants: ['machine-a', 'friends-machine'].map(machineId => ({
+            ...formerGrant, machineId, endpointSetFingerprint: 'gateway-endpoints' })) };
         let revision = 1;
         await account.restore({ accountId: `account-gateway-${availability}`, catalog, machines: availability === 'offline'
-            ? [createMachineFixture({ id: 'machine-a', active: false, activeAt: 1 })] : [],
+            ? [createMachineFixture({ id: 'machine-a', active: false, activeAt: 1, access: {
+                custodian: { accountId: 'account-gateway-offline', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })] : [],
             waivedActions: ['providers.connections.update'] });
         await account.home.selectHomes([account.serverId]);
         await account.selectMachine(account.serverId, availability === 'offline' ? 'machine-a' : null);
@@ -1239,6 +1261,9 @@ describe('ProviderConnectionDetailScreen', () => {
         await act(async () => { await controls()!.props.onChangePlacement({ kind: 'sessionMachine' }); });
         await waitForHomeGovernance(() => expect(catalog.connections[0]?.gatewayPlacement).toEqual({ kind: 'sessionMachine' }));
         await waitForHomeGovernance(() => expect(controls()!.props.placement).toEqual({ kind: 'sessionMachine' }));
+        const renewed = (machineId: string) => catalog.machineGrants.find(grant => grant.machineId === machineId)
+            ?.connectionSecurityFingerprint !== formerGrant.connectionSecurityFingerprint;
+        expect([renewed('machine-a'), renewed('friends-machine')]).toEqual([availability === 'offline', false]);
         await act(async () => { await controls()!.props.onChangeHelperModels({ fast: 'private-fast' }); });
         await waitForHomeGovernance(() => expect(catalog.connections[0]?.roleModels).toEqual({ fast: 'private-fast' }));
         expect(providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE)).toEqual([]);

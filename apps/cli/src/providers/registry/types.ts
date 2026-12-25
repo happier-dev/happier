@@ -93,6 +93,8 @@ type ResolvedProviderConnectionRecordBase = Readonly<{
   displayName: string;
   source: ResolvedProviderConnectionSource;
   scope: 'account' | 'machine';
+  /** A gateway on the person's own Machine: their one yes for the Account also counts here. */
+  accountGrantCoversMachine?: true;
   connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1;
   endpointSetFingerprint: string;
   /** Historical expected values exist only for an opaque grant already in the captured settings. */

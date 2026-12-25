@@ -2631,6 +2631,14 @@ Public provider connections can be enabled account-wide. Loopback and private-ne
 
 There is no saved "off for one machine" beside an account-wide grant. `providers.connections.enabled.set` with scope `machine` therefore changes only that machine's own grant; where the account-wide grant is what covers the machine, it changes nothing and refuses with `provider_account_scope_required`. The command line, Agents and the app read that refusal or the machine view's `scope`; none of them decides it again.
 
+In 0.3 development, a managed gateway that is on for the Account is on for every
+one of the person's own machines: creating it was the yes, and no machine asks
+again. Moving it keeps it on for them when the person does it in their own form
+or approves the question about it themselves; a Session that is already running
+goes on. A yes by somebody else, or by voice, leaves it off after the move. A
+machine that belongs to another person never uses the Account's yes: it keeps
+its own question, and a move asks there again.
+
 Locality is derived by the endpoint-safety owner, not selected by the user. A machine grant binds:
 
 - `providerConnectionId`;

@@ -128,6 +128,7 @@ function authorizationForRecord(
     connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1;
     endpointSetFingerprint: string;
     legacyGrantFingerprints?: Readonly<{ connectionSecurityFingerprint: string; endpointSetFingerprint: string }>;
+    accountGrantCoversMachine?: boolean;
   }>,
 ): ResolvedProviderConnectionAuthorization {
   const resolution = resolveProviderGrantV1(settings, {
@@ -137,6 +138,7 @@ function authorizationForRecord(
     connectionSecurityFingerprint: record.connectionSecurityFingerprint,
     endpointSetFingerprint: record.endpointSetFingerprint,
     ...(record.legacyGrantFingerprints ? { legacyGrantFingerprints: record.legacyGrantFingerprints } : {}),
+    ...(record.accountGrantCoversMachine ? { accountGrantCoversMachine: true } : {}),
   });
   if (!resolution.authorized) {
     switch (resolution.errorCode) {
@@ -331,6 +333,8 @@ function resolveProviderConnectionFromSettings(
       deployment: resolvedManagedDeployment,
       endpoints: [] as const,
       scope: 'machine' as const,
+      // Each Machine runs its own gateway, but the yes given when it was created holds on all of the person's own.
+      ...(input.requiresMachineGrant ? {} : { accountGrantCoversMachine: true as const }),
       ...fingerprints,
     };
     return {

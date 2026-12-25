@@ -609,9 +609,8 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       const connection = resolveProviderConnectionForMachine({ connectionId: 'run-gateway', machineId: fixture.machineId,
         providerSettings: base, registry: fixture.contributes, dnsEvidenceByEndpointUrl: new Map() });
       if (connection.status !== 'resolved') throw new Error('Expected gateway connection');
-      const settings = ProviderSettingsV1Schema.parse({ ...base,
-        accountGrants: [{ v: 1, connectionId: 'run-gateway', confirmedAt: 1,
-          connectionSecurityFingerprint: connection.record.connectionSecurityFingerprint }],
+      // On for the hub alone, so the peer still asks; an Account's one yes is ownComputersJourney's case.
+      const settings = ProviderSettingsV1Schema.parse({ ...base, accountGrants: [],
         machineGrants: [{ v: 1, connectionId: 'run-gateway', machineId: fixture.machineId, confirmedAt: 1,
           connectionSecurityFingerprint: connection.record.connectionSecurityFingerprint,
           endpointSetFingerprint: connection.record.endpointSetFingerprint }],

@@ -1,6 +1,5 @@
 import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { ProviderSettingsV1Schema } from '@happier-dev/protocol/providers/settings/v1';
-import { createProviderMachineGrantFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import type { ProviderRuntimeBindingBasisV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 
 export type RetainedManagedProviderAuthorizationCurrentnessCheck = Readonly<{
@@ -52,8 +51,9 @@ export function createRetainedManagedProviderAuthorizationCurrentness(input: Rea
  * their existing owners during retained invocation reconstruction.
  *
  * Current Q is deliberately absent: replacing or removing Q cannot redefine an
- * adopted P's immutable declaration. Revoking the connection or its exact
- * machine grant still fences P immediately through this settings owner.
+ * adopted P's immutable declaration. Turning the connection off here or for the
+ * Account still fences P immediately; a grant its owner renewed, as a move of the
+ * gateway does, keeps the running Session on P.
  */
 export function isRetainedManagedProviderSettingsGrantCurrent(input: Readonly<{
   machineId: string;
@@ -83,14 +83,6 @@ export function isRetainedManagedProviderSettingsGrantCurrent(input: Readonly<{
     || connection.source.contributionKey !== basis.data.contributionKey
   ) return false;
 
-  const expected = basis.data.credentialAuthorization;
-  // The canonical grant fingerprint binds the exact stored row, including its
-  // legacy/new connection identity. The runtime's current projection may be V2.
-  const grant = settings.data.machineGrants.find((candidate) => (
-    candidate.machineId === machineId
-    && candidate.connectionId === basis.data.connectionId
-  ));
-  return grant !== undefined
-    && createProviderMachineGrantFingerprintV1(grant)
-      === expected.grantFingerprint;
+  return settings.data.accountGrants.some(grant => grant.connectionId === basis.data.connectionId)
+    || settings.data.machineGrants.some(grant => grant.machineId === machineId && grant.connectionId === basis.data.connectionId);
 }

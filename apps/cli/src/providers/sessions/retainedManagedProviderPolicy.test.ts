@@ -107,6 +107,11 @@ describe('retained managed Provider settings/grant policy', () => {
     })).toBe(true);
   });
 
+  it('keeps a running Session authorized when its owner renewed the grant, as a move of the gateway does', () => {
+    expect(isRetainedManagedProviderSettingsGrantCurrent({ machineId, runtimeBindingBasis, providerSettings: settings({
+      machineGrants: [{ ...machineGrant, connectionSecurityFingerprint: 'connection-security:v1:changed' }] }) })).toBe(true);
+  });
+
   it.each([
     {
       label: 'connection removal',
@@ -136,16 +141,6 @@ describe('retained managed Provider settings/grant policy', () => {
     {
       label: 'grant removal',
       providerSettings: settings({ machineGrants: [] }),
-    },
-    {
-      label: 'grant security drift',
-      providerSettings: settings({
-        machineGrants: [{
-          ...machineGrant,
-          connectionSecurityFingerprint:
-            'connection-security:v1:changed',
-        }],
-      }),
     },
   ])('fails closed for $label without consulting current Q', ({ providerSettings }) => {
     expect(isRetainedManagedProviderSettingsGrantCurrent({

@@ -15,6 +15,7 @@ import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverSc
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { readOwnMachines } from '@/sync/store/domains/machines/ownMachines';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { readUiOwnedSessionForAction } from './botTemplateActionDeps';
 import { createUiAccountProviderUsage } from '@/providers/actions/accountProviderUsage';
@@ -106,6 +107,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         probe: request => withActionAccountRequestSignal(account, request.signal,
           signal => usage.probe({ ...request, signal })),
         now: Date.now,
+        isOwnMachine: id => readOwnMachines(account).some(machine => machine.id === id),
       });
       return execute(request, context, machineGrant);
     },

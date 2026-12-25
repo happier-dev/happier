@@ -267,6 +267,8 @@ export function resolveProviderGrantV1(
     scope: 'account' | 'machine';
     connectionId: string;
     machineId: string;
+    /** On the Account's own Machine a connection without an address of its own is covered by the Account's one yes. */
+    accountGrantCoversMachine?: boolean;
   }>,
 ): ProviderGrantResolutionV1 {
   const connectionId = ProviderConnectionIdSchema.parse(input.connectionId);
@@ -279,10 +281,14 @@ export function resolveProviderGrantV1(
   const machineId = ProviderMachineIdSchema.parse(input.machineId);
   const grant = settings.machineGrants.find((candidate) =>
     candidate.connectionId === connectionId && candidate.machineId === machineId);
-  if (!grant) return { state: 'absent', authorized: false, errorCode: 'provider_not_enabled_on_machine' };
+  const accountGrant = input.accountGrantCoversMachine
+    ? settings.accountGrants.find(candidate => candidate.connectionId === connectionId) : undefined;
+  if (!grant) return accountGrant ? resolveProviderAccountGrantV1(accountGrant, input) : { state: 'absent', authorized: false, errorCode: 'provider_not_enabled_on_machine' };
   const expected = selectProviderSecurityFingerprintProjectionV1(grant.connectionSecurityFingerprint, input);
   if (grant.connectionSecurityFingerprint !== expected.connectionSecurityFingerprint
     || grant.endpointSetFingerprint !== expected.endpointSetFingerprint) {
+    const byAccount = accountGrant && resolveProviderAccountGrantV1(accountGrant, input);
+    if (byAccount?.authorized) return byAccount;
     return { state: 'stale', authorized: false, errorCode: 'provider_machine_grant_stale' };
   }
   return { state: 'valid', authorized: true, grantKind: 'machine' };

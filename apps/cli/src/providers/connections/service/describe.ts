@@ -235,6 +235,7 @@ export async function describeProviderConnections(
             machineId: input.machineId,
             connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
             endpointSetFingerprint: resolved.record.endpointSetFingerprint,
+            ...(resolved.record.accountGrantCoversMachine ? { accountGrantCoversMachine: true } : {}),
             ...(resolved.record.legacyGrantFingerprints ? { legacyGrantFingerprints: resolved.record.legacyGrantFingerprints } : {}),
           })
         : null;

@@ -1387,6 +1387,8 @@ export type ActionExecutorContext = Readonly<{
     personDecision?: true;
     /** The address change the connection's own owner read and approved in this question. */
     approvedProviderAddress?: import('../../providers/connections/endpointPolicyReviewV1.js').ShownProviderAddressChangeV1;
+    /** The gateway's own owner approved in this question where it runs. */
+    approvedGatewayMove?: true;
     /** The validated grant approval retains its original publisher custody. */
     pluginPermissionGrantCallerMaterializationV1?: PluginMachineMaterializationRefV1;
     origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;

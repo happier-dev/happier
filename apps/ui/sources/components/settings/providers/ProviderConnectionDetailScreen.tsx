@@ -1076,7 +1076,9 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         : null;
     const connectionEnabled = gateway ? !gatewayOff : presentation.enabled;
     const gatewayHeader = gateway !== null || gatewayArriving;
-    const headerMachineId = gatewayHeader || connection.scope === 'machine' ? selectedMachineId : null;
+    // A gateway that is on for the Account is on for every one of the person's own machines, not for the selected one alone.
+    const headerMachineId = gatewayHeader ? accountGrantValid ? null : selectedMachineId
+        : connection.scope === 'machine' ? selectedMachineId : null;
     const headerEnabled = headerMachineId
         ? connection.grants.enabledMachineIds.includes(headerMachineId)
         : gatewayHeader ? accountGrantValid : connectionEnabled;
@@ -1823,10 +1825,11 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                 const machineView = machineViewState?.connection ?? null;
                                 const granted = machineViewState?.status === 'success'
                                     && machineView?.grants.machineState === 'valid';
-                                // The machine resolved an address that is on or off for all machines together: it has no switch of its own here.
-                                const sharedAccess = machineView?.scope === 'account'
-                                    && machineView.authorizationError?.code !== 'provider_not_enabled_on_machine'
-                                    ? machineView.authorized ? t('settingsProviders.detail.onForAllMachines') : t('common.off') : undefined;
+                                // On or off for all machines together (a public address, a gateway that is on for the Account): no switch of its own here.
+                                const gatewayOnForAccount = gateway !== null && machineView?.grants.accountState === 'valid';
+                                const sharedAccess = (machineView?.scope === 'account' || gatewayOnForAccount)
+                                    && machineView?.authorizationError?.code !== 'provider_not_enabled_on_machine'
+                                    ? machineView?.authorized || gatewayOnForAccount ? t('settingsProviders.detail.onForAllMachines') : t('common.off') : undefined;
                                 const machineEndpoint = machineView?.endpoints
                                     .flatMap((endpoint) => endpoint.baseUrl ? [endpoint.baseUrl] : [])
                                     .join(' · ');

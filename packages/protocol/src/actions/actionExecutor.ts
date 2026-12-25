@@ -2925,10 +2925,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return await persistExecutionFailure(request, { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false });
     }
     // Only the owner's own reading of the question counts: not another person's yes, and not one given by voice.
-    const approvedProviderAddress = actionId === 'providers.connections.endpoint.set' && request.v === 2 && !request.requesterConfirmation
+    const approvedByOwner = request.v === 2 && !request.requesterConfirmation
       && request.decision?.kind === 'approve' && request.decision.authority === 'present_user' && !request.decision.decidedVia
-      && origin?.success && origin.data.accountId && request.decision.decidingAccountId === origin.data.accountId
+      && origin?.success === true && Boolean(origin.data.accountId) && request.decision.decidingAccountId === origin.data.accountId;
+    const approvedProviderAddress = approvedByOwner && actionId === 'providers.connections.endpoint.set'
       ? readShownProviderAddressChangeV1(request.preview) : null;
+    const approvedGatewayMove = approvedByOwner && actionId === 'providers.connections.update'
+      && readRecord(request.actionArgs).gatewayPlacement !== undefined;
     const repositoryWorkflowReview = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
       ? readRecord(readRecord(request.preview).hostReviewedContent).repositoryWorkflowReview : undefined;
     // The effect retains the original Agent or MCP caller. Only the exact
@@ -3132,6 +3135,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           } : {}),
           ...(approvedPluginInstallReview ? { pluginInstallReview: approvedPluginInstallReview } : {}),
           ...(approvedProviderAddress ? { approvedProviderAddress } : {}),
+          ...(approvedGatewayMove ? { approvedGatewayMove: true as const } : {}),
           ...(actionId === USAGE_COACH_APPLY_ACTION_ID ? { usageCoachRemedy: readRecord(request.preview).usageCoachRemedy } : {}),
           ...(origin.data.pluginPermissionGrantCallerMaterializationV1 ? {
             pluginPermissionGrantCallerMaterializationV1: origin.data.pluginPermissionGrantCallerMaterializationV1,

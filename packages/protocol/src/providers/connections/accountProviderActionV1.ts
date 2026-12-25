@@ -184,8 +184,7 @@ function machineGrantCovers(connection: ProviderConnectionV1, source: NonNullabl
 /** One Machine has no "off" of its own while the consent for all Machines covers its address; mirrors the Machine's own choice of scope. */
 function accountConsentCoversMachine(connection: ProviderConnectionV1, source: ReturnType<typeof sourceFor>,
   accountGrant: ProviderAccountGrantV1 | undefined, machineId: string): boolean {
-  return connection.deployment.kind === 'external' && source !== null
-    && resolveAccountConnectionGrant(connection, source, accountGrant).state === 'valid'
+  return source !== null && resolveAccountConnectionGrant(connection, source, accountGrant).state === 'valid'
     && !readOwnRecordValue(connection.endpointOverridesByMachineId, machineId)?.length
     && accountEndpoints(connection, source).every(endpoint => endpoint.baseUrl === null
       || classifyProviderEndpointSyntaxScope(endpoint.baseUrl) === 'account');
@@ -224,8 +223,7 @@ export function findAccountProviderConnectionForAgentV1(input: Readonly<{
     const accountGrant = catalog.accountGrants.find(grant => grant.connectionId === connection.id);
     if (!catalog.machineGrants.some(grant => grant.connectionId === connection.id && grant.machineId === machineId
       && machineGrantCovers(connection, source, grant))
-      && (input.machineIsShared || !(managed ? resolveAccountConnectionGrant(connection, source, accountGrant).authorized
-        : accountConsentCoversMachine(connection, source, accountGrant, machineId)))) return false;
+      && (input.machineIsShared || !accountConsentCoversMachine(connection, source, accountGrant, machineId))) return false;
     const slots = readOwnRecordValue(catalog.secretBindingsByConnectionId, connection.id);
     const isBound = (slotId: string) => resolveSavedSecretSlotBindingIdV1(slots, machineId, slotId) !== null;
     if (definition.credential?.required && !isBound(definition.credential.slotId)) return false;
@@ -368,6 +366,8 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
   probe?(request: AccountProviderProbeReadV1): Promise<AccountProviderProbeObservation>;
   readAgentProviderRequirements?(agentTargetKey: string): AgentProviderRequirementsV1 | null | Promise<AgentProviderRequirementsV1 | null>;
   now(): number;
+  /** Whether the Account holds this Machine itself. A host that can't tell keeps no Machine's own grant through a gateway's move. */
+  isOwnMachine?(machineId: string): boolean;
 }>): (request: ProviderActionRequestV1, context: ActionExecutorContext,
   /** What another person's Machine resolved for this enable. Only the Account's own device saves it. */
   machineGrant?: ProviderMachineGrantV1) => Promise<ActionExecuteResult> {
@@ -415,9 +415,9 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
      * stays on where it was on. Everybody else's change turns it off.
      */
     const keepOnAfterOwnChange = (previous: ProviderConnectionV1, previousSource: NonNullable<ReturnType<typeof sourceFor>>,
-      grants: Pick<ProviderSettingsV1, 'accountGrants' | 'machineGrants'>, connection: ProviderConnectionV1) => {
-      const asked = context.approvedActionReplay;
-      if (asked?.artifactId ? !asked.approvedProviderAddress : !isPresentUserHostInvocation(context)) return;
+      grants: Pick<ProviderSettingsV1, 'accountGrants' | 'machineGrants'>, connection: ProviderConnectionV1,
+      approvedByOwner = Boolean(context.approvedActionReplay?.approvedProviderAddress)) => {
+      if (context.approvedActionReplay?.artifactId ? !approvedByOwner : !isPresentUserHostInvocation(context)) return;
       const source = requireSource(connection);
       // A Team share names the connection as one computer reads it: with that computer's own address, where it has one.
       for (const machineId of [undefined, ...Object.keys(previous.endpointOverridesByMachineId ?? {}), ...Object.keys(connection.endpointOverridesByMachineId ?? {})]) {
@@ -428,7 +428,8 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           if (!movedFingerprints.has(former)) movedFingerprints.set(former, next);
         }
       }
-      if (securityFingerprint(previous, previousSource) !== securityFingerprint(connection, source) && accountEndpointsAreReady(connection, source)
+      if (securityFingerprint(previous, previousSource) !== securityFingerprint(connection, source)
+        && (connection.deployment.kind === 'managedLocal' || accountEndpointsAreReady(connection, source))
         && resolveAccountConnectionGrant(previous, previousSource, grants.accountGrants.find(grant => grant.connectionId === previous.id)).state === 'valid') {
         enable(connection, true);
       }
@@ -499,6 +500,11 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           accountGrants: securityChanged() ? settings.accountGrants.filter(grant => grant.connectionId !== connection.id) : settings.accountGrants,
           machineGrants: settings.machineGrants.filter(grant => grant.connectionId !== connection.id || !securityChanged(grant.machineId)) };
         if (!changedMode) keepOnAfterOwnChange(previous, source, grants, connection);
+      } else if (source && !changedMode && input.gatewayPlacement !== undefined) {
+        // Where a gateway runs is part of the yes for it. Another person's Machine agreed to the former place only, so it is asked again.
+        keepOnAfterOwnChange(previous, source, { ...settings,
+          machineGrants: settings.machineGrants.filter(grant => host.isOwnMachine?.(grant.machineId)) }, connection,
+          context.approvedActionReplay?.approvedGatewayMove);
       }
       if (changedMode) { const bindings = { ...settings.secretBindingsByConnectionId }; delete bindings[connection.id];
         settings = { ...settings, secretBindingsByConnectionId: bindings, accountGrants: settings.accountGrants.filter(grant => grant.connectionId !== connection.id),
