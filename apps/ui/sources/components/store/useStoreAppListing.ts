@@ -22,6 +22,7 @@ import type { StoreDemand } from './catalog/storeKinds';
 import { readDeploymentFailureRecovery } from '@/components/projects/deployments/deploymentPresentation';
 import { readStoreAppTemplateRef } from './presets/storePresetDoor';
 import { appListingImageTag } from './catalog/storeAppListingFacts';
+import { createActionApprovalContinuation, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
 function recoveryForPartial(progress: DeploymentPartialResult): DeploymentEnvironmentTabV1 | 'deploy' {
     return progress.phase === 'deploy'
@@ -39,7 +40,11 @@ export type StoreAppCreateChoices = Readonly<Pick<StoreAppCreateEnvironment, 'na
 export type StoreAppCreatedIdentity = Readonly<{ projectSourceId: string; environmentId: string; tab?: DeploymentEnvironmentTabV1 }>;
 type StoreAppApplied = Extract<ReturnType<typeof DeploymentTemplateInstantiateResultV1Schema.parse>, { kind: 'applied' }>;
 export type StoreAppCreateFailure = ActionExecuteFailure & Readonly<{ progress?: DeploymentPartialResult; recovery?: DeploymentEnvironmentTabV1 | 'deploy'; created?: StoreAppApplied }>;
-export type StoreAppCreateOutcome = StoreAppCreatedIdentity | StoreAppCreateFailure | ActionApprovalRequestCreatedResult;
+export type StoreAppCreateSettlement = StoreAppCreatedIdentity | StoreAppCreateFailure;
+type StoreAppCreateApproval = ActionApprovalRequestCreatedResult & Readonly<{
+    continueWith: (onSettled: (outcome: StoreAppCreateSettlement) => void) => ActionApprovalContinuation;
+}>;
+export type StoreAppCreateOutcome = StoreAppCreateSettlement | StoreAppCreateApproval;
 type NativeRead = ReturnType<typeof useRegistryItem>;
 type ReadFacts = Pick<NativeRead, 'loading' | 'stale' | 'error' | 'status' | 'refresh'>;
 type ReviewPayload = Extract<RegistryItemPayloadV1, { kind: 'app'; state: 'needs_review' }>;
@@ -71,13 +76,15 @@ export function useStoreAppListing(input: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     demand: StoreDemand;
     installMachineId?: string | null;
+    appMappingCorrection?: RegistryAppMappingV1;
 }>): StoreAppListingState {
     const selectionKey = JSON.stringify([input.lifetime.scope.serverId, input.lifetime.scope.accountId,
         input.selection.sourceId, input.selection.itemId, input.selection.version]);
     const [correction, setCorrection] = React.useState<{ selectionKey: string; value: RegistryAppMappingV1; version: string } | null>(null);
-    const appMappingCorrection = correction?.selectionKey === selectionKey ? correction.value : undefined;
+    const selectedCorrection = correction?.selectionKey === selectionKey ? correction : null;
+    const appMappingCorrection = selectedCorrection?.value ?? input.appMappingCorrection;
     const read = useRegistryItem({ kind: 'app', sourceId: input.selection.sourceId,
-        itemId: input.selection.itemId, version: appMappingCorrection ? correction?.version : input.selection.version, ...(appMappingCorrection ? { appMappingCorrection } : {}) }, input.demand.presented, { installMachineId: input.installMachineId, scope: input.lifetime.scope });
+        itemId: input.selection.itemId, version: selectedCorrection?.version ?? input.selection.version, ...(appMappingCorrection ? { appMappingCorrection } : {}) }, input.demand.presented, { installMachineId: input.installMachineId, scope: input.lifetime.scope });
     const prepareCatalogApp = useCatalogAppPreparation(input.lifetime);
     // Equal choices on the same prepared review retry the latest attempt, including after a read refresh.
     // A new preparation or changed choices starts another attempt; nothing is persisted.
@@ -140,7 +147,7 @@ export function useStoreAppListing(input: Readonly<{
                     attempt.current = currentAttempt;
                 }
                 const selectedAttempt = currentAttempt;
-                const resolveCreated = async (created: StoreAppApplied): Promise<StoreAppCreateOutcome> => {
+                const resolveCreated = async (created: StoreAppApplied): Promise<StoreAppCreateSettlement> => {
                     // Creation is already acknowledged. A failed Source lookup must never replay it.
                     const read = await execute('deployments.environments.get', {
                         serverId: input.lifetime.scope.serverId, environmentId: created.environmentId,
@@ -218,24 +225,35 @@ export function useStoreAppListing(input: Readonly<{
                         deploy: { requestKey: randomUUID() },
                     };
                 }
+                const settleInstall = async (output: unknown): Promise<StoreAppCreateSettlement> => {
+                    const applied = DeploymentTemplateInstantiateResultV1Schema.safeParse(output).data;
+                    if (applied?.kind === 'partial') return retainFailure({ ok: false,
+                        errorCode: applied.errorCode, error: applied.errorCode, details: applied });
+                    // Store installs always deploy into a stored definition.
+                    if (applied?.kind !== 'applied') return { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
+                    if (installedProjectSourceId !== undefined) return { projectSourceId: installedProjectSourceId, environmentId: applied.environmentId };
+                    selectedAttempt.applied = applied;
+                    return resolveCreated(applied);
+                };
                 const result = await execute.confirmed(DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, installInput, {
                     surface: 'ui', serverId: input.lifetime.scope.serverId,
                     expectedAccountId: input.lifetime.scope.accountId, signal,
                 });
                 if (!result.ok) return retainFailure(result);
-                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
-                if (approval.success) return approval.data;
-                const applied = DeploymentTemplateInstantiateResultV1Schema.safeParse(result.result);
-                // Store installs always deploy into a stored definition; a repository pull request result is not a valid answer.
-                if (!applied.success) return { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
-                if (applied.data.kind === 'partial') return retainFailure({ ok: false,
-                    errorCode: applied.data.errorCode, error: applied.data.errorCode, details: applied.data });
-                if (applied.data.kind !== 'applied') return {
-                    ok: false, errorCode: 'invalid_response', error: 'invalid_response',
+                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result).data;
+                if (approval) return {
+                    ...approval,
+                    continueWith: onSettled => createActionApprovalContinuation({
+                        artifactId: approval.artifactId,
+                        actionId: DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
+                        scope: input.lifetime.scope,
+                        expectedInput: installInput,
+                        signal,
+                        onSucceeded: async output => onSettled(await settleInstall(output)),
+                        onFailed: (errorCode, failure) => onSettled(retainFailure(failure ?? { ok: false, errorCode, error: errorCode })),
+                    }),
                 };
-                if (installedProjectSourceId !== undefined) return { projectSourceId: installedProjectSourceId, environmentId: applied.data.environmentId };
-                selectedAttempt.applied = applied.data;
-                return resolveCreated(applied.data);
+                return settleInstall(result.result);
             },
             environmentHref: (identity: StoreAppCreatedIdentity) =>
                 buildDeploymentEnvironmentHref({ ...identity, serverId: input.lifetime.scope.serverId }),

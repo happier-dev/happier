@@ -91,7 +91,7 @@ afterEach(standardCleanup);
 
 let sequence = 0;
 async function createFixture(extraDomains: ReadonlyArray<{ key: string; required: boolean }> = [],
-  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; editorialCategory?: boolean;
+  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; editorialCategory?: boolean; mappingReview?: boolean; executedApproval?: boolean;
     /** The catalog needs the person's token, and `second-target` is a computer somebody else shared with them. */
     privateSourceBesideFriend?: boolean }> = {}) {
   const serverUrl = `https://store-app-presenter-${++sequence}.test`;
@@ -138,9 +138,13 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     variables: options.templateInputs ? [
       { key: 'APP_USER', label: 'App user', required: true, valueKind: 'string', secret: false, sites: [] },
       { key: 'INTERNAL_APP_REGION', label: 'INTERNAL_APP_REGION', required: false, valueKind: 'string', secret: false, sites: [] },
-    ] : [],
+    ] : options.mappingReview
+      ? [{ key: 'DB_PASSWORD', label: 'Password', required: true, valueKind: 'string', secret: true, sites: [] }]
+      : [],
     ...(options.templateInputs ? { companions: [{ id: 'sidecar', title: 'Add sidecar', services: ['sidecar'] }] } : {}),
-    generatedSecrets: [],
+    generatedSecrets: options.mappingReview
+      ? [{ key: 'DB_PASSWORD', purpose: 'database', label: 'Password', profile: { kind: 'base64url-32-bytes' } }]
+      : [],
     domains: options.domains ?? [
       {
         key: 'web',
@@ -244,7 +248,9 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
       body: {
         schemaVersion: 1,
         apps: [
-          { itemId: 'uptime-kuma', app },
+          { itemId: 'uptime-kuma', app: options.mappingReview
+            ? { ...app, generatedSecrets: [{ ...app.generatedSecrets[0], profile: { kind: 'author-code' } }] }
+            : app },
           { itemId: 'needs-review', app, unsupported: true },
         ],
       },
@@ -361,6 +367,27 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
         return preview;
       }
       creations.push(input as Record<string, unknown>);
+      const applied = DeploymentTemplateInstantiateResultV1Schema.parse({ kind: 'applied', environmentId: 'status-page', revision: 1,
+        targetLinkId: 'target-link', savedSecrets: [],
+        definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` } });
+      if (options.executedApproval) {
+        const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+        const { buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+        const { settleApprovalRequestReplayInputs } = await import('@happier-dev/protocol/approvals/approvalRequestTransition');
+        const actionId = 'deployments.templates.instantiate';
+        const executing = ApprovalRequestV2Schema.parse({
+          v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'system' },
+          requestedSurface: 'ui', actionId, actionArgs: input, summary: 'Install App',
+          executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
+            serverId, serverIdentityId: account.serverIdentityId ?? undefined, accountId: account.accountId, actionId, requestId: 'app-install' },
+          decision: { kind: 'approve', decidedAtMs: 2 },
+        });
+        const execution = { ok: true, executedAtMs: 3, result: applied } as const;
+        const request = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(executing, execution),
+          status: 'executed', updatedAtMs: 3, execution });
+        const artifactId = await account.createArtifact(buildApprovalRequestArtifactHeaderV1(request), JSON.stringify(request));
+        return { kind: 'approval_request_created', artifactId, actionId };
+      }
       return createMode.value === 'domainRouteRequired'
             ? { ok: false, errorCode: 'template_domain_route_required', error: 'template_domain_route_required' }
             : createMode.value === 'needsReview'
@@ -371,9 +398,7 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
             ? { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' }
             : createMode.value === 'approval'
               ? { kind: 'approval_request_created', artifactId: 'create-approval', actionId: 'deployments.templates.instantiate' }
-              : DeploymentTemplateInstantiateResultV1Schema.parse({ kind: 'applied', environmentId: 'status-page', revision: 1,
-                targetLinkId: 'target-link', savedSecrets: [],
-                definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` } });
+              : applied;
   };
   const readTemplateHostResult = async (input: unknown) => {
     const response = await templateHost(input);
@@ -515,6 +540,7 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     sourceId,
     account,
     lifetime,
+    app,
     preparations,
     creations,
     receiverOutcomes,
@@ -683,6 +709,62 @@ it.each(['applied', 'domain-failure', 'lost-root-reply'] as const)('retains a co
     await review?.unmount();
     await listing.unmount();
     operationTransport?.mockRestore();
+    await fixture.dispose();
+  }
+});
+
+it.each(['corrected mapping', 'executed approval'] as const)('opens the installed Environment from the Store modal with $0', async scenario => {
+  const { showStoreAppPreparation } = await import('./StoreAppPreparation');
+  const { Modal } = await import('@/modal');
+  const show = vi.mocked(Modal.show);
+  const fixture = await createFixture([], { mappingReview: scenario === 'corrected mapping', executedApproval: scenario === 'executed approval' });
+  const correction = { document: JSON.stringify(fixture.app) };
+  let listing: ReturnType<typeof useStoreAppListing> | undefined;
+  function Listing() {
+    listing = useStoreAppListing({ selection: { sourceId: fixture.sourceId, itemId: 'uptime-kuma' },
+      lifetime: fixture.lifetime, demand: { presented: true } });
+    return null;
+  }
+  const screen = await renderScreen(<Listing />);
+  let review: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  const closed = vi.fn();
+  try {
+    if (scenario === 'corrected mapping') {
+      await waitForHomeGovernance(() => expect(listing?.kind).toBe('needs_review'));
+      const unresolved = listing;
+      if (unresolved?.kind !== 'needs_review') throw new Error('Expected the invalid App mapping');
+      await act(() => unresolved.correctMappings(correction));
+    }
+    await waitForHomeGovernance(() => expect(listing?.kind).toBe('ready'));
+    if (listing?.kind !== 'ready') throw new Error('Expected an installable App');
+    const ready = listing;
+    await act(() => { showStoreAppPreparation({ ready, lifetime: fixture.lifetime, name: 'Uptime Kuma' }); });
+    const config = show.mock.calls.at(-1)![0];
+    const Component = config.component;
+    review = await renderScreen(<Component {...config.props} onClose={closed} />);
+    await waitForHomeGovernance(() => expect(hasProjectChoice(review!, 'storefront')).toBe(true));
+    await chooseMachine(review, 'target');
+    await chooseProject(review, 'storefront');
+    await nameIt(review);
+    await review.pressByTestIdAsync('store.app.prepare.review');
+    await waitForHomeGovernance(() => expect(review!.findHostByTestId('store.app.prepare.confirm')).toBeTruthy());
+    await review.pressByTestIdAsync('store.app.prepare.confirm');
+    await waitForHomeGovernance(() => expect(fixture.creations).toHaveLength(1));
+    await waitForHomeGovernance(() => {
+      const refusal = review!.findAllByTestId('store.app.prepare.refused')
+        .find(node => typeof node.props.diagnosticCode === 'string');
+      expect(refusal?.props.diagnosticCode).toBeUndefined();
+      expect(closed).toHaveBeenCalledOnce();
+    });
+    expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('deploymentEnvironment=status-page'));
+    expect(fixture.creations).toHaveLength(1);
+    if (scenario === 'corrected mapping') {
+      expect(fixture.preparations[0]).toMatchObject({ templateRef: ready.templateRef, appMappingCorrection: correction });
+      expect(fixture.creations[0]).toMatchObject({ templateRef: ready.templateRef, appMappingCorrection: correction });
+    }
+  } finally {
+    await review?.unmount();
+    await screen.unmount();
     await fixture.dispose();
   }
 });

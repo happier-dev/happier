@@ -46,6 +46,7 @@ import type {
   StoreAppListingState,
   StoreAppListingSelection,
   StoreAppPreparationInput,
+  StoreAppCreateSettlement,
 } from './useStoreAppListing';
 import { useStoreAppListing } from './useStoreAppListing';
 import { createStoreAppPreparationState, type StoreAppPreparationStore } from './storeAppPreparationState';
@@ -100,7 +101,8 @@ function StoreAppPreparationModal(
     ...(initialReady.item.summary.version ? { version: initialReady.item.summary.version } : {}),
   } : props.selection;
   const installMachineId = useStore(reviewState, state => state.machineId);
-  const listing = useStoreAppListing({ selection, lifetime, demand: { presented: true }, installMachineId });
+  const listing = useStoreAppListing({ selection, lifetime, demand: { presented: true }, installMachineId,
+    appMappingCorrection: initialReady?.appMappingCorrection });
   return <>
     <PluginSurfaceProjectionDemand accountScope={lifetime.scope} presents="allInstallations"
       sections={REGISTRY_SOURCE_PROJECTION_SECTIONS} />
@@ -219,6 +221,18 @@ export function StoreAppPreparationReview(
     reviewState,
   ]);
 
+  const finishCreate = React.useCallback((outcome: StoreAppCreateSettlement) => {
+    reviewState.setState({ creating: false });
+    if ('environmentId' in outcome) {
+      onClose();
+      const href = ready.environmentHref(outcome);
+      const result = runGuardedNavigation(() => router.push(href as never));
+      if (result !== true) fireAndForget(result, { tag: 'StoreAppPreparation.created' });
+      return;
+    }
+    reviewState.setState({ refusal: { code: outcome.errorCode, step: 'create', failure: outcome } });
+  }, [onClose, ready, reviewState, router]);
+
   const create = React.useCallback(async () => {
     if (!prepared || reviewState.getState().creating) return;
     reviewState.setState({ creating: true, ...(!partialFailure && !created ? { refusal: null } : {}) });
@@ -229,22 +243,13 @@ export function StoreAppPreparationReview(
       deployerMode: 'managers',
       ...(domainChoices.bindings.length ? { domainBindings: domainChoices.bindings } : {}),
     });
-    if ('environmentId' in outcome) {
+    if ('continueWith' in outcome) {
       reviewState.setState({ creating: false });
-      onClose();
-      const href = ready.environmentHref(outcome);
-      const result = runGuardedNavigation(() => router.push(href as never));
-      if (result !== true) fireAndForget(result, { tag: 'StoreAppPreparation.created' });
+      approval.requestApproval(outcome.continueWith(finishCreate));
       return;
     }
-    if ('kind' in outcome && outcome.kind === 'approval_request_created') {
-      reviewState.setState({ creating: false });
-      approval.requestApproval(outcome.artifactId);
-      return;
-    }
-    if ('ok' in outcome) reviewState.setState({ creating: false,
-      refusal: { code: outcome.errorCode, step: 'create', failure: outcome } });
-  }, [approval, created, domainChoices, environmentName, onClose, partialFailure, prepared, production, ready, reviewState, router, templateChoices]);
+    finishCreate(outcome);
+  }, [approval, created, domainChoices, environmentName, finishCreate, partialFailure, prepared, production, ready, reviewState, templateChoices]);
 
   const footer = created ? (
     <MachineSetupReviewFooter onCancel={onClose} cancelTestID="store.app.prepare.cancel"

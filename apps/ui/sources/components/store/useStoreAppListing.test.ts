@@ -428,7 +428,7 @@ it.each(['created', 'refused', 'approval', 'deployFailed'] as const)('creates on
         } else if (outcome === 'deployFailed') {
             expect(result).toMatchObject({ ok: false, errorCode: 'deployment_failed', progress: fixture.partial, recovery: 'deploy' });
         } else {
-            expect(result).toEqual({ kind: 'approval_request_created', artifactId: 'create-approval', actionId: 'deployments.templates.instantiate' });
+            expect(result).toMatchObject({ kind: 'approval_request_created', artifactId: 'create-approval', actionId: 'deployments.templates.instantiate' });
         }
         expect(fixture.creations).toHaveLength(1);
         expect(fixture.creations[0]).toMatchObject({ serverId: fixture.account.serverIdentityId,
