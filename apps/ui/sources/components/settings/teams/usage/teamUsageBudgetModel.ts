@@ -1,4 +1,5 @@
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { isOverTeamUsageBudgetV1, readTeamUsageBudgetCostV1, readTeamUsageBudgetUsdV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
 import type { TeamUsageBudgetChangeV1, TeamUsageBudgetSubjectV1, TeamUsageBudgetV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 import type { TeamSharedUsageMemberV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
@@ -6,7 +7,7 @@ import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalen
 import type { TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 import { moneyCentsText, parseMoneyCents } from '@/utils/format/moneyInput';
 
-import { addTeamSharedUsageAmounts, isSharingMember, readTeamSharedUsageFigure, sharesProjectNames, teamSharedUsageProjectRows,
+import { addTeamSharedUsageAmounts, sharesProjectNames, teamSharedUsageProjectRows,
   type TeamSharedUsageFigure } from './teamSharedUsageModel';
 
 const DAY_MS = 86_400_000;
@@ -52,10 +53,7 @@ function sameProject(names: TeamSharedUsageNames | null, left: ProjectKey, right
 }
 
 function readFigure(subject: TeamUsageBudgetSubjectV1, members: readonly TeamSharedUsageMemberV1[], names: TeamSharedUsageNames | null): TeamSharedUsageFigure | null {
-  if (subject.kind !== 'project') {
-    const usages = members.filter(isSharingMember).filter((member) => subject.kind === 'team' || member.accountId === subject.accountId).map((member) => member.usage);
-    return usages.length === 0 ? null : readTeamSharedUsageFigure(usages, 'cost');
-  }
+  if (subject.kind !== 'project') return readTeamUsageBudgetCostV1(subject, members);
   const { keys } = subject;
   if (!members.some((member) => sharesProjectNames(member) && keys.some((key) => key.accountId === member.accountId))) return null;
   return addTeamSharedUsageAmounts(members.flatMap(({ accountId, usage }) =>
@@ -69,11 +67,10 @@ export function readTeamUsageBudgetUse(
   const figure = readFigure(subject, members, names);
   if (!figure) return { kind: 'not_shared' };
   if (month.finishedDays === 0) return { kind: 'not_started' };
-  // An amount in another currency can't be held against dollars.
-  const value = figure.currency === 'USD' ? figure.value : null;
+  const value = readTeamUsageBudgetUsdV1(figure);
   const used = { kind: 'used', value, bound: figure.bound } as const;
   if (value === null) return { ...used, outlook: null };
-  if (value > monthlyUsd) return { ...used, outlook: { kind: 'over', usd: value - monthlyUsd } };
+  if (isOverTeamUsageBudgetV1({ monthlyUsd }, value)) return { ...used, outlook: { kind: 'over', usd: value - monthlyUsd } };
   if (month.finishedDays < OUTLOOK_FROM_FINISHED_DAY) return { ...used, outlook: null };
   const perDay = value / month.finishedDays;
   const usd = perDay * month.days;

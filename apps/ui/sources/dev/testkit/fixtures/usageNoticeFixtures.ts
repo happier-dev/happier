@@ -55,6 +55,7 @@ export function createAccountNoticeArtifactFixture(
             reviewAttention: header.reviewAttention,
             noticeActivity: header.noticeActivity,
             communityIndexReportId: header.communityIndexReportId,
+            teamUsageBudget: header.teamUsageBudget,
             signInId: header.signInId,
         })),
     });

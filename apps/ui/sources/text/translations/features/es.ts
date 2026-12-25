@@ -19919,6 +19919,14 @@ const spanish: TeamsTranslationRoot = {
                 ownTitle: "Tu presupuesto",
                 ownDescription: "Lo definen los propietarios y administradores de este equipo. Solo informa y nunca detiene tu trabajo.",
                 perMonth: ({ amount }: { amount: string }) => `${amount} al mes`,
+                notice: {
+                    team: ({ team }: { team: string }) => `${team} ha superado su presupuesto`,
+                    member: ({ member, team }: { member: string; team: string }) => `${member} ha superado su presupuesto en ${team}`,
+                    self: ({ team }: { team: string }) => `Has superado tu presupuesto en ${team}`,
+                    unnamed: ({ team }: { team: string }) => `Un presupuesto de uso en ${team} está agotado`,
+                    someMember: "Un miembro",
+                    body: ({ amount, month }: { amount: string; month: string }) => `El presupuesto de ${amount} para ${month} está agotado. Solo informa y nunca detiene ningún trabajo.`,
+                },
             },
         },
         leave: {

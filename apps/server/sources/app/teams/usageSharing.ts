@@ -114,7 +114,7 @@ export async function admitSharedUsageReaderInTx(tx: Tx, input: TeamUsageActor):
 }
 
 export async function readSharedTeamUsage(
-    input: TeamUsageActor & Pick<TeamSharedUsageInputV1, 'firstDay' | 'lastDay' | 'accountId'> & Readonly<{ isReaderClosed: () => boolean }>,
+    input: TeamUsageActor & SharedUsageDays,
 ): Promise<Readonly<{ ok: true; usage: TeamSharedUsageResponseV1 }> | Denied> {
     const access = await inReadSnapshot(async tx => {
         const admitted = await admitSharedUsageReaderInTx(tx, input);
@@ -124,9 +124,20 @@ export async function readSharedTeamUsage(
             select: { accountId: true, ...SHARING_SELECT }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) };
     });
     if (!access.ok) return access;
+    const members = await foldTeamSharedUsage(access.memberships, input);
+    const memberIds = new Set(members.map(({ accountId }) => accountId));
+    const budgets = access.budgets.filter(({ subject }) => subject.kind !== 'member' || memberIds.has(subject.accountId));
+    return { ok: true, usage: { members, budgets } };
+}
+
+type SharedUsageDays = Pick<TeamSharedUsageInputV1, 'firstDay' | 'lastDay' | 'accountId'> & Readonly<{ isReaderClosed: () => boolean }>;
+
+/** What each of these members shares now. Who may learn it is the caller's decision. */
+export async function foldTeamSharedUsage(memberships: readonly Readonly<{ accountId: string; usageSharingLevel: string; usageSharingIncludesOutside: boolean }>[],
+    input: SharedUsageDays): Promise<TeamSharedUsageResponseV1['members']> {
     const members: TeamSharedUsageResponseV1['members'] = [];
     // One after the other: a large Team must not take the Home's database connections from everybody else.
-    for (const membership of access.memberships) {
+    for (const membership of memberships) {
         const sharing = projectSharing(membership);
         members.push({ accountId: membership.accountId, sharing,
             usage: sharing.level === 'none' ? null : await foldSharedUsage(membership.accountId, sharing, input).catch(error => {
@@ -135,14 +146,12 @@ export async function readSharedTeamUsage(
                 return UNREAD_USAGE;
             }) });
     }
-    const memberIds = new Set(members.map(({ accountId }) => accountId));
-    const budgets = access.budgets.filter(({ subject }) => subject.kind !== 'member' || memberIds.has(subject.accountId));
-    return { ok: true, usage: { members, budgets } };
+    return members;
 }
 
 /** The fold of the member's own usage page, cut to what their choice shows. */
 async function foldSharedUsage(accountId: string, sharing: TeamUsageSharingV1,
-    input: Parameters<typeof readSharedTeamUsage>[0]): Promise<TeamSharedUsageV1> {
+    input: SharedUsageDays): Promise<TeamSharedUsageV1> {
     // Whole UTC days that are over: a finer or shifted period, or today's running total, would show single turns.
     const today = startOfUtcDay(Date.now());
     const toFinishedDay = (at: number) => Math.min(Math.max(0, at), today);

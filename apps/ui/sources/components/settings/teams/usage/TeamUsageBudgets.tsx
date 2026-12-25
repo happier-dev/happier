@@ -5,7 +5,6 @@ import { UsageMeterGrid, UsageMeterRow } from '@happier-dev/plugin-ui/presentati
 import { sameTeamUsageBudgetSubjectV1, type TeamUsageBudgetChangeV1, type TeamUsageBudgetV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 import type { TeamSharedUsageMemberV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 
-import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { leadingUsageRows, UsageShowAllRows, usagePartialHistoryLabel } from '@/components/settings/usage/widgets/usageBodyKit';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -18,7 +17,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
 import type { TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 
 import { isSharingMember, UNKNOWN_VALUE } from './teamSharedUsageModel';
@@ -34,12 +33,12 @@ import {
   type TeamUsageBudgetMonth,
   type TeamUsageBudgetUse,
 } from './teamUsageBudgetModel';
+import { teamUsageBudgetMoney } from './teamUsageBudgetMoney';
 import { useTeamPeople, type TeamUsagePeople } from './teamUsagePeople';
 
 const AVATAR = 22;
 const FIELD_WIDTH = 160;
 
-export const teamUsageBudgetMoney = (usd: number) => formatMinorAmount(Math.round(usd * 100), 'USD', getPreferredLanguage());
 /** A guess about the rest of the month doesn't know its cents. */
 const roughMoney = (usd: number) => usd < 10 ? formatUsageCost(usd, 'USD') : teamUsageBudgetMoney(Math.round(usd));
 

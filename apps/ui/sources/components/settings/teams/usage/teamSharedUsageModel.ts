@@ -1,10 +1,10 @@
 import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { addTeamSharedUsageCostsV1, readTeamSharedUsageFigureV1, type TeamSharedUsageAmountsV1, type TeamSharedUsageFigureV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
 import { TEAM_USAGE_NAME_LISTS_V1, type TeamUsageSessionTitlesV1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import type { TeamSharedUsageMemberV1, TeamSharedUsageV1, TeamUsageSharingLevelV1, TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
-import { addUsageMeasurements, mergeUsageSelectedCosts } from '@happier-dev/protocol/usage/usageAggregation';
-import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
-import { projectUsageCostBucket, projectUsageSelectedCostBucket, selectUsageCostBucket } from '@happier-dev/protocol/usage/usageCostFacts';
+import { projectUsageCostBucket } from '@happier-dev/protocol/usage/usageCostFacts';
 import type { HappierSeries } from '@happier-dev/plugin-ui/presentation';
 
 import { fillUsageTrendCalendar, type UsageCalendarTrendPoint } from '@/components/settings/usage/usageSeriesPresentation';
@@ -17,48 +17,25 @@ import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 
 export type TeamSharedUsageMetric = 'tokens' | 'cost';
 
-/** One amount over one or more members' answers; `null` is unknown, never 0. */
-export type TeamSharedUsageFigure = Readonly<{
-  value: number | null;
-  /** `at_least`: something is missing, so the real amount is higher. `partial`: it may be off either way. */
-  bound: 'exact' | 'at_least' | 'partial';
-  /** Which kind of money a cost is. */
-  costKind: string | null;
-  currency: string;
-}>;
+export type TeamSharedUsageFigure = TeamSharedUsageFigureV1;
+export type TeamSharedUsageAmounts = TeamSharedUsageAmountsV1;
 
 export const UNKNOWN_VALUE = '—';
 
-/** Nothing recorded and nothing witnessed: the period is unknown, not empty. */
-const isUnwitnessed = (usage: TeamSharedUsageV1) => usage.totals.eventCount === 0 && usage.coverage.status === 'unknown';
-
-/** The amounts of one or more totals or breakdown rows together. */
-export type TeamSharedUsageAmounts = Pick<TeamSharedUsageV1['totals'], 'eventCount' | 'tokens' | 'cost'>;
-
-/** Adds up recorded amounts. The cost kinds, currencies and "at least" follow each member's own usage page. */
+/** Adds up recorded amounts. */
 export function addTeamSharedUsageAmounts(amounts: readonly TeamSharedUsageAmounts[], metric: TeamSharedUsageMetric): TeamSharedUsageFigure {
+  if (metric === 'cost') return addTeamSharedUsageCostsV1(amounts);
   const recorded = amounts.filter((entry) => entry.eventCount > 0);
   if (recorded.length === 0) return { value: 0, bound: 'exact', costKind: null, currency: 'USD' };
-  if (metric === 'tokens') {
-    const measured = recorded.map((entry) => resolveUsageMeasuredTokens(entry.tokens));
-    const known = measured.flatMap((amount) => amount.total === null ? [] : [amount.total]);
-    return { value: known.length === 0 ? null : known.reduce((sum, amount) => sum + amount, 0), costKind: null, currency: 'USD',
-      bound: known.length < measured.length || measured.some((amount) => amount.fromParts) ? 'at_least' : 'exact' };
-  }
-  const cost = projectUsageSelectedCostBucket(recorded.map((entry) => selectUsageCostBucket(entry.cost, 'auto'))
-    .reduce((left, right) => mergeUsageSelectedCosts(left, right, 'auto')));
-  return { value: cost.amountUsd, costKind: cost.basis?.kind ?? null, currency: cost.basis?.currency ?? 'USD',
-    bound: cost.partial || cost.unavailableReason !== null ? 'at_least' : 'exact' };
+  const measured = recorded.map((entry) => resolveUsageMeasuredTokens(entry.tokens));
+  const known = measured.flatMap((amount) => amount.total === null ? [] : [amount.total]);
+  return { value: known.length === 0 ? null : known.reduce((sum, amount) => sum + amount, 0), costKind: null, currency: 'USD',
+    bound: known.length < measured.length || measured.some((amount) => amount.fromParts) ? 'at_least' : 'exact' };
 }
 
 /** Adds up what these members share, and says what their records leave open. */
 export function readTeamSharedUsageFigure(usages: readonly TeamSharedUsageV1[], metric: TeamSharedUsageMetric): TeamSharedUsageFigure {
-  const witnessed = usages.filter((usage) => !isUnwitnessed(usage));
-  const bounds = witnessed.map((usage) => readUsageCoverageTotalBound(usage.coverage, metric));
-  const sum = addTeamSharedUsageAmounts(witnessed.map((usage) => usage.totals), metric);
-  const missing = witnessed.length < usages.length || bounds.includes('at_least') || sum.bound === 'at_least';
-  return { ...sum, value: witnessed.length === 0 ? null : sum.value,
-    bound: bounds.includes('partial') ? 'partial' : missing ? 'at_least' : 'exact' };
+  return readTeamSharedUsageFigureV1(usages, metric, (amounts) => addTeamSharedUsageAmounts(amounts, metric));
 }
 
 export function formatTeamSharedUsageAmount(value: number | null, metric: TeamSharedUsageMetric, currency: string): string {

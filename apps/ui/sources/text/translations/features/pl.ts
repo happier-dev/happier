@@ -20012,6 +20012,14 @@ const polish: TeamsTranslationRoot = {
                 ownTitle: "Twój budżet",
                 ownDescription: "Ustalony przez właścicieli i administratorów tego zespołu. Tylko informuje i nigdy nie zatrzymuje Twojej pracy.",
                 perMonth: ({ amount }: { amount: string }) => `${amount} miesięcznie`,
+                notice: {
+                    team: ({ team }: { team: string }) => `Budżet zespołu ${team} przekroczony`,
+                    member: ({ member, team }: { member: string; team: string }) => `${member}: budżet w zespole ${team} przekroczony`,
+                    self: ({ team }: { team: string }) => `Twój budżet w zespole ${team} przekroczony`,
+                    unnamed: ({ team }: { team: string }) => `Budżet użycia w zespole ${team} został wykorzystany`,
+                    someMember: "Członek zespołu",
+                    body: ({ amount, month }: { amount: string; month: string }) => `Budżet ${amount} na ${month} został wykorzystany. Tylko informuje i nigdy nie zatrzymuje pracy.`,
+                },
             },
         },
         leave: {

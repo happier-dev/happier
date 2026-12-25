@@ -10,6 +10,7 @@ import { inboxNoticeFocusKeyV1 } from '@happier-dev/protocol/activity/usageNotic
 import { machinePageHref, machineVitalsNoticeHref } from '@/components/machines/page/machinePageHref';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { homeAdministrationCommunityReportPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { teamUsagePath, teamUsageSharingPath } from '@/components/settings/teams/teamsRoutes';
 import type { InboxItemView } from './inboxItemProjection';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
@@ -48,7 +49,7 @@ export type InboxItemDetailContext = Readonly<{
     /** A Discussion's anchor: a Task's comments open on that Task, where they live. */
     discussionAnchor?: DiscussionAnchorV1 | null;
 }>;
-type InboxNoticePageSource = Pick<AccountNoticeArtifactHeaderV1, 'kind' | 'source' | 'page' | 'notice' | 'communityIndexReportId'>
+type InboxNoticePageSource = Pick<AccountNoticeArtifactHeaderV1, 'kind' | 'source' | 'page' | 'notice' | 'communityIndexReportId' | 'teamUsageBudget'>
     | Pick<UsageNoticeArtifactHeaderV1, 'kind' | 'notice'>;
 
 /** Source kinds choose one detail adapter and their real page here; plugins use the existing page host. */
@@ -114,6 +115,8 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
         && notice.source.topic === 'community_index_report' && notice.communityIndexReportId && serverId) {
         return homeAdministrationCommunityReportPath(serverId, notice.communityIndexReportId);
     }
+    const budget = notice?.kind === 'account_notice.v1' ? notice.teamUsageBudget : undefined;
+    if (budget && serverId) return (budget.about === 'self' ? teamUsageSharingPath : teamUsagePath)({ serverId, teamId: budget.teamId });
     const deploymentId = readInboxNoticeDeploymentId(notice);
     if (deploymentId && notice?.kind === 'account_notice.v1' && notice.page && 'kind' in notice.page && notice.page.page === 'environment') {
         return buildDeploymentEnvironmentHref({ ...notice.page.environment, deploymentId });

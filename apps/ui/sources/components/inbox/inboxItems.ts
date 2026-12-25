@@ -8,6 +8,7 @@ import { projectAccountNoticeInboxItemV1, projectOpenUsageNoticeHeaderV1 } from 
 import { shallow } from 'zustand/shallow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
+import { teamUsageBudgetNoticeText } from './teamUsageBudgetNoticeText';
 import { readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
 import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
 import { reviewAttentionByline } from '@/components/reviews/list/reviewSubjectLabel';
@@ -418,7 +419,9 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const signInPresentation = entry.header.signInId ? {
                 title: t('settingsAccount.deviceSignIns.newSignIn'), context: signInDescription, excerpt: signInDescription,
             } : {};
+            const budget = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget) : null;
             rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
+                ...(budget ? { title: budget.title, context: budget.body, excerpt: budget.body } : {}),
                 ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
         }
     }

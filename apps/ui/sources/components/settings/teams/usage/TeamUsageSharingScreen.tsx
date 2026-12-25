@@ -38,7 +38,7 @@ import type { TeamSectionContext } from '../teamSectionContext';
 import { WITHOUT_PROJECT, type TeamSharedUsageMetric } from './teamSharedUsageModel';
 import { TeamSharedUsageMemberDetail } from './TeamSharedUsageNames';
 import { TeamSharedUsageAgentMix, TeamSharedUsageMembers } from './TeamSharedUsageView';
-import { teamUsageBudgetMoney } from './TeamUsageBudgets';
+import { teamUsageBudgetMoney } from './teamUsageBudgetMoney';
 import type { TeamUsagePeople } from './teamUsagePeople';
 
 const NOTHING: TeamUsageSharingV1 = { level: 'none', includeOutside: false };

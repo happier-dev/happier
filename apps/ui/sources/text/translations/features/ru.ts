@@ -20023,6 +20023,14 @@ const russian: TeamsTranslationRoot = {
                 ownTitle: "Ваш бюджет",
                 ownDescription: "Задан владельцами и админами этой команды. Он только информирует и никогда не останавливает вашу работу.",
                 perMonth: ({ amount }: { amount: string }) => `${amount} в месяц`,
+                notice: {
+                    team: ({ team }: { team: string }) => `Бюджет команды ${team} превышен`,
+                    member: ({ member, team }: { member: string; team: string }) => `${member}: бюджет в команде ${team} превышен`,
+                    self: ({ team }: { team: string }) => `Ваш бюджет в команде ${team} превышен`,
+                    unnamed: ({ team }: { team: string }) => `Бюджет использования в команде ${team} израсходован`,
+                    someMember: "Участник",
+                    body: ({ amount, month }: { amount: string; month: string }) => `Бюджет ${amount} на ${month} израсходован. Он только информирует и никогда не останавливает работу.`,
+                },
             },
         },
         leave: {

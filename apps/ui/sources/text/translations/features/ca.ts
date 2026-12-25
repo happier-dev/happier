@@ -19997,6 +19997,14 @@ const catalan: TeamsTranslationRoot = {
                 ownTitle: "El teu pressupost",
                 ownDescription: "Definit pels propietaris i administradors d’aquest equip. Només informa i mai no atura la teva feina.",
                 perMonth: ({ amount }: { amount: string }) => `${amount} al mes`,
+                notice: {
+                    team: ({ team }: { team: string }) => `${team} ha superat el pressupost`,
+                    member: ({ member, team }: { member: string; team: string }) => `${member} ha superat el seu pressupost a ${team}`,
+                    self: ({ team }: { team: string }) => `Has superat el teu pressupost a ${team}`,
+                    unnamed: ({ team }: { team: string }) => `Un pressupost d’ús a ${team} s’ha esgotat`,
+                    someMember: "Un membre",
+                    body: ({ amount, month }: { amount: string; month: string }) => `El pressupost de ${amount} per a ${month} s’ha esgotat. Només informa i mai no atura cap feina.`,
+                },
             },
         },
         leave: {

@@ -564,6 +564,23 @@ describe('one Inbox row projection', () => {
         expect(buildInboxItems(unavailable)[0]).toMatchObject({ type: 'decision' });
     });
 
+    it('says a budget notice in the words of the App, with its month and amount', async () => {
+        const current = await input();
+        const rowOf = (about: 'team' | 'member' | 'self', memberName?: string) => {
+            const artifact = createAccountNoticeArtifactFixture({ header: { title: 'Stored title', page: undefined,
+                source: { kind: 'host', topic: 'team_usage_budget' },
+                teamUsageBudget: { teamId: 'team', teamName: 'Orchard', about, month: '2026-09',
+                    ...(memberName === 'signed out' ? {} : { monthlyUsd: 30, ...(memberName ? { memberName } : {}) }) } } });
+            const notice = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) };
+            return buildInboxItems({ ...current, workGroups: [], accountServerId: 'home', notices: [notice] })[0];
+        };
+        expect(rowOf('team')).toMatchObject({ title: t('teams.usage.budget.notice.team', { team: 'Orchard' }), view: 'updates' });
+        expect(rowOf('self')?.title).toBe(t('teams.usage.budget.notice.self', { team: 'Orchard' }));
+        expect(rowOf('member', 'Ada')?.title).toBe(t('teams.usage.budget.notice.member', { member: 'Ada', team: 'Orchard' }));
+        expect(rowOf('team')?.context).toMatch(/\$30.*September 2026/);
+        expect(rowOf('team', 'signed out')).toMatchObject({ title: t('teams.usage.budget.notice.unnamed', { team: 'Orchard' }), context: null });
+    });
+
     it('joins a live owner and a private plugin notice without retaining settled live work', async () => {
         const current = await input();
         const artifact = createAccountNoticeArtifactFixture({ header: { body: 'Review the change', excerpt: 'Opened preview' } });

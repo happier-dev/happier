@@ -823,6 +823,17 @@ The App adds up what a budget used (`teamUsageBudgetModel.ts`) from the shared u
 month's finished days, with the same functions as the rest of the page. It asks for that month
 only when an amount is set and the page doesn't already show exactly those days.
 
+The Home's hourly maintenance also adds up the Team's and the members' amounts, once for each
+finished UTC day (`usageBudgetNotices.ts`), with the page's own functions
+(`teamSharedUsageCostV1.ts` in the protocol package). When one is passed, it writes an Account
+notice with the topic `team_usage_budget`: to effective owners and admins, and for a member's
+amount also to that member. A marker for each month, subject and amount keeps it to one notice.
+The notice holds facts, which the App words in the reader's language; its stored title is
+English. Where the Team asks for its own sign-in, it holds neither the amount nor a member's
+name, and each person gets at most one per check. Project amounts are left out, because the
+Home can't read which members' keys are the same Project. An App from before this topic can't
+read the notice, and its Inbox says so.
+
 ## Live Session presence
 
 The 0.3 development source projects who is currently viewing a readable Session through the

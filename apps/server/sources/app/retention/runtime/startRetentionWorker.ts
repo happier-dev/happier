@@ -9,6 +9,7 @@ import { eraseExpiredBackupVaults } from '@/app/backupVault/lifecycle';
 import { finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { finishPendingHostedAnalyticsEnvironmentErasures } from '@/app/deployments/hostedAnalyticsService';
 import { materializeDailyAccountCosts, refreshPriorDayVoiceCosts } from '@/app/economics/operatorCosts';
+import { sendDueTeamUsageBudgetNotices } from '@/app/teams/usageBudgetNotices';
 
 import { runRetentionSweep } from './runRetentionSweep';
 import { logRetentionSweepCompleted, logRetentionSweepFailed } from './retentionRunLogging';
@@ -71,6 +72,7 @@ export function startRetentionWorker(params: Readonly<{
             const today = new Date();
             await materializeDailyAccountCosts(env, today.toISOString().slice(0, 10));
             await refreshPriorDayVoiceCosts(env, new Date(today.getTime() - 86_400_000).toISOString().slice(0, 10));
+            await sendDueTeamUsageBudgetNotices(env, today);
         } catch (error) {
             logRetentionSweepFailed({ reason, error });
         } finally {

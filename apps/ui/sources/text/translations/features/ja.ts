@@ -19920,6 +19920,14 @@ const japanese: TeamsTranslationRoot = {
                 ownTitle: "あなたの予算",
                 ownDescription: "このチームのオーナーと管理者が設定しました。お知らせだけで、作業を止めることはありません。",
                 perMonth: ({ amount }: { amount: string }) => `月${amount}`,
+                notice: {
+                    team: ({ team }: { team: string }) => `${team}が予算を超えました`,
+                    member: ({ member, team }: { member: string; team: string }) => `${member}が${team}での予算を超えました`,
+                    self: ({ team }: { team: string }) => `${team}でのあなたの予算を超えました`,
+                    unnamed: ({ team }: { team: string }) => `${team}の使用予算を使い切ったものがあります`,
+                    someMember: "メンバー",
+                    body: ({ amount, month }: { amount: string; month: string }) => `${month}の予算${amount}を使い切りました。お知らせだけで、作業を止めることはありません。`,
+                },
             },
         },
         leave: {

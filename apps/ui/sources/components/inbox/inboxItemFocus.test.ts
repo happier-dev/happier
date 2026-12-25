@@ -52,6 +52,15 @@ describe('Home-qualified Inbox focus', () => {
         expect(resolveInboxNoticePageRoute('notice', header, 'home:a'))
             .toBe('/settings/home/home%3Aa/community-reports?reportId=report%2F42');
     });
+    it('opens a budget notice on the Team usage page, and one about the reader on what they share', () => {
+        const open = (about: 'team' | 'member' | 'self') => resolveInboxNoticePageRoute('notice', createAccountNoticeArtifactFixture({ header: {
+            source: { kind: 'host', topic: 'team_usage_budget' }, page: undefined,
+            teamUsageBudget: { teamId: 'team/1', teamName: 'Orchard', about, month: '2026-09', monthlyUsd: 30 },
+        } }).header, 'home:a');
+        expect(open('team')).toBe('/settings/teams/home%3Aa/team%2F1/usage');
+        expect(open('member')).toBe('/settings/teams/home%3Aa/team%2F1/usage');
+        expect(open('self')).toBe('/settings/teams/home%3Aa/team%2F1/usage-sharing');
+    });
     // A phone keeps a failed deploy's recovery choices: the Inbox hosts the receipt, whose header carries them.
     // One destination per notice: a failed deploy's notice opens its receipt, whose header carries its recovery choices.
     it('opens a deployment notice on its receipt whether or not it offers recovery choices, and finds it by deployment', () => {

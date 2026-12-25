@@ -217,6 +217,14 @@ export const english = {
                 ownTitle: "Your budget",
                 ownDescription: "Set by this Team’s owners and admins. It only informs and never stops your work.",
                 perMonth: ({ amount }: { amount: string }) => `${amount} a month`,
+                notice: {
+                    team: ({ team }: { team: string }) => `${team} is over its budget`,
+                    member: ({ member, team }: { member: string; team: string }) => `${member} is over their budget in ${team}`,
+                    self: ({ team }: { team: string }) => `You are over your budget in ${team}`,
+                    unnamed: ({ team }: { team: string }) => `A usage budget in ${team} is used up`,
+                    someMember: "A member",
+                    body: ({ amount, month }: { amount: string; month: string }) => `The budget of ${amount} for ${month} is used up. It only informs and never stops any work.`,
+                },
             },
         },
         leave: {

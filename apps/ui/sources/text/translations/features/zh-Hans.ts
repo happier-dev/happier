@@ -19860,6 +19860,14 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 ownTitle: "你的预算",
                 ownDescription: "由此团队的所有者和管理员设置。它只用于提示，绝不会停止你的工作。",
                 perMonth: ({ amount }: { amount: string }) => `每月 ${amount}`,
+                notice: {
+                    team: ({ team }: { team: string }) => `${team} 已超出预算`,
+                    member: ({ member, team }: { member: string; team: string }) => `${member} 已超出在 ${team} 的预算`,
+                    self: ({ team }: { team: string }) => `你已超出在 ${team} 的预算`,
+                    unnamed: ({ team }: { team: string }) => `${team} 中有一项用量预算已用完`,
+                    someMember: "一位成员",
+                    body: ({ amount, month }: { amount: string; month: string }) => `${month}的 ${amount} 预算已用完。它只用于提示，绝不会停止任何工作。`,
+                },
             },
         },
         leave: {

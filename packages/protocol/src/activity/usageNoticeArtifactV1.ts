@@ -84,6 +84,7 @@ export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('host'), topic: z.literal('account_sign_in') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('backup_vault') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('community_index_report') }),
+  z.strictObject({ kind: z.literal('host'), topic: z.literal('team_usage_budget') }),
   ServiceHealthNoticeSourceV1Schema,
 ]));
 // The containing stored document may drop retired presentation fields, while
@@ -117,6 +118,16 @@ export const AccountNoticeActivityV1ProtocolSchema = lazyDefinition(() => {
 });
 export const AccountNoticeActivityV1Schema = asProtocolZod(AccountNoticeActivityV1ProtocolSchema);
 export type AccountNoticeActivityV1 = z.infer<typeof AccountNoticeActivityV1Schema>;
+/** One amount that the shared usage of a month has passed, for the person who reads it. */
+export const TeamUsageBudgetNoticeV1Schema = lazyZodSchema(() => z.strictObject({
+  teamId: z.string().check(z.minLength(1)), teamName: z.string(),
+  /** `member` is somebody else, for owners and admins. `self` is the person who reads it. */
+  about: z.enum(['team', 'member', 'self']), memberName: z.optional(z.string()),
+  month: z.string().check(z.regex(/^\d{4}-\d{2}$/)),
+  /** Absent where the Team asks for its own sign-in: `about` then only says which page to open. */
+  monthlyUsd: z.optional(z.number()),
+}));
+export type TeamUsageBudgetNoticeV1 = z.infer<typeof TeamUsageBudgetNoticeV1Schema>;
 const accountNoticeContent = {
   v: z.literal(1), source: AccountNoticeSourceV1Schema, type: AccountNoticeItemTypeV1Schema,
   resolved: z.boolean(), page: z.optional(AccountNoticePageV1Schema), body: z.optional(z.string()),
@@ -130,11 +141,13 @@ const accountNoticeContent = {
   noticeActivity: z.optional(AccountNoticeActivityV1Schema),
   signInId: z.optional(z.string().check(z.minLength(1))),
   communityIndexReportId: z.optional(z.string().check(z.minLength(1))),
+  teamUsageBudget: z.optional(TeamUsageBudgetNoticeV1Schema),
 };
 function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema>>) {
   if (value.noticeActivity && value.source.kind !== 'plugin') return false;
   if ((value.source.kind === 'host' && value.source.topic === 'account_sign_in') !== (value.signInId !== undefined)) return false;
   if ((value.source.kind === 'host' && value.source.topic === 'community_index_report') !== (value.communityIndexReportId !== undefined)) return false;
+  if ((value.source.kind === 'host' && value.source.topic === 'team_usage_budget') !== (value.teamUsageBudget !== undefined)) return false;
   if (value.platformTransition && (value.source.kind !== 'host' || value.source.topic !== 'service_health'
     || value.source.subject.kind !== 'platformTarget')) return false;
   if (value.environmentHealth) {
@@ -151,7 +164,8 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     && (value.healthPhase === undefined || (value.type === 'blocked' || value.type === 'update')
       && (value.healthPhase !== 'recovered' || value.type === 'update')
       && (!value.resolved || value.healthPhase === 'recovered'));
-  if (value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' || value.source.topic === 'community_index_report') return value.type === 'update' && !value.page && !value.notice
+  if (value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' || value.source.topic === 'community_index_report'
+    || value.source.topic === 'team_usage_budget') return value.type === 'update' && !value.page && !value.notice
     && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic !== 'service_health') return value.notice?.topic === value.source.topic
     && value.page === undefined && value.healthPhase === undefined && value.investigation === undefined && value.recoveryChoices === undefined;
