@@ -208,7 +208,13 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       if (response.status === 409 && (await read(resource))?.state === 'paused') return { kind: 'confirmed' };
       requireSuccess(response);
     } else {
-      if (current.state === 'running') return { kind: 'confirmed' };
+      if (current.state === 'running') {
+        // It may be in its last second. Somebody wants it now, so it gets its full time again.
+        // A finite allocation keeps its own end; E2B answers 409 once it is pausing, and connecting then starts it again.
+        if (resource.timeoutSeconds !== undefined) return { kind: 'confirmed' };
+        const extended = await http(pathOf(resource) + '/timeout', 'POST', { timeout: RUN_SECONDS });
+        if (extended.status !== 409) { requireSuccess(extended); return { kind: 'confirmed' }; }
+      }
       const response = await http('/v2' + pathOf(resource) + '/connect', 'POST', { timeout: resource.timeoutSeconds ?? RUN_SECONDS });
       const decoded = identitySchema.safeParse(await json(response));
       if (decoded.success && decoded.data.sandboxID === resource.sandboxId) {
@@ -218,8 +224,9 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     }
     return { kind: 'unknown', code: 'e2b_power_unconfirmed' };
   }
-  /** Asked for only while the Home or a device wants this computer on. */
-  async function renew(resource: E2bResource, deadlineAt?: number, fromGuest?: true): Promise<MachineProvisionerRenewResultV1> {
+  /** The Home or a device wants this computer on, so one that E2B paused is connected again. With `allowWake: false`
+   *  its unused time is over, or its guest has not said that it is in use: only one that still runs is extended. */
+  async function renew(resource: E2bResource, deadlineAt?: number, fromGuest?: true, allowWake?: false): Promise<MachineProvisionerRenewResultV1> {
     const timeout = deadlineAt === undefined ? RUN_SECONDS
       : Math.max(1, Math.min(RUN_SECONDS, Math.ceil((deadlineAt - observedAt) / 1000)));
     async function turn(intent: 'suspend' | 'resume') {
@@ -227,9 +234,13 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       if (result.kind !== 'confirmed') throw new E2bNativeError({ code: result.code ?? 'e2b_power_unconfirmed' });
     }
     async function moveEnd() {
-      requireSuccess(await http(pathOf(resource) + '/timeout', 'POST', { timeout }));
+      const moved = await http(pathOf(resource) + '/timeout', 'POST', { timeout });
+      // E2B has begun to pause it.
+      if (moved.status === 409) return null;
+      requireSuccess(moved);
       // E2B shortens the timeout to what the plan still allows and answers 204 all the same; only a read tells the real end.
       const renewed = await read(resource);
+      if (renewed?.state === 'paused') return null;
       if (renewed?.state !== 'running') throw new E2bNativeError({ code: 'e2b_power_unconfirmed' });
       const nativeExpiry = Date.parse(renewed.endAt);
       return { nativeExpiry, planEndsIt: nativeExpiry < observedAt + timeout * 1000 - PLAN_END_ROOM_MS };
@@ -237,13 +248,24 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     const current = await read(resource);
     if (!current) throw new E2bNativeError({ code: 'e2b_resource_absent' });
     // Paused by E2B at its end, or by a renewal whose connect failed.
-    if (current.state === 'paused') await turn('resume');
+    if (current.state === 'paused') {
+      if (allowWake === false) return { kind: 'unnecessary' };
+      await turn('resume');
+    }
     let end = await moveEnd();
-    if (!fromGuest && end.planEndsIt && end.nativeExpiry - PLAN_END_ROOM_MS <= observedAt) {
+    if (!end && allowWake !== false) {
+      await turn('resume');
+      end = await moveEnd();
+    }
+    if (end && !fromGuest && allowWake !== false && end.planEndsIt && end.nativeExpiry - PLAN_END_ROOM_MS <= observedAt) {
       // A plan's longest run counts from the last start: processes and memory outlive this short break, and the time starts again.
       await turn('suspend');
       await turn('resume');
       end = await moveEnd();
+    }
+    if (!end) {
+      if (allowWake === false) return { kind: 'unnecessary' };
+      throw new E2bNativeError({ code: 'e2b_power_unconfirmed' });
     }
     const { nativeExpiry, planEndsIt } = end;
     // Paused by itself it could never connect again, so it works until E2B pauses it, and asks again once somebody woke it.

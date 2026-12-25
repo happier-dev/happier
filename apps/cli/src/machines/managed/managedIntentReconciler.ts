@@ -111,6 +111,8 @@ async function waitForIdle(params: Readonly<{
     isCurrent(): Promise<boolean>;
     onActivity(kind: 'busy' | 'unknown' | 'idle' | 'waiting'): void;
     onWait?: (deadlineAt?: number) => Promise<number | undefined>;
+    /** The guest gave no answer. */
+    onLostCoverage?: () => Promise<unknown>;
 }>) {
     const assertCurrent = async () => {
         assertLive(params.signal);
@@ -124,7 +126,9 @@ async function waitForIdle(params: Readonly<{
                 await params.bridge.waitForChange(signal);
             } catch (error) {
                 assertLive(signal);
-                await params.onWait?.();
+                // Somebody may have put it to sleep, which ends this wait first.
+                await assertCurrent();
+                await params.onLostCoverage?.();
                 throw error;
             }
         }, signal: params.signal, remainingMs: wakeAt === undefined ? undefined : Math.max(0, wakeAt - Date.now()) });
@@ -141,11 +145,11 @@ async function waitForIdle(params: Readonly<{
             await assertCurrent();
             // Losing coverage cannot retain an idle-shortened native lifetime,
             // or leave this operation waiting for an optional reconnect wake.
-            await params.onWait?.();
+            await params.onLostCoverage?.();
             throw error;
         }
         if (activity.kind === 'refused') {
-            await params.onWait?.();
+            await params.onLostCoverage?.();
             throw new ManagedMachineControllerError(activity.code);
         }
         // The guest read commits evidence under a reversible local probe and
@@ -182,12 +186,15 @@ function publishActivity(options: ManagedMachineReconciliationInput['options'], 
                 : kind === 'waiting' ? 'Waiting for unused machine' : 'Guest activity unavailable' } });
 }
 
+/** The unused time is over and the provider says that the computer sleeps, so its guest has nothing to answer. */
+class UnusedComputerAsleep extends Error {}
+
 /** Policy preparation shares the same selected timer, actual guest inventory and drain owner. */
 export async function prepareManagedRetentionPolicy(params: Readonly<{
     input: ManagedMachineReconciliationInput['input']; options: ManagedMachineReconciliationInput['options'];
     machine: ManagedMachineFullV1; structuralMachine: ManagedMachineV1;
     purpose: Extract<ManagedPolicyPurposeV1, { kind: 'retention' }>;
-    renew?: (deadlineAt?: number) => Promise<MachineProvisionerRenewResultV1>;
+    renew?: (deadlineAt?: number, allowWake?: false) => Promise<MachineProvisionerRenewResultV1>;
 }>): Promise<{ purpose: ManagedPolicyPurposeV1; bridge?: ManagedGuestActivityTransport; nativeExpiry?: number;
     onActivityChange?: () => Promise<boolean> }> {
     const { machine, structuralMachine, input, options, purpose } = params;
@@ -202,16 +209,24 @@ export async function prepareManagedRetentionPolicy(params: Readonly<{
         throw new ManagedMachineControllerError('admission_unavailable');
     }
     let renewal: Readonly<{ deadlineAt?: number; result: MachineProvisionerRenewResultV1 }> | undefined;
+    /** Until when the computer is wanted on; without it, for as long as work may go on there. One to be stopped when
+     *  unused is wanted on once its guest has said so to this operation: otherwise each new operation could start it. */
+    let wantedUntil: number | undefined = machine.retention.kind === 'unused' && machine.retention.effect === 'stop' ? 0 : undefined;
+    /** Its time is over and its provider has put it to sleep. */
+    let asleep = false;
     const maintainNativeLifetime = async (deadlineAt?: number) => {
-        if (!params.renew || renewal?.result.kind === 'unnecessary') return undefined;
-        if (!renewal || renewal.deadlineAt !== deadlineAt
-            || renewal.result.renewAt !== undefined && Date.now() >= renewal.result.renewAt) {
-            renewal = { deadlineAt, result: await params.renew(deadlineAt) };
+        // Past its time nothing here may start it again. Until then a provider's own pause is undone.
+        const over = wantedUntil !== undefined && Date.now() >= wantedUntil;
+        if (!params.renew || renewal?.result.kind === 'unnecessary' && !asleep) return undefined;
+        if (!renewal || asleep || renewal.deadlineAt !== deadlineAt
+            || renewal.result.kind === 'renewed' && renewal.result.renewAt !== undefined && Date.now() >= renewal.result.renewAt) {
+            renewal = { deadlineAt, result: await params.renew(deadlineAt, over ? false : undefined) };
+            asleep = over && renewal.result.kind === 'unnecessary';
         }
         return renewal.result.kind === 'renewed' ? renewal.result.renewAt : undefined;
     };
     const prepared = (nextPurpose: ManagedPolicyPurposeV1) => {
-        const nativeExpiry = renewal?.result.kind === 'renewed' ? renewal.result.nativeExpiry : undefined;
+        const nativeExpiry = renewal?.result.kind === 'renewed' ? renewal.result.nativeExpiry : asleep ? wantedUntil : undefined;
         return { purpose: nextPurpose,
             ...(nativeExpiry !== undefined && machine.retention.kind !== 'until-delete' && machine.retention.effect === 'stop'
                 ? { nativeExpiry } : {}) };
@@ -248,6 +263,7 @@ export async function prepareManagedRetentionPolicy(params: Readonly<{
                 assertLive(options.signal);
                 if (!await isCurrent()) throw new ManagedMachineControllerError('intent_changed');
                 const remaining = machine.retention.at - Date.now();
+                wantedUntil = machine.retention.at;
                 const nextRenewAt = await maintainNativeLifetime(machine.retention.at);
                 if (remaining <= 0) return { ...prepared(purpose), bridge };
                 await waitForChangeOrDeadline({ waitForChange: async signal => { await bridge.waitForChange(signal); },
@@ -257,12 +273,31 @@ export async function prepareManagedRetentionPolicy(params: Readonly<{
         }
         options.context?.operationOwnerUpdate?.update({ progress: { phase: 'managed.intent.waiting-idle', label: 'Waiting for unused machine' } });
         const duration = machine.retention.afterMs;
+        // Deleting needs the guest's own word that it is idle, so the provider must not put it to sleep first.
+        const providerEndsIt = machine.retention.effect === 'stop';
+        const maintainUnused = async (deadlineAt?: number) => {
+            const renewAt = await maintainNativeLifetime(deadlineAt);
+            if (asleep) throw new UnusedComputerAsleep();
+            return renewAt;
+        };
         const waitUntilUnusedExpiry = async () => {
-            const fresh = await waitForIdle({ machine, bridge, duration, signal: options.signal,
-                isCurrent, onActivity: kind => publishActivity(options, machine, kind),
-                ...(params.renew ? { onWait: maintainNativeLifetime } : {}) });
-            if (!('evidence' in fresh)) throw new ManagedMachineControllerError('admission_unavailable');
-            return fresh;
+            try {
+                const fresh = await waitForIdle({ machine, bridge, duration, signal: options.signal,
+                    isCurrent, onActivity: kind => publishActivity(options, machine, kind),
+                    ...(params.renew ? {
+                        onWait: async (idleUntil?: number) => {
+                            wantedUntil = providerEndsIt ? idleUntil : undefined;
+                            return await maintainUnused(wantedUntil);
+                        },
+                        // Without an answer the last one stands: work may go on there, or its time is over already.
+                        onLostCoverage: async () => { renewal = undefined; await maintainUnused(); },
+                    } : {}) });
+                if (!('evidence' in fresh)) throw new ManagedMachineControllerError('admission_unavailable');
+                return fresh;
+            } catch (error) {
+                if (error instanceof UnusedComputerAsleep) return null;
+                throw error;
+            }
         };
         const fresh = await waitUntilUnusedExpiry();
         // A lost guest channel during delayed native lapse is a coverage change.
@@ -281,8 +316,8 @@ export async function prepareManagedRetentionPolicy(params: Readonly<{
                 }
             },
         } : bridge;
-        return { ...prepared({ kind: 'retention', evidence: fresh.evidence }), bridge: observationBridge,
-            ...(params.renew ? { onActivityChange: async () => { await waitUntilUnusedExpiry(); return true; } } : {}) };
+        return { ...prepared(fresh ? { kind: 'retention', evidence: fresh.evidence } : purpose), bridge: observationBridge,
+            ...(params.renew ? { onActivityChange: async () => await waitUntilUnusedExpiry() !== null } : {}) };
     } catch (error) {
         await bridge.dispose?.();
         throw error;

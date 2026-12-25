@@ -14,6 +14,7 @@ import { ManagedControlAdmissionInputV1Schema, ManagedControllerIntentReportV1Sc
 import { resolveMachineRetentionNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import type { Machine } from '@/api/types';
 import type { ManagedActivityBridgeResultV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { MANAGED_POLICY_PROOF_HEADER, ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, decodeManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
@@ -708,79 +709,230 @@ describe('Delete with a retained native resource after canceled bootstrap', () =
     });
 });
 
+/** A computer at E2B whose plan allows one-hour runs, held by the real plugin. As E2B does it: at its end the
+ *  sandbox pauses and every connection to it drops, and connecting starts a paused one again. */
+async function e2bComputer(start: number) {
+    const minute = 60_000;
+    const resource = { sandboxId: 'sandbox-one', managedId: 'managed' };
+    const sandbox = { startedAt: start, endAt: start + 60 * minute, state: 'running' as 'running' | 'paused',
+        power: [] as string[], timeouts: [] as number[], refusesConnect: false, onPaused: () => {} };
+    let ending: ReturnType<typeof setTimeout> | undefined;
+    const setEnd = (body: unknown) => {
+        const { timeout } = body as { timeout: number };
+        sandbox.timeouts.push(timeout);
+        sandbox.endAt = Math.min(Date.now() + timeout * 1000, sandbox.startedAt + 60 * minute);
+        clearTimeout(ending);
+        ending = setTimeout(() => { sandbox.state = 'paused'; sandbox.onPaused(); }, sandbox.endAt - Date.now());
+    };
+    const http = createPluginHttpFixture({ request: request => {
+        const path = new URL(request.url).pathname;
+        const body = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
+        const answer = (status: number, value?: unknown) => ({ status, headers: {}, body: new TextEncoder().encode(value === undefined ? '' : JSON.stringify(value)) });
+        if (path.endsWith('/pause')) { sandbox.power.push('pause'); sandbox.state = 'paused'; return answer(204); }
+        if (path.endsWith('/connect')) {
+            sandbox.power.push('connect');
+            if (sandbox.refusesConnect) return answer(500);
+            sandbox.state = 'running'; sandbox.startedAt = Date.now(); setEnd(body);
+        }
+        if (path.endsWith('/timeout')) { if (sandbox.state === 'running') setEnd(body); return answer(204); }
+        return answer(200, { sandboxID: resource.sandboxId, templateID: 'base', state: sandbox.state, endAt: new Date(sandbox.endAt).toISOString(),
+            metadata: { 'happier-managed-id': resource.managedId } });
+    } });
+    const plugin = await createPluginTestkit({ manifest: E2B_PLUGIN.manifest, module: E2B_PLUGIN });
+    const actionHandlers = new Map(E2B_PLUGIN.manifest.contributes.actions!.map(action => {
+        const handler = plugin.registration('actions', action.id);
+        if (!handler) throw new Error(`Missing E2B Action ${action.id}`);
+        return [action.id, handler] as const;
+    }));
+    const service = { pluginId: E2B_PLUGIN.manifest.id, localId: E2B_ACCOUNT_ID };
+    const credentialOwner = createConnectedAccountPurposeBindingOwner({ credentialOwnerAccountId: 'owner',
+        store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+        selectTarget: unavailable, resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Captured' } : null,
+        materializeAccount: async () => ({ kind: 'httpHeaders', headers: { 'X-API-Key': 'fixture' } }),
+        resolveCredentialConfigurationRevision: async () => 'fixture-configuration',
+        projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable });
+    const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} }, connectedAccounts: credentialOwner,
+        http: createStablePluginHttpHost({ adapter: { openWebSocket: unavailable, request: http.request },
+            purposeHost: createConnectedAccountPluginHttpPurposeHost(credentialOwner, { registerRawForRedaction() {} }) }) });
+    const purpose = E2B_ACCOUNT_PURPOSE;
+    const test = setup(undefined, undefined, 'suspend', undefined, undefined, undefined, false, undefined, {
+        fixtureManifest: normalizePluginManifestV2(E2B_PLUGIN.manifest), actionHandlers, credentialOwner,
+        executionRealm: 'account', credentialPurposes: [{ purpose, service }],
+        createServices: owners.createServices, resolveHostBinding: owners.resolveHostBinding,
+    });
+    const provider = { pluginId: E2B_PLUGIN.manifest.id, localId: E2B_PLUGIN.manifest.contributes.machineProvisioners![0]!.id };
+    test.setMachine({ desired: 'start', retention: { kind: 'until-delete' },
+        observation: { observedAt: start, availability: 'present', power: 'running', storage: 'retained', nativeExpiry: sandbox.endAt },
+        launch: { ...test.readMachine().launch, provider, choices: { templateId: 'base' }, credentials: [{
+            purpose: { consumer: provider, purpose }, configurationRevision: 'fixture-configuration',
+            account: { service, accountId: 'captured-account' } }] },
+        resource: { contributionRef: provider, schemaVersion: 1, value: resource } });
+    return { sandbox, test, dispose: async () => { clearTimeout(ending); await plugin.dispose(); test.retireNative(); } };
+}
+
+/** Turns of the event loop, without moving the fake clock. */
+const untilTurns = async (done: () => boolean) => {
+    for (let turn = 0; turn < 20_000 && !done(); turn++) await new Promise<void>(resolve => setImmediate(resolve));
+};
+
 describe('a provider whose plan limits one run', () => {
     it.each(['this computer itself', 'another computer'] as const)('is kept on by %s', async keeper => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         const start = 1_790_000_000_000, minute = 60_000;
         vi.setSystemTime(start);
-        const resource = { sandboxId: 'sandbox-one', managedId: 'managed' };
-        let startedAt = start, endAt = start + 60 * minute, state: 'running' | 'paused' = 'running';
-        const power: string[] = [];
-        const setEnd = (body: unknown) => { endAt = Math.min(Date.now() + (body as { timeout: number }).timeout * 1000, startedAt + 60 * minute); };
-        const http = createPluginHttpFixture({ request: request => {
-            const path = new URL(request.url).pathname;
-            const body = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
-            const answer = (status: number, value?: unknown) => ({ status, headers: {}, body: new TextEncoder().encode(value === undefined ? '' : JSON.stringify(value)) });
-            if (path.endsWith('/pause')) { power.push('pause'); state = 'paused'; return answer(204); }
-            if (path.endsWith('/connect')) { power.push('connect'); state = 'running'; startedAt = Date.now(); setEnd(body); }
-            if (path.endsWith('/timeout')) { setEnd(body); return answer(204); }
-            return answer(200, { sandboxID: resource.sandboxId, templateID: 'base', state, endAt: new Date(endAt).toISOString(),
-                metadata: { 'happier-managed-id': resource.managedId } });
-        } });
-        const plugin = await createPluginTestkit({ manifest: E2B_PLUGIN.manifest, module: E2B_PLUGIN });
-        const actionHandlers = new Map(E2B_PLUGIN.manifest.contributes.actions!.map(action => {
-            const handler = plugin.registration('actions', action.id);
-            if (!handler) throw new Error(`Missing E2B Action ${action.id}`);
-            return [action.id, handler] as const;
-        }));
-        const service = { pluginId: E2B_PLUGIN.manifest.id, localId: E2B_ACCOUNT_ID };
-        const credentialOwner = createConnectedAccountPurposeBindingOwner({ credentialOwnerAccountId: 'owner',
-            store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
-            selectTarget: unavailable, resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Captured' } : null,
-            materializeAccount: async () => ({ kind: 'httpHeaders', headers: { 'X-API-Key': 'fixture' } }),
-            resolveCredentialConfigurationRevision: async () => 'fixture-configuration',
-            projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable });
-        const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} }, connectedAccounts: credentialOwner,
-            http: createStablePluginHttpHost({ adapter: { openWebSocket: unavailable, request: http.request },
-                purposeHost: createConnectedAccountPluginHttpPurposeHost(credentialOwner, { registerRawForRedaction() {} }) }) });
-        const purpose = E2B_ACCOUNT_PURPOSE;
-        const test = setup(undefined, undefined, 'suspend', undefined, undefined, undefined, false, undefined, {
-            fixtureManifest: normalizePluginManifestV2(E2B_PLUGIN.manifest), actionHandlers, credentialOwner,
-            executionRealm: 'account', credentialPurposes: [{ purpose, service }],
-            createServices: owners.createServices, resolveHostBinding: owners.resolveHostBinding,
-        });
-        const provider = { pluginId: E2B_PLUGIN.manifest.id, localId: E2B_PLUGIN.manifest.contributes.machineProvisioners![0]!.id };
-        test.setMachine({ desired: 'start', retention: { kind: 'until-delete' },
-            ...(keeper === 'another computer' ? {} : { controller: undefined, enrolledMachineId: test.driverInput.controller.machineId }),
-            observation: { observedAt: start, availability: 'present', power: 'running', storage: 'retained', nativeExpiry: endAt },
-            launch: { ...test.readMachine().launch, provider, choices: { templateId: 'base' }, credentials: [{
-                purpose: { consumer: provider, purpose }, configurationRevision: 'fixture-configuration',
-                account: { service, accountId: 'captured-account' } }] },
-            resource: { contributionRef: provider, schemaVersion: 1, value: resource } });
+        const { sandbox, test, dispose } = await e2bComputer(start);
+        if (keeper === 'this computer itself') test.setMachine({ controller: undefined, enrolledMachineId: test.driverInput.controller.machineId });
         test.setMachine(ManagedMachineV1Schema.parse(test.readMachine()));
         const lifetime = new AbortController();
         let ended: unknown;
         const execution = test.driver.executePolicy(test.readMachine(), { kind: 'retention' }, { ...test.options, signal: lifetime.signal })
             .catch(error => { ended = error; });
-        const flush = async () => {
-            do { await new Promise<void>(resolve => setImmediate(resolve)); } while (ended === undefined && vi.getTimerCount() === 0);
-        };
+        const settle = async () => { for (let turn = 0; turn < 200; turn++) await new Promise<void>(resolve => setImmediate(resolve)); };
         try {
-            await flush();
+            await untilTurns(() => ended !== undefined || sandbox.timeouts.length > 0);
+            await settle();
             await vi.advanceTimersByTimeAsync(56 * minute);
-            await flush();
+            await settle();
             if (ended) throw ended;
-            expect(power).toEqual(keeper === 'another computer' ? ['pause', 'connect'] : []);
+            expect(sandbox.power).toEqual(keeper === 'another computer' ? ['pause', 'connect'] : []);
             if (keeper === 'another computer') return;
             // The provider pauses it at the plan's end; whoever wakes it starts a new run, which it then keeps on again.
-            state = 'running'; startedAt = Date.now() + 4 * minute; endAt = startedAt + 30 * minute;
+            sandbox.state = 'running'; sandbox.startedAt = Date.now() + 4 * minute; sandbox.endAt = sandbox.startedAt + 30 * minute;
+            sandbox.onPaused = () => { sandbox.state = 'running'; };
             await vi.advanceTimersByTimeAsync(10 * minute);
-            await flush();
-            expect(endAt).toBe(startedAt + 60 * minute);
-            expect(power).toEqual([]);
+            await settle();
+            expect(sandbox.endAt).toBe(sandbox.startedAt + 60 * minute);
+            expect(sandbox.power).toEqual([]);
         } finally {
-            lifetime.abort(); await execution; await plugin.dispose(); test.retireNative();
+            lifetime.abort(); await execution; await dispose();
         }
+    });
+});
+
+describe('an unused computer that E2B puts to sleep', () => {
+    const start = 1_790_000_000_000, minute = 60_000;
+    const settle = async () => { for (let turn = 0; turn < 300; turn++) await new Promise<void>(resolve => setImmediate(resolve)); };
+    /** E2B counts whole seconds: idle since half a second earlier, it ends that much after the unused time is over. */
+    async function unusedComputer(member: boolean, effect: 'stop' | 'delete' = 'stop', since = start) {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        vi.setSystemTime(start);
+        const computer = await e2bComputer(start);
+        const { sandbox, test } = computer;
+        test.setMachine({ retention: { kind: 'unused', afterMs: 6 * minute, effect },
+            ...(member ? { enrollmentAccountId: 'member' } : {}) });
+        test.setMachine(ManagedMachineV1Schema.parse(test.readMachine()));
+        const guest = { busy: false, since, cut: false };
+        // The Home finds no computer online: its owner hears that no such method is there, the paying person that a
+        // member's computer is not theirs to ask.
+        const lost = () => member ? new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN)
+            : new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+        const reachable = () => sandbox.state === 'running' && !guest.cut;
+        const waiting = new Set<{ resolve(): void; reject(error: unknown): void }>();
+        // A change between two waits is kept for the next one, as the real transport does.
+        let changed = false;
+        const release = (error?: unknown) => { if (!error && waiting.size === 0) changed = true; for (const waiter of [...waiting]) error ? waiter.reject(error) : waiter.resolve(); waiting.clear(); };
+        // The Home tells the daemon that the computer went offline.
+        sandbox.onPaused = () => release();
+        const read = async (): Promise<ManagedActivityBridgeResultV1> => {
+            if (!reachable()) throw lost();
+            return guest.busy ? { kind: 'busy', reasons: ['finite'] }
+                : { kind: 'idle', since: guest.since, evidence: signedIdle(test.readMachine(), guest.since, Date.now()) };
+        };
+        const bridge = { read, confirmIdle: read, reopen: async () => undefined,
+            waitForChange: (signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+                if (changed) { changed = false; resolve(); return; }
+                const waiter = { resolve, reject };
+                waiting.add(waiter);
+                signal?.addEventListener('abort', () => { waiting.delete(waiter); reject(signal.reason); }, { once: true });
+            }) };
+        const driver = createManagedMachineAcquisitionDriver({ ...test.driverInput, managedGuestActivity: bridge });
+        const actions: unknown[] = [];
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            readCensus: async () => ({ machines: [test.readMachine()], targets: [] }),
+            supportsNativeLifetimeRenewal: async machine => driver.supportsNativeLifetimeRenewal(machine),
+            loadMachine: async () => ({ id: 'guest', active: reachable(), daemonState: { status: 'running' } }) as unknown as Machine,
+            executePolicy: async request => {
+                const outcome = await driver.executePolicy(test.readMachine(), request.purpose, { ...test.options, signal: request.signal })
+                    .then(() => 'succeeded', error => request.signal.aborted ? 'withdrawn' : `failed: ${error?.code ?? error?.rpcErrorCode ?? error}`);
+                actions.push(outcome);
+                return outcome === 'succeeded' ? { ok: true, result: null } : { ok: false, errorCode: outcome, error: outcome };
+            },
+        });
+        await runtime.notifyChanged();
+        await untilTurns(() => sandbox.timeouts.length > 0 || actions.length > 0);
+        await settle();
+        const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await settle(); };
+        return { ...computer, guest, release, lost, actions, runtime, pass,
+            dispose: async () => { await runtime.stop(); await computer.dispose(); } };
+    }
+    it.each([['its owner', false, start], ['a Team member', true, start], ['a Team member, E2B later than the daemon', true, start - 500]] as const)(
+        'stays asleep and settles once when it belongs to %s', async (_name, member, since) => {
+        const h = await unusedComputer(member, 'stop', since);
+        try {
+            expect(h.sandbox.endAt).toBe(start + 6 * minute);
+            await h.pass(6 * minute + since - start);
+            await h.pass(minute);
+            expect(h.sandbox.state).toBe('paused');
+            for (let round = 0; round < 3; round++) { await h.runtime.notifyChanged(); await h.pass(30 * minute); }
+            expect(h.actions).toEqual(['succeeded']);
+            expect(h.sandbox).toMatchObject({ state: 'paused', power: [] });
+            expect(h.test.readMachine().observation).toMatchObject({ availability: 'present', power: 'suspended' });
+        } finally { await h.dispose(); }
+    });
+    it('keeps a computer on that is still running when its answer about activity is lost', async () => {
+        const h = await unusedComputer(true);
+        try {
+            await h.pass(3 * minute);
+            h.guest.cut = true; h.release(h.lost());
+            await settle();
+            expect(h.sandbox).toMatchObject({ state: 'running', power: [], endAt: start + 60 * minute });
+            expect(h.actions).toEqual([`failed: ${RPC_ERROR_CODES.FORBIDDEN}`]);
+        } finally { await h.dispose(); }
+    });
+    it.each([['answers again', true], ['never answers again', false]] as const)('sleeps after a failed action too, when its guest %s', async (_name, returns) => {
+        const h = await unusedComputer(true);
+        try {
+            await h.pass(3 * minute);
+            h.guest.cut = true; h.release(h.lost());
+            await settle();
+            h.guest.cut = !returns;
+            for (let round = 0; round < 5; round++) { await h.runtime.notifyChanged(); await h.pass(62 * minute); }
+            expect(h.sandbox).toMatchObject({ state: 'paused', power: [] });
+            expect(h.actions.at(-1)).toBe('succeeded');
+            expect(h.actions.filter(action => action === 'succeeded')).toHaveLength(1);
+        } finally { await h.dispose(); }
+    });
+    it('goes on when work arrives in the last moment', async () => {
+        const h = await unusedComputer(true, 'stop', start - 500);
+        try {
+            // The unused time is over, and E2B runs it for another half second.
+            await h.pass(6 * minute - 500);
+            h.guest.busy = true; h.release();
+            await settle();
+            await h.pass(10 * minute);
+            expect(h.sandbox).toMatchObject({ state: 'running', power: [] });
+            expect(h.sandbox.endAt).toBeGreaterThan(Date.now());
+            expect(h.actions).toEqual([]);
+        } finally { await h.dispose(); }
+    });
+    it('is not put to sleep by E2B when it is to be deleted after the unused time', async () => {
+        const h = await unusedComputer(true, 'delete');
+        try {
+            expect(h.sandbox.endAt).toBe(start + 60 * minute);
+            await h.pass(5 * minute);
+            expect(h.sandbox).toMatchObject({ state: 'running', power: [] });
+        } finally { await h.dispose(); }
+    });
+    it('comes back when E2B paused it at work while nobody could renew it', async () => {
+        const h = await unusedComputer(true);
+        try {
+            h.guest.busy = true; h.release();
+            await settle();
+            expect(h.sandbox.endAt).toBe(start + 60 * minute);
+            h.sandbox.state = 'paused'; h.sandbox.onPaused();
+            await settle();
+            expect(h.sandbox).toMatchObject({ state: 'running', power: ['connect'] });
+        } finally { await h.dispose(); }
     });
 });
 

@@ -202,7 +202,7 @@ describe('E2B native REST leaf', () => {
   describe('renew', () => {
     const minute = 60_000;
     /** E2B counts the timeout from the call and silently shortens it to the plan's longest run since the start or the last connect. */
-    function running(input: { nowMinute: number; planMinutes: number; state?: 'running' | 'paused'; present?: boolean; refuses?: 'pause' | 'connect' }) {
+    function running(input: { nowMinute: number; planMinutes: number; state?: 'running' | 'paused'; present?: boolean; refuses?: 'pause' | 'connect' | 'timeout' }) {
       const timeouts: number[] = [], power: string[] = [];
       const now = input.nowMinute * minute;
       const vendorState = { state: input.state ?? 'running', refuses: input.refuses };
@@ -222,10 +222,12 @@ describe('E2B native REST leaf', () => {
           if (vendorState.refuses === change) return new Response(null, { status: 500 });
           if (change === 'pause') { vendorState.state = 'paused'; return new Response(null, { status: 204 }); }
           vendorState.state = 'running';
+          if (vendorState.refuses === 'timeout') vendorState.refuses = undefined;
           startedAt = now;
           setEnd(init);
           return Response.json(native, { status: 201 });
         }
+        if (path === '/sandboxes/sandbox-one/timeout' && init?.method === 'POST' && vendorState.refuses === 'timeout') return new Response(null, { status: 409 });
         if (path === '/sandboxes/sandbox-one/timeout' && init?.method === 'POST') { timeouts.push(setEnd(init)); return new Response(null, { status: 204 }); }
         return Response.json({ ...native, state: vendorState.state, endAt: new Date(endAt).toISOString() });
       };
@@ -260,6 +262,41 @@ describe('E2B native REST leaf', () => {
       h.vendorState.refuses = undefined;
       expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 115 * minute, renewAt: 85 * minute });
       expect(h.power).toEqual(['pause', 'connect', 'connect']);
+    });
+    it('connects a computer that E2B paused while the Home was away', async () => {
+      const h = running({ nowMinute: 90, planMinutes: 24 * 60, state: 'paused' });
+      expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 150 * minute, renewAt: 120 * minute });
+      expect(h.power).toEqual(['connect']);
+    });
+    it('leaves a paused computer asleep when nobody wants to work there, and still extends one that runs', async () => {
+      const asleep = running({ nowMinute: 30, planMinutes: 24 * 60, state: 'paused' });
+      expect(await asleep.client.renew(resource, undefined, undefined, false)).toEqual({ kind: 'unnecessary' });
+      expect(await asleep.client.renew(resource, 30 * minute, undefined, false)).toEqual({ kind: 'unnecessary' });
+      expect(asleep).toMatchObject({ power: [], timeouts: [] });
+      const on = running({ nowMinute: 30, planMinutes: 24 * 60 });
+      expect(await on.client.renew(resource, undefined, undefined, false)).toMatchObject({ kind: 'renewed', nativeExpiry: 90 * minute });
+      const atPlanEnd = running({ nowMinute: 55, planMinutes: 60 });
+      expect(await atPlanEnd.client.renew(resource, undefined, undefined, false)).toMatchObject({ kind: 'renewed', nativeExpiry: 60 * minute });
+      expect(atPlanEnd.power).toEqual([]);
+    });
+    it('does not fight a pause that E2B has begun', async () => {
+      const h = running({ nowMinute: 30, planMinutes: 24 * 60, refuses: 'timeout' });
+      expect(await h.client.renew(resource, undefined, undefined, false)).toEqual({ kind: 'unnecessary' });
+      expect(h.power).toEqual([]);
+    });
+    it('connects a computer that E2B has begun to pause when somebody works there', async () => {
+      const h = running({ nowMinute: 30, planMinutes: 24 * 60, refuses: 'timeout' });
+      expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 90 * minute, renewAt: 60 * minute });
+      expect(h.power).toEqual(['connect']);
+    });
+    it('gives a computer about to be paused its full time again when somebody wakes it', async () => {
+      const h = running({ nowMinute: 30, planMinutes: 24 * 60 });
+      await h.client.renew(resource, 30 * minute);
+      expect(await h.client.power(resource, 'resume')).toEqual({ kind: 'confirmed' });
+      expect(h.timeouts).toEqual([1, 3600]);
+      const pausing = running({ nowMinute: 30, planMinutes: 24 * 60, refuses: 'timeout' });
+      expect(await pausing.client.power(resource, 'resume')).toEqual({ kind: 'confirmed' });
+      expect(pausing.power).toEqual(['connect']);
     });
     it('leaves the computer on when it cannot be paused', async () => {
       const h = running({ nowMinute: 55, planMinutes: 60, refuses: 'pause' });

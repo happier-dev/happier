@@ -1105,7 +1105,9 @@ export function defineMachineProvisionerSchemas<TLaunchInput, TLaunch, TResource
     bootstrapInput: defineProtocolObject({ resource: schemas.resource, credentialRef: projectRoleSchema(SharedSavedSecretRefV1Schema).optional(), bootstrapPublicKey: defineProtocolString({ minLength: 1 }).optional(), guestHostPublicKey }, closed),
     resourceInput: defineProtocolObject({ resource: schemas.resource }, closed),
     // `fromGuest`: the computer asks for itself, so a renewal that stops it even briefly would never start it again.
-    renewInput: defineProtocolObject({ resource: schemas.resource, deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(), fromGuest: defineProtocolLiteral(true).optional() }, closed),
+    // `allowWake: false`: nobody wants to work there now. One that sleeps, or is about to, stays asleep: `unnecessary`.
+    renewInput: defineProtocolObject({ resource: schemas.resource, deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(), fromGuest: defineProtocolLiteral(true).optional(),
+      allowWake: defineProtocolLiteral(false).optional() }, closed),
     powerInput: defineProtocolObject({ resource: schemas.resource, intent: defineProtocolUnion([
       defineProtocolLiteral('start'), defineProtocolLiteral('stop'), defineProtocolLiteral('suspend'),
       defineProtocolLiteral('resume'), defineProtocolLiteral('delete'), defineProtocolLiteral('rebuild'),

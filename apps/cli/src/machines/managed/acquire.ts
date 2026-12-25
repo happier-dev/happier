@@ -1241,9 +1241,10 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     client: createManagedMachineControllerClient(input, options, 'machines.managed.power.set', hydrator), nativePolicyAdmission: true }, () => machine) : undefined;
             const prepared = purpose.kind === 'retention'
                 ? await prepareManagedRetentionPolicy({ input, options, machine, structuralMachine, purpose,
-                    ...(nativeLifetime ? { renew: async (deadlineAt?: number) => MachineProvisionerRenewResultV1Schema.parse(
+                    ...(nativeLifetime ? { renew: async (deadlineAt?: number, allowWake?: false) => MachineProvisionerRenewResultV1Schema.parse(
                         await nativeLifetime.invoke('renew', { resource: machine.resource!.value,
                             ...(deadlineAt === undefined ? {} : { deadlineAt }),
+                            ...(allowWake === false ? { allowWake } : {}),
                             ...(machine.enrolledMachineId === input.controller.machineId ? { fromGuest: true } : {}) })) } : {}) })
                 : { purpose, bridge: undefined, nativeExpiry: undefined, onActivityChange: undefined };
             let ownerStarted = false;
@@ -1258,13 +1259,15 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         waitForChange: async (signal: AbortSignal) => { await bridge.waitForChange(signal); },
                         onChange: prepared.onActivityChange,
                     } : undefined;
+                    let guestAsleep = false;
                     for (;;) {
                         if (options.signal?.aborted) throw new ManagedMachineControllerError('cancelled');
                         const observed = await this.execute('machines.managed.inspect', { homeId: machine.homeId, managedId: machine.id }, contextOptions);
                         const row = ManagedControllerMachineOutputV1Schema.parse(observed).machine;
                         if (prepared.nativeExpiry === undefined || row.observation?.availability === 'absent'
                             || row.observation?.power === 'stopped' || row.observation?.power === 'suspended') return observed;
-                        await wait(changes);
+                        // A guest that its provider is putting to sleep has nothing to say: look at the provider alone once, then listen again.
+                        guestAsleep = !await wait(guestAsleep ? undefined : changes);
                     }
                 }
                 const admissionOptions = { ...options, policyPurpose: prepared.purpose, policyMachine: machine };

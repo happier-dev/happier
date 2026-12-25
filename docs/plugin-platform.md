@@ -6273,7 +6273,12 @@ renewal to the plan's longest run, so the result carries the end read back from
 E2B, and E2B pauses the sandbox there with memory and disk kept. The Home or another
 device pauses and connects it shortly before that end, which starts E2B's count again.
 A computer that renews itself sends `fromGuest: true`: once paused it could not connect
-again, so it works to that end and renews after somebody wakes it. A finite Broker
+again, so it works to that end and renews after somebody wakes it. A renewal connects a
+sandbox that E2B paused, because the Home or a device wants it on. Once the selected unused
+time or deadline is over, or while an unused computer's guest has not answered yet, it
+sends `allowWake: false`: a sleeping sandbox then stays asleep,
+the result is `unnecessary`, and the retention has done its work. Only a running one, whose
+guest gave no answer, is extended. A finite Broker
 allocation keeps its own time and is deleted when it ends.
 
 An E2B sandbox has the size of its template, and Happier does not fit in the 512 MB

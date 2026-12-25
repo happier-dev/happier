@@ -136,7 +136,7 @@ export const PLUGIN = definePlugin({
     renew: { ...defaults, title: { key: 'plugins.machine.e2b.actions.renew', fallback: 'Keep an active E2B sandbox available' }, confirmation: {
       title: { key: 'plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion', fallback: 'Keep this E2B sandbox available?' }, body: { key: 'plugins.machineE2b.text.movesTheEndThatE2bSetsFor', fallback: 'Moves the end that E2B sets for a running sandbox. E2B runtime charges continue.' },
     }, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
-      async run(input, context) { return runtime(context).renew(input.resource, input.deadlineAt, input.fromGuest); } },
+      async run(input, context) { return runtime(context).renew(input.resource, input.deadlineAt, input.fromGuest, input.allowWake); } },
     destroy: { ...defaults, title: { key: 'plugins.machine.e2b.actions.destroy', fallback: 'Delete E2B sandbox' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { try { return await runtime(context).destroy(input); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
