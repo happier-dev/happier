@@ -157,7 +157,8 @@ describe('Action operation snapshot producer compatibility', () => {
     const publication = publisher.acknowledge(snapshot).then(value => { settled = true; return value; });
     await publisher({ ...snapshot, operationId: 'unrelated', state: 'running', revision: 2 });
     expect(emit).toHaveBeenCalledOnce();
-    expect(emitWithAck).toHaveBeenCalledOnce();
+    // Both publications read the Account's saved mode by themselves; either may be first.
+    await vi.waitFor(() => expect(emitWithAck).toHaveBeenCalledOnce());
     const payload = emitWithAck.mock.calls[0]![1];
     const expected = projectActionOperationSnapshotForV1Reader(snapshot);
     const opened = payload.content.t === 'plain' ? payload.content.v : openAccountScopedBlobCiphertext({
