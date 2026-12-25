@@ -15,7 +15,7 @@ import { admitItemRecipientsV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, emptyItemSharesV1,
 import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { keepArtifactProjectSourceV1, nameArtifactProjectSourceV1, projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from './artifactProjectSourceV1.js';
 
-const everybody = { admits: () => true, privateDetails: true };
+const everybody = { admits: () => true, contentPurpose: 'artifact' as const, privateDetails: true };
 const actor = { accountId: 'owner' };
 
 describe('Artifact key-holder preparation', () => {
@@ -137,15 +137,15 @@ describe('Artifact key-holder preparation', () => {
     };
     const dataKey = randomBytes(32);
     await runArtifactRecipientKeyPreparationV1({ artifactId: 'artifact', homeId, dataKey, openedDataEncryptionKey: 'owner-envelope', randomBytes, actor,
-      readAdmission: async () => ({ admits: accountId => accountId === 'peer', privateDetails: true }), readCensus: async () => census, commit });
+      readAdmission: async () => ({ admits: accountId => accountId === 'peer', contentPurpose: 'artifact', privateDetails: true }), readCensus: async () => census, commit });
     expect(delivered).toEqual([['peer']]);
 
     const folder = { homeId, randomBytes, actor, commit, readCensus: async () => census, openKeys: async () => ({ dataKey }),
       changes: [{ artifactId: 'artifact', recipientAccountIds: ['peer', 'stranger'] }] };
     // Somebody the owner didn't choose waits for them. That isn't a failure that another try could finish.
-    await expect(prepareChangedSharedFolderArtifactKeysV1({ ...folder, readAdmission: () => ({ admits: () => false, privateDetails: true }) }))
+    await expect(prepareChangedSharedFolderArtifactKeysV1({ ...folder, readAdmission: () => ({ admits: () => false, contentPurpose: 'artifact', privateDetails: true }) }))
       .resolves.toEqual({ preparedPairs: 0, skippedPlain: 0, failedArtifactIds: [], waitingArtifactIds: ['artifact'] });
-    await expect(prepareChangedSharedFolderArtifactKeysV1({ ...folder, readAdmission: () => ({ admits: accountId => accountId === 'peer', privateDetails: true }),
+    await expect(prepareChangedSharedFolderArtifactKeysV1({ ...folder, readAdmission: () => ({ admits: accountId => accountId === 'peer', contentPurpose: 'artifact', privateDetails: true }),
       changes: [{ artifactId: 'artifact', recipientAccountIds: ['peer'] }] })).resolves.toEqual({ preparedPairs: 1, skippedPlain: 0, failedArtifactIds: [] });
     expect(delivered).toEqual([['peer'], ['peer']]);
 

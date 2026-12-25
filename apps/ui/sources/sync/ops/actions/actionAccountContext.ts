@@ -35,7 +35,7 @@ import type { ArtifactPublicLinkKeyholdingResourceV1, WorkflowDefinitionArtifact
 import type { RoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import type { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
-import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { REVIEW_ARTIFACT_KIND_V1, isArtifactAuthoredByOwnKeyCopyV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ReviewHumanResourceV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import { bindReviewWorkflowLinkArtifactMutationV1, readReviewWorkflowLinkArtifactResultV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import type { ReviewArtifactTransportV1, ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -1221,6 +1221,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         readGrants }) : {};
                 // Optional presentation never weakens the authoritative shared-input check above.
                 const audience = options?.includeGrants ? await readGrants().catch(() => null) : null;
+                const contentKey = artifactDataKeys.get(artifactId);
+                const authored = contentKey !== undefined && contentKey.envelope === artifact.storageIdentity?.contentKeyEnvelope
+                    && isResourceDataKeyAuthoredByAccount(contentKey.envelope) && isArtifactAuthoredByOwnKeyCopyV1(contentKey.purpose, header);
                 const readerAccountMode = storageMode === 'plain' && artifact.bodyWrittenBy !== undefined
                     ? await resolveAccountMode(options?.signal) : undefined;
                 assertCurrent();
@@ -1232,7 +1235,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
                     provenance: artifact.provenance, updatedAt: artifact.updatedAt,
                     ...(readerAccountMode ? { readerAccountMode } : {}),
-                    ...(isResourceDataKeyAuthoredByAccount(artifact.storageIdentity?.contentKeyEnvelope ?? '') ? { authoredBy: 'account' as const } : {}),
+                    ...(authored ? { authoredBy: 'account' as const } : {}),
                     ...(artifact.bodyWrittenBy === undefined ? {} : { bodyWrittenBy: artifact.bodyWrittenBy }),
                     ...access, ...sharing,
                     ...(options?.includeGrants ? { grants: audience?.artifactId === artifactId

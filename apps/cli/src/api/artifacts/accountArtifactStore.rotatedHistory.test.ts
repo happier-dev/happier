@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { EMPTY_ITEM_SHARE_AUDIENCE_V1, editSharedFolderV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+import { resolveArtifactDataKeyPurposeV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -108,28 +109,29 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
   const savedBy = { kind: 'person' as const, accountId };
 
   /** Created by the original key's own store, then opened by a terminal that only has the current key. */
-  async function retained(home: string) {
+  async function retained(home: string, ownHeader: Readonly<Record<string, unknown>> & { kind: string } = header) {
     const carol = await createEnrolledArtifactReader(homeId, 'carol', new Uint8Array(32).fill(91));
     const f = await pairedHome(home);
     const artifacts = createKeepingArtifactHome(accountId, { carol });
     f.boundary.artifacts = artifacts;
     f.boundary.currentness = f.account.originalCurrentness;
-    const create = async (title: string) => (await f.originalStore.create({ header: { ...header, title }, body: title, savedBy })).artifactId;
+    const create = async (title: string) => (await f.originalStore.create({ header: { ...ownHeader, title }, body: title, savedBy })).artifactId;
     const artifactId = await create('Before');
     const otherId = await create('Other');
     f.boundary.currentness = f.account.currentness;
     artifacts.writes.length = 0;
     const openAs = async (credentials: Parameters<typeof import('@/api/encryption/resourceDataKey').openResourceDataKeyEnvelope>[0]['credentials'], envelope: unknown,
-      purpose: 'artifact' | 'artifact-provenance' = 'artifact') => {
+      purpose: ReturnType<typeof resolveArtifactDataKeyPurposeV1> | 'artifact-provenance' = 'artifact') => {
       const { openResourceDataKeyEnvelope } = await import('@/api/encryption/resourceDataKey');
       return openResourceDataKeyEnvelope({ credentials, dataEncryptionKey: String(envelope), purpose });
     };
     return { ...f, artifacts, artifactId, otherId, carol, openAs, original: { encryption: { type: 'legacy' as const, secret: f.account.original } } };
   }
 
-  it('refreshes the owner\'s copies on the first edit, keeps the same keys, and lets a new person read after a share', async () => {
+  it.each([header, { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'review-1', title: 'Before' }])('refreshes the owner\'s copies on the first edit, keeps the same keys, and lets a new person read after a share ($kind)', async header => {
+    const contentPurpose = resolveArtifactDataKeyPurposeV1(header.kind);
     await withTempDir('rotated-artifact-write-', async home => {
-      const f = await retained(home);
+      const f = await retained(home, header);
       const before = f.artifacts.rows.get(f.artifactId)!;
       expect(before.provenanceDataEncryptionKey).toEqual(expect.any(String));
       const read = await f.pairedStore.read(f.artifactId);
@@ -139,7 +141,7 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       expect(await f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: read!.revision, header, body: 'After', savedBy }))
         .toMatchObject({ ok: true });
       const after = f.artifacts.rows.get(f.artifactId)!;
-      for (const [field, purpose] of [['dataEncryptionKey', 'artifact'], ['provenanceDataEncryptionKey', 'artifact-provenance']] as const) {
+      for (const [field, purpose] of [['dataEncryptionKey', contentPurpose], ['provenanceDataEncryptionKey', 'artifact-provenance']] as const) {
         const key = await f.openAs(f.restored, after[field], purpose);
         expect(key).not.toBeNull();
         expect(key).toEqual(await f.openAs(f.original, before[field], purpose));

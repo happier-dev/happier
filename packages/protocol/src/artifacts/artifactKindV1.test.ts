@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { deriveArtifactCoarseKindV1, deriveArtifactKindV1, deriveArtifactStoredKindV1, tryDeriveArtifactStoredKindV1, decodeArtifactKindV1, ArtifactStoredKindV1Schema,
   frameArtifactKindWriteBatchesV1, ArtifactKindWriteBatchInputV1Schema, ArtifactKindWriteBatchResponseV1Schema,
   ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, writeArtifactKindBatchesV1,
+  artifactDataKeyOpeningPurposesV1, isArtifactAuthoredByOwnKeyCopyV1,
   deriveArtifactTeamResourceKindV1 } from './artifactKindV1.js';
 
 describe('Team Artifact resource buckets', () => {
@@ -105,5 +106,21 @@ describe('Artifact exact kind hints', () => {
     expect(() => deriveArtifactStoredKindV1({ kind: 'x'.repeat(183) })).toThrow(RangeError);
     expect(ArtifactStoredKindV1Schema.safeParse(`v1:other:${'x'.repeat(183)}`).success).toBe(false);
     expect(ArtifactStoredKindV1Schema.safeParse(deriveArtifactStoredKindV1({ kind: '💡'.repeat(182) })).success).toBe(true);
+  });
+});
+
+describe('Artifact data-key purpose', () => {
+  it('lets the Account’s own key copy name the author only for the kind it was made for', () => {
+    const kinds = ['workflow-definition.v1', 'review.v1', 'plugin.ui.archive', 'plugin.package-assets.archive'];
+    const vouches = (made: string, header: string) => artifactDataKeyOpeningPurposesV1(made).slice(0, 1)
+      .some(purpose => isArtifactAuthoredByOwnKeyCopyV1(purpose, { kind: header }));
+    expect(kinds.map(made => kinds.filter(header => vouches(made, header)))).toEqual([['workflow-definition.v1'], ['review.v1'],
+      ['plugin.ui.archive', 'plugin.package-assets.archive'], ['plugin.ui.archive', 'plugin.package-assets.archive']]);
+    expect(isArtifactAuthoredByOwnKeyCopyV1(undefined, { kind: 'workflow-definition.v1' })).toBe(false);
+    // Saved before Reviews and archives had a purpose of their own: they open and name no author.
+    for (const kind of kinds.slice(1)) {
+      expect(artifactDataKeyOpeningPurposesV1(kind).at(-1)).toBe('artifact');
+      expect(isArtifactAuthoredByOwnKeyCopyV1('artifact', { kind })).toBe(false);
+    }
   });
 });

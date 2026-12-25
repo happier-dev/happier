@@ -1,4 +1,4 @@
-import { decodeArtifactKindV1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeArtifactKindV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactAccountEncryptionMigrationInventoryV1, ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
@@ -101,7 +101,8 @@ async function projectArtifactAccountEncryptionMigrationRowInTx(tx: Tx, accountI
             artifactId: row.id, uiRelease: row.pluginUiArtifact?.release ?? null, packageRelease: row.packageAssetRelease, envelopes });
     if (!ownership) return null;
     return { id: row.id, ownership, publicAudience: projectArtifactAccountEncryptionMigrationAudience(row),
-        ...({ dataKeyPurpose: resolveArtifactDataKeyPurposeV1(decodeArtifactKindV1(row.kind).kindHint) }),
+        // A plugin's stored files carry no kind hint; their release names them, and both archive kinds share one purpose.
+        dataKeyPurpose: resolveArtifactDataKeyPurposeV1(ownership.kind === 'ordinary' ? decodeArtifactKindV1(row.kind).kindHint : PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1),
         header: Buffer.from(opened.header).toString('base64'), headerVersion: row.headerVersion,
         body: Buffer.from(opened.body).toString('base64'), bodyVersion: row.bodyVersion,
         dataEncryptionKey: Buffer.from(row.dataEncryptionKey).toString('base64'), revisions,

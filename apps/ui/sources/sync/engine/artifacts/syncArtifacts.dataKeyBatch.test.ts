@@ -37,6 +37,8 @@ async function buildArtifact(id: string, envelope: string, dataKey: Uint8Array) 
     const artifactEncryption = new ArtifactEncryption(dataKey);
     return {
         id,
+        // The Home stored no kind for it.
+        kindHint: null as string | null | undefined,
         ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const,
         header: await artifactEncryption.encryptHeader({ v: 1, kind: 'artifact.legacy', title: `title-${id}` } as never),
         headerVersion: 1,
@@ -97,6 +99,26 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         const opened = await decryptArtifactListItems({ artifacts: [notice], encryption, artifactDataKeys: new Map() });
         expect(opened[0]).toMatchObject({ isDecrypted: true, title: 'title-n' });
         expect(decryptEncryptionKey).not.toHaveBeenCalled();
+    });
+
+    it('opens Reviews in one batch for their own purpose, older ones like every other item, and remembers which it was', async () => {
+        const keys = new Map([['new-review', 'review'], ['older-review', 'artifact'], ['named', 'artifact'], ['unlisted-review', 'review']]
+            .map(([id, purpose], index) => [`envelope-${id}`, { id: id!, purpose: purpose!, key: new Uint8Array(32).fill(index + 1) }]));
+        const artifacts = await Promise.all([...keys].map(async ([envelope, { id, key }]) => ({ ...await buildArtifact(id, envelope, key),
+            ...(id === 'named' ? { kindHint: 'workflow-definition.v1' } : id === 'unlisted-review' ? { kindHint: undefined } : { kindHint: 'review.v1' }) })));
+        const { encryption, decryptEncryptionKeys } = createEncryptionHarness(new Map());
+        decryptEncryptionKeys.mockImplementation(async (values, scope) => values.map(value => {
+            const row = keys.get(value)!;
+            return row.purpose === scope?.dataKeyPurpose ? row.key : null;
+        }));
+        const artifactDataKeys: ArtifactDataKeyCache = new Map();
+        const opened = await decryptArtifactListItems({ artifacts, encryption, artifactDataKeys });
+        expect(opened.map(item => item.isDecrypted)).toEqual([true, true, true, true]);
+        expect(decryptEncryptionKeys.mock.calls.map(([values, scope]) => [scope?.dataKeyPurpose, values])).toEqual([
+            ['artifact', ['envelope-named', 'envelope-unlisted-review']], ['review', ['envelope-new-review', 'envelope-older-review']],
+            ['artifact', ['envelope-older-review']], ['review', ['envelope-unlisted-review']]]);
+        expect(Object.fromEntries([...artifactDataKeys].map(([id, entry]) => [id, entry.purpose]))).toEqual({
+            'new-review': 'review', 'older-review': 'artifact', named: 'artifact', 'unlisted-review': 'review' });
     });
 
     it('opens an unchanged list header once across refreshes and reopens a revised one', async () => {

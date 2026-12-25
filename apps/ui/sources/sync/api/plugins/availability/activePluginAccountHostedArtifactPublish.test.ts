@@ -140,7 +140,7 @@ describe('active Account package Asset publisher', () => {
         }
         const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials(e2eeCredentials) : null;
         const envelope = await openAccountArtifactStoredEnvelope({ mode, envelope: body.artifact,
-            ...(encryption ? { decryptDataEncryptionKey: (key: string) => encryption.decryptEncryptionKey(key, { dataKeyPurpose: 'artifact' }) } : {}),
+            ...(encryption ? { decryptDataEncryptionKey: (key, dataKeyPurpose) => encryption.decryptEncryptionKey(key, { dataKeyPurpose }) } : {}),
         });
         expect(envelope).not.toBeNull();
         expect(await openAccountArtifactStoredEnvelope({ mode: mode === 'plain' ? 'e2ee' : 'plain', envelope: body.artifact })).toBeNull();
@@ -456,8 +456,8 @@ describe('active Account-hosted plugin Artifact publisher', () => {
         const openedEnvelope = await openAccountArtifactStoredEnvelope({
             mode: 'e2ee',
             envelope: requestBody.artifact,
-            decryptDataEncryptionKey: async (encryptedDataKey) => (
-                await encryption.decryptEncryptionKey(encryptedDataKey, { dataKeyPurpose: 'artifact' })
+            decryptDataEncryptionKey: async (encryptedDataKey, dataKeyPurpose) => (
+                await encryption.decryptEncryptionKey(encryptedDataKey, { dataKeyPurpose })
             ),
         });
         const archiveBody = typeof openedEnvelope?.body.body === 'string'

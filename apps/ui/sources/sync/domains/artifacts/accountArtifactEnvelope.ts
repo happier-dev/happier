@@ -1,11 +1,12 @@
 import {
     decodePlainArtifactBody, decodePlainArtifactHeaderRaw, decodePlainArtifactProvenance, projectArtifactRevisionProvenance,
 } from './normalizePlainArtifactRow';
+import { artifactDataKeyOpeningPurposesV1, isArtifactAuthoredByOwnKeyCopyV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, type ArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactBodyEnvelopeV1Schema, ArtifactPrivateRevisionMetadataV1Schema, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
-import { createResourceDataKey, openResourceDataKey, type ResourceDataKeySealer, type ResourceDataKeyOpener } from '@/sync/encryption/resourceDataKey';
+import { createResourceDataKey, openResourceDataKey, type ResourceDataKeySealer } from '@/sync/encryption/resourceDataKey';
 
 import type { ArtifactBody, ArtifactHeader } from './artifactTypes';
 
@@ -47,7 +48,7 @@ export async function openArtifactPrivateRevisionMetadata(input: Readonly<{
 }
 
 export type AccountArtifactEnvelopeKeySealer = ResourceDataKeySealer;
-export type AccountArtifactEnvelopeKeyOpener = ResourceDataKeyOpener;
+export type AccountArtifactEnvelopeKeyOpener = (encryptedDataKey: string, purpose: ArtifactDataKeyPurposeV1) => Promise<Uint8Array | null>;
 
 /**
  * Produces exactly the existing generic Artifact create envelope. It adds no
@@ -100,15 +101,22 @@ export async function openAccountArtifactStoredEnvelope(input: Readonly<{
             return Object.freeze({ header, body });
         }
         if (isPlain) return null;
-        const key = await openResourceDataKey({ mode: input.mode, dataEncryptionKey: input.envelope.dataEncryptionKey,
-            decryptDataEncryptionKey: input.decryptDataEncryptionKey });
-        if (key?.mode !== 'e2ee') return null;
-        const artifactEncryption = new ArtifactEncryption(key.dataKey);
-        const [header, body] = await Promise.all([
-            artifactEncryption.decryptHeader(input.envelope.header),
-            artifactEncryption.decryptBody(input.envelope.body),
-        ]);
-        return header && body ? Object.freeze({ header, body, ...(key.authoredBy ? { authoredBy: key.authoredBy } : {}) }) : null;
+        const { decryptDataEncryptionKey } = input;
+        if (!decryptDataEncryptionKey) return null;
+        // Every caller opens a plugin archive; both archive kinds are sealed for the same purpose.
+        for (const purpose of artifactDataKeyOpeningPurposesV1(PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1)) {
+            const key = await openResourceDataKey({ mode: input.mode, dataEncryptionKey: input.envelope.dataEncryptionKey,
+                decryptDataEncryptionKey: envelope => decryptDataEncryptionKey(envelope, purpose) });
+            if (key?.mode !== 'e2ee') continue;
+            const artifactEncryption = new ArtifactEncryption(key.dataKey);
+            const [header, body] = await Promise.all([
+                artifactEncryption.decryptHeader(input.envelope.header),
+                artifactEncryption.decryptBody(input.envelope.body),
+            ]);
+            return header && body ? Object.freeze({ header, body,
+                ...(key.authoredBy && isArtifactAuthoredByOwnKeyCopyV1(purpose, header) ? { authoredBy: key.authoredBy } : {}) }) : null;
+        }
+        return null;
     } catch {
         return null;
     }

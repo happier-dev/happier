@@ -2021,6 +2021,7 @@ describe('captured Account Action response decoding', () => {
     it.each([
         { name: 'a Review start', request: 'start' },
         { name: 'a new round', request: 'round' },
+        { name: 'a Review start whose key copy was not made for Reviews', request: 'start', keyPurpose: 'artifact', refused: 'review_record_unavailable' },
         { name: 'a Review start the Home signed without an installation', request: 'start', sealed: false, refused: 'admission_unavailable' },
         { name: 'a Review start sealed to another installation', request: 'start', installation: 'another-installation', refused: 'admission_unavailable' },
         { name: 'a Review start whose Discussion this device cannot open', request: 'start', discussion: null, refused: 'review_record_unavailable' },
@@ -2041,7 +2042,7 @@ describe('captured Account Action response decoding', () => {
         const discussionId = 'the-guests-discussion';
         const discussionKey = new Uint8Array(32).fill(75);
         const contentRoot = deriveAccountContentRootV2(secret);
-        const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', contentRoot,
+        const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'keyPurpose' in scenario ? scenario.keyPurpose : 'review', contentRoot,
             dataKey: discussionKey, randomBytes: getRandomBytes }));
         const opened = 'discussion' in scenario ? scenario.discussion : { dataKey: discussionKey, dataEncryptionKey,
             artifact: { rawHeader: 'header' in scenario ? scenario.header : { kind: 'review.v1', v: 1, reviewId: discussionId, title: 'Review' } } };

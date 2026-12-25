@@ -71,7 +71,7 @@ describe('PQ recipient envelope preparation', () => {
         sealResourceRecipientKeyEnvelopesV1({ ...params, actor: { accountId: 'owner' }, admits: () => true }) },
     { purpose: 'artifact' as const, select: (member: Awaited<ReturnType<typeof createRecipient>>) => member.artifactRow,
       seal: (params: Omit<Parameters<typeof sealArtifactRecipientKeyEnvelopesV1>[0], 'admits' | 'actor'>) =>
-        sealArtifactRecipientKeyEnvelopesV1({ ...params, actor: { accountId: 'owner' }, admits: () => true, provenanceDataKey }) },
+        sealArtifactRecipientKeyEnvelopesV1({ ...params, contentPurpose: 'artifact', actor: { accountId: 'owner' }, admits: () => true, provenanceDataKey }) },
   ])('$purpose', ({ purpose, select, seal }) => {
     const params = { dataKey, homeId, purpose, randomBytes };
 
@@ -135,7 +135,7 @@ describe('PQ recipient envelope preparation', () => {
     const row = { ...artifactRow, encryptedProvenanceDataKey: null };
     const params = { dataKey, provenanceDataKey, homeId, randomBytes, actor: { accountId: 'owner' }, admits: () => true };
     const verification = vi.spyOn(nacl.sign.detached, 'verify');
-    const [prepared] = await sealArtifactRecipientKeyEnvelopesV1({ ...params, recipients: [row] });
+    const [prepared] = await sealArtifactRecipientKeyEnvelopesV1({ ...params, contentPurpose: 'artifact', recipients: [row] });
 
     expect(prepared?.encryptedDataKey).toBe(artifactRow.encryptedDataKey);
     expect(open(prepared!.encryptedProvenanceDataKey!, 'artifact-provenance')).toEqual(provenanceDataKey);
@@ -143,7 +143,7 @@ describe('PQ recipient envelope preparation', () => {
     const inconsistent = { ...row, signedXWingRecipient: { ...proof,
       incumbentSignature: encodeBase64(new Uint8Array(nacl.sign.signatureLength), 'base64url'),
     } };
-    await expect(sealArtifactRecipientKeyEnvelopesV1({ ...params, recipients: [inconsistent] }))
+    await expect(sealArtifactRecipientKeyEnvelopesV1({ ...params, contentPurpose: 'artifact', recipients: [inconsistent] }))
       .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
   });
 });

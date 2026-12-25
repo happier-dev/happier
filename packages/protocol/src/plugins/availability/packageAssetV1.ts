@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
+import { PLUGIN_PACKAGE_ASSET_ARCHIVE_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { PluginUiArtifactRelativePathV1Schema } from '../contributions/ui/artifacts.js';
@@ -23,7 +24,7 @@ const MAX_PACKAGE_ASSET_ARCHIVE_BASE64_BYTES_V1 = Math.ceil(
 const PackageAssetResourceIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 const PackageAssetMimeTypeSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 
-export const PLUGIN_PACKAGE_ASSET_ARCHIVE_KIND_V1 = 'plugin.package-assets.archive' as const;
+export { PLUGIN_PACKAGE_ASSET_ARCHIVE_KIND_V1 };
 export const PLUGIN_PACKAGE_ASSET_ARCHIVE_VERSION_V1 = 1 as const;
 
 /**

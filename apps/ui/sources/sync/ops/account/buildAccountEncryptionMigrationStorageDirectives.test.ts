@@ -145,7 +145,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const verdict = { reviewId, roundOrdinal: 1, accountId: 'recipient', revision: 2,
             content: { t: 'plain' as const, v: { reviewId, roundOrdinal: 1, accountId: 'recipient', revision: 2, body: 'private verdict' } } };
         const graph = { comments, verdicts: [verdict, { ...verdict, accountId: 'no-prose', content: null }] };
-        const row = { id: reviewId, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const,
+        const row = { id: reviewId, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const, dataKeyPurpose: 'review' as const,
             headerVersion: 1, bodyVersion: 1, header: encodePlainArtifactStoredContent({ kind: 'review.v1', title: 'Review' }),
             body: encodePlainArtifactStoredContent({ body: 'Review' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, revisions: [], reviewGraph: graph };
         const input = { ...emptyTransitionInventories, fromMode: 'plain' as const, toMode: 'e2ee' as const, sourceEncryption: null,
@@ -676,7 +676,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         });
         if (!archive) throw new Error('Invalid package fixture');
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const row = { id: 'plugin-archive', ownership: { kind: 'packageAsset' as const, pluginId: 'com.acme.archive', descriptor: archive.descriptor }, publicAudience: 'none' as const,
+        const row = { id: 'plugin-archive', dataKeyPurpose: 'plugin-archive' as const, ownership: { kind: 'packageAsset' as const, pluginId: 'com.acme.archive', descriptor: archive.descriptor }, publicAudience: 'none' as const,
             header: encodePlainArtifactStoredContent(archive.header), body: encodePlainArtifactStoredContent({ body: encodePackageAssetArchiveBodyV1(archive.body) }),
             headerVersion: 1, bodyVersion: 2, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             revisions: [{ bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: encodePackageAssetArchiveBodyV1(archive.body) }) }] };
@@ -883,6 +883,33 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         if (!replacementKey) throw new Error('Missing replacement Notice key');
         await expect(new ArtifactEncryption(replacementKey).decryptHeaderRaw(reprotected.artifacts.items[0]!.header)).resolves.toEqual({ ...header, sealedFor: { artifactId: 'notice', ownerAccountId: 'account-a' } });
         await expect(encryption.decryptEncryptionKey(replacement, { dataKeyPurpose: 'artifact' })).resolves.toBeNull();
+    });
+
+    it.each(['review', 'artifact'] as const)('converts a Review sealed for %s and back, with the key purpose of Reviews', async purpose => {
+        const secret = new Uint8Array(32).fill(7);
+        const encryption = await Encryption.create(secret);
+        const dataKey = randomBytes(32);
+        const content = new ArtifactEncryption(dataKey);
+        const header = { kind: 'review.v1', v: 1, reviewId: 'review', title: 'Review' };
+        const row = { id: 'review', ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const, dataKeyPurpose: 'review' as const,
+            dataEncryptionKey: Buffer.from(await encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose })).toString('base64'),
+            header: await content.encryptHeader(header), headerVersion: 1, body: await content.encryptBody({ body: '{}' }), bodyVersion: 1, revisions: [] };
+        const inputs = { ...emptyTransitionInventories, machines: [], todos: [], sessions: [], targetAccountRecipient: await targetRecipient(7) };
+        const plain = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, fromMode: 'e2ee', toMode: 'plain', sourceEncryption: encryption,
+            targetEncryption: null, sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: tokenOnlyCredentials, artifacts: [row] });
+        if (plain.artifacts.action !== 'migrate') throw new Error('Missing Review conversion');
+        const plainRow = plain.artifacts.items[0]!;
+        expect(decodePlainArtifactStoredContent(plainRow.header)).toEqual(header);
+        const encrypted = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null,
+            targetEncryption: encryption, sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            artifacts: [{ ...row, header: plainRow.header, body: plainRow.body, dataEncryptionKey: plainRow.dataEncryptionKey }],
+            readArtifactRecipients: async () => ({ artifactId: 'review', ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain',
+                dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] }) });
+        if (encrypted.artifacts.action !== 'migrate') throw new Error('Missing protected Review conversion');
+        const item = encrypted.artifacts.items[0]!;
+        const key = await encryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'review' });
+        if (!key) throw new Error('Missing Review key');
+        await expect(new ArtifactEncryption(key).decryptHeaderRaw(item.header)).resolves.toMatchObject(header);
     });
 
     it('wraps the replacement Artifact key for current recipients and emits no envelopes for a plain target', async () => {

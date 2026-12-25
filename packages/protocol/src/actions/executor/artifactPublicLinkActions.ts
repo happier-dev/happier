@@ -7,7 +7,7 @@ import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDo
 import { defaultArtifactPublicShareCommentModeV1, getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import type { ArtifactHtmlBundleV1 } from '../../artifacts/artifactHtmlV1.js';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isWorkflowPublicationHeaderV1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '../../artifacts/artifactKindV1.js';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isWorkflowPublicationHeaderV1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1, resolveArtifactDataKeyPurposeV1 } from '../../artifacts/artifactKindV1.js';
 import { sealPublicShareDataKeyV1, openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -139,7 +139,7 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
           own: recipient.xWingPublicKey ? { accountId: recipient.accountId, xWingPublicKey: recipient.xWingPublicKey } : null });
         args.signal?.throwIfAborted();
         keyEnvelope = await sealAccountRecipientDataKey({ recipient: current,
-          purpose: 'artifact', dataKey, randomBytes: params.randomBytes });
+          purpose: resolveArtifactDataKeyPurposeV1(artifact.header.kind), dataKey, randomBytes: params.randomBytes });
       }
       if (!keyEnvelope) throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable' });
     }

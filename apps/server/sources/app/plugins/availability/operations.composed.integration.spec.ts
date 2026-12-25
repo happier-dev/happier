@@ -1130,9 +1130,9 @@ describe("plugin Availability operations", () => {
             const page = first.json();
             expect(page.items).toHaveLength(500);
             expect(page.items.find((row: { id: string }) => row.id === fixture.uiArtifactId))
-                .toMatchObject({ ownership: { kind: 'pluginUi', pluginId: PLUGIN_ID }, revisions: [{ bodyVersion: 1 }] });
+                .toMatchObject({ ownership: { kind: 'pluginUi', pluginId: PLUGIN_ID }, dataKeyPurpose: 'plugin-archive', revisions: [{ bodyVersion: 1 }] });
             expect(page.items.find((row: { id: string }) => row.id === fixture.packageArtifactId))
-                .toMatchObject({ ownership: { kind: 'packageAsset', pluginId: PLUGIN_ID } });
+                .toMatchObject({ ownership: { kind: 'packageAsset', pluginId: PLUGIN_ID }, dataKeyPurpose: 'plugin-archive' });
             const last = await app.inject({ method: 'GET', url: `/v1/account/encryption/artifacts?limit=500&afterId=${encodeURIComponent(page.nextCursor)}`, headers });
             expect(last.statusCode, last.body).toBe(200);
             expect(last.json()).toMatchObject({ nextCursor: null });

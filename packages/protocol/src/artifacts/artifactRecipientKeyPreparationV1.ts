@@ -4,6 +4,7 @@ import { UNREAD_ITEM_ENTRY_V1, type ItemRecipientAdmissionV1 } from '../teams/it
 import { projectSourceOwnerShareIdV1, projectSourceShareIdV1, readArtifactProjectSourceV1 } from './artifactProjectSourceV1.js';
 import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { ArtifactPrivateRevisionMetadataV1StoredSchema } from './artifactBinaryV1.js';
+import { resolveArtifactDataKeyPurposeV1, type ArtifactDataKeyPurposeV1 } from './artifactKindV1.js';
 import type { ArtifactHeaderRecordV1, ArtifactSealedForV1 } from './artifactSealedForV1.js';
 import { AccountRecipientKeyUnavailableError, resolveResourceSealRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, prepareVerifiedResourceRecipientEnvelopesV1, runResourceRecipientKeyPreparationV1, type OwnAccountSealActorV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type {
@@ -69,7 +70,7 @@ export function prepareArtifactRecipientKeyEnvelopesV1(params: Readonly<{
  * sign-in that can't derive that key couldn't open the copy either: its own row waits and everybody else is served.
  */
 export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typeof prepareArtifactRecipientKeyEnvelopesV1>[0]
-  & Readonly<{ actor: OwnAccountSealActorV1 | null; admits: ItemRecipientAdmissionV1; homeId?: string; contentPurpose?: 'artifact' | 'account-notice' }>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
+  & Readonly<{ actor: OwnAccountSealActorV1 | null; admits: ItemRecipientAdmissionV1; homeId?: string; contentPurpose: ArtifactDataKeyPurposeV1 }>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
   const prepared: ArtifactRecipientKeyEnvelopeInputV1[] = [];
   for (const row of params.recipients) {
     if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;
@@ -90,10 +91,10 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typ
     if (!recipient || recipient.bindingFingerprint !== row.contentPublicKeyFingerprint) {
       throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     }
-    const seal = (dataKey: Uint8Array, purpose: 'artifact' | 'account-notice' | 'artifact-provenance') =>
+    const seal = (dataKey: Uint8Array, purpose: ArtifactDataKeyPurposeV1 | 'artifact-provenance') =>
       sealAccountRecipientDataKey({ dataKey, purpose, randomBytes: params.randomBytes, recipient: { kind: 'other', recipient } });
     const current = !params.replaceExisting && row.recipientContentPublicKeyFingerprint === recipient.bindingFingerprint;
-    const encryptedDataKey = current && row.encryptedDataKey ? row.encryptedDataKey : (await seal(params.dataKey, params.contentPurpose ?? 'artifact')).encryptedDataKey;
+    const encryptedDataKey = current && row.encryptedDataKey ? row.encryptedDataKey : (await seal(params.dataKey, params.contentPurpose)).encryptedDataKey;
     prepared.push({ recipientAccountId: recipient.recipientAccountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint, encryptedDataKey,
       ...(params.provenanceDataKey && row.canReadProvenance !== false ? { encryptedProvenanceDataKey: current && row.encryptedProvenanceDataKey
         ? row.encryptedProvenanceDataKey : (await seal(params.provenanceDataKey, 'artifact-provenance')).encryptedDataKey } : {}),
@@ -102,14 +103,14 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typ
   return prepared;
 }
 
-/** For whom this device may seal an item's key now, and whether the key of its private save details may go along. */
-export type ArtifactRecipientAdmissionV1 = Readonly<{ admits: ItemRecipientAdmissionV1; privateDetails: boolean }>;
+/** For whom this device may seal an item's key now, for what, and whether the key of its private save details may go along. */
+export type ArtifactRecipientAdmissionV1 = Readonly<{ admits: ItemRecipientAdmissionV1; contentPurpose: ArtifactDataKeyPurposeV1; privateDetails: boolean }>;
 
 /** Asked at most once per item, and only when somebody is owed a key. */
 export type ReadArtifactRecipientAdmissionV1 = (census: ArtifactAccessRecipientCensusResponseV1) =>
   ArtifactRecipientAdmissionV1 | Promise<ArtifactRecipientAdmissionV1>;
 
-const NOBODY: ArtifactRecipientAdmissionV1 = { admits: () => false, privateDetails: false };
+const NOBODY: ArtifactRecipientAdmissionV1 = { admits: () => false, contentPurpose: 'artifact', privateDetails: false };
 
 /** What the item says about itself, opened with exactly the keys that would be sealed. */
 export type OpenedArtifactForSealingV1 = Readonly<{
@@ -185,7 +186,7 @@ export async function admitArtifactRecipientsV1(census: ArtifactAccessRecipientC
     // In somebody else's Project, whoever this Account chose itself comes on top of the Project's owner.
     return accountId => !!sealed?.(accountId) || admissions.some(admits => admits(accountId));
   };
-  return { admits: sealed === TEAM_ARTIFACT_RECIPIENTS ? sealed : await readAdmits(),
+  return { admits: sealed === TEAM_ARTIFACT_RECIPIENTS ? sealed : await readAdmits(), contentPurpose: resolveArtifactDataKeyPurposeV1(header.kind),
     privateDetails: artifactPrivateDetailsNameItemV1(opened.privateDetails, census.artifactId) };
 }
 
@@ -248,8 +249,8 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
       const recipients = selectedRecipients === undefined ? input.recipients
         : input.recipients.filter(recipient => selectedRecipients.has(recipient.recipientAccountId));
       if (!recipients.some(row => isResourceRecipientEnvelopeOwedV1(row, { provenance: !!params.provenanceDataKey }))) return [];
-      const { admits, privateDetails } = await params.readAdmission(census);
-      return sealArtifactRecipientKeyEnvelopesV1({ ...input, recipients, actor, admits,
+      const { admits, contentPurpose, privateDetails } = await params.readAdmission(census);
+      return sealArtifactRecipientKeyEnvelopesV1({ ...input, recipients, actor, admits, contentPurpose,
         provenanceDataKey: privateDetails ? params.provenanceDataKey : null, randomBytes: params.randomBytes, homeId: params.homeId });
     },
     commit: (input, census) => params.commit({ artifactId: params.artifactId, ...input,

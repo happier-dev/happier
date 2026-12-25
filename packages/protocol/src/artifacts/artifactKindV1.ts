@@ -23,6 +23,8 @@ export const PROMPT_DOC_ARTIFACT_KIND_V2 = 'prompt_doc.v2';
 export const PROMPT_BUNDLE_ARTIFACT_KIND_V2 = 'prompt_bundle.v2';
 export const WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 = 'workflow-definition.v1';
 export const WORKFLOW_PUBLICATION_INDEXED_KIND_V1 = 'workflow-publication.v1';
+export const PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1 = 'plugin.ui.archive';
+export const PLUGIN_PACKAGE_ASSET_ARCHIVE_KIND_V1 = 'plugin.package-assets.archive';
 
 /** A served copy retains the Workflow viewer's header kind and has its own inventory kind. */
 export function isWorkflowPublicationHeaderV1(header: Readonly<Record<string, unknown>>): boolean {
@@ -223,15 +225,37 @@ export function artifactKindHasIndexedChildrenV1(kind: string): boolean {
     || deploymentNoticeEnvironmentIndexedKindV1(kind) === kind;
 }
 
+export type ArtifactDataKeyPurposeV1 = 'artifact' | 'account-notice' | 'review' | 'plugin-archive';
+
 /**
- * The private Account Notice channel uses its own data-key binding. Every other Artifact kind shares one purpose, and a
- * copy sealed by an Account to itself names neither kind nor item: for a Workflow, an Environment or a target link it
- * is the proof that its owner saved it. So Documents and Designs never get such a copy, not even for their comments.
+ * What an item's data key is sealed for. Account Notices, Reviews and plugin archives have a purpose of their own; every
+ * other kind shares one. A copy sealed by an Account to itself names no item: for a Workflow, an Environment, a target
+ * link or a plugin archive it is the proof that its owner saved it. So Documents and Designs, which share a purpose with
+ * Workflows, never get such a copy, not even for their comments.
  */
-export function resolveArtifactDataKeyPurposeV1(kindHint: unknown): 'artifact' | 'account-notice' {
-  return typeof kindHint === 'string' && (kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || deploymentNoticeEnvironmentIndexedKindV1(kindHint) !== null)
+export function resolveArtifactDataKeyPurposeV1(kind: unknown): ArtifactDataKeyPurposeV1 {
+  if (kind === REVIEW_ARTIFACT_KIND_V1) return 'review';
+  if (kind === PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1 || kind === PLUGIN_PACKAGE_ASSET_ARCHIVE_KIND_V1) return 'plugin-archive';
+  return typeof kind === 'string' && (kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || deploymentNoticeEnvironmentIndexedKindV1(kind) !== null)
     ? 'account-notice'
     : 'artifact';
+}
+
+/**
+ * The purposes to try, in order, for an item that isn't open yet. The hint only chooses what to try:
+ * `isArtifactAuthoredByOwnKeyCopyV1` reads the kind from the opened header. Reviews and archives saved
+ * before they had their own purpose stay readable. Without a hint, a Review is the only other kind a person shares.
+ */
+export function artifactDataKeyOpeningPurposesV1(kindHint: string | null | undefined): readonly ArtifactDataKeyPurposeV1[] {
+  const purpose = resolveArtifactDataKeyPurposeV1(kindHint);
+  if (purpose === 'account-notice') return [purpose];
+  if (purpose !== 'artifact') return [purpose, 'artifact'];
+  return kindHint === undefined ? ['artifact', 'review'] : ['artifact'];
+}
+
+/** Whether the Account's own copy of the key, opened with this purpose, proves that the Account saved an item with this header. */
+export function isArtifactAuthoredByOwnKeyCopyV1(ownCopyPurpose: string | undefined, header: Readonly<{ kind?: unknown }>): boolean {
+  return ownCopyPurpose === resolveArtifactDataKeyPurposeV1(header.kind);
 }
 
 export function doesArtifactIndexedKindMatchV1(selection: string, indexedKind: string): boolean {
@@ -271,7 +295,7 @@ export function deriveArtifactCoarseKindV1(header: Readonly<Record<string, unkno
   // can report unavailable content and GC cannot mistake them for absence.
   if (header.bundleSchemaId === 'skills.skill_md_v1') return 'skill';
   if (header.kind === PROMPT_DOC_ARTIFACT_KIND_V2 || header.kind === PROMPT_BUNDLE_ARTIFACT_KIND_V2) return 'prompt';
-  if (header.kind === 'plugin.ui.archive') return 'plugin_ui';
+  if (header.kind === PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1) return 'plugin_ui';
   if (header.kind === 'work-board.v1') return 'work_board';
   if (header.kind === 'widget-area-layout.v1') return 'widget_area_layout';
   if (header.kind === 'widget-definition.v1') return 'widget_definition';

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { resolveArtifactDataKeyPurposeV1, REVIEW_ARTIFACT_KIND_V1, type ArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { Encryption } from '@/sync/encryption/encryption';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import {
@@ -51,6 +53,20 @@ describe('Account Artifact stored envelope', () => {
             await expect(openAccountArtifactStoredEnvelope({ mode, envelope, decryptDataEncryptionKey: async () => key })).resolves.toEqual({ header, body: binaryBody });
         }
     });
+    it('counts the Account’s own key copy as its authorship only when it was made for a plugin archive', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const seal = (purpose: ArtifactDataKeyPurposeV1, kind: string = header.kind) => createAccountArtifactStoredEnvelope({ mode: 'e2ee', header: { ...header, kind }, body,
+            encryptDataEncryptionKey: dataKey => encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose }) });
+        const open = async (envelope: Awaited<ReturnType<typeof seal>>) => openAccountArtifactStoredEnvelope({ mode: 'e2ee', envelope: envelope!,
+            decryptDataEncryptionKey: (value, dataKeyPurpose = 'artifact') => encryption.decryptEncryptionKey(value, { serverId: 'home', accountId: 'account', dataKeyPurpose, workClass: 'interactive' }) });
+        const purposeOf = resolveArtifactDataKeyPurposeV1;
+        await expect(open(await seal(purposeOf(header.kind)))).resolves.toEqual({ header, body, authoredBy: 'account' });
+        expect(await open(await seal(purposeOf(REVIEW_ARTIFACT_KIND_V1))) ?? {}).not.toHaveProperty('authoredBy');
+        // One saved before archives had their own purpose stays readable.
+        await expect(open(await seal('artifact'))).resolves.toEqual({ header, body });
+        expect(await open(await seal(purposeOf(header.kind), 'workflow-definition.v1'))).not.toHaveProperty('authoredBy');
+    });
+
     it('round-trips the incumbent plain Artifact representation without Account key material', async () => {
         const envelope = await createAccountArtifactStoredEnvelope({
             mode: 'plain',

@@ -68,6 +68,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { deriveApprovalRequestSourceIdFromIdentityV1 } from '@happier-dev/protocol/approvals/creation';
 import { deriveAccountScopedArtifactIdV1 } from '@happier-dev/protocol/artifacts/idScope';
+import { REVIEW_ARTIFACT_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -1263,6 +1264,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     runSignIns = await readBackgroundRunSignInsInContext(account, params.input, root.machineId, params.signal);
                     account.assertCurrent();
+                    // The copy that goes along must be made for Reviews.
+                    if (reviewRunKey?.dataEncryptionKey && !await (await account.resolveAccountEncryption(params.signal)).encryption?.decryptEncryptionKey(
+                        reviewRunKey.dataEncryptionKey, { dataKeyPurpose: 'review', workClass: 'interactive' })) return failure('review_record_unavailable');
+                    account.assertCurrent();
                 } catch (error) {
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                     return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
@@ -1271,7 +1276,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const { material: ownerMaterial } = await resolveActionAccountOwnerCrypto(account, params.signal, 'fresh-authority');
                 if (!ownerMaterial.contentRoot) return failure('requester_account_material_unavailable');
                 const dataKey = restrictedSessionDataKey ?? getRandomBytes(32);
-                const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: encryptedForeignReview ? 'artifact' : 'workflow-run',
+                const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: encryptedForeignReview ? resolveArtifactDataKeyPurposeV1(REVIEW_ARTIFACT_KIND_V1) : 'workflow-run',
                     contentRoot: ownerMaterial.contentRoot, dataKey, randomBytes: getRandomBytes }));
                 if (encryptedForeignReview) restrictedReviewBirth = { reviewDataKey: encodeBase64(dataKey), dataEncryptionKey };
                 else {

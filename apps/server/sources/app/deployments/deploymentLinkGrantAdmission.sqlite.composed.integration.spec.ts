@@ -124,7 +124,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
         return () => prepareOwedArtifactRecipientKeysV1({
             homeId: serverId,
             randomBytes: tweetnacl.randomBytes,
-            actor: { accountId: owner.id }, readAdmission: () => ({ admits: () => true, privateDetails: true }),
+            actor: { accountId: owner.id }, readAdmission: () => ({ admits: () => true, contentPurpose: 'artifact', privateDetails: true }),
             readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
             openKeys: async census => {
                 const dataKey = census.dataEncryptionKey ? openEncryptedDataKeyEnvelopeV1({
@@ -897,7 +897,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                     homeId: serverId,
                     artifactId: grantInput.artifactId, openedDataEncryptionKey: ownerEnvelope, randomBytes: tweetnacl.randomBytes,
                     dataKey: openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(ownerEnvelope), recipientSecretKeyOrSeed: owner.secretKey }),
-                    actor: { accountId: owner.id }, readAdmission: () => ({ admits: () => true, privateDetails: true }),
+                    actor: { accountId: owner.id }, readAdmission: () => ({ admits: () => true, contentPurpose: 'artifact', privateDetails: true }),
                     readCensus: async () => {
                         const census = await set('GET', `${artifactPath}/access/recipients`);
                         expect(census.statusCode, census.body).toBe(200);

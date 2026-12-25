@@ -38,6 +38,13 @@ existing admission paths. Released 0.2 Automations retain their existing
 migration and admission. Foreign and Team items retain their shared admission
 path.
 
+A SELF copy proves the author only when it opened with the key purpose of the
+kind in the item's decrypted header (`resolveArtifactDataKeyPurposeV1`): Reviews
+use `review`, plugin archives `plugin-archive`, Account Notices `account-notice`
+and every other Artifact `artifact`. Older Reviews and archives sealed for
+`artifact` still open but carry no authorship, so such a Review's key isn't lent
+to another person's computer and such an archive has to be published again.
+
 A saved Trigger keeps the chosen Machine Preset and its owner in its encrypted
 context. Before a scheduled or event start acquires a computer, the controller
 opens that context and requires the same Preset from the same owner. If an

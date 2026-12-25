@@ -96,11 +96,11 @@ describe('admitted plugin resource reads', () => {
         let seal: AccountArtifactEnvelopeKeySealer | undefined;
         if (format === 'predecessor') {
             const encryption = await Encryption.create(secret);
-            seal = key => encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' });
+            seal = key => encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'plugin-archive' });
         } else if (format === 'current') {
             const { verified } = await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret: secret });
             seal = async dataKey => decodeBase64((await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: verified },
-                purpose: 'artifact', dataKey, randomBytes: getRandomBytes })).encryptedDataKey, 'base64');
+                purpose: 'plugin-archive', dataKey, randomBytes: getRandomBytes })).encryptedDataKey, 'base64');
         }
         const currentness: AccountEncryptionCurrentnessResponse = mode === 'plain'
             ? createPlainAccountEncryptionCurrentnessFixture()
@@ -188,7 +188,7 @@ describe('admitted plugin resource reads', () => {
         const { verified } = await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret: previousSecret });
         const { packageArchive, packageResponse } = await fixtures(async dataKey => decodeBase64(
             (await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: verified },
-                purpose: 'artifact', dataKey, randomBytes: getRandomBytes })).encryptedDataKey, 'base64',
+                purpose: 'plugin-archive', dataKey, randomBytes: getRandomBytes })).encryptedDataKey, 'base64',
         ));
         const replacement = await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret });
         const token = createServedHomeAccountToken(accountId);

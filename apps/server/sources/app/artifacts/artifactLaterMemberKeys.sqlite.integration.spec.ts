@@ -84,7 +84,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       homeId: serverId,
       randomBytes: tweetnacl.randomBytes,
       actor: { accountId: requester.id },
-      readAdmission: census => ({ admits: recorded ? admitItemRecipientsV1(recorded, census.artifactId) : () => true, privateDetails: true }),
+      readAdmission: census => ({ admits: recorded ? admitItemRecipientsV1(recorded, census.artifactId) : () => true, contentPurpose: 'artifact', privateDetails: true }),
       readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
       openKeys: async census => {
         assert(requester.secretKey, 'A member wake must not receive the owner’s key census');

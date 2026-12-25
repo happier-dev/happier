@@ -482,6 +482,8 @@ it.each([
   { name: 'a start brings its Discussion’s key', actionId: 'execution.run.start', input: guestReviewStart, sent: true },
   { name: 'a new round brings the key of the Review the person pressed', actionId: 'review.new_round', input: guestNewRound,
     reviewDiscussionId: 'discussion-1', sent: true },
+  { name: 'a Review whose key copy also counts for their Workflows stops here', actionId: 'execution.run.start', input: guestReviewStart,
+    keyPurpose: 'artifact' as const, refused: 'review_record_unavailable' },
   { name: 'a new round that names no Review stops here', actionId: 'review.new_round', input: guestNewRound, refused: 'review_record_unavailable' },
   { name: 'a Discussion this person can’t open stops here', actionId: 'review.new_round', input: guestNewRound,
     reviewDiscussionId: 'someone-elses', refused: 'review_record_unavailable' },
@@ -496,11 +498,11 @@ it.each([
     accessClass: null, refused: 'requester_account_material_unavailable' },
   { name: 'a background program is not the person', actionId: 'execution.run.start', input: guestReviewStart,
     authority: 'account_automation' as const, refused: 'requester_account_material_unavailable' },
-])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, servedHeader, unsealed, accessClass, authority, sent, refused }) => {
+])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, unsealed, accessClass, authority, sent, refused }) => {
   const secret = new Uint8Array(32).fill(23);
   const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
     encryption: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } };
-  const resource = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode: 'e2ee' });
+  const resource = await createResourceDataKey({ suite: 'self', purpose: keyPurpose ?? 'review', credentials, mode: 'e2ee' });
   if (!resource.dataKey || !resource.dataEncryptionKey) throw new Error('Expected an encrypted Discussion');
   const artifacts = fastify();
   const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey!), 'base64');

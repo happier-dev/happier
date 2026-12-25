@@ -403,10 +403,12 @@ async function openArtifactRow(params: Readonly<{
         params.sourceEncryption,
         'encrypted Artifact storage',
     );
-    const dataKey =
-        await encryption.decryptEncryptionKey(params.row.dataEncryptionKey, {
-            dataKeyPurpose: params.row.dataKeyPurpose ?? 'artifact', workClass: 'interactive',
-        });
+    const purpose = params.row.dataKeyPurpose ?? 'artifact';
+    const openDataKey = (dataKeyPurpose: typeof purpose) =>
+        encryption.decryptEncryptionKey(params.row.dataEncryptionKey, { dataKeyPurpose, workClass: 'interactive' });
+    // Reviews and plugin archives saved before they had their own purpose open as every other item.
+    const dataKey = await openDataKey(purpose)
+        ?? (purpose === 'review' || purpose === 'plugin-archive' ? await openDataKey('artifact') : null);
     if (!dataKey) {
         throw new Error(`Failed to open Artifact data key (${params.row.id})`);
     }

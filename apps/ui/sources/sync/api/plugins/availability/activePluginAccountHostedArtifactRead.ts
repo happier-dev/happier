@@ -3,6 +3,7 @@ import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1, type ArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -320,16 +321,18 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
         const recipient = await requireOwnAccountSealRecipientV1({ signedXWingRecipient: input.currentness.signedXWingRecipient,
             homeId, own: xWingPublicKey ? { accountId: input.accountId, xWingPublicKey } : null });
         input.signal.throwIfAborted();
+        // Both archive kinds are sealed for the same purpose.
+        const purpose = resolveArtifactDataKeyPurposeV1(PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1);
         return {
             encryptDataEncryptionKey: async dataKey => {
                 if (input.sealAsOwner) {
                     try {
-                        return await encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: 'artifact' });
+                        return await encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose });
                     } catch (error) {
                         if (!(error instanceof PairingContentRelinkRequiredError)) throw error;
                     }
                 }
-                return decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose: 'artifact',
+                return decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose,
                     randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64');
             },
             expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint,
@@ -364,8 +367,8 @@ function defaultDependencies(): ActivePluginAccountHostedArtifactReaderDependenc
                     : {}),
                 ...(authority.context.encryption
                     ? {
-                        decryptDataEncryptionKey: (value: string) =>
-                            authority.context.encryption!.decryptEncryptionKey(value, { ...scope, workClass: 'interactive', dataKeyPurpose: 'artifact' }),
+                        decryptDataEncryptionKey: (value: string, dataKeyPurpose: ArtifactDataKeyPurposeV1) =>
+                            authority.context.encryption!.decryptEncryptionKey(value, { ...scope, workClass: 'interactive', dataKeyPurpose }),
                     }
                     : {}),
             });

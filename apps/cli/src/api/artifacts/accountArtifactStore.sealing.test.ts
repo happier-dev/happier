@@ -1,4 +1,5 @@
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1, REVIEW_ARTIFACT_KIND_V1 as reviewKind, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import fastify from 'fastify';
 import {
   ENCRYPTED_DATA_KEY_LEGACY_TAG,
@@ -277,12 +278,55 @@ it('uses the Account Notice purpose on CLI create and ordinary read', async () =
 
 it('seals an executable archive as authored by the publishing Account', async () => {
   const f = await fixture('e2ee');
-  const content = { header: f.header, body: 'private hosted archive' };
+  const content = { header: { ...f.header, kind: PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1 }, body: 'private hosted archive' };
   const envelope = await f.run(() => f.store.prepareStoredEnvelope(content));
   expect(readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.dataEncryptionKey))
     .toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
   await expect(f.run(() => f.store.openStoredEnvelope(envelope, { requireAccountAuthorship: true })))
     .resolves.toEqual({ ...content, authoredBy: 'account' });
+});
+
+/** The Account's own copy of a new key, as its devices make it for an item of this kind, and content sealed with that key. */
+async function ownKey(f: Awaited<ReturnType<typeof fixture>>, purpose: ReturnType<typeof resolveArtifactDataKeyPurposeV1>) {
+  const key = await createResourceDataKey({ suite: 'self', purpose, credentials: f.credentials, mode: 'e2ee' });
+  if (key.mode !== 'e2ee') throw new Error('Expected an encrypted key');
+  return { dataEncryptionKey: key.dataEncryptionKey, seal: (header: object, body: string) => ({ dataEncryptionKey: key.dataEncryptionKey,
+    header: encodeBase64(encryptWithDataKey(header, key.dataKey)), body: encodeBase64(encryptWithDataKey({ body }, key.dataKey)) }) };
+}
+
+it.each([WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, reviewKind])('reads the author from the key purpose of the opened kind (listed as %s)', async kindHint => {
+  const f = await fixture('e2ee');
+  const review = await ownKey(f, resolveArtifactDataKeyPurposeV1(reviewKind));
+  Object.assign(f.stored, review.seal({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, title: 'Workflow' }, '{}'), { kindHint });
+  const read = (ownerAuthorshipRecovery?: 'workflow') => f.run(() => f.store.read('document', { prepareRecipients: false, ownerAuthorshipRecovery }));
+  expect(await read().catch(() => null) ?? {}).not.toHaveProperty('authoredBy');
+  await expect(read('workflow')).rejects.toBeDefined();
+  await expect(f.run(() => f.store.openStoredEnvelope(review.seal({ kind: PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, title: null }, 'archive'),
+    { requireAccountAuthorship: true }))).rejects.toBeDefined();
+
+  const workflow = await ownKey(f, resolveArtifactDataKeyPurposeV1(WORKFLOW_DEFINITION_ARTIFACT_KIND_V1));
+  Object.assign(f.stored, workflow.seal({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, title: 'Workflow' }, '{}'), { kindHint: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 });
+  await expect(read('workflow')).resolves.toMatchObject({ authoredBy: 'account', body: '{}' });
+});
+
+it.each(['new', 'older'] as const)('opens the Account’s %s Review', async age => {
+  const f = await fixture('e2ee');
+  const own = await ownKey(f, age === 'new' ? resolveArtifactDataKeyPurposeV1(reviewKind) : 'artifact');
+  Object.assign(f.stored, own.seal({ kind: reviewKind, v: 1, reviewId: 'document', title: 'Review' }, '{}'), { kindHint: reviewKind });
+  const read = await f.run(() => f.store.read('document', { prepareRecipients: false }));
+  expect(read).toMatchObject({ body: '{}', header: { title: 'Review' } });
+  // An older one opens like every other item, and says nothing about who made it.
+  expect(read?.authoredBy).toBe(age === 'new' ? 'account' : undefined);
+});
+
+it('keeps an archive saved before archives had a key purpose readable, and asks to publish it again', async () => {
+  const f = await fixture('e2ee');
+  const envelope = (await ownKey(f, 'artifact')).seal({ kind: PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, title: null }, 'archive');
+  const opened = await f.run(() => f.store.openStoredEnvelope(envelope));
+  expect(opened).toMatchObject({ body: 'archive' });
+  expect(opened).not.toHaveProperty('authoredBy');
+  await expect(f.run(() => f.store.openStoredEnvelope(envelope, { requireAccountAuthorship: true })))
+    .rejects.toMatchObject({ errorCode: 'saved_content_authorship_required' });
 });
 
 it('opens a saved personal deployment target link automatically after sealing with the authoring Account root', async () => {

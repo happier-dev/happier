@@ -91,7 +91,7 @@ import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinar
 import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactHttpReadV1Schema, canWriteArtifactRevisionProvenanceV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactHttpReadV1, type ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { REVIEW_ARTIFACT_KIND_V1, artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -172,6 +172,8 @@ type ArtifactContentProjection = Omit<Artifact, 'ownerAccountId' | 'access' | 'e
 export type ArtifactDataKeyCacheEntry = Readonly<{
     envelope: string;
     dataKey: Uint8Array;
+    /** What the envelope was sealed for: the purpose it opened with. */
+    purpose?: ReturnType<typeof resolveArtifactDataKeyPurposeV1>;
     /**
      * The opened list header beside the exact ciphertext it came from. Opening is a pure
      * function of (data key, ciphertext), so a refresh whose header is byte-identical
@@ -203,11 +205,9 @@ async function resolveArtifactDataKeys(params: {
 }): Promise<Map<string, Uint8Array | null>> {
     const { artifacts, encryption, artifactDataKeys, provenanceKeys } = params;
     const resolved = new Map<string, Uint8Array | null>();
-    type KeyOpening = { envelope: string; publish: (key: Uint8Array | null) => void };
-    type KeyOpeningPurpose = ReturnType<typeof resolveArtifactDataKeyPurposeV1> | 'artifact-provenance';
-    const pending: Record<KeyOpeningPurpose, KeyOpening[]> = {
-        artifact: [], 'account-notice': [], 'artifact-provenance': [],
-    };
+    type ContentPurpose = ReturnType<typeof resolveArtifactDataKeyPurposeV1>;
+    type KeyOpening = { envelope: string; purposes: readonly (ContentPurpose | 'artifact-provenance')[]; publish: (key: Uint8Array | null, purpose: ContentPurpose) => void };
+    let pending: KeyOpening[] = [];
     const publishProvenance: Array<() => void> = [];
 
     for (const artifact of artifacts) {
@@ -222,8 +222,8 @@ async function resolveArtifactDataKeys(params: {
         if (sameContentKey) {
             resolved.set(id, cached.dataKey);
         } else {
-            pending[resolveArtifactDataKeyPurposeV1(artifact.kindHint)].push({ envelope, publish: dataKey => {
-                if (dataKey) artifactDataKeys.set(id, { envelope, dataKey });
+            pending.push({ envelope, purposes: artifactDataKeyOpeningPurposesV1(artifact.kindHint), publish: (dataKey, purpose) => {
+                if (dataKey) artifactDataKeys.set(id, { envelope, dataKey, purpose });
                 else artifactDataKeys.delete(id);
                 resolved.set(id, dataKey);
             } });
@@ -232,7 +232,7 @@ async function resolveArtifactDataKeys(params: {
         if (sameContentKey && cached.provenanceEnvelope === provenanceEnvelope && cached.provenanceDataKey) {
             provenanceKeys.set(id, cached.provenanceDataKey);
         } else {
-            pending['artifact-provenance'].push({ envelope: provenanceEnvelope, publish: dataKey => {
+            pending.push({ envelope: provenanceEnvelope, purposes: ['artifact-provenance'], publish: dataKey => {
                 publishProvenance.push(() => {
                     const entry = artifactDataKeys.get(id);
                     if (entry?.envelope === envelope && entry.dataKey === resolved.get(id)) {
@@ -244,15 +244,25 @@ async function resolveArtifactDataKeys(params: {
         }
     }
 
-    for (const [purpose, batch] of Object.entries(pending) as Array<[KeyOpeningPurpose, KeyOpening[]]>) {
-        if (batch.length === 0) continue;
-        // Runtime/worker failures must reach InvalidateSync. Only a completed
-        // cryptographic refusal establishes a locked row.
-        const keys = encryption ? await encryption.decryptEncryptionKeys(batch.map(entry => entry.envelope), {
-            dataKeyPurpose: purpose,
-            workClass: purpose === 'account-notice' ? 'interactive' : params.workClass,
-        }) : [];
-        batch.forEach((entry, index) => entry.publish(keys[index] ?? null));
+    // Nearly every row opens in the first pass; the next one holds only those with another purpose to try.
+    for (let attempt = 0; pending.length > 0; attempt += 1) {
+        const openings = pending;
+        pending = [];
+        for (const purpose of ['artifact', 'account-notice', 'review', 'plugin-archive', 'artifact-provenance'] as const) {
+            const batch = openings.filter(entry => entry.purposes[attempt] === purpose);
+            if (batch.length === 0) continue;
+            // Runtime/worker failures must reach InvalidateSync. Only a completed
+            // cryptographic refusal establishes a locked row.
+            const keys = encryption ? await encryption.decryptEncryptionKeys(batch.map(entry => entry.envelope), {
+                dataKeyPurpose: purpose,
+                workClass: purpose === 'account-notice' ? 'interactive' : params.workClass,
+            }) : [];
+            batch.forEach((entry, index) => {
+                const key = keys[index] ?? null;
+                if (!key && attempt + 1 < entry.purposes.length) pending.push(entry);
+                else entry.publish(key, purpose === 'artifact-provenance' ? 'artifact' : purpose);
+            });
+        }
     }
     publishProvenance.forEach(publish => publish());
     return resolved;
@@ -408,15 +418,16 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
         if (!actor) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
         // This Account's own copy comes first, so a wrong key for it refuses the save before anything is stored. A sign-in
         // that can't get one makes no private details: its next save couldn't open them.
+        const opened = params.storedHeader ? await openSealedArtifactHeader(new ArtifactEncryption(cached.dataKey), params.artifactId, params.storedHeader) : null;
         ownEnvelopes = await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey, provenanceDataKey: dataKey, actor, homeId,
+            contentPurpose: resolveArtifactDataKeyPurposeV1(opened?.header.kind),
             admits: accountId => accountId === actor.accountId, recipients: census.recipients, randomBytes: getRandomBytes });
         if (!ownEnvelopes[0]?.encryptedProvenanceDataKey) return { write: {} };
         if (census.artifactId !== params.artifactId || census.callerDataEncryptionKey !== cached.envelope
             || census.provenanceDataEncryptionKey)
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
         // The item itself says whose it is; the key of its private details goes to nobody else the Home names.
-        const namedOwner = params.storedHeader ? (await openSealedArtifactHeader(new ArtifactEncryption(cached.dataKey), params.artifactId,
-            params.storedHeader))?.sealedFor?.ownerAccountId : undefined;
+        const namedOwner = opened?.sealedFor?.ownerAccountId;
         if (namedOwner && namedOwner !== census.ownerAccountId)
             throw Object.assign(new Error('Artifact owner key is unavailable'), { code: 'artifact_content_unavailable' });
         const recipients = census.recipients.filter(recipient => recipient.recipientAccountId === census.ownerAccountId);
@@ -455,9 +466,9 @@ async function acknowledgeArtifactProvenanceWrite(params: Readonly<{
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
         const callerId = parseToken(params.credentials.token);
         // This device just made the private key for this item, so only the item's own key needs its name.
-        const { admits } = await admitArtifactRecipientsV1(census, { accountId: callerId, readRecorded: readRecordedArtifactShares(params),
+        const { admits, contentPurpose } = await admitArtifactRecipientsV1(census, { accountId: callerId, readRecorded: readRecordedArtifactShares(params),
             readOpenedItem: () => openArtifactForSealing(cached.dataKey, null, { id: params.artifactId, header: params.storedHeader }) });
-        const recipients = [...prepared.ownEnvelopes ?? [], ...await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey, actor: readArtifactSealActor(params), admits,
+        const recipients = [...prepared.ownEnvelopes ?? [], ...await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey, actor: readArtifactSealActor(params), admits, contentPurpose,
             homeId: resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined,
             provenanceDataKey: prepared.candidate.provenanceDataKey,
             recipients: census.recipients.filter(({ recipientAccountId: id }) => id !== census.ownerAccountId && id !== callerId), randomBytes: getRandomBytes })];
@@ -1997,7 +2008,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         }) : undefined;
         const encryptedKey = ownerEnvelope ?? seal?.encryptedDataKey
             ?? encodeBase64(await requireArtifactEncryption(encryption).encryptEncryptionKey(dataEncryptionKey,
-                { suite: 'legacy', purpose: 'artifact' }), 'base64');
+                { suite: 'legacy', purpose }), 'base64');
         ownerFingerprint ??= seal?.recipientContentPublicKeyFingerprint;
 
         // Remember the key against the envelope the server will report back, so the
@@ -2005,6 +2016,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         artifactDataKeys.set(artifactId, {
             envelope: encryptedKey,
             dataKey: dataEncryptionKey,
+            purpose,
         });
 
         // Create artifact encryption instance

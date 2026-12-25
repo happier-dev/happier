@@ -1,6 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
+import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import {
   PluginUiArtifactFileV1Schema,
@@ -19,7 +20,7 @@ import {
 } from './artifactIntegrity.js';
 
 /** The immutable logical payload carried by one classified generic Artifact. */
-export const PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1 = 'plugin.ui.archive' as const;
+export { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1 };
 export const PLUGIN_UI_ARTIFACT_ARCHIVE_VERSION_V1 = 1 as const;
 
 /**

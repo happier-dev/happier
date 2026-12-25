@@ -2426,6 +2426,16 @@ describe('scoped Account workflow Artifact operations', () => {
                 header: encodePlainArtifactStoredContent(expectedHeader), body: encodePlainArtifactStoredContent({ body }), provenanceDataEncryptionKey: null,
                 provenance: encodePlainArtifactStoredContent({ v: 1, artifactId, bodyVersion: 1, provenance: { savedBy: { kind: 'person', accountId: 'artifact-account' } } }) };
             expect(await sealedName()).toBe(mode === 'plain' ? 'artifact-account' : undefined);
+            // A copy made for a Review names the author of Reviews only.
+            if (mode === 'e2ee') for (const kindHint of ['workflow-definition.v1', 'review.v1']) {
+                const { resolveArtifactDataKeyPurposeV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+                const dataKey = new Uint8Array(32).fill(91);
+                const content = new ArtifactEncryption(dataKey);
+                stored = { ...own!, kindHint, provenance: null, provenanceDataEncryptionKey: null,
+                    dataEncryptionKey: Buffer.from(await encryption!.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: resolveArtifactDataKeyPurposeV1('review.v1') })).toString('base64'),
+                    header: await content.encryptHeader({ ...expectedHeader, sealedFor: { artifactId, ownerAccountId: 'artifact-account' } }), body: await content.encryptBody({ body }) };
+                expect(await port.read(artifactId).catch(() => null) ?? {}).not.toHaveProperty('authoredBy');
+            }
             stored = own;
             const page = await port.list({ limit: 1, cursor: 'incoming-cursor' });
             expect(page.items[0]).toMatchObject({ artifactId, ownerAccountId: 'artifact-account', access: 'owner', header: expectedHeader, headerVersion: 1, updatedAt: 9 });

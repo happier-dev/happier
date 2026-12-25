@@ -93,7 +93,7 @@ async function createResponse(encryption?: Encryption, corruptBytes = false, sui
         body: { body: JSON.stringify(corruptBytes ? { ...archive.body, files: archive.body.files.map(file => ({
             ...file, bytesBase64: encodeBase64(new Uint8Array(entryBytes.map((byte, index) => index === 0 ? byte ^ 1 : byte)), 'base64'),
         })) } : archive.body) },
-        ...(encryption ? { encryptDataEncryptionKey: (key: Uint8Array) => encryption.encryptEncryptionKey(key, { suite, purpose: 'artifact' }) } : {}),
+        ...(encryption ? { encryptDataEncryptionKey: (key: Uint8Array) => encryption.encryptEncryptionKey(key, { suite, purpose: 'plugin-archive' }) } : {}),
     });
     if (!envelope) throw new Error('Expected test envelope');
     return PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse({
@@ -255,7 +255,7 @@ describe('active Account-hosted plugin Artifact reader', () => {
         let response = await createResponse(encryption);
         const request = vi.fn(async () => Response.json(response));
         const current = createReader({ lifetime, request, readAccountIdentity,
-            decryptDataEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: 'artifact' }) });
+            decryptDataEncryptionKey: (value, dataKeyPurpose) => encryption.decryptEncryptionKey(value, { dataKeyPurpose }) });
         const candidate = createActivePluginAccountHostedArtifactSourceCandidate({ accountLifetime: lifetime, reader: current.reader });
         const sourceInput = { artifact: { pluginId: release.pluginId, contributionId: slot.contributionId,
             artifactId: slot.artifactId, tier: slot.tier, platform: slot.platform, digest: artifactDigest,
@@ -377,8 +377,8 @@ describe('active Account-hosted plugin Artifact reader', () => {
                 request: async () => Response.json(response),
                 ...(e2ee ? {
                     readAccountIdentity: e2ee.readAccountIdentity,
-                    decryptDataEncryptionKey: (value: Parameters<Encryption['decryptEncryptionKey']>[0]) =>
-                        e2ee.encryption.decryptEncryptionKey(value, { dataKeyPurpose: 'artifact' }),
+                    decryptDataEncryptionKey: (value: string, dataKeyPurpose: NonNullable<Parameters<Encryption['decryptEncryptionKey']>[1]['dataKeyPurpose']>) =>
+                        e2ee.encryption.decryptEncryptionKey(value, { dataKeyPurpose }),
                 } : {}),
             });
             const hashing = vi.spyOn(platformDigest, 'digest');

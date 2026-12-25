@@ -516,7 +516,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             const census = response.json<ArtifactAccessRecipientCensusResponseV1>();
             const completed = await runArtifactRecipientKeyPreparationV1({ ...prepare[0]!, dataKey, homeId,
                 openedDataEncryptionKey: census.callerDataEncryptionKey, randomBytes: tweetnacl.randomBytes, actor: { accountId: owner.id },
-                readAdmission: () => ({ admits: () => true, privateDetails: true }), readCensus: async () => census,
+                readAdmission: () => ({ admits: () => true, contentPurpose: 'artifact', privateDetails: true }), readCensus: async () => census,
                 commit: async input => {
                     const commit = await request('POST', `/v1/artifacts/${item.id}/access/key-envelopes`, input);
                     expect(commit.statusCode, commit.body).toBe(200);

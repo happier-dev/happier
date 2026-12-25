@@ -164,6 +164,8 @@ import { z } from 'zod/mini';
 import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { REVIEW_ARTIFACT_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { projectCarriedAskV1, type CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, readManagedCreationControllerV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1360,7 +1362,7 @@ const sessionInvocationTransportMaterial = new WeakMap<ExternalActionRequestEnve
 
 function createRestrictedReviewBirth(contentRoot: Uint8Array, reviewDataKey: Uint8Array = randomBytes(32)) {
   return { reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-    suite: 'self', purpose: 'artifact', contentRoot, dataKey: reviewDataKey, randomBytes,
+    suite: 'self', purpose: resolveArtifactDataKeyPurposeV1(REVIEW_ARTIFACT_KIND_V1), contentRoot, dataKey: reviewDataKey, randomBytes,
   })) };
 }
 
@@ -2317,6 +2319,9 @@ async function prepareOriginalAccountAction(
         input.signal?.throwIfAborted();
         return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
       }
+      // The copy that goes along must be made for Reviews.
+      if (reviewRunKey?.dataEncryptionKey && !await openResourceDataKeyEnvelope({ credentials: input.credentials,
+        dataEncryptionKey: reviewRunKey.dataEncryptionKey, purpose: 'review' })) return fail('review_record_unavailable');
       if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.review_key_recipient');
     }
     if (encryptedForeignReview) {
