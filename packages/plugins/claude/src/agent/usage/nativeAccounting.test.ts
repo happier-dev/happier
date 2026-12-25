@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -73,6 +73,42 @@ it('leaves out the replies a forked conversation copied from the one it came fro
   expect(await createClaudeExternalSessionsContribution({ env: { CLAUDE_CONFIG_DIR: configDir } }).readAccounting?.({
     source: { kind: 'claudeConfig', configDir }, signal: new AbortController().signal, deadlineAtMs: Date.now() + 30_000, maxSerializedBytes: 100_000,
   })).toMatchObject({ ok: true, value: { coverage: { complete: true }, observations: [{ nativeSessionId: 'fork', inferenceId: 'own' }] } });
+});
+
+it('counts a reply that Claude wrote again into a branched conversation for the first one', async () => {
+  const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-accounting-')); roots.push(configDir);
+  const dir = join(configDir, 'projects', 'project'); await mkdir(dir, { recursive: true });
+  // Claude names the branch in sessionId and leaves the first conversation in session_id.
+  const reply = (id: string, sessionId: string, writtenIn: string, usage: object = { input_tokens: 10, output_tokens: 5 }) => ({ type: 'assistant', sessionId, session_id: writtenIn, uuid: `record-${id}`, cwd: '/project',
+    timestamp: '2026-01-02T00:00:00.000Z', message: { id, model: 'claude-opus-5', usage } });
+  const log = (name: string, records: readonly object[]) => appendFile(join(dir, `${name}.jsonl`), records.map(record => JSON.stringify(record) + '\n').join(''));
+  let cursor: string | undefined;
+  const read = async () => {
+    const result = await createClaudeExternalSessionsContribution({ env: { CLAUDE_CONFIG_DIR: configDir } }).readAccounting?.({ ...(cursor ? { cursor } : {}),
+      source: { kind: 'claudeConfig', configDir }, signal: new AbortController().signal, deadlineAtMs: Date.now() + 30_000, maxSerializedBytes: 100_000,
+    });
+    if (!result?.ok || result.value.outcome !== 'advanced') throw new Error('Reading the logs failed');
+    cursor = result.value.nextCursor;
+    return result.value.observations.map(({ nativeSessionId, inferenceId }) => `${nativeSessionId}: ${inferenceId}`).sort();
+  };
+  const clear = (sessionId: string) => ({ type: 'user', sessionId, uuid: 'clear', message: { role: 'user', content: '<command-name>/clear</command-name>\n<command-message>clear</command-message>' } });
+  await log('first', [reply('shared', 'first', 'first')]);
+  await log('branch', [reply('shared', 'branch', 'first'), reply('own', 'branch', 'branch')]);
+  // Claude sets some copies to 0 and leaves only their details. Whether read before or after the first log, they say nothing about the reply.
+  const emptied = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+    cache_creation: { ephemeral_1h_input_tokens: 4 }, output_tokens_details: { thinking_tokens: 3 } };
+  for (const name of ['a-zero', 'z-zero']) await log(name, [reply('shared', name, 'first', emptied)]);
+  // A helper started from another one has such copies in its own log, without naming where they came from.
+  await log('z-helper', [{ ...reply('shared', 'first', 'first', emptied), session_id: undefined, isSidechain: true }]);
+  await log('cleared', [clear('cleared')]);
+  expect(await read()).toEqual(['branch: own', 'first: shared', 'first: shared']);
+
+  // After /clear and /branch, Claude goes on under a new id in a new log, but session_id keeps the old one until Claude ends.
+  await log('cleared', [reply('after-clear', 'cleared', 'first'), reply('resumed', 'cleared', 'cleared')]);
+  await log('fork', [{ ...reply('shared', 'fork', 'first'), forkedFrom: { sessionId: 'first', messageUuid: 'record-shared' } }, reply('after-branch', 'fork', 'first')]);
+  // The log doesn't say which conversation a branched reply after /clear came from, so that one still counts twice.
+  await log('cleared-branch', [clear('cleared-branch'), reply('after-clear', 'cleared-branch', 'first'), reply('resumed', 'cleared-branch', 'cleared')]);
+  expect(await read()).toEqual(['cleared-branch: after-clear', 'cleared: after-clear', 'cleared: resumed', 'cleared: resumed', 'fork: after-branch']);
 });
 
 it('takes the thinking part from records that report it and leaves it unknown in older ones', async () => {

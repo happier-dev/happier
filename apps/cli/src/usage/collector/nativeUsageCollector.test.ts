@@ -1,6 +1,6 @@
 import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
@@ -10,6 +10,7 @@ import { USAGE_EVENT_INGEST_REFUSALS, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, Usag
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
 import { createOpenCodeExternalSessionsContribution } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/contribution';
 import { createClaudeExternalSessionsContribution } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/contribution';
+import { createCodexExternalSessionsContribution } from '../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/contribution';
 import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plugin-sdk/sessions/external';
 import { createBoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -1435,6 +1436,73 @@ describe('consented native accounting collector', () => {
             await collector.discover();
             await collector.flushPending();
             expect(published).toEqual([]);
+        } finally {
+            await collector.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it.each([
+        // The names the readers before this one saved with their position; Codex saved none.
+        { agent: 'claude', savedProjection: 'reasoning-in-output,hour-long-cache-writes' },
+        { agent: 'codex', savedProjection: undefined },
+    ] as const)('reads a deleted $agent history again from the beginning, although an earlier reader stopped in the middle', async ({ agent, savedProjection }) => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-reread-'));
+        const isClaude = agent === 'claude';
+        const file = join(directory, isClaude ? 'projects/project/native-session.jsonl' : 'sessions/rollout-native-session.jsonl');
+        const usage = { input_tokens: 10, output_tokens: 2 };
+        const reply = (id: string) => JSON.stringify(isClaude
+            ? { type: 'assistant', sessionId: 'native-session', uuid: `record-${id}`, timestamp: '2026-01-01T00:00:00.000Z', message: { id, model: 'claude-sonnet-4-5', usage } }
+            : { type: 'token_usage_record', timestamp: '2026-01-01T00:00:00.000Z', payload: { thread_id: 'native-session', response_id: id, model: 'gpt-5.4', usage } }) + '\n';
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, `${isClaude ? '' : JSON.stringify({ type: 'session_meta', timestamp: '2026-01-01T00:00:00.000Z', payload: { id: 'native-session' } }) + '\n'}${reply('first')}`);
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        const source = isClaude ? { kind: 'claudeConfig', configDir: directory } : { kind: 'codexHome', home: 'user', homePath: directory };
+        const contribution = isClaude ? createClaudeExternalSessionsContribution({ env: { NODE_ENV: 'test', CLAUDE_CONFIG_DIR: directory } })
+            : createCodexExternalSessionsContribution({ env: { NODE_ENV: 'test', CODEX_HOME: directory } });
+        const home = new Map<string, number>();
+        const start = (isEarlierReader: boolean) => createNativeUsageCollector({ store, storage, authority, budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [{ agent: { pluginId: `happier.agent.${agent}`, localId: agent }, source, sourceKey: directory, root: directory, supported: true }],
+            resolveRoot: async () => { throw new Error('Not used'); },
+            readAccounting: async (candidate, signal) => {
+                const result = await contribution.readAccounting!({ source: candidate.source, cursor: candidate.cursor, ...createExternalSessionsInvocationFixture(signal) });
+                if (!isEarlierReader || !result.ok || result.value.outcome !== 'advanced') return result;
+                const cursor = { ...JSON.parse(Buffer.from(result.value.nextCursor, 'base64url').toString()), projection: savedProjection };
+                return { ...result, value: { ...result.value, nextCursor: Buffer.from(JSON.stringify(cursor)).toString('base64url') } };
+            },
+            // Only the OS watcher and HTTP transport boundaries are replaced.
+            subscribeSource: async () => ({ dispose() {} }),
+            publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://server.test',
+                postJson: async request => {
+                    const { events } = UsageNativeEventIngestBatchRequestSchema.parse(request.body);
+                    for (const event of events) {
+                        const { externalKey } = UsageEventIngestRequestSchema.parse(event);
+                        home.set(externalKey, (home.get(externalKey) ?? 0) + 1);
+                    }
+                    return { ok: true, data: { acknowledgedCount: events.length } };
+                },
+            }).publishNativeBatch,
+            deleteHistory: async () => { home.clear(); return { success: true, deletedEventCount: 1 }; },
+        });
+        let collector = start(true);
+        try {
+            const [{ sourceId }] = await collector.discover();
+            await collector.setConsent(sourceId, true);
+            await collector.flushPending();
+            const [firstReply] = home.keys();
+            expect(home.size).toBe(1);
+            await collector.setConsent(sourceId, false);
+            await collector.dispose();
+            await appendFile(file, reply('second'));
+
+            collector = start(false);
+            await collector.deleteHistory(sourceId);
+            expect(home.size).toBe(0);
+            await collector.setConsent(sourceId, true);
+            await collector.flushPending();
+            expect([...home.values()]).toEqual([1, 1]);
+            expect(home.has(firstReply!)).toBe(true);
         } finally {
             await collector.dispose();
             await rm(directory, { recursive: true, force: true });

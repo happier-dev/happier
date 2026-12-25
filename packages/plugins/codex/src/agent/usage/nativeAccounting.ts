@@ -14,6 +14,9 @@ import { resolveUsageTokenCategories, type UsageObservationTokens } from '@happi
 
 export const CODEX_NATIVE_ACCOUNTING_SOURCE = 'codex-native-accounting';
 
+/** Rename this when a record's declaration changes: each saved source is then reread once. */
+const CODEX_ACCOUNTING_PROJECTION = 'own-requests-once';
+
 const codexAccountingFileFormat = {
   retainsPlainFrontierInReadView: true,
   logicalFilePath(path: string) {
@@ -66,7 +69,7 @@ export async function discoverCodexNativeAccountingSource(homes: readonly string
 export async function readCodexNativeAccounting(request: AgentExternalSessionsReadAccountingRequest, source: CodexExternalSessionSource, env: NodeJS.ProcessEnv) {
   const homes = await homeEntries({ source, env, signal: request.signal, deadlineAtMs: request.deadlineAtMs });
   const roots = accountingRoots(homes.map(({ codexHome }) => codexHome));
-  return readAgentAccountingJsonlSource({ roots, sourceKey: JSON.stringify(roots), invocation: request, fileFormat: codexAccountingFileFormat,
+  return readAgentAccountingJsonlSource({ roots, sourceKey: JSON.stringify(roots), projection: CODEX_ACCOUNTING_PROJECTION, invocation: request, fileFormat: codexAccountingFileFormat,
     ...(request.cursor ? { cursor: request.cursor } : {}),
     projectRecord(record, state, filePath, recordOffsetBytes) {
       if (!isRecord(record)) return { state, observations: [], incomplete: true };

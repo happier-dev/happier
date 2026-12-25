@@ -6,11 +6,12 @@ import { resolveClaudeConfigDir, type ClaudeExternalSessionSource } from '../sur
 import { readClaudeProjectTranscriptPath } from '../surfaces/sessions/external/files.js';
 import { buildClaudeAssistantUsageObservation, readClaudeUsageAccounting } from './buildAssistantObservation.js';
 import { buildClaudeSdkResultUsageObservation, isClaudeSdkUsageResult } from './buildSdkResultObservation.js';
-import { readClaudeTranscriptProviderSessionId } from '../../protocol/providerIdentity.js';
+import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId } from '../../protocol/providerIdentity.js';
+import { readClaudeTranscriptMessageText } from '../transcripts/visibility.js';
 
 /** Rename this when a record's declaration changes: each saved source is then reread once.
  * That corrects the records a Home holds one by one. What it already added to a quarter-hour sum stays until the history is deleted and read again. */
-const CLAUDE_ACCOUNTING_PROJECTION = 'reasoning-in-output,hour-long-cache-writes';
+const CLAUDE_ACCOUNTING_PROJECTION = 'reasoning-in-output,hour-long-cache-writes,copied-replies-once';
 
 export function readClaudeNativeAccounting(request: AgentExternalSessionsReadAccountingRequest, source: ClaudeExternalSessionSource, env: NodeJS.ProcessEnv) {
   const root = join(resolveClaudeConfigDir({ source, env }), 'projects');
@@ -20,9 +21,20 @@ export function readClaudeNativeAccounting(request: AgentExternalSessionsReadAcc
       if (!isRecord(record)) return { state, observations: [], incomplete: true };
       const nativeSessionId = readClaudeTranscriptProviderSessionId(record) ?? state.sessionId;
       const cwd = readString(record.cwd) ?? (nativeSessionId === state.sessionId ? state.cwd : undefined);
-      const nextState = nativeSessionId ? { sessionId: nativeSessionId, ...(cwd ? { cwd } : {}) } : state;
+      const writtenInSessionId = readClaudeProviderIdentityValue(record.session_id);
+      const isForkedCopy = isRecord(record.forkedFrom);
+      const isClear = readClaudeTranscriptMessageText(record)?.startsWith('<command-name>/clear</command-name>');
+      // After /clear and /branch, Claude goes on in a new log, but until it ends, session_id keeps naming the
+      // conversation before it: the one the copy names, or the next one named. Empty means that it isn't known yet.
+      const keptSessionId = isClear || isForkedCopy || state.keptSessionId === ''
+        ? writtenInSessionId ?? (isClear ? '' : state.keptSessionId ?? '') : state.keptSessionId;
+      const nextState = nativeSessionId ? { sessionId: nativeSessionId, ...(cwd ? { cwd } : {}),
+        ...(keptSessionId === undefined ? {} : { keptSessionId }) } : state;
       // A fork starts with a copy of the conversation it came from, which counts its own replies.
-      if (isRecord(record.forkedFrom)) return { state: nextState, observations: [] };
+      if (isForkedCopy) return { state: nextState, observations: [] };
+      // A branch that Claude makes itself has no such mark, but its copied replies still name the first conversation in
+      // session_id. They count there, also when its own log is gone, and the Home counts a reply it knows only once.
+      const countedSessionId = writtenInSessionId && writtenInSessionId !== keptSessionId ? writtenInSessionId : nativeSessionId;
       const message = isRecord(record.message) ? record.message : null;
       const observedAt = parseTimestampMs(record.timestamp);
       const nativeRecordId = readString(record.uuid);
@@ -34,13 +46,15 @@ export function readClaudeNativeAccounting(request: AgentExternalSessionsReadAcc
           : null;
       if (!observation) return { state: nextState, observations: [],
         ...(isClaudeSdkUsageResult(record) ? { incomplete: true } : {}) };
-      if (!nativeSessionId || observedAt === null || !nativeRecordId) return { state: nextState, observations: [], incomplete: true };
+      // Claude sets some copied replies to 0 and leaves only their details. Such a copy must not take the place of the reply's own record.
+      if (observation.tokens.total === 0) return { state: nextState, observations: [] };
+      if (!countedSessionId || observedAt === null || !nativeRecordId) return { state: nextState, observations: [], incomplete: true };
       const modelId = readString(observation.modelId) ?? null;
       const transcript = readClaudeProjectTranscriptPath(root, filePath);
-      const sessionSourceFields = transcript?.length === 2 && transcript[1] === `${nativeSessionId}.jsonl`
+      const sessionSourceFields = transcript?.length === 2 && transcript[1] === `${countedSessionId}.jsonl`
         && (!source.projectId || source.projectId === transcript[0])
         ? { projectId: transcript[0] } : undefined;
-      return { state: nextState, observations: [{ nativeSessionId, observedAt, ...(observation.inferenceId ? { inferenceId: observation.inferenceId } : {}),
+      return { state: nextState, observations: [{ nativeSessionId: countedSessionId, observedAt, ...(observation.inferenceId ? { inferenceId: observation.inferenceId } : {}),
         ...(sessionSourceFields ? { sessionSourceFields } : {}),
         ...(cwd ? { project: { rootPath: cwd } } : {}),
         accounting: readClaudeUsageAccounting(observation),
