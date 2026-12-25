@@ -9,6 +9,7 @@ import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/session
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { findLast } from '@/utils/findLast';
 import { isScreenReadCall, readTranscriptScreen, type TranscriptScreenRead } from './transcriptScreenReads';
 
 /**
@@ -205,7 +206,7 @@ function lastRowsOfTurnsByTime(
     const after = previousEndedAtMs;
     const ofTurn = (row: (typeof rows)[number] | undefined) => row !== undefined
       && (row.at >= fact.endedAtMs - fact.durationMs || (row.prompt && row.at > after));
-    let row = rows.findLast(({ at }) => at <= fact.endedAtMs);
+    let row = findLast(rows, ({ at }) => at <= fact.endedAtMs);
     if (fact.outcome === 'stopped') {
       while (row?.prompt && ofTurn(rows[rows.indexOf(row) - 1])) row = rows[rows.indexOf(row) - 1];
     }

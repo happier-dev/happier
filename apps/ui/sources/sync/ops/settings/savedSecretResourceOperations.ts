@@ -40,7 +40,7 @@ import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration
 import { sealOwnerSavedSecretResourceEnvelope } from '@/sync/encryption/savedSecretOwnerEnvelope';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
-import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
+import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure, type TeamActionOutcome } from '@/sync/ops/teams/teamActionClient';
 import { captureSavedSecretReferenceCatalogsInContext, captureSavedSecretNotificationChannelsInContext, prepareSavedSecretReferenceCatalogMutationsInContext,
     publishAcknowledgedSavedSecretReferenceCatalogsInContext, resolveSavedSecretReferenceContentInContext,
     type SavedSecretReferenceContent, type SavedSecretReferenceStorage,
@@ -56,7 +56,9 @@ export { deleteSavedSecretResource, projectSavedSecretResourceDeleteFailure, typ
 
 type SavedSecretMutationOutput = Readonly<{ resourceId: string; revision: number }>;
 /** The outer plaintext Action already owns policy and live input custody. */
-export type SavedSecretAdmittedMutationExecute = typeof runTeamAction;
+export type SavedSecretAdmittedMutationExecute = <TValue>(
+    params: Parameters<typeof runTeamAction<TValue>>[0] & Readonly<{ parse: (value: unknown) => TValue }>,
+) => Promise<TeamActionOutcome<TValue>>;
 type SavedSecretApprovalHandlers<T> = Readonly<{
     onApprovalSucceeded?: (value: T) => void | Promise<void>;
     onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;

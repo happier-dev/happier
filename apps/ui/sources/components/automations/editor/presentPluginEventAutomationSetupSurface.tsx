@@ -8,7 +8,7 @@ import {
     type PluginUiEphemeralInputSettlementV1,
 } from '@happier-dev/protocol/plugins/ui';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1, DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import type { PluginUiLaunchInputV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiJsonValueV1, PluginUiLaunchInputV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { WorkflowValidationIssueV1Schema } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { HappierValidationMessage } from '@happier-dev/plugin-ui/presentation';

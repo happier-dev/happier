@@ -43,7 +43,7 @@ const PendingMessagesVirtualizedBody = React.memo(function PendingMessagesVirtua
     rows: readonly PendingMessagePresentation[];
     itemsById: ReadonlyMap<string, PendingMessagePresentation>;
     order: readonly string[];
-    retainedItemKeys: ReadonlySet<string>;
+    retainedItemKeys: readonly string[];
     organizeControl: React.ReactNode;
     footer?: React.ReactElement;
     onScroll: NonNullable<PendingMessagesDragReorderListProps['scroll']['onScroll']>;

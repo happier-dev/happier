@@ -191,7 +191,7 @@ export function useMachineServiceSourceNames(
     () => (enabled && lifetime ? readProjectSourcesCatalog(lifetime, execute) : null),
     [enabled, execute, lifetime],
   );
-  const catalog = React.useMemo(() => catalogOwner?.read('') ?? null, [catalogOwner]);
+  const catalog = React.useMemo(() => catalogOwner?.read('', undefined) ?? null, [catalogOwner]);
   const subscribe = React.useCallback(
     (listener: () => void) => (catalog ? catalog.subscribe(listener) : NO_SUBSCRIPTION()),
     [catalog],

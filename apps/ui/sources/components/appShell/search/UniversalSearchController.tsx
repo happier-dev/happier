@@ -1278,7 +1278,6 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         if (!trimmed || !hasSessionDiscoveryQuery) return false;
         const normalized = trimmed.toLowerCase();
         return baseSearchSections.sections.some((section) => {
-            if (section.kind === 'results') return section.options.length > 0;
             if (section.kind !== 'static' || section.options.length === 0) return false;
             return section.options.some((option) => (
                 option.label.toLowerCase().includes(normalized)

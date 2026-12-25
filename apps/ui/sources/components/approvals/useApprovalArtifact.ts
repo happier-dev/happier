@@ -351,7 +351,7 @@ export function useApprovalArtifact(input: Readonly<{
                 // must settle it, while an older read cannot settle its replacement.
                 if (controller && pending.current === controller) {
                     pending.current = null;
-                    if (pendingPromise.current?.promise === run) pendingPromise.current = null;
+                    pendingPromise.current = null;
                     setLoading(false);
                 }
             }

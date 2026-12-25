@@ -140,9 +140,8 @@ async function resolveDesktopWindowChromePolicy(): Promise<DesktopWindowChromePo
         } catch {
             return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
         } finally {
-            if (chromePolicyInFlight === request) {
-                chromePolicyInFlight = null;
-            }
+            // Only one read is ever under way: a second caller joins it above.
+            chromePolicyInFlight = null;
         }
     })();
 

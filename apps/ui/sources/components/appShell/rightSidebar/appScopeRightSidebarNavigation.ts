@@ -4,6 +4,7 @@ import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace
 import type { PluginUiDestinationReferenceV1, PluginUiInstanceKeyV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
+import type { AppPaneContextValue } from '@/components/appShell/panes/AppPaneContext';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import type { SelectedPaneDestinationV1 } from '@/components/appShell/panes/model/selectedPaneDestination';
 import { selectedPaneDestinationTabKey } from '@/components/appShell/panes/model/selectedPaneDestination';

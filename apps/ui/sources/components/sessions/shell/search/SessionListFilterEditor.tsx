@@ -607,9 +607,9 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
             return;
         }
         // A condition added over a field the filter holds at its no-narrowing value replaces that value.
-        const held = edit.type === 'add' ? heldModel.rows.find((row) => row.fieldId === edit.condition.fieldId
-            && row.operator === edit.condition.operator) : undefined;
-        applySessionListConditionEdit(held ? { type: 'change', rowId: held.id, condition: edit.condition } : edit, {
+        const added = edit.type === 'add' ? edit.condition : undefined;
+        const held = added && heldModel.rows.find((row) => row.fieldId === added.fieldId && row.operator === added.operator);
+        applySessionListConditionEdit(added && held ? { type: 'change', rowId: held.id, condition: added } : edit, {
             filters: props.filters,
             includeInactive: props.includeInactive,
             updateFilters: props.updateFilters,

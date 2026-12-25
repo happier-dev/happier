@@ -1,14 +1,9 @@
 import * as React from 'react';
 
 import { useTabState } from '@/hooks/ui/useTabState';
-import type { TabType } from '@/components/ui/navigation/tabTypes';
 import { PresentedDetailNavigationProvider } from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
 
-type MainAppTabStateValue = Readonly<{
-    activeTab: TabType;
-    setActiveTab: (tab: TabType) => Promise<void>;
-    isLoading: boolean;
-}>;
+type MainAppTabStateValue = ReturnType<typeof useTabState>;
 
 const MainAppTabStateContext = React.createContext<MainAppTabStateValue | null>(null);
 

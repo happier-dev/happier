@@ -20,11 +20,8 @@ import {
     teamCredentialRecoveryPresentation,
 } from './teamCredentialPresentation';
 import { CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCredentialCatalogSettingsGroup(props: Readonly<{
-    /** The active recipient identity that may open the catalog's already-projected labels. */
-    scope: ServerAccountScope | null;
     title: string;
     /** A page section's sentence above its rows (Credentials and Providers say what is shared with you). */
     description?: string;

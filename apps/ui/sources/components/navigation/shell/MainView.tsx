@@ -218,12 +218,12 @@ const PhoneMainView = React.memo((props: Readonly<{
     const insets = useChromeSafeAreaInsets();
     useScreenSafeAreaBackdrop(backgroundColor);
     const inboxEnabled = useInboxAvailable();
-    const { activeTab, setActiveTab, isLoading } = useMainAppTabState();
+    const { activeTab, setActiveTab } = useMainAppTabState();
     const filtersRequested = useSettingRevealRequested([collectionSpaceSettingRefs('sessionWork').filters]);
 
     React.useEffect(() => {
-        if (filtersRequested && !isLoading) void setActiveTab('sessions');
-    }, [filtersRequested, isLoading, setActiveTab]);
+        if (filtersRequested) setActiveTab('sessions');
+    }, [filtersRequested, setActiveTab]);
 
     React.useEffect(() => {
         if (!inboxEnabled && activeTab === 'inbox') void setActiveTab('sessions');

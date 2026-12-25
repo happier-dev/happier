@@ -7,7 +7,6 @@ export type SessionBulkActionResultSummary = Readonly<{
     failedCount: number;
     skippedCount: number;
     cancelledCount: number;
-    remainingSelectedKeys: readonly string[];
 }>;
 
 export function buildSessionBulkActionResultSummary(
@@ -41,6 +40,5 @@ export function buildSessionBulkActionResultSummary(
         failedCount,
         skippedCount,
         cancelledCount,
-        remainingSelectedKeys: result.remainingSelectedKeys,
     };
 }

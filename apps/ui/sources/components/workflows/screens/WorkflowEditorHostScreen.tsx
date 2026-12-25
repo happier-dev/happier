@@ -448,7 +448,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setWarnPrivateRecovery(false);
         setTriggerRecoveryFailed(false);
         return persistDeviceDraft(null);
-    }, [persistDeviceDraft]);
+    });
     const runNow = useWorkflowRunNowController(accountLifetime,
         props.source.kind === 'saved' || destinationInstanceKey !== null
             ? `editor:${destinationInstanceKey ?? ''}:${workflowEditorSourceKey(props.source)}` : undefined);

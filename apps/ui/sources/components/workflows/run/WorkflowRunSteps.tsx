@@ -26,7 +26,7 @@ import {
 import { isTerminalWorkflowInvocationLifecycle } from '@/components/work/status/resolveWorkStatusTone';
 import { Text } from '@/components/ui/text/Text';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowEditorDraftFromDefinition, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';

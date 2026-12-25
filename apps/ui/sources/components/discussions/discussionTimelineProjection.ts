@@ -7,7 +7,7 @@ import {
   readDiscussionMessagePartsV1,
 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
-import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/references';
+import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import type { RegistryAssetMessageReferenceV1 } from '@happier-dev/protocol/registries';
 import { formatExpressionFallbackV1, type ExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';

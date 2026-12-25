@@ -139,10 +139,13 @@ type CategoryRowActions = Readonly<{ collect: StorageCollectController | null; p
 /** "17.6 GB of caches. Tools download or rebuild all of it when they need it. 17.0 GB can go." */
 function CategorySentence(props: Readonly<{ category: StorageCategory; policy: MachineStoragePolicyV1 | null; trashEmptiesAt: number | null }>) {
     const { category, policy } = props;
+    const { categoryId } = category;
+    // Agent sessions have their own page.
+    if (categoryId === 'agentSessions') return null;
     const size = formatMachineBytes(category.size.allocatedBytes, 'storage');
-    const lead = t(`machineStorage.page.lead.${category.categoryId}`, { size, count: category.count });
+    const lead = t(`machineStorage.page.lead.${categoryId}`, { size, count: category.count });
     const about = ((): string => {
-        switch (category.categoryId) {
+        switch (categoryId) {
             case 'logs': {
                 const days = policy?.logRetentionDays;
                 return days === null ? t('machineStorage.page.about.logsKeptForever') : t('machineStorage.page.about.logsKeptDays', { days: days ?? 30 });
@@ -152,10 +155,10 @@ function CategorySentence(props: Readonly<{ category: StorageCategory; policy: M
                     : policy?.trashEmptyAfterDays === null ? t('machineStorage.page.about.trashNever')
                         : t('machineStorage.page.about.trashAfter', { days: policy?.trashEmptyAfterDays ?? 7 });
             default:
-                return t(`machineStorage.page.about.${category.categoryId}`);
+                return t(`machineStorage.page.about.${categoryId}`);
         }
     })();
-    const canGo = category.categoryId !== 'trash' && category.canGoBytes > 0
+    const canGo = categoryId !== 'trash' && category.canGoBytes > 0
         ? t('machineStorage.page.canGo', { amount: formatMachineBytes(category.canGoBytes, 'storage') }) : null;
     return (
         <StorageSayLine testID="machine-storage-page-sentence" lead={lead} text={[about, canGo].filter(Boolean).join(' ')} />

@@ -1340,7 +1340,8 @@ const ConnectedAccountServiceController = React.memo(
     const flowActive = Boolean(accountDirectMode || attempt || configuration || errorCode
         || panelIntent?.kind === 'add' && activeMode?.kind === 'manual');
 
-    const saveConfiguration = useEventCallback(async ({ values, secretValues, selectedSecrets }: ConnectedAccountConfigurationSubmission,
+    const saveConfiguration = useEventCallback(async ({ values, secretValues, selectedSecrets }: Omit<ConnectedAccountConfigurationSubmission, 'values'>
+        & Readonly<{ values: ConfigurationDescription['configuration']['values'] }>,
         options?: Readonly<{ settingsStep?: boolean }>) => {
         if (!configuration) return false;
         const accountOwned = configuration.target.kind === 'service';
@@ -1586,7 +1587,7 @@ const ConnectedAccountServiceController = React.memo(
             if (result.status === 'revoked') {
                 if ('savedSecretCleanup' in result && result.savedSecretCleanup === 'incomplete') {
                     await Modal.alertAsync(t('connectedServicesSettings.detailRemoveAccount'),
-                        result.savedSecretCleanupReason === 'unreadable_references'
+                        'savedSecretCleanupReason' in result && result.savedSecretCleanupReason === 'unreadable_references'
                             ? t('connectedServicesSettings.detailRemoveSavedSecretCleanupUnreadablePresets')
                             : t('connectedServicesSettings.detailRemoveSavedSecretCleanupIncomplete'));
                 }

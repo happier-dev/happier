@@ -126,7 +126,7 @@ function MatchedTitle(
   props: Readonly<{ title: string; query: string }>,
 ): React.ReactElement {
   const ranges = queryRanges(props.title, props.query);
-  return ranges.length ? (
+  return ranges?.length ? (
     <FindHighlightedText text={props.title} ranges={ranges} kind="passage" />
   ) : (
     <>{props.title}</>

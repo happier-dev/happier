@@ -21,4 +21,5 @@ export const BUILTIN_COLUMN_MINIMUM_WIDTH_PX = {
     settings: headerDemandPx(1),
     machines: headerDemandPx(2),
     services: headerDemandPx(2),
+    reviews: headerDemandPx(1),
 } satisfies Record<BuiltinAppShellColumnId, number>;

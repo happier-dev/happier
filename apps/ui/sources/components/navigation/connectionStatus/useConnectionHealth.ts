@@ -5,7 +5,6 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import {
     captureServerProfileScopeResolver,
     listServerProfiles,
-    resolveServerProfileScopeIdForIdentifier,
 } from '@/sync/domains/server/serverProfiles';
 import { getEffectiveServerSelectionFromRawSettings } from '@/sync/domains/server/selection/serverSelectionResolution';
 import {
@@ -174,7 +173,7 @@ function useSelectedHomesConnectionMachineFacts(
         const resolveScopeId = captureServerProfileScopeResolver();
         let activeMachinesCache: Machine[] | undefined;
         return visibleMachineServerIds.map((serverId) => {
-            const binding = bindings.get(resolveServerProfileScopeIdForIdentifier(serverId, resolveScopeId));
+            const binding = bindings.get(resolveScopeId(serverId));
             const inventory = resolveServerScopedMachineInventory({
                 serverId,
                 activeServerId,

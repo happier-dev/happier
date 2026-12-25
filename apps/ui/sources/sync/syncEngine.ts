@@ -683,6 +683,7 @@ import {
     plannedChangesAffectUsageAccounting,
     plannedSessionReadinessChanges,
     plannedSessionFollowSourceIds,
+    type PlannedChangeActions,
 } from './runtime/orchestration/changesPlanner';
 import { applyPlannedChangeActions } from './runtime/orchestration/changesApplier';
 import { runSocketReconnectCatchUpViaChanges } from './runtime/orchestration/socketReconnectViaChanges';

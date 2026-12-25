@@ -374,8 +374,8 @@ export function IconButton(props: Readonly<{
                     <WebActionTooltip hovered={state.hovered} focused={state.focused} immediate={showReason} size={size} activationKey={`${state.hovered}:${state.focused}:${showReason}`} placement={props.tooltipPlacement} label={tooltipContent ?? props.accessibilityLabel} content={richTooltipContent} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
                 ) : (
                     <View style={styles.tooltipWrap}>
-                        <View {...{ dataSet: themeSurfaceDataSet('tooltip', 'root') }} testID={props.testID ? `${props.testID}-tooltip` : undefined} style={[styles.tooltip, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tooltip', part: 'root' } : undefined)]}>
-                            {richTooltipContent ?? <Text {...{ dataSet: themeSurfaceDataSet('tooltip', 'text') }} style={[styles.tooltipText, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tooltip', part: 'text' } : undefined)]} numberOfLines={3}>
+                        <View {...{ dataSet: themeSurfaceDataSet('tooltip', 'root', 'default') }} testID={props.testID ? `${props.testID}-tooltip` : undefined} style={[styles.tooltip, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tooltip', part: 'root' } : undefined)]}>
+                            {richTooltipContent ?? <Text {...{ dataSet: themeSurfaceDataSet('tooltip', 'text', 'default') }} style={[styles.tooltipText, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tooltip', part: 'text' } : undefined)]} numberOfLines={3}>
                                 {tooltipContent}
                             </Text>}
                         </View>

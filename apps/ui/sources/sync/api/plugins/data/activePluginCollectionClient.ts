@@ -221,6 +221,8 @@ export type ActivePluginCollectionClientV1<
     get(
         rowId: string,
         options?: ActivePluginCollectionOperationOptionsV1,
+        /** Reads the row at the Home instead of answering from what this device already holds. */
+        fresh?: boolean,
     ): Promise<ActivePluginCollectionGetOutcomeV1<TValue>>;
     query(
         input: ActivePluginCollectionQueryInputV1,

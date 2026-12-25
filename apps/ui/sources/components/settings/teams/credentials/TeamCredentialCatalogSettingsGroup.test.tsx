@@ -9,11 +9,9 @@ import { CollectionListGroupLabel } from '@/components/ui/lists/collection/Colle
 import { t } from '@/text';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { Item } from '@/components/ui/lists/Item';
-import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 afterEach(standardCleanup);
 
-const scope = createServerAccountScope('catalog-home', 'catalog-reader')!;
 /** The catalog reads what Providers declare for the Account; no model picker is probing here. */
 const accountDeclarations = { declarationContext: { kind: 'account' as const }, probe: undefined };
 const label = (value: string) => ({ content: { t: 'plain' as const, v: value }, recipientEnvelope: null });
@@ -36,7 +34,7 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
                 confidence: 'account_unverified', sources: { manual: false, static: true, probe: false },
             }],
         });
-        const screen = await renderScreen(<TeamCredentialCatalogSettingsGroup scope={scope} title="Team models" sourceKind="provider"
+        const screen = await renderScreen(<TeamCredentialCatalogSettingsGroup title="Team models" sourceKind="provider"
             catalog={{ resources: [resource], ...accountDeclarations, displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: { team: 'Acme' }, homeNameByTeamId: {},
                 resourceStatusByKey: new Map([['team:resource', { kind: 'current' as const }]]), current: true, condition: null, reload: async () => undefined }}
             onOpen={() => undefined} />);
@@ -49,7 +47,7 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
 
     it('keeps the rail heading a name and explains a cold catalog failure beside one retry', async () => {
         const onRetry = vi.fn();
-        const screen = await renderScreen(<TeamCredentialCatalogSettingsGroup scope={scope} title="Provided by Teams" variant="rail" sourceKind="provider"
+        const screen = await renderScreen(<TeamCredentialCatalogSettingsGroup title="Provided by Teams" variant="rail" sourceKind="provider"
             catalog={{ resources: [], ...accountDeclarations, displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(), current: false,
                 condition: { reason: 'offline', retryable: true }, reload: async () => undefined }}
             onRetry={onRetry} onOpen={() => undefined} />);
@@ -67,13 +65,13 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
     it('withholds an unknown zero during loading and keeps a confirmed empty catalog absent', async () => {
         const catalog = { resources: [], ...accountDeclarations, displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(),
             current: false, condition: { reason: 'loading' as const, retryable: false }, reload: async () => undefined };
-        const screen = await renderScreen(<TeamCredentialCatalogSettingsGroup scope={scope} title="Provided by Teams" variant="rail" sourceKind="provider"
+        const screen = await renderScreen(<TeamCredentialCatalogSettingsGroup title="Provided by Teams" variant="rail" sourceKind="provider"
             catalog={catalog} onOpen={() => undefined} />);
         expect(screen.findAllByType(CollectionListGroupLabel)[0]?.props.count).toBeUndefined();
         expect(screen.getTextContent()).not.toContain('0');
         expect(screen.findAllByType(SurfaceStateCard)[0]?.props.kind).toBe('loading');
 
-        await screen.update(<TeamCredentialCatalogSettingsGroup scope={scope} title="Provided by Teams" variant="rail" sourceKind="provider"
+        await screen.update(<TeamCredentialCatalogSettingsGroup title="Provided by Teams" variant="rail" sourceKind="provider"
             catalog={{ ...catalog, current: true, condition: null }} onOpen={() => undefined} />);
         expect(screen.getTextContent()).toBe('');
     });
@@ -99,7 +97,6 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
         };
         const screen = await renderScreen(
             <TeamCredentialCatalogSettingsGroup
-                scope={scope}
                 title="Provided by Teams"
                 sourceKind="provider"
                 catalog={{
@@ -136,7 +133,6 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
         };
         const screen = await renderScreen(
             <TeamCredentialCatalogSettingsGroup
-                scope={scope}
                 title="Provided by Teams"
                 variant="rail"
                 sourceKind="provider"
@@ -161,7 +157,6 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
         const onRetry = vi.fn();
         const screen = await renderScreen(
             <TeamCredentialCatalogSettingsGroup
-                scope={scope}
                 title="Provided by Teams"
                 sourceKind="provider"
                 catalog={{
@@ -182,7 +177,6 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
     it('does not show a disabled catalog as last-known data', async () => {
         const screen = await renderScreen(
             <TeamCredentialCatalogSettingsGroup
-                scope={scope}
                 title="Shared with you"
                 sourceKind="connected_service"
                 catalog={{
@@ -211,7 +205,6 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
         };
         const screen = await renderScreen(
             <TeamCredentialCatalogSettingsGroup
-                scope={scope}
                 title="Provided by Teams"
                 sourceKind="provider"
                 catalog={{

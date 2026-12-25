@@ -120,13 +120,13 @@ export const HomeLayoutEditor = React.memo(function HomeLayoutEditor(props: Read
         previousPlacedRef.current = next;
         return next;
     }, [layout.sections, layout.items, rows, language]);
-    const onSetHidden = useEventCallback<HomeHubLayout['setHidden']>((id, hidden) => layout.setHidden(id, hidden));
-    const onSetSize = useEventCallback<HomeHubLayout['setSize']>((id, size) => layout.setSize(id, size));
-    const projectMove = useEventCallback<NonNullable<EntityFlatReorderBinding['projectMove']>>((sectionId, position) => {
+    const onSetHidden = useEventCallback((...[id, hidden]: Parameters<HomeHubLayout['setHidden']>) => layout.setHidden(id, hidden));
+    const onSetSize = useEventCallback((...[id, size]: Parameters<HomeHubLayout['setSize']>) => layout.setSize(id, size));
+    const projectMove = useEventCallback((...[sectionId, position]: Parameters<NonNullable<EntityFlatReorderBinding['projectMove']>>) => {
         try { return layout.projectMove(sectionId, position); }
         catch { return null; }
     });
-    const executeMove = useEventCallback<EntityFlatReorderBinding['execute']>(async (effect) => {
+    const executeMove = useEventCallback(async (...[effect]: Parameters<EntityFlatReorderBinding['execute']>): ReturnType<EntityFlatReorderBinding['execute']> => {
         if (!scope) return { status: 'refused', reason: { code: 'reorder_scope_unavailable', message: t('entityDragDrop.reasons.gone') } };
         const input = effect.input;
         const intent = HomeHubLayoutIntentSchema.safeParse(input && typeof input === 'object' && 'intent' in input ? input.intent : undefined);

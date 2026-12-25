@@ -125,7 +125,11 @@ export function useScopedPluginAccountUiProjection(accountLifetime: ServerAccoun
     const binding = React.useMemo(() => ({ accountLifetime, publication }), [accountLifetime, publication]);
     return { binding, targets: catalog.projectionTargets, projection: {
         ...projectPluginUiProjectionAvailability(catalog.projectionUnion, catalog.accountUiProjection),
-        pluginUiProjection: catalog.pluginUiProjection, pluginBrowserProjection: catalog.pluginBrowserProjection,
+        pluginUiProjection: catalog.pluginUiProjection,
+        // Browser targets belong to a single Machine and cannot be merged.
+        pluginBrowserProjection: catalog.projectionUnion.machineId
+            ? catalog.currentnessForActiveAccountByMachineId.get(catalog.projectionUnion.machineId)?.pluginBrowserProjection ?? null
+            : null,
         accountLifetime, machineId: catalog.projectionUnion.machineId, serverId,
         platform: resolvePluginUiProjectionPlatform(),
         hasEstablishingMembers: catalog.accountCensusPending || catalog.projectionUnion.hasEstablishingMembers,

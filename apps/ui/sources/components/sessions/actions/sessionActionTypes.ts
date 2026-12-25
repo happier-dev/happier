@@ -6,7 +6,7 @@ import type { SessionStopRecovery } from '@/sync/ops/sessionStopContract';
 import type { SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionArchiveActionResultV1, SessionDeleteResult, SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
-import type { SESSION_ACTION_CLEAR_STATUS_ID } from './sessionActionIds';
+import type { SESSION_ACTION_CLEAR_STATUS_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID } from './sessionActionIds';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type SessionActionSurface =
@@ -26,6 +26,7 @@ export type SessionActionId =
     | 'ui.session.make-bot'
     | 'ui.session.make-regular'
     | typeof SESSION_ACTION_CLEAR_STATUS_ID
+    | typeof SESSION_ACTION_TOOL_CALLS_MENU_ID
     | 'ui.session.resume'
     | 'ui.session.stop'
     | 'ui.session.archive'

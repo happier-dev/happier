@@ -733,7 +733,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                             {props.submitNotice ? <Item mode="info" title={props.submitNotice} titleLines={0} showChevron={false} /> : null}
                             {props.readOnly ? <>
                                 <Item testID={`${props.testID}-read-only`} mode="info" title={props.readOnly.notice} titleLines={0} showChevron={false} />
-                                {props.setRows?.(when, setWhen)}
+                                {typeof props.setRows === 'function' ? props.setRows(when, setWhen) : props.setRows ?? null}
                             </> : props.submitRefusal === undefined ? <>
                             {props.manual || when.kind === 'runLifecycle' || when.kind === 'action' ? <Item mode="info" title={t('workflows.triggers.popover.when')}
                                 detail={when.kind === 'runLifecycle' || when.kind === 'action' ? formatTriggerSummary(when) : t('workflows.triggers.summary.manual')} showChevron={false} />

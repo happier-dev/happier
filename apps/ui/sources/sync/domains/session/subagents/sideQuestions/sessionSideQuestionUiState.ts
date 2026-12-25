@@ -20,7 +20,7 @@ export type SessionSideQuestionPresentation = Readonly<Omit<z.infer<typeof State
 }>;
 export type SessionSideQuestionTarget = Readonly<{ scope: ServerAccountScope; sessionId: string }>;
 
-const closed = { presentation: 'dismissed', run: null, unread: false } satisfies SessionSideQuestionPresentation;
+const closed: SessionSideQuestionPresentation = { presentation: 'dismissed', run: null, unread: false };
 const state = createPersistentUiState<SessionSideQuestionPresentation>('session-side-question-presentation-v1',
     value => z.catch(StateSchema, closed).parse(value), { syncWebKeys: true });
 const keyFor = ({ scope, sessionId }: SessionSideQuestionTarget) => serverAccountScopedResourceKey(scope, sessionId);

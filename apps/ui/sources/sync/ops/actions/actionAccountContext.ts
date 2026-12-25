@@ -145,7 +145,7 @@ type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperati
     crewMutation?: true;
 }>;
 type ArtifactContentReadOptions = NonNullable<Parameters<WorkflowDefinitionArtifactOperations['read']>[1]> & ProjectSourceArtifactReadOptionsV1
-    & Readonly<{ includeGrants?: boolean; includeAssociatedContentOpener?: boolean }>;
+    & Readonly<{ includeGrants?: boolean; includeAssociatedContentOpener?: boolean; revision?: ArtifactReadOptions['revision'] }>;
 export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>> & Readonly<{
     /** The exact opened row, retained by readers that also need its authenticated access metadata. */
     artifact: DecryptedArtifact;
@@ -300,6 +300,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 Promise<PromiseSettledResult<ArtifactContentRead | null>[]> => artifactUnavailable(),
             readArtifactContents: async (_ids: readonly string[], _options?: ArtifactContentReadOptions):
                 Promise<PromiseSettledResult<ArtifactContentRead | null>[]> => artifactUnavailable(),
+            openArtifactForCarriedAsk: async (_artifactId: string, _signal?: AbortSignal): Promise<Awaited<ReturnType<typeof openArtifactForCarriedAskFromApi>> | null> => artifactUnavailable(),
             createArtifact: async (_header: Readonly<Record<string, unknown>>, _body: string) => unavailable(),
             createArtifactDocument: async (_input: ArtifactCreateOperation) => artifactUnavailable(),
             updateArtifactDocument: async (_input: ArtifactUpdateOperation) => artifactUnavailable(),

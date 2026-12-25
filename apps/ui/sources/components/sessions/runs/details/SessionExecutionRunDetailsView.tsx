@@ -125,6 +125,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { findLast } from '@/utils/findLast';
 
 type LoadState =
     | { status: 'loading' }
@@ -1027,7 +1028,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const latestResult = latestToolResultProjection?.result;
     const latestResultText = typeof latestResult === 'string' ? latestResult.trim() : null;
     const latestResultSaysNothingNew = latestResult === null || latestResultText === ''
-        || latestResultText !== null && showsConversation && runTranscriptMessages.findLast(message => message.kind === 'agent-text'
+        || latestResultText !== null && showsConversation && findLast(runTranscriptMessages, message => message.kind === 'agent-text'
             && message.isThinking !== true && resolveTranscriptMessageDisplayText(message).text.trim() === latestResultText) !== undefined;
 
     const content = state.status === 'loading' || state.status === 'loaded' && loadedRunAddressRef.current !== runAddressKey ? (

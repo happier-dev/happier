@@ -385,7 +385,7 @@ function LocalServiceLogsCompanion({ serverId, occurrence, capture, occurrenceFa
     occurrence: LocalServiceLogOccurrence;
     capture: Readonly<{ lifetime: ServerAccountScopeLifetime; worktree: LocalServiceCaptureWorktree }> | null;
     occurrenceFault: LocalServiceOccurrenceFault | null | undefined;
-    restartSelectedService?: React.ComponentProps<typeof LocalServiceCaptureView>['restartSelectedService'];
+    restartSelectedService?: React.ComponentProps<typeof LazyLocalServiceCaptureView>['restartSelectedService'];
     effectReview: React.ReactNode;
     onClose: () => void;
     testID: string;

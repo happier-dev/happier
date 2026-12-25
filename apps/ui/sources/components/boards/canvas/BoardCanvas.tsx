@@ -276,7 +276,7 @@ const CanvasMemberSlot = React.memo(function CanvasMemberSlot(props: CanvasCardP
 const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
     member: CanvasMember; position: BoardCanvasPoint | null; measuredHeight: number | undefined;
     positioned: boolean; saved: boolean; placing: boolean; restoreFocus: boolean;
-    binding: WorkBoardEntityBinding; canvas: ReturnType<typeof useBoardCanvasEntityDrop>;
+    binding: WorkBoardEntityBinding; readOnly: boolean; canvas: ReturnType<typeof useBoardCanvasEntityDrop>;
     onOpen: (card: BoardCard) => void; onPlaced?: () => void;
     onAction?: (card: BoardCard, action: BoardCardAction) => void;
     renderWidget?: BoardCanvasWidgetRender;

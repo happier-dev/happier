@@ -372,6 +372,7 @@ export type TranscriptJumpHost = Readonly<{
     observeTranscriptNavigationVisibilityForSession(
         input?: Readonly<{ genuineUserMovement?: boolean }>,
     ): void;
+    observeUncommittedContentHeight(): void;
     onScrollToIndexFailed(info: Readonly<{ index: number; averageItemLength: number }>): void;
     promotePendingJumpSeqViewportSnapshot(params: Readonly<{
         distanceFromBottom: number;

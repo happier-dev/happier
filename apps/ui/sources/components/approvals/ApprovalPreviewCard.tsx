@@ -105,7 +105,7 @@ function SpawnNewDirectoryNotice(props: Readonly<{ preview: unknown }>) {
 function SpawnTeamCredentialSources(props: Readonly<{ preview: unknown }>) {
     usePreferredLanguage();
     return readTeamCredentialApprovalSources(props.preview).map(source => (
-        <AttentionBanner key={source.resourceId} tone="neutral"
+        <AttentionBanner key={source.resourceId} testID={`approvals.preview.team-credential-source:${source.resourceId}`} tone="neutral"
             title={t('actionConfirmations.spawnTeamCredentialSource', { team: source.teamName, account: source.accountName })} />
     ));
 }

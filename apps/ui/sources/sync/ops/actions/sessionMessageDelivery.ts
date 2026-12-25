@@ -118,7 +118,7 @@ export function createSessionMessageDelivery(params: Readonly<{
   const assertExpectedActionAccount = params.assertExpectedAccount;
   return async (args, homeResume) => {
     const { sessionId, serverId, localId, signal } = args;
-    const requiresReplyCustody = args.reply === 'wait' || args.reply === 'return' || args.wait === true;
+    const requiresReplyCustody = args.reply === 'wait' || args.reply === 'return';
     if (composerSubmission && (!composerSubmission.isCurrent() || signal?.aborted)) {
       return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired' };
     }

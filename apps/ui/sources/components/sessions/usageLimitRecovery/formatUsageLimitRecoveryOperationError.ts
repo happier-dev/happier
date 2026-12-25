@@ -39,11 +39,8 @@ export function formatUsageLimitRecoveryOperationError(result: Readonly<{
         case 'agent_cli_update_required':
             return resolveConnectedServiceSettingsErrorMessage({ code: result.errorCode }, { phase: 'usage' });
     }
-    if (result.status !== undefined) {
-        return t(`session.usageLimitRecovery.operationErrors.${result.status}`);
-    }
-
-    return status !== 'unsupported'
+    if (status === 'outcome_unknown') return t('errors.scmOutcomeUnknown');
+    return result.status !== undefined || status !== 'unsupported'
         ? t(`session.usageLimitRecovery.operationErrors.${status}`)
         : t('errors.operationFailed');
 }

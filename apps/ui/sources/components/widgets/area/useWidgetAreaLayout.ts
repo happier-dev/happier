@@ -190,7 +190,7 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
     const approval = useActionApprovalContinuation({ scopeKey: JSON.stringify(lifetime?.scope ?? null),
         serverId: lifetime?.scope.serverId ?? '', onExecuted: () => {} });
     const mounted = React.useRef(true);
-    const initializeObservation = () => {
+    const initializeObservation = (): Readonly<{ surface: typeof port.surface; ownerLifetime: typeof ownerLifetime; state: WidgetAreaLayoutState<C> }> => {
         const admitted = readAdmittedWidgetAreaLayout(port.surface, context, lifetime, port.presets);
         const isCurrent = () => mounted.current && !!lifetime?.isCurrent()
             && requestedId !== null && storage.getState().artifacts[requestedId] === admitted?.publication;
