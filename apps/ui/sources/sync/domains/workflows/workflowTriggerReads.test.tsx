@@ -249,7 +249,9 @@ describe('Account trigger reads through real Action and Automation owners', () =
         const key = healthResultCheckpointKey(sourceInstanceId);
         const kvPath = `/v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`;
         let status: 'down' | 'up' | 'unknown' = 'down';
+        let readable = true;
         home.answer(serverId, `GET ${kvPath}`, { select: () => {
+            if (!readable) return { status: 503, body: { error: 'temporarily_unavailable' } };
             const row = createEmptyPluginAccountKvRowV1();
             const current = healthResultProjectionStoredSchema.parse({
                 v: 1,
@@ -338,6 +340,18 @@ describe('Account trigger reads through real Action and Automation owners', () =
         status = 'up';
         await act(async () => push(4, key));
         await waitForHomeGovernance(() => expect(checkText()).toContain(serviceCheckStatusWord('up')));
+
+        // Results that can't be read are not a check without results: the page says so and Retry brings them back.
+        const savedRows = 'project-deployments.environment.settings.checks-alerts.saved';
+        expect(screen.findByTestId(`${savedRows}.unread`)).toBeNull();
+        readable = false;
+        await act(async () => push(5, key));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${savedRows}.unread`)).not.toBeNull());
+        expect(checkRow()).not.toBeNull();
+        readable = true;
+        await screen.pressByTestIdAsync(`${savedRows}.retry`);
+        await waitForHomeGovernance(() => expect(checkText()).toContain(serviceCheckStatusWord('up')));
+        expect(screen.findByTestId(`${savedRows}.unread`)).toBeNull();
 
         // The computer that runs the check goes offline: its last answer is no longer today's (live, 25 December).
         const { storage } = await import('@/sync/domains/state/storage');

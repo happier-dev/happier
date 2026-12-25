@@ -232,6 +232,7 @@ describe('observeDeploymentSavedChecks availability hydration', () => {
                 expect(latest?.pending).toBe(false);
                 expect(latest?.observations).toEqual([]);
             });
+            expect(latest?.resultFailure).toMatchObject({ message: 'network_offline' });
 
             // Later, availability publishes for the health-check plugin.
             availabilityState.admitted = true;
@@ -245,6 +246,25 @@ describe('observeDeploymentSavedChecks availability hydration', () => {
                 name: 'Harbor arrival p95',
                 status: 'down',
             });
+            expect(latest?.resultFailure).toBeUndefined();
+        } finally {
+            sub.dispose();
+        }
+    });
+
+    it('reports no failure for an Environment without checks, whose results nobody can miss', async () => {
+        const lifetime = {
+            scope: { serverId: 'srv-none', accountId: 'acct-none' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        ensureAvailabilityMock.mockRejectedValue(new Error('network_offline'));
+        listWorkflowTriggerPageMock.mockResolvedValue({ healthSources: [] });
+        let latest: DeploymentSavedCheckSnapshot | undefined;
+        const sub = observeDeploymentSavedChecks(lifetime, 'env-without-checks', snap => { latest = snap; });
+        try {
+            await vi.waitFor(() => expect(latest?.pending).toBe(false));
+            expect(latest?.resultFailure).toBeUndefined();
         } finally {
             sub.dispose();
         }

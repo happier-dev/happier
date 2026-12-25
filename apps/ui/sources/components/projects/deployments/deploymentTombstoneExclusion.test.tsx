@@ -468,14 +468,15 @@ it('shares one Machine watch across fitted Status Environments and releases it o
         retainHealthResult(undefined, internalCheck.checkId, { observedAt: now, status: 'up', evidence }),
       ],
     };
+    let readable = true;
     homes.answer(serverId, `GET /v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`, {
-      body: PluginAccountStorageReadResponseV1Schema.parse({
+      select: () => !readable ? { status: 503, body: { error: 'temporarily_unavailable' } } : { body: PluginAccountStorageReadResponseV1Schema.parse({
         status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: {
           [healthResultCheckpointKey(sourceInstanceId)]: { version: 0, value: {
             source: { sourceInstanceId, subject }, current: retained,
           } },
         } } },
-      }),
+      }) },
     });
     const actionId = 'machines.services.list';
     const actionPath = `/v1/actions/${actionId}`;
@@ -558,6 +559,26 @@ it('shares one Machine watch across fitted Status Environments and releases it o
       expect(screen.findByTestId(`home-status.environment.${items[2]!.id}`)).toBeNull();
       expect(opens).toEqual([machineId]);
       expect(reads).toEqual([machineId]);
+      // The app's own check is down. While its results can't be read, the card says so and never calls the app healthy.
+      const { t } = await import('@/text');
+      const { buildPluginDomainAccountChangeEntityId, PluginDomainChangeEntrySchema } = await import('@happier-dev/protocol/changes');
+      const { publishActivePluginCollectionChanges } = await import('@/sync/api/plugins/data/pluginCollectionChangeWatch');
+      const resultsChanged = (cursor: number) => act(async () => {
+        const hint = { pluginDomain: 'dataKv' as const, pluginId, keys: [healthResultCheckpointKey(sourceInstanceId)] };
+        publishActivePluginCollectionChanges([PluginDomainChangeEntrySchema.parse({ kind: 'pluginDomain', cursor, changedAt: 1,
+          entityId: buildPluginDomainAccountChangeEntityId(hint), hint })]);
+      });
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.healthUnknown'));
+      readable = false;
+      await resultsChanged(2);
+      await vi.waitFor(() => {
+        expect(screen.getTextContent()).toContain(t('projects.deployments.monitoring.widgetChecksUnread'));
+        expect(screen.getTextContent()).toContain(t('projects.deployments.healthUnknown'));
+      });
+      readable = true;
+      await resultsChanged(3);
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('50%'));
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.monitoring.widgetChecksUnread'));
       await screen.update(render(false));
       await vi.waitFor(() => expect(live).toBe(0));
       expect(opens).toEqual([machineId]);

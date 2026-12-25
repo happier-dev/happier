@@ -772,10 +772,17 @@ function SavedCheckRows(props: SectionProps) {
   const presented = props.demand.mounted && props.demand.visible;
   const saved = useDeploymentSavedChecks(props.lifetime ?? null, environment.id, presented,
     props.environmentTitle(environment.id) ?? undefined);
-  return saved.rows.map(row => (
-    <SavedCheckRow key={`${row.source.automationId}:${row.source.triggerId}:${row.check.checkId}`}
-      saved={row} scope={props.lifetime?.scope ?? null} testID={`${props.testID}.saved.${row.check.checkId}`} />
-  ));
+  return (
+    <>
+      {saved.rows.map(row => (
+        <SavedCheckRow key={`${row.source.automationId}:${row.source.triggerId}:${row.check.checkId}`}
+          saved={row} scope={props.lifetime?.scope ?? null} testID={`${props.testID}.saved.${row.check.checkId}`} />
+      ))}
+      {saved.unread ? <SurfaceStateCard testID={`${props.testID}.saved.unread`} size="line" kind="unavailable"
+        title={t('projects.deployments.monitoring.widgetChecksUnread')}
+        action={{ label: t('common.retry'), onPress: saved.retry, testID: `${props.testID}.saved.retry` }} /> : null}
+    </>
+  );
 }
 
 function SavedCheckRow({ saved, scope, testID }: Readonly<{ saved: DeploymentSavedCheck; scope: ServerAccountScope | null; testID: string }>) {

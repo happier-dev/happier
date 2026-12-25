@@ -25,7 +25,7 @@ import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { ServiceCheckBars } from './ServiceCheckBars';
 import { serviceCheckHistoryStrip, serviceCheckUptimeText } from './serviceCheckPresentation';
 import { useServicesDeploymentInventory } from './useDeploymentProject';
-import { useDeploymentSavedCheckSnapshot } from './useDeploymentSavedChecks';
+import { savedChecksUnread, useDeploymentSavedCheckSnapshot } from './useDeploymentSavedChecks';
 
 type Item = DeploymentEnvironmentReadCollectionV1['items'][number];
 const EMPTY: readonly Item[] = [];
@@ -184,7 +184,7 @@ function EnvironmentCheckHistory({ item, lifetime }: Readonly<{ item: Item; life
       <Text numberOfLines={1}>{uptime ? `${label} · ${uptime}` : label}</Text>
       <ServiceCheckBars label={label} size="inline" decorative={false} slots={cells.length} cells={cells} />
     </> : label ? <SurfaceStateCard kind="unavailable" size="line" title={label} /> : null}
-    {snapshot?.definitions.status === 'failed' ? <SurfaceStateCard kind="unavailable" size="line"
-      title={t('projects.deployments.checksErrorTitle')} action={{ label: t('common.retry'), onPress: retry }} /> : null}
+    {snapshot && savedChecksUnread(snapshot) ? <SurfaceStateCard kind="unavailable" size="line"
+      title={t('projects.deployments.monitoring.widgetChecksUnread')} action={{ label: t('common.retry'), onPress: retry }} /> : null}
   </View>;
 }

@@ -434,7 +434,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             // Settled Resource snapshots replace withdrawn evidence. Reuse only the published shapes.
             facts = retainDeep(facts, projectDeploymentHealthFactsV1({
                 environment, targetLink: link, observations: nativeObservations, savedChecks: observations,
-                savedChecksUnavailable: sharedChecks?.kind === 'failed' || (shared?.unavailable.length ?? 0) > 0,
+                savedChecksUnavailable: savedChecks.resultFailure !== undefined || sharedChecks?.kind === 'failed' || (shared?.unavailable.length ?? 0) > 0,
                 platformDown,
             }));
             publishedSavedChecks = savedChecks;

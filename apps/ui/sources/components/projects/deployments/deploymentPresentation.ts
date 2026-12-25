@@ -653,7 +653,7 @@ export function deploymentHealthFact(
   const kind = deploymentEnvironmentHealthKind(health);
   const deploying = latestState === 'queued' || latestState === 'running';
   if (health?.savedChecksUnavailable && (kind === 'unknown' || kind === 'unchecked')) {
-    return { value: t('projects.deployments.services.checkSavedResultsUnavailable'), tone: 'attention' };
+    return { value: t('projects.deployments.healthUnknown'), tone: 'attention' };
   }
   if (!health || kind === 'unknown' || kind === 'unchecked') {
     return { value: t('projects.deployments.monitoring.notChecked'),

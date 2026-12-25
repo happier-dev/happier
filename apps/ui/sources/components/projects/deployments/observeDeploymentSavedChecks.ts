@@ -31,6 +31,8 @@ export type DeploymentSavedCheckSnapshot = Readonly<{
     pending: boolean;
     observations: readonly DeploymentSavedCheckObservationV1[];
     result: StatusProjection | undefined;
+    /** Why the saved results couldn't be read. Without it, no result means that nothing was observed yet. */
+    resultFailure?: unknown;
     shared?: SharedRead;
     primaryHistory?: Readonly<{ name: string; history: History | null }>;
     definitions: Readonly<{ status: 'loading' | 'ready' | 'failed'; sources: readonly Source[]; failure?: unknown }>;
@@ -225,11 +227,17 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                     }
                     results = await readHealthResultProjectionsForSources(sharedKv, selected.map(([id]) => id), signal);
                     storageUnavailable = false;
-                } catch {
+                } catch (failure) {
                     storageUnavailable = true;
+                    // Only the definitions tell unread results from an Environment that has no check.
+                    const unknown = selected.filter(([id, target]) => !signal.aborted && targets.get(id) === target
+                        && target.snapshot.definitions.status === 'loading');
+                    if (unknown.length > 0) await readDefinitionsBatch(unknown);
                     for (const [id, target] of selected) {
                         if (signal.aborted || targets.get(id) !== target) continue;
-                        publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined, primaryHistory: undefined });
+                        const { status, sources } = target.snapshot.definitions;
+                        publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined, primaryHistory: undefined,
+                            resultFailure: status === 'ready' && sources.length === 0 ? undefined : failure });
                     }
                     continue;
                 }
@@ -242,7 +250,8 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                     const inScope = result && (!result.source || result.source.sourceInstanceId === id
                         && result.source.subject.kind === 'environment' && result.source.subject.environmentId === target.environmentId);
                     if (!inScope) {
-                        publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined, primaryHistory: undefined });
+                        publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined, primaryHistory: undefined,
+                            resultFailure: undefined });
                         continue;
                     }
                     inScopeEntries.push({ id, target, result, basis: retainDeep(target.memberBasis, result.projection.members) });
@@ -275,7 +284,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                     });
                     const primary = readPrimaryDeploymentSavedCheckV1(observations);
                     const history = primary ? result.projection.checks.find(check => check.checkId === primary.checkId)?.history : undefined;
-                    publish(target, { ...target.snapshot, pending: false, observations, result: statusProjection,
+                    publish(target, { ...target.snapshot, pending: false, observations, result: statusProjection, resultFailure: undefined,
                         primaryHistory: primary ? { name: primary.name, history: history ?? null } : undefined });
                 }
             }

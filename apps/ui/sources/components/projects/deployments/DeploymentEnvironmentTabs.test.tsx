@@ -1559,7 +1559,10 @@ describe('Environment → Settings: checks, backups, previews', () => {
     await homes.reset();
     const serverId = await homes.addHome({ name: 'Platform health', serverUrl: 'https://platform-health.test',
       serverIdentityId: 'srv_platform_health', accountId: 'account-owner', currentAccount: true });
-    homes.answer(serverId, 'POST /v3/automations/query', { body: { savedHealthWatchers: [], nextCursor: null } });
+    // No saved check of the person's own, and none shared with them.
+    homes.answer(serverId, 'POST /v3/automations/query', { select: input => ({
+      body: typeof input === 'object' && input !== null && 'savedHealthWatchers' in input
+        ? { savedHealthWatchers: [], nextCursor: null } : { automations: [], nextCursor: null } }) });
     const account = await captureLazyActionAccountContext(serverId);
     const targetLink = createDeploymentTargetLinkHeaderV1({ targetKind: 'workers', machines: [], members: [],
       source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'workers' } } });

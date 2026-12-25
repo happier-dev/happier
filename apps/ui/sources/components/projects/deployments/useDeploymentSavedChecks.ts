@@ -21,6 +21,11 @@ export type DeploymentSavedCheck = Readonly<{
     href: string;
 }>;
 
+/** The person's checks or their results couldn't be read, which is not the same as having none. */
+export function savedChecksUnread(snapshot: DeploymentSavedCheckSnapshot): boolean {
+    return snapshot.definitions.status === 'failed' || snapshot.resultFailure !== undefined;
+}
+
 /** Settings reads saved definitions even before a runtime target has its first deploy. */
 export function useDeploymentSavedChecks(
     lifetime: ServerAccountScopeLifetime | null, environmentId: string, demanded: boolean, environmentName?: string,
@@ -39,7 +44,8 @@ export function useDeploymentSavedChecks(
                 addressRemoved: observed?.addressRemoved === true };
         })) ?? [];
     }, [sources, environmentId, environmentName, result]);
-    return { status: snapshot?.definitions.status ?? 'loading', failure: snapshot?.definitions.failure, rows, retry };
+    return { status: snapshot?.definitions.status ?? 'loading', failure: snapshot?.definitions.failure,
+        unread: snapshot !== undefined && savedChecksUnread(snapshot), rows, retry };
 }
 
 export function useDeploymentSavedCheckSnapshot(
