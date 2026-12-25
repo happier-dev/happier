@@ -152,10 +152,12 @@ describe('session.spawn_new canonical execution', () => {
 
   it('starts a Crew that its own host already opened, without opening it again', async () => {
     const crewId = 'c0d044df-63f7-453d-9337-a2899949eddb';
+    const checkerRoleId = 'cdace5c4-5e48-41c5-b0e3-1a45bc9a2110';
     const target = canonicalInput.agentTarget;
     const key = buildBackendTargetKeyV2(target);
     const crew: CrewArtifactV1 = { name: 'Release crew', members: [
       { rowId: 'check', as: 'session', label: 'Release check', job: 'Read the release notes' },
+      { rowId: 'review', as: 'subagent', roleId: checkerRoleId, job: 'Review the change' },
     ], lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: 'Coordinate the release',
       setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({ preferredAgentTargetKey: key }) } } };
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
@@ -166,8 +168,11 @@ describe('session.spawn_new canonical execution', () => {
       artifactAction: vi.fn<NonNullable<ActionExecutorDeps['artifactAction']>>(async () => ({ artifact: { artifactId: crewId, ownerAccountId: 'account',
         access: 'admin', publicAudience: 'none', header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew),
         revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 } })),
-      roleActionExecute: async () => ({ roleId: 'orchestrator', role: BUILT_IN_ROLES_V1.orchestrator, shared: false, viewOnly: false,
-        migratedFromV0_2: false }),
+      roleActionExecute: async ({ input }: Parameters<NonNullable<ActionExecutorDeps['roleActionExecute']>>[0]) => {
+        const { roleId } = input as { roleId: string };
+        return { roleId, role: roleId === checkerRoleId ? { ...BUILT_IN_ROLES_V1.reviewer, name: 'Change checker' } : BUILT_IN_ROLES_V1.orchestrator,
+          shared: false, viewOnly: false, migratedFromV0_2: false };
+      },
       readSessionStartAgentRouting,
       sessionSpawnNew,
     };
@@ -188,7 +193,9 @@ describe('session.spawn_new canonical execution', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending' } });
     expect(deps.artifactAction).not.toHaveBeenCalled();
     expect(sessionSpawnNew.mock.calls[0]?.[0]).toMatchObject({ agentTarget: target,
-      initialSessionRolesV1: { crew: { rows: [expect.objectContaining({ rowId: 'check' })] } } });
+      initialSessionRolesV1: { crew: { rows: [{ rowId: 'check' }, { rowId: 'review' }] } } });
+    // The person's own Role runs as a review, not as a Session; the crew still names it.
+    expect(opened.context.admittedSessionRolesV1?.crew?.rows.map(row => row.title)).toEqual([undefined, 'Change checker']);
   });
 
   it.each([

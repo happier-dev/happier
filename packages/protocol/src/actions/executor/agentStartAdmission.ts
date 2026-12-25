@@ -246,13 +246,16 @@ async function openStartRoleV1(roleId: string, deps: Pick<ActionExecutorDeps, 'r
     }
 }
 
+function refuseRoleStartKindV1(role: Parameters<typeof readRoleStartKindRefusalV1>[0], runsAs: RoleRunsAsV1['kind']) {
+    const refusal = readRoleStartKindRefusalV1(role, runsAs);
+    return refusal ? { ok: false as const, errorCode: refusal.code, error: refusal.code, details: refusal } : undefined;
+}
+
 async function openPersonStartRoleV1(roleId: string, deps: Pick<ActionExecutorDeps, 'roleActionExecute'>,
     context: ActionExecutorContext, runsAs: RoleRunsAsV1['kind']) {
     const opened = await openStartRoleV1(roleId, deps, context);
     if (!opened.ok) return opened;
-    const refusal = readRoleStartKindRefusalV1(opened.role, runsAs);
-    if (refusal) return { ok: false as const, errorCode: refusal.code, error: refusal.code, details: refusal };
-    return opened;
+    return refuseRoleStartKindV1(opened.role, runsAs) ?? opened;
 }
 
 export function createCrewStartDocumentPortsV1(
@@ -327,7 +330,7 @@ export async function prepareSessionStartActionInvocationV1(
     const role = openedDocuments?.role;
     const roles = current?.sessionRoles ?? context.agentStartContext?.roles ?? (role ? { [role.roleId]: role } : {});
     const opened = await openCrewStartDocumentsV1({ kind: 'session', defaultList: defaultSubagentsList }, {
-        roles, ...createCrewStartDocumentPortsV1(deps, context),
+        roles, openRole: id => openStartRoleV1(id, deps, context), ...createCrewStartDocumentPortsV1(deps, context),
     });
     if (!opened.ok) throw refuseDefault(opened);
     const admittedSessionRolesV1 = current ? { ...current, crew: opened.crew } : snapshotSessionRolesAtSpawnV1({
@@ -524,10 +527,13 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
             const roles = source?.roles.sessionRoles ?? {};
             const crew = await openCrewStartDocumentsV1({ kind: 'session', crewId, crewRowId: input.crewRowId, parent,
                 inheritDefaultList: !selectsNewSessionProject(input) }, {
-                roles, openRole: id => openPersonStartRoleV1(id, deps, context, 'session'), ...createCrewStartDocumentPortsV1(deps, context),
+                roles, openRole: id => openStartRoleV1(id, deps, context), ...createCrewStartDocumentPortsV1(deps, context),
             });
             if (!crew.ok) return crew;
             const { role, row, rowPreset, crew: roster, startedCrewRow } = crew;
+            // Only the Role that starts here must run as a Session; the crew's Subagents are read for their names.
+            const kindRefusal = role && refuseRoleStartKindV1(role, 'session');
+            if (kindRefusal) return kindRefusal;
             const secret = captureRowPresetSecretBindingsV1(preset, rowPreset, input.secretReferenceOverlay, context, row);
             if (!secret.ok) return secret;
             const admittedSessionRolesV1 = snapshotSessionRolesAtSpawnV1({ leadSessionId: parentSessionId, roleId: role?.roleId,
