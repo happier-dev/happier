@@ -566,7 +566,8 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
         session: sessionDefinition(relationship),
       }, signal, relationship.relationshipId), relationship, signal);
     } catch (error) {
-      this.definitions.delete(relationship.relationshipId);
+      if (previous) this.definitions.set(relationship.relationshipId, previous);
+      else this.definitions.delete(relationship.relationshipId);
       throw error;
     }
   }
@@ -605,16 +606,14 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
         await this.terminateRuntimeSession(id, generic.identifier, signal);
         continue;
       }
-      if (holdPausedRelationshipIds.has(id)) {
-        if (!generic.paused) {
-          throw Object.assign(new Error('Recovery-held workspace sync session was not durably paused'), {
-            code: 'workspace_sync_recovery_needed',
-          });
-        }
-        results.push(await this.project(item.raw, definition, 'none'));
-        continue;
-      }
       try {
+        if (holdPausedRelationshipIds.has(id)) {
+          // The link waits, but its session stays: it holds what both folders last agreed on.
+          results.push(await this.project(generic.paused ? item.raw : await this.options.send({
+            t: 'pause', requestId: this.requestId(), sessionIdentifier: generic.identifier,
+          }, signal, id), definition, 'none'));
+          continue;
+        }
         results.push(await this.reconcileRelationshipState(item.raw, definition, signal));
       } catch (error) {
         if (!(error instanceof Error) || (error as Error & { code?: string }).code !== 'relationship_definition_conflict') {

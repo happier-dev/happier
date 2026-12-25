@@ -120,6 +120,29 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
     ]);
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'resume' }), expect.anything());
   });
+
+  it('pauses a held session that the restarted engine is running, and never ends it', async () => {
+    let paused = false;
+    const send = vi.fn(async (command: Readonly<{ t: string }>) => {
+      if (command.t === 'pause') paused = true;
+      if (command.t === 'list') return listPage([genericSessionFor('r1', { paused })]);
+      if (command.t === 'pause') return genericSessionFor('r1', { paused });
+      throw new Error(`unexpected ${command.t} command`);
+    });
+    const adapter = createWorkspaceSyncMutagenAdapter({
+      send,
+      createRequestId: () => 'request-1',
+      resolveWorkspaceRef: async (id) => ({ machineId: 'm1', rootPath: `/${id}` }),
+    });
+
+    await expect(adapter.rehydrate([relationship], undefined, new Set(['r1']))).resolves.toEqual([
+      expect.objectContaining({ relationshipId: 'r1', state: 'paused' }),
+    ]);
+    // A start that fails again leaves the session known, so the list of all links still reads.
+    await expect(adapter.ensure(relationship)).rejects.toThrow('unexpected resume command');
+    await expect(adapter.list()).resolves.toHaveLength(1);
+  });
+
   it('projects the broker typed mid-scan Git selector failure without parsing lastError prose', async () => {
     const adapter = createWorkspaceSyncMutagenAdapter({
       send: vi.fn(async () => listPage([genericSession({

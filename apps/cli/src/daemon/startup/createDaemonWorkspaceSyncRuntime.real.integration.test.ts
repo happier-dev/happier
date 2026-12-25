@@ -1736,6 +1736,59 @@ describe.skipIf(runInstalledArtifactIntegration)(
       }
     });
 
+    it('keeps the history of a link whose server is off while the daemon restarts, so a file deleted meanwhile stays deleted', async () => {
+      const binaries = await requireLiveBinaries();
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'hwso-')));
+      const [alphaRoot, betaRoot, gammaRoot] = ['alpha', 'beta', 'gamma'].map((name) => join(root, name)) as [string, string, string];
+      const away = liveRelationship({ relationshipId: 'server-away', mode: 'keep_both_in_sync' });
+      const other = {
+        ...liveRelationship({ relationshipId: 'server-there', mode: 'keep_both_in_sync' }),
+        betaWorkspaceRefId: 'gamma-ref',
+      };
+      let reachable = true;
+      const start = async () => await startLiveRuntime({
+        root, binaries, relationship: null, relationships: [away, other],
+        remote: {
+          localMachineId: 'local-machine',
+          endpointMachineIds: { alpha: 'local-machine', beta: 'local-machine', gamma: 'local-machine' },
+          prepareRelationshipTarget: async ({ relationshipId }) => {
+            if (!reachable && relationshipId === away.relationshipId) {
+              throw Object.assign(new Error('The server this folder is on can’t be reached'), { code: 'workspace_target_unavailable' });
+            }
+            return undefined;
+          },
+          recoverConflictResolutionAtTarget: async () => ({ status: 'settled' }),
+          openMachineCarrierTunnel: async () => { throw new Error('No tunnel is expected between folders of one computer'); },
+        },
+      });
+      let runtime: DaemonWorkspaceSyncRuntime | null = null;
+      try {
+        runtime = await start();
+        await writeFile(join(alphaRoot, 'deleted-meanwhile.txt'), 'old\n');
+        await Promise.all([betaRoot, gammaRoot].map(async (path) => await waitForContents(join(path, 'deleted-meanwhile.txt'), 'old\n')));
+        await Promise.all([away, other].map(async ({ relationshipId }) => await runtime!.managedWorkspaceSync.flush(relationshipId)));
+        await runtime.stop();
+        runtime = null;
+
+        reachable = false;
+        runtime = await start();
+        await expect(runtime.managedWorkspaceSync.get(away.relationshipId))
+          .resolves.toMatchObject({ state: 'error', errorCode: 'workspace_target_unavailable' });
+        await rm(join(alphaRoot, 'deleted-meanwhile.txt'));
+        await waitForAbsent(join(gammaRoot, 'deleted-meanwhile.txt'), 'the deletion to reach the folder that is there');
+        await expect(readFile(join(betaRoot, 'deleted-meanwhile.txt'), 'utf8')).resolves.toBe('old\n');
+
+        reachable = true;
+        await runtime.managedWorkspaceSync.resume(away.relationshipId);
+        await runtime.managedWorkspaceSync.flush(away.relationshipId);
+        await waitForAbsent(join(betaRoot, 'deleted-meanwhile.txt'), 'the deletion to reach the folder that was away');
+        await expect(access(join(alphaRoot, 'deleted-meanwhile.txt'))).rejects.toThrow();
+      } finally {
+        await runtime?.stop().catch(() => undefined);
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
     it('resumes a link by itself after its own daemon restarts while the other computer still holds the old stream', async () => {
       const binaries = await requireLiveBinaries();
       const root = await realpath(await mkdtemp(join(tmpdir(), 'hwsr-')));

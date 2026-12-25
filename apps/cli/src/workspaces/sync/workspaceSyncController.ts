@@ -687,8 +687,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
 
   private projectObservedStatus(id: string, observed: WorkspaceSyncStatusV1 | null): WorkspaceSyncStatusV1 | null {
     const held = this.statuses.get(id);
-    // A preparation failure has no native session to supply its status.
-    if (!observed && held?.state === 'error' && this.definitions.has(id)) return held;
+    // The status of a link that couldn't start is its reason, not that its native session is paused or missing.
+    if (held?.state === 'error' && this.definitions.has(id) && (!observed || !this.fences.has(id))) return held;
     // Recovery pauses belong to the controller, not the native status reader.
     // A fresh engine observation cannot clear one; a command or changed desired
     // definition must settle recovery before publishing its replacement.
@@ -2384,7 +2384,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         try {
           for (const relationship of set.relationships) {
             const prior = priorById.get(relationship.relationshipId)!;
-            if (prior.state === 'paused' || prior.state === 'stopped') continue;
+            // A link that couldn't start holds no folders; it is already paused and waits for its own Retry.
+            if (prior.state === 'paused' || prior.state === 'stopped'
+              || prior.state === 'error' && !this.fences.has(relationship.relationshipId)) continue;
             this.publish(await this.adapter.pause(relationship.relationshipId, signal));
             pausedByResolution.add(relationship.relationshipId);
           }
@@ -2844,15 +2846,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       const rejectUnavailableGit = gitUnavailable
         && gitRelationships.length === enabledRelationships.length
         && disabledRelationships.length === 0;
-      const activeRelationships = gitUnavailable
-        ? enabledRelationships.filter(({ contentPolicy }) => contentPolicy.selection !== 'git_worktree')
-        : enabledRelationships;
       // Disabled records remain settings intent. Their local roots are fenced
       // before runtime discovery so an existing sidecar cannot race its
       // terminal transition. They never bootstrap a target or create a new
       // runtime session during cold rehydration.
       const desired = new Map(
-        [...activeRelationships, ...disabledRelationships]
+        [...enabledRelationships, ...disabledRelationships]
           .map((relationship) => [relationship.relationshipId, relationship]),
       );
       for (const id of this.transientDefinitions) {
@@ -2865,8 +2864,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       }>>();
       const failedPreparations = new Map<string, string>();
       try {
-        for (const relationship of activeRelationships) {
+        for (const relationship of enabledRelationships) {
           try {
+            if (gitUnavailable && relationship.contentPolicy.selection === 'git_worktree') {
+              throw Object.assign(new Error('Git is unavailable for this workspace sync selection'), { code: 'git_selection_unavailable' });
+            }
             const current = this.definitions.get(relationship.relationshipId);
             if (current && areWorkspaceSyncRelationshipDefinitionsEqual(current, relationship)
               && this.fences.has(relationship.relationshipId)
@@ -2948,7 +2950,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         custody: Readonly<{ handles: WorkspaceRootOwnershipHandle[]; ownedHandles: WorkspaceRootOwnershipHandle[] }> | undefined;
         ingress: ReadonlySet<ActiveWorkspaceSyncIngress>;
       }>>();
-      for (const relationship of [...activeRelationships, ...disabledRelationships]) {
+      for (const relationship of [...enabledRelationships, ...disabledRelationships]) {
         const custody = pendingFences.get(relationship.relationshipId);
         if (!custody) continue;
         stagedPrevious.set(relationship.relationshipId, {
@@ -2991,7 +2993,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         for (const recovery of recoveries.values()) {
           if (!this.activeCopyOnceIds.has(recovery.operationId)) await this.recoverCopyOnce(recovery);
         }
-        for (const relationship of activeRelationships) {
+        for (const relationship of enabledRelationships) {
           if (failedPreparations.has(relationship.relationshipId)) continue;
           const previousDefinition = stagedPrevious.has(relationship.relationshipId)
             ? stagedPrevious.get(relationship.relationshipId)?.definition
@@ -3010,11 +3012,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             const id = relationship.relationshipId;
             const code = readErrorCode(error);
             if (!isRecoveryHoldCode(code)) {
-              if (!stagedPrevious.has(id)) {
-                // A link already running here settled its recovery when it started.
-                if (!this.conflictRecoveryPending.has(id)) continue;
-                throw error;
-              }
+              // A link already running here settled its recovery when it started.
+              if (!stagedPrevious.has(id) && !this.conflictRecoveryPending.has(id)) continue;
               // As with preparation above: this link waits, the others start.
               await this.closeActiveIngress(id);
               await this.releaseRelationshipOwnership(id);
@@ -3026,9 +3025,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             recoveryHoldCodes.set(relationship.relationshipId, code ?? 'workspace_sync_recovery_needed');
           }
         }
-        existing = new Map((await this.adapter.rehydrate([...desired.values()].filter(
-          relationship => !failedPreparations.has(relationship.relationshipId),
-        ), undefined, holdPausedRelationshipIds, this.activeCopyOnceIds))
+        // A link that can't start now keeps its native session, paused. Without it, files deleted meanwhile would come back.
+        existing = new Map((await this.adapter.rehydrate([...desired.values()], undefined,
+          new Set([...holdPausedRelationshipIds, ...failedPreparations.keys()]), this.activeCopyOnceIds))
           .map((item) => [item.relationshipId, item]));
       } catch (error) {
         await rollbackStaged();
@@ -3081,7 +3080,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         });
       };
       const statuses: WorkspaceSyncStatusV1[] = [];
-      for (const relationship of activeRelationships) {
+      for (const relationship of enabledRelationships) {
         const preparationError = failedPreparations.get(relationship.relationshipId);
         if (preparationError) {
           this.definitions.set(relationship.relationshipId, relationship);
@@ -3120,11 +3119,6 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       }
       for (const relationship of disabledRelationships) {
         statuses.push(await publishFallback(relationship, 'paused', { adopted: existing.get(relationship.relationshipId) }));
-      }
-      if (gitUnavailable) {
-        for (const relationship of gitRelationships) {
-          statuses.push(await publishFallback(relationship, 'error', { errorCode: 'git_selection_unavailable' }));
-        }
       }
       if (rejectUnavailableGit) {
         throw Object.assign(new Error('Git is unavailable for the git_worktree workspace sync selection'), { code: 'git_selection_unavailable' });

@@ -1321,13 +1321,13 @@ describe('WorkspaceSyncController', () => {
       await rm(fixture, { recursive: true, force: true });
     }
   });
-  it.each(['cold', 'running'])('keeps other links working while the server of a %s link is out of reach', async (previous) => {
+  it.each(['cold', 'running', 'half-settled'])('keeps other links working while the server of a %s link is out of reach', async (previous) => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-server-away-'));
     const alphaRoot = join(fixture, 'alpha');
     const otherRoot = join(fixture, 'other');
     await Promise.all([mkdir(alphaRoot), mkdir(otherRoot)]);
     const other = { ...definition, relationshipId: 'r2', alphaWorkspaceRefId: 'c', betaWorkspaceRefId: 'd' };
-    let reachable = previous === 'running';
+    let reachable = previous !== 'cold';
     const controller = new WorkspaceSyncController({
       adapter: completeAdapter({
         rehydrate: vi.fn(async () => []),
@@ -1348,10 +1348,21 @@ describe('WorkspaceSyncController', () => {
         }
         return { status: 'settled' };
       },
+      stageConflictResolutionAtTarget: async () => undefined,
+      applyStagedConflictResolutionAtTarget: async () => ({ status: 'installed' }),
+      assertConflictResolutionAuthorized: async () => undefined,
     });
     try {
-      if (previous === 'running') await controller.rehydrateFromSettings([definition]);
+      if (previous !== 'cold') await controller.rehydrateFromSettings([definition]);
       reachable = false;
+      if (previous === 'half-settled') {
+        const entry = (digest: string) => ({ kind: 'file' as const, digest: digest.repeat(40), executable: false, size: 1 });
+        await controller.resolveConflict({
+          controllerMachineId: 'm1', hubWorkspaceRefId: 'a', path: 'value.txt',
+          source: { workspaceRefId: 'a', expected: entry('1') }, targets: [{ workspaceRefId: 'b', expected: entry('2') }],
+          relationshipIds: ['r1'], strategy: 'use_source',
+        }, undefined, 'approval').catch(() => undefined);
+      }
       await expect(controller.rehydrateFromSettings([definition, other])).resolves.toEqual(expect.arrayContaining([
         previous === 'running'
           ? expect.objectContaining({ relationshipId: 'r1', state: 'watching' })
@@ -1360,6 +1371,49 @@ describe('WorkspaceSyncController', () => {
       ]));
       reachable = true;
       await expect(controller.resume('r1')).resolves.toMatchObject({ state: 'watching' });
+    } finally {
+      await controller.shutdown();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+  it('leaves a link that could not start waiting while a conflict of its neighbour is settled', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-neighbour-away-'));
+    const hubRoot = join(fixture, 'hub');
+    await mkdir(hubRoot);
+    const away = { ...definition, relationshipId: 'r2', betaWorkspaceRefId: 'c' };
+    const chosen = { kind: 'file' as const, digest: '1'.repeat(40), executable: false, size: 1 };
+    const moved: string[] = [];
+    const move = (state: 'paused' | 'watching') => vi.fn(async (id: string) => {
+      moved.push(id);
+      return { ...status, relationshipId: id, state };
+    });
+    const controller = new WorkspaceSyncController({
+      adapter: completeAdapter({
+        rehydrate: vi.fn(async () => []),
+        ensure: vi.fn(async (relationship) => ({ ...status, relationshipId: relationship.relationshipId })),
+        pause: move('paused'), resume: move('watching'), flush: move('watching'),
+      }),
+      lifecycle: lifecycle(),
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
+      localMachineId: 'm1',
+      resolveWorkspaceRef: (id) => id === 'a' ? { machineId: 'm1', rootPath: hubRoot } : { machineId: `m-${id}`, rootPath: `/remote/${id}` },
+      prepareRelationshipTarget: async ({ relationshipId }) => {
+        if (relationshipId === 'r2') throw Object.assign(new Error('The server this folder is on can’t be reached'), { code: 'workspace_target_unavailable' });
+      },
+      assertConflictResolutionAuthorized: async () => undefined,
+      observeEntryAtTarget: async () => chosen,
+      stageConflictResolutionAtTarget: async () => undefined,
+      applyStagedConflictResolutionAtTarget: async () => ({ status: 'installed' }),
+    });
+    try {
+      await controller.rehydrateFromSettings([definition, away]);
+      await expect(controller.resolveConflict({
+        controllerMachineId: 'm1', hubWorkspaceRefId: 'a', path: 'value.txt',
+        source: { workspaceRefId: 'b', expected: chosen }, targets: [{ workspaceRefId: 'a', expected: { kind: 'missing' } }],
+        relationshipIds: ['r1', 'r2'], strategy: 'use_source',
+      }, undefined, 'approval')).resolves.toMatchObject({ endpoints: [{ workspaceRefId: 'a', status: expect.stringMatching(/^applied/) }] });
+      expect(moved).toContain('r1');
+      expect(moved).not.toContain('r2');
     } finally {
       await controller.shutdown();
       await rm(fixture, { recursive: true, force: true });
@@ -2367,7 +2421,7 @@ describe('WorkspaceSyncController', () => {
     expect(prepareRelationshipTarget).not.toHaveBeenCalled();
     expect(ownership.tryAcquire).not.toHaveBeenCalled();
     expect(managerLifecycle.start).toHaveBeenCalledOnce();
-    expect(adapter.rehydrate).toHaveBeenCalledWith([], undefined, new Set(), new Set());
+    expect(adapter.rehydrate).toHaveBeenCalledWith([gitWorktreeDefinition], undefined, new Set(['r1']), new Set());
     expect(adapter.ensure).not.toHaveBeenCalled();
   });
 
@@ -2431,12 +2485,12 @@ describe('WorkspaceSyncController', () => {
     });
 
     await expect(controller.rehydrateFromSettings([disabled, enabledGit])).resolves.toEqual([
-      expect.objectContaining({ relationshipId: disabled.relationshipId, state: 'paused' }),
       expect.objectContaining({
         relationshipId: enabledGit.relationshipId,
         state: 'error',
         errorCode: 'git_selection_unavailable',
       }),
+      expect.objectContaining({ relationshipId: disabled.relationshipId, state: 'paused' }),
     ]);
     expect(commands).toEqual(['list', 'list', 'pause']);
     expect(prepareRelationshipTarget).not.toHaveBeenCalled();
@@ -2615,7 +2669,8 @@ describe('WorkspaceSyncController', () => {
         errorCode: 'git_selection_unavailable',
       }),
     ]);
-    expect(rehydrate).toHaveBeenCalledWith([allFilesDefinition], undefined, new Set(), new Set());
+    // The engine keeps the history of the link that waits for Git.
+    expect(rehydrate).toHaveBeenCalledWith([allFilesDefinition, gitDefinition], undefined, new Set(['git-files']), new Set());
   });
 
   it('resolves the Git runtime dependency through the canonical SCM command owner by default', async () => {
