@@ -15,6 +15,18 @@ const execFileAsync = promisify(execFile);
 
 const SESSION_RUNNER_PRELOAD = 'src/agent/runtime/lifecycle/sessionRunnerPreload.ts';
 
+/** Only code loaded at start counts: a dynamic import, or a `require` inside a source function, waits for its first use. */
+const leaveLazyCodeOut: import('esbuild').Plugin = {
+  name: 'leave-lazy-code-out',
+  setup(pluginBuild) {
+    pluginBuild.onResolve({ filter: /.*/ }, ({ kind, importer, path }) => {
+      const source = importer.replaceAll('\\', '/');
+      const lazy = kind === 'dynamic-import' || (kind === 'require-call' && source.endsWith('.ts'));
+      return lazy && !source.endsWith(SESSION_RUNNER_PRELOAD) ? { path, external: true } : undefined;
+    });
+  },
+};
+
 async function readEagerStaticGraphs(
   entryPoints: readonly string[],
 ): Promise<ReadonlyMap<string, readonly string[]>> {
@@ -31,6 +43,7 @@ async function readEagerStaticGraphs(
     conditions: ['happier-source'],
     external: ['onnxruntime-node', '*.node'],
     logLevel: 'silent',
+    plugins: [leaveLazyCodeOut],
   });
   const inputs = metafile!.inputs;
   const result = new Map<string, readonly string[]>();
@@ -85,7 +98,9 @@ describe('session runner preload module graph and lazy-boundary cost contracts',
         `preloadSessionRunner must not eagerly pull ${token}`,
       ).toEqual([]);
     }
-    expect(preload.length).toBeLessThanOrEqual(1_950);
+    // 2,240 files on 25 December 2026. About 270 are the whole Agents package: loading only the part needed here
+    // saved memory but made the first start of a Session slower, so it stays.
+    expect(preload.length).toBeLessThanOrEqual(2_300);
 
     const bridge = graphs.get('src/agent/runtime/bridges/session/SessionHostBridge.ts')!;
     expect(bridge.filter((p) =>
