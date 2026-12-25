@@ -105,6 +105,7 @@ import { createWorkspaceSyncSourceCredentialCustody, verifyWorkspaceSyncRelation
   type RequesterSessionMachineAdmissionBoundary } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { recoverPrivateWorkspaceSyncExecutions } from './recoverPrivateWorkspaceSyncExecutions';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { resolveWorkspaceSyncRootOwnershipDirectory } from '@/configuration/resolveWorkspaceSyncRootOwnershipDirectory';
 import { configuration } from '@/configuration';
@@ -4294,8 +4295,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       read: async () => {
         // Capture every rejection even when a later synchronous reader throws.
         const observations = await Promise.all(activitySources.map(async source => await source.read()));
+        // A Restricted computer's sign-in never reads the Account's saved links, so none of them runs here.
+        // The links people start on it are in the items.
+        const readsSavedLinks = readRestrictedMachineCredentialScope(input.credentials.token) === undefined;
         return { items: observations.flatMap(observation => observation.items),
-          coverage: observations.every(observation => observation.coverage === 'complete') ? 'complete' : 'unknown' };
+          coverage: !readsSavedLinks || observations.every(observation => observation.coverage === 'complete') ? 'complete' : 'unknown' };
       },
       subscribe: listener => {
         const cleanup = activitySources.map(source => source.subscribe(listener));

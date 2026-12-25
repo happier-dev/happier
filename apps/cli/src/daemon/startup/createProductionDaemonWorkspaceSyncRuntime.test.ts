@@ -357,6 +357,20 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     await expect(fixture.parentManagedWorkspaceSync!.listRelationships({})).resolves.toMatchObject({ discoveryAvailable: true });
   });
 
+  // Without this a Restricted container never slept: the Home never gives it the Account's saved links.
+  it('knows its own Sync work on a Restricted computer, which may not read the saved links', async () => {
+    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
+      credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'sign-in-1',
+        restrictedMachine: { v: 1, homeId: 'srv_cliFixture', machineId: 'machine-local', installationId: 'install-1' },
+        provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      })).toString('base64url')}.signature`, encryption: null },
+      readAdditionalHttpPostResponse: async url => url.endsWith('/v1/account/project-rows/list')
+        ? { status: 200, data: { status: 'listed', coverage: 'complete', rows: [] } } : undefined });
+    withdrawActiveProjectAccountRowsSnapshot();
+    await expect(fixture.settleProjects()).rejects.toMatchObject({ code: 'project_account_rows_unavailable' });
+    await expect(fixture.parent.activity.read()).resolves.toEqual({ items: [], coverage: 'complete' });
+  });
+
   it.each(['open', 'source', 'source confirmed refusal', 'source uncertain rollback'] as const)('opens a signed personal persistent Sync through registered Project ingress and the production relationship owner (%s)', async entry => {
     const sourceEntry = entry !== 'open';
     const failNativeCreate = entry === 'source confirmed refusal' || entry === 'source uncertain rollback';
