@@ -5916,6 +5916,41 @@ describe("pendingMessageService (shared sessions)", () => {
         ]);
     });
 
+    it("stores a continuation behind a blocked message, which starts nothing by itself", async () => {
+        const owner = await createAccount("blocked-continuation-owner");
+        const session = await createSession(owner.id);
+        const blockedLocalId = `blocked-input-${randomUUID()}`;
+        const continuationLocalId = `connected-service-continuation:${randomUUID()}`;
+        await expect(enqueuePendingMessage({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            localId: blockedLocalId,
+            ciphertext: "cipher-blocked-input",
+            messageRole: "user",
+            requestedAction: { v: 1, kind: "enqueue" },
+        })).resolves.toMatchObject({ ok: true, didWrite: true });
+        await expect(blockPendingDelivery({ actorUserId: owner.id, sessionId: session.id, localId: blockedLocalId,
+            reason: "session_input_target_unavailable" })).resolves.toMatchObject({ ok: true });
+
+        await expect(enqueuePendingMessageWithAction(withPresentUserAuthentication({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            localId: continuationLocalId,
+            ciphertext: "cipher-continuation",
+            messageRole: "user",
+            requestedAction: { v: 1, kind: "send_now" },
+            admissionMode: "continuation_if_no_queued_user_input",
+        }))).resolves.toMatchObject({ ok: true, didWrite: true, pending: { localId: continuationLocalId } });
+        await expect(db.sessionPendingMessage.findMany({
+            where: { sessionId: session.id, status: "queued" },
+            orderBy: { position: "asc" },
+            select: { localId: true, deliveryState: true },
+        })).resolves.toEqual([
+            { localId: blockedLocalId, deliveryState: "blocked" },
+            { localId: continuationLocalId, deliveryState: null },
+        ]);
+    });
+
     it("rejoins an already-committed continuation even after newer explicit input arrives", async () => {
         const owner = await createAccount("committed-continuation-rejoin-owner");
         const session = await createSession(owner.id);

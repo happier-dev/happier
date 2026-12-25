@@ -1992,11 +1992,12 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             }
 
             if (admissionMode !== undefined) {
-                const queuedUserInput = await tx.sessionPendingMessage.findMany({
+                // A blocked message starts nothing until its sender acts, so it can't replace the continuation.
+                const queuedUserInput = (await tx.sessionPendingMessage.findMany({
                     where: { sessionId, targetExecutionRunId: null, status: "queued", messageRole: "user" },
                     orderBy: { position: "asc" },
                     select: { localId: true, authorAccountId: true, deliveryState: true },
-                });
+                })).filter(row => row.deliveryState !== "blocked");
                 if (queuedUserInput.length > 0 || admissionMode === "queued_user_input_only") {
                     // The queued message replaces the continuation, so it also takes over its start. It may
                     // have been sent while a runner was alive, which stored no start of its own.

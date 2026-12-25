@@ -753,7 +753,9 @@ metadata tuple. While it is armed and a check is due, Pending materialization
 claims only explicit `send_now` and `steer_now` input for the Session's own queue
 and defers the rest with `waiting_for_quota_reset`. The reset continuation is `send_now`, so it passes
 an armed wait; when input is already queued, the Home suppresses the continuation,
-the recovery settles as cancelled and the cleared wait releases that input.
+the recovery settles as cancelled and the cleared wait releases that input. A
+blocked message doesn't count here: the end of the wait doesn't release it, so the
+continuation is stored and goes out before it, and the message stays blocked.
 Archive and Machine removal clear the row, the latter only for Sessions whose
 committed placement is that Machine. An archived Session's row cannot be armed
 again by a late owner write. A Session account switch cancels the old account's
