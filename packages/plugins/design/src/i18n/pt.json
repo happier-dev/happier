@@ -1809,6 +1809,7 @@
   "plugins.design.ui.approveReadingTheProjectBefore": "Aprove a leitura do projeto antes de salvar o sistema de design.",
   "plugins.design.ui.couldNotReadToAttach": "Não foi possível ler {projectName} para anexar o sistema de design. Tente salvar novamente.",
   "plugins.design.ui.approveTheDesignSystemAttachment": "Aprove a vinculação do sistema de design para concluir o salvamento.",
+  "plugins.design.ui.approveTheRequestThenSaveAgain": "Aprove o pedido na sua caixa de entrada e volte a guardar.",
   "plugins.design.ui.theSavedDesignSystemAttachment": "A vinculação salva do sistema de design não está disponível.",
   "plugins.design.ui.reReadRepo": "Reler repositório",
   "plugins.design.ui.blendingRepositoryDesignSystem": "Combinando o sistema de design do repositório…",

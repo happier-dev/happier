@@ -1809,6 +1809,7 @@
   "plugins.design.ui.approveReadingTheProjectBefore": "Aprova la lectura del projecte abans de desar el sistema de disseny.",
   "plugins.design.ui.couldNotReadToAttach": "No s’ha pogut llegir {projectName} per adjuntar-hi el sistema de disseny. Torna a provar de desar.",
   "plugins.design.ui.approveTheDesignSystemAttachment": "Aprova l’adjunció del sistema de disseny per acabar de desar.",
+  "plugins.design.ui.approveTheRequestThenSaveAgain": "Aprova la sol·licitud a la teva safata d’entrada i torna a desar.",
   "plugins.design.ui.theSavedDesignSystemAttachment": "L’adjunció desada del sistema de disseny no està disponible.",
   "plugins.design.ui.reReadRepo": "Torna a llegir el repositori",
   "plugins.design.ui.blendingRepositoryDesignSystem": "Combinant el sistema de disseny del repositori…",

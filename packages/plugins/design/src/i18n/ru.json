@@ -1809,6 +1809,7 @@
   "plugins.design.ui.approveReadingTheProjectBefore": "Перед сохранением дизайн-системы одобрите чтение проекта.",
   "plugins.design.ui.couldNotReadToAttach": "Не удалось прочитать {projectName}, чтобы прикрепить дизайн-систему. Попробуйте сохранить ещё раз.",
   "plugins.design.ui.approveTheDesignSystemAttachment": "Одобрите прикрепление дизайн-системы, чтобы завершить сохранение.",
+  "plugins.design.ui.approveTheRequestThenSaveAgain": "Одобрите запрос во входящих, затем сохраните ещё раз.",
   "plugins.design.ui.theSavedDesignSystemAttachment": "Сохранённое прикрепление дизайн-системы недоступно.",
   "plugins.design.ui.reReadRepo": "Перечитать репозиторий",
   "plugins.design.ui.blendingRepositoryDesignSystem": "Смешивание дизайн-системы репозитория…",

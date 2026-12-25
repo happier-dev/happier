@@ -2,7 +2,7 @@
  * Extract from sources or a registry listing, preview the result, then save it.
  * The native Project tab supplies the Project facts for attaching the saved System.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   isPluginActionApprovalRequestCreated,
@@ -13,6 +13,7 @@ import {
 
 import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
 import { isRecord } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { designHandoffDefaults } from '../designWorkIntents.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
@@ -92,6 +93,8 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   const sourceId = project?.sourceId;
   const projectName = project?.name;
   const title = projectName ? say('plugins.design.ui.designSystem2', '{projectName} design system', { projectName }) : say('plugins.design.ui.newDesignSystem', 'New design system');
+  /** The copy an earlier press already made of this result: saving again attaches that one, which a yes may have shared by now. */
+  const savedCopy = useRef<Readonly<{ outcome: DesignBlendOutcome; created: Awaited<ReturnType<typeof createDesignSystemArtifact>> }> | null>(null);
   const save = async (outcome: DesignBlendOutcome) => {
     let targetSource: ProjectSourceV1 | undefined;
     if (sourceId) {
@@ -105,7 +108,10 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
       }
       targetSource = result.source;
     }
-    const created = await createDesignSystemArtifact(executeAction, title, outcome.result.system, signal);
+    const created = savedCopy.current?.outcome === outcome
+      ? savedCopy.current.created
+      : await createDesignSystemArtifact(executeAction, title, outcome.result.system, signal);
+    savedCopy.current = { outcome, created };
     if (targetSource) {
       const attached = await executeAction(
         DESIGN_ACTION_IDS.attach,
@@ -120,7 +126,11 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           },
         },
         options,
-      );
+      ).catch((error: unknown) => {
+        throw isPluginError(error) && error.code === 'design_source_approval_required'
+          ? new Error(say('plugins.design.ui.approveTheRequestThenSaveAgain', 'Approve the request in your Inbox, then save again.'))
+          : error;
+      });
       if (isPluginActionApprovalRequestCreated(attached))
         throw new Error(
           say('plugins.design.ui.approveTheDesignSystemAttachment', 'Approve the Design System attachment to finish saving.'),

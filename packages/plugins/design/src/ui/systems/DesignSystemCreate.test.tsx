@@ -8,6 +8,7 @@ import type { SessionsService } from '@happier-dev/plugin-sdk/sessions';
 import { activate, manifest } from '../../manifest.js';
 
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { blendDesignSystem } from '../../sources/blendDesignSystem.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
@@ -535,6 +536,42 @@ describe('ProjectDesignSystemFlow', () => {
         } finally {
             await view.unmount();
         }
+    });
+
+    it('goes on with the same design system when sharing it had to be approved first', async () => {
+        let shared: string | undefined;
+        let copies = 0;
+        const asked: string[] = [];
+        const onSaved = vi.fn();
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { id: 'src-1', revision: 7, attachments: [] } };
+            if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            if (id === 'artifact.create') {
+                copies += 1;
+                return { artifactId: `sys-${copies}`, revision: { headerVersion: 1, bodyVersion: 1 } };
+            }
+            if (id === DESIGN_ACTION_IDS.attach) {
+                const { artifactId } = input as { artifactId: string };
+                if (shared === artifactId) return { source: { id: 'src-1', revision: 8, attachments: [] } };
+                asked.push(artifactId);
+                throw new PluginError({ code: 'design_source_approval_required', message: 'Approve the requested source operation to continue.' });
+            }
+            throw new Error(`unexpected action: ${id}`);
+        };
+        const view = render(<ProjectDesignSystemFlow executeAction={executeAction} signal={new AbortController().signal}
+            serverId="home" project={project} flow="create-repo" phone={false} mode="light" onSaved={onSaved} onLeave={() => undefined} />);
+        try {
+            await view.render(); await flush();
+            await act(async () => view.button('Extract').click()); await flush();
+            await act(async () => view.button('Save to Landing').click()); await flush();
+            expect(onSaved).not.toHaveBeenCalled();
+            expect(view.container.textContent).toContain('then save again');
+            shared = asked[0];
+            await act(async () => view.button('Save to Landing').click()); await flush();
+            expect(copies).toBe(1);
+            expect(onSaved.mock.calls).toEqual([[shared]]);
+        } finally { await view.unmount(); }
     });
 
     it('awaits an in-flight Project Source read before creating and attaching on Save to Project', async () => {

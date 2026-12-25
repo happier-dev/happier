@@ -1809,6 +1809,7 @@
   "plugins.design.ui.approveReadingTheProjectBefore": "Approve reading the Project before saving the design system.",
   "plugins.design.ui.couldNotReadToAttach": "Could not read {projectName} to attach the design system. Try saving again.",
   "plugins.design.ui.approveTheDesignSystemAttachment": "Approve the Design System attachment to finish saving.",
+  "plugins.design.ui.approveTheRequestThenSaveAgain": "Approve the request in your Inbox, then save again.",
   "plugins.design.ui.theSavedDesignSystemAttachment": "The saved Design System attachment is unavailable.",
   "plugins.design.ui.reReadRepo": "Re-read repo",
   "plugins.design.ui.blendingRepositoryDesignSystem": "Blending repository design system…",

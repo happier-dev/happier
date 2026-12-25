@@ -1809,6 +1809,7 @@
   "plugins.design.ui.approveReadingTheProjectBefore": "Zanim zapiszesz system projektowy, zatwierdź odczytanie projektu.",
   "plugins.design.ui.couldNotReadToAttach": "Nie udało się odczytać {projectName}, aby dołączyć system projektowy. Spróbuj zapisać ponownie.",
   "plugins.design.ui.approveTheDesignSystemAttachment": "Zatwierdź dołączenie systemu projektowego, aby dokończyć zapisywanie.",
+  "plugins.design.ui.approveTheRequestThenSaveAgain": "Zatwierdź prośbę w skrzynce odbiorczej, a potem zapisz ponownie.",
   "plugins.design.ui.theSavedDesignSystemAttachment": "Zapisane dołączenie systemu projektowego jest niedostępne.",
   "plugins.design.ui.reReadRepo": "Odczytaj repozytorium ponownie",
   "plugins.design.ui.blendingRepositoryDesignSystem": "Łączenie systemu projektowego z repozytorium…",
