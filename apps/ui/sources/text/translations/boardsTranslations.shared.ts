@@ -309,7 +309,7 @@ export const en: BoardsTranslations = {
     },
     empty: {
         title: 'Pick what this board shows',
-        body: 'Add sessions, workflows, runs or machines by hand, or show a section such as Needs you. You arrange them; the board keeps them live.',
+        body: 'Add sessions, workflows, runs or machines by hand. You arrange them; the board keeps them live.',
         action: 'Add to board',
         sourcedTitle: 'Nothing here right now',
         sourcedBody: "Items that match this board's source appear here as they arrive. You can also add some by hand.",

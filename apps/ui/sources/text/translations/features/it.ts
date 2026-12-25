@@ -5198,7 +5198,7 @@ const it: BoardsTranslations = {
     },
     empty: {
         title: 'Scegli cosa mostra questa bacheca',
-        body: 'Aggiungi a mano sessioni, workflow, esecuzioni o macchine, oppure mostra una sezione come Ha bisogno di te. Le disponi tu; la bacheca le tiene in diretta.',
+        body: 'Aggiungi a mano sessioni, workflow, esecuzioni o macchine. Le disponi tu; la bacheca le tiene in diretta.',
         action: 'Aggiungi alla bacheca',
         sourcedTitle: 'Per ora niente',
         sourcedBody: 'Gli elementi che corrispondono all\'origine di questa bacheca compaiono qui appena arrivano. Puoi anche aggiungerne a mano.',

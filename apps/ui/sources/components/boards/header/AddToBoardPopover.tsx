@@ -13,6 +13,7 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { useAccountWidgetAddSections, type AccountWidgetSurfaceLabels } from '@/components/widgets/add/accountWidgetAddSections';
 import { WidgetAddSurface } from '@/components/widgets/add/WidgetAddSurface';
 import type { WidgetAddEntry } from '@/components/widgets/add/widgetAddModel';
+import { isWidgetSetupReady, type WidgetSetupOpenOutcome } from '@/components/widgets/add/widgetSetupModel';
 import type { WidgetSetupCommandResult } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { SelectionList, type SelectionListOption, type SelectionListStep } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
@@ -43,7 +44,8 @@ import { useBoardAddSources, type BoardHomes } from '../model/useBoardContent';
  * button. Widgets first — the shared Add surface's entries, counted by the copies here, with all of
  * them one row away — then sessions, workflows, workflow runs and machines, grouped by kind, each
  * with one line of context. A work item already on the board says so and is not added twice; ↵ adds,
- * ⌘↵ adds and places it on the Canvas. A widget opens the shared Add surface on it (lab `widget-add`
+ * ⌘↵ adds and places it on the Canvas. A widget that needs nothing is added the same way, at its default
+ * size. One that still needs an input points onward and opens the shared Add surface on it (lab `widget-add`
  * wsplit A): its inputs, its live body at its size, then Add; ⌘↵ on its row also places that Add.
  */
 
@@ -100,8 +102,8 @@ export const AddToBoardPopover = React.memo(function AddToBoardPopover(props: Ad
     const { onOpenChange } = props;
     const close = React.useCallback(() => onOpenChange(false), [onOpenChange]);
     // The shared Add surface: open on everything, or on the widget picked in the list.
-    const [gallery, setGallery] = React.useState<Readonly<{ entryId?: string }> | null>(null);
-    // ⌘↵ on a widget's row: the Add it leads to also places it.
+    const [gallery, setGallery] = React.useState<Readonly<{ entryId?: string; outcome?: WidgetSetupOpenOutcome }> | null>(null);
+    // ⌘↵ on a widget's row: its Add, there or in the surface it opens, also places it.
     const place = React.useRef(false);
     const { addInstance } = props.widgets;
     const addWidget = React.useCallback((instance: WidgetInstanceV1, size?: WidgetSizeV1) => {
@@ -112,7 +114,12 @@ export const AddToBoardPopover = React.memo(function AddToBoardPopover(props: Ad
     const pickWidget = React.useCallback((entry: WidgetAddEntry, options: Readonly<{ place: boolean }>) => {
         place.current = options.place;
         close();
-        setGallery({ entryId: entry.id });
+        const setup = entry.setup?.();
+        if (!setup || !isWidgetSetupReady(setup)) { setGallery({ entryId: entry.id }); return; }
+        // Added is done. Anything else is told where that widget can be seen and tried again.
+        void setup.submit(setup.initial).then((result) => {
+            if (!result.ok || result.approvalPending) setGallery({ entryId: entry.id, outcome: { result, submit: setup.submit } });
+        });
     }, [close]);
     const openGallery = React.useCallback(() => { close(); place.current = false; setGallery({}); }, [close]);
     const closeGallery = React.useCallback(() => { place.current = false; setGallery(null); }, []);
@@ -159,7 +166,8 @@ export const AddToBoardPopover = React.memo(function AddToBoardPopover(props: Ad
             ) : null}
             {gallery ? (
                 <BoardWidgetGallery widgets={props.widgets} addWidget={addWidget} anchorRef={anchorRef}
-                    {...(gallery.entryId ? { initialEntryId: gallery.entryId } : {})} onRequestClose={closeGallery} />
+                    {...(gallery.entryId ? { initialEntryId: gallery.entryId } : {})}
+                    {...(gallery.outcome ? { initialOutcome: gallery.outcome } : {})} onRequestClose={closeGallery} />
             ) : null}
         </>
     );
@@ -171,6 +179,7 @@ function BoardWidgetGallery(props: Readonly<{
     addWidget: (instance: WidgetInstanceV1, size?: WidgetSizeV1) => Promise<WidgetSetupCommandResult>;
     anchorRef: React.RefObject<View | null>;
     initialEntryId?: string;
+    initialOutcome?: WidgetSetupOpenOutcome;
     onRequestClose: () => void;
 }>): React.ReactElement {
     const { sections, pendingSections } = useAccountWidgetAddSections({ scope: props.widgets.scope, instances: props.widgets.instances,
@@ -187,6 +196,7 @@ function BoardWidgetGallery(props: Readonly<{
             sections={sections}
             pendingSections={pendingSections}
             {...(props.initialEntryId ? { initialEntryId: props.initialEntryId } : {})}
+            {...(props.initialOutcome ? { initialOutcome: props.initialOutcome } : {})}
             {...(props.widgets.scope ? { serverId: props.widgets.scope.serverId } : {})}
             testID="board-add.gallery"
         />
@@ -227,7 +237,7 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
 
     // One element per glyph and one On board mark per theme, so a rebuilt option that says the same
     // thing is the same option (below) and the list redraws only the rows that changed.
-    const { glyph, onBoardMark } = React.useMemo(() => {
+    const { glyph, onBoardMark, opensMark } = React.useMemo(() => {
         const glyphs = new Map<IconName, React.ReactElement>();
         return {
             glyph: (name: IconName) => {
@@ -235,6 +245,7 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
                 if (!element) glyphs.set(name, element = <Icon name={name} size={16} color={theme.colors.text.secondary} />);
                 return element;
             },
+            opensMark: <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />,
             onBoardMark: (
                 <View style={styles.onBoard}>
                     <Icon name="check" size={14} color={theme.colors.text.tertiary} />
@@ -282,7 +293,8 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
                 label: entry.title,
                 ...(subtitle ? { subtitle } : {}),
                 icon: glyph(entry.icon),
-                ...(entry.added ? { rightAccessory: onBoardMark, disabled: true } : {}),
+                ...(entry.added ? { rightAccessory: onBoardMark, disabled: true }
+                    : entry.setup && !isWidgetSetupReady(entry.setup()) ? { rightAccessory: opensMark } : {}),
             });
         };
         const widgets = widgetSections.filter(section => !section.family).flatMap(section => section.entries).map(widgetOption);
@@ -292,6 +304,7 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
             label: t('boards.widgets.gallery'),
             subtitle: t('boards.widgets.galleryHint'),
             icon: glyph('squares-four'),
+            rightAccessory: opensMark,
         }));
         widgetsRef.current = widgetEntries;
 
@@ -362,7 +375,7 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
                 { kind: 'static', id: 'machines', title: t('boards.add.groups.machines'), options: machines },
             ],
         };
-    }, [activeServerId, library.definitions, machineLists, machineScopeBindings, presenceNowMs, reachabilityRevision, props.onBoardKeys, rowsByServerId, runs.rows, glyph, onBoardMark, widgetSections, isSessionVisible]);
+    }, [activeServerId, library.definitions, machineLists, machineScopeBindings, presenceNowMs, reachabilityRevision, props.onBoardKeys, rowsByServerId, runs.rows, glyph, onBoardMark, opensMark, widgetSections, isSessionVisible]);
     const { onAdd, onPickWidget, onOpenGallery } = props;
     const select = React.useCallback((id: string, place: boolean) => {
         if (id === GALLERY_OPTION_ID) { onOpenGallery(); return; }

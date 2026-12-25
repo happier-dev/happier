@@ -250,12 +250,13 @@ describe('AddToBoardPopover library recovery', () => {
         expect(companion.some(id => id.endsWith('session_summary'))).toBe(true);
         expect(found).not.toContain('widget:plugin-acme.widgets/counter');
     });
-    it.each(['refused', 'pending'] as const)('opens a picked widget in the shared Add surface and shows a %s Add there without adding twice', async kind => {
+    it.each(['added', 'refused', 'pending'] as const)('adds a picked widget that needs nothing at its default size, and shows only a %s Add that is not done in the shared Add surface', async kind => {
         harness.answerDefinitions(serverId, { body: [] });
         harness.home.answer(serverId, RUN_STORAGE_PATH, { body: await boardRunStoragePage([]) });
         const projection = widgetProjectionOf([{ pluginId: 'acme.widgets', localId: 'counter', target: 'app', title: 'Counter' }],
             { 'acme.widgets': widgetInstalledPackage('acme.widgets', 'Widgets') });
         const addInstance = vi.fn(async () => kind === 'pending' ? { ok: true as const, approvalPending: true as const }
+            : kind === 'added' ? { ok: true as const }
             : { ok: false as const, message: 'permission_denied' });
         const button = picker();
         const widgets = { scope: null, instances: [], addInstance };
@@ -271,14 +272,18 @@ describe('AddToBoardPopover library recovery', () => {
             </AppShellPluginUiProjectionValueProvider>,
         );
         await flushHookEffects({ cycles: 4 });
-        expect(options(screen)).toContainEqual(expect.objectContaining({ id: 'widget:plugin-acme.widgets/counter' }));
+        const counter = options(screen).find(option => option.id === 'widget:plugin-acme.widgets/counter');
+        expect(counter).toBeDefined();
+        expect(counter!.rightAccessory).toBeUndefined();
         await act(async () => { screen.findByType(SelectionList).props.onSelect('widget:plugin-acme.widgets/counter'); });
         await flushHookEffects({ cycles: 4 });
-        // Picking is the preview, never the add.
-        expect(addInstance).not.toHaveBeenCalled();
-        await screen.pressByTestIdAsync('board-add.gallery.detail.submit');
-        await flushHookEffects({ cycles: 4 });
+        // Enter says Add, so it adds: there is no second Add to press.
         expect(addInstance).toHaveBeenCalledTimes(1);
+        if (kind === 'added') {
+            expect(screen.findByType(AddToBoardPopover).props.open).toBe(false);
+            expect(screen.findByTestId('board-add.gallery.search')).toBeNull();
+            return;
+        }
         // In place: on the pane's reserved line, and on the widget's row once back in the list.
         expect(screen.findByTestId('board-add.gallery.detail.why')!.props.children).toBe(kind === 'pending' ? t('widgetAdd.areaApprovalPending') : 'permission_denied');
         if (screen.findByTestId('board-add.gallery.detail.back')) await act(async () => { screen.pressByTestId('board-add.gallery.detail.back'); });
@@ -308,6 +313,8 @@ describe('AddToBoardPopover library recovery', () => {
                 <QuickWidgetPicker />
             </AppShellPluginUiProjectionValueProvider>,
         );
+        // A widget that still needs an input says that it opens.
+        expect(options(screen).find(option => option.id === 'widget:plugin-acme.widgets/filtered')!.rightAccessory).toBeDefined();
         await act(async () => { screen.findByType(SelectionList).props[place ? 'onCommandSelect' : 'onSelect']('widget:plugin-acme.widgets/filtered'); });
         await flushHookEffects({ cycles: 4 });
         expect(screen.findByTestId('board-add.gallery.detail.submit')!.props.disabled).toBe(true);

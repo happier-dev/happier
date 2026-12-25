@@ -5085,7 +5085,7 @@ const es: BoardsTranslations = {
     },
     empty: {
         title: 'Elige qué muestra este tablero',
-        body: 'Añade sesiones, flujos de trabajo, ejecuciones o máquinas a mano, o muestra una sección como Te necesita. Tú los organizas; el tablero los mantiene en vivo.',
+        body: 'Añade sesiones, flujos de trabajo, ejecuciones o máquinas a mano. Tú los organizas; el tablero los mantiene en vivo.',
         action: 'Añadir al tablero',
         sourcedTitle: 'Nada por ahora',
         sourcedBody: 'Los elementos que coincidan con el origen de este tablero aparecerán aquí al llegar. También puedes añadir algunos a mano.',

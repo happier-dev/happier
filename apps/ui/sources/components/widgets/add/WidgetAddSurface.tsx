@@ -40,7 +40,7 @@ import { WidgetFlowStep, WidgetSheetDone, WidgetSheetShell } from '@/components/
 
 import { InstalledPluginMarkById } from '@/components/plugins/shared/InstalledPluginMarkById';
 import { WidgetSetupStep } from './WidgetSetupStep';
-import type { WidgetSetupSubmitResult } from './widgetSetupModel';
+import type { WidgetSetupOpenOutcome, WidgetSetupSubmitResult } from './widgetSetupModel';
 import {
     filterWidgetAddSections,
     matchesWidgetAddAsk,
@@ -108,6 +108,8 @@ export type WidgetAddPanelProps = Readonly<{
     phone?: boolean;
     /** Opened on a widget chosen elsewhere (Add to board's list). */
     initialEntryId?: string;
+    /** That widget's Add from there, when it still needs the person (waiting for approval, refused). */
+    initialOutcome?: WidgetSetupOpenOutcome;
     onRequestClose: () => void;
     /** Exact Home/session identity for the pane's option reads. */
     serverId?: string | null;
@@ -254,11 +256,16 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
     const [query, setQuery] = React.useState('');
     const [selection, setSelection] = React.useState<Readonly<{ id: string; reveal: boolean; callerContext?: ActionExecutorContext }> | null>(
         props.initialEntryId === undefined ? null : { id: props.initialEntryId, reveal: true });
+    // Until another choice is made, the pane is the one that Add led to.
+    const [openedSelection] = React.useState(selection);
     const selectedId = selection?.id ?? null;
     // The narrow composition shows the list or the selected widget's pane, one at a time.
     const [pushed, setPushed] = React.useState(props.initialEntryId !== undefined);
     const [direction, setDirection] = React.useState<'none' | 'forward' | 'backward'>('none');
-    const [feedback, setFeedback] = React.useState<AddFeedback | null>(null);
+    const [feedback, setFeedback] = React.useState<AddFeedback | null>(() => {
+        const entry = props.initialOutcome && props.sections.flatMap(section => section.entries).find(({ id }) => id === props.initialEntryId);
+        return entry ? feedbackFor(entry, props.initialOutcome!.result) : null;
+    });
     const panelId = React.useId();
     const listboxId = `widget-add-${panelId}.listbox`;
 
@@ -387,6 +394,7 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
             busy={busy}
             commandRef={commandRef}
             onPick={pickEntry}
+            {...(props.initialOutcome && selection === openedSelection ? { openOutcome: props.initialOutcome } : {})}
             onDone={onDone}
             onAddAnother={addAnother}
             {...(split ? { onClose: close } : { onBack: back })}
@@ -650,6 +658,7 @@ function WidgetAddDetail(props: Readonly<{
     busy: boolean;
     commandRef: React.MutableRefObject<(() => void) | null>;
     onPick: (entry: WidgetAddEntry) => void;
+    openOutcome?: WidgetSetupOpenOutcome;
     onDone: (entry: WidgetAddEntry, result: WidgetSetupSubmitResult) => void;
     onAddAnother: () => void;
     onBack?: () => void;
@@ -680,6 +689,7 @@ function WidgetAddDetail(props: Readonly<{
                 blockedReason={entry.added ? t('widgetAdd.added') : null}
                 footerAccessory={keys}
                 commandRef={props.commandRef}
+                {...(props.openOutcome ? { openOutcome: props.openOutcome } : {})}
                 onDone={(result) => props.onDone(entry, result)}
                 onAddAnother={props.onAddAnother}
                 onRefused={(message) => props.onDone(entry, { ok: false, message })}

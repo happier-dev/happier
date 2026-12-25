@@ -39,6 +39,7 @@ import {
     type WidgetSetupDraft,
     type WidgetSetupValue,
     type WidgetSetupSubmitResult,
+    type WidgetSetupOpenOutcome,
 } from './widgetSetupModel';
 import { isNothingToChoose } from './optionSourceEmptyState';
 
@@ -107,6 +108,8 @@ export function WidgetSetupStep(props: Readonly<{
     sessionId?: string | null;
     /** Admission of the opener's initial choices; subsequent draft changes own their reads. */
     callerContext?: ActionExecutorContext;
+    /** The Add that led here, waiting for approval or refused. */
+    openOutcome?: WidgetSetupOpenOutcome;
     /** Opened by a repair: that input's choices start open. */
     focusPath?: string;
     testID: string;
@@ -117,13 +120,15 @@ export function WidgetSetupStep(props: Readonly<{
     const initialBindings = React.useRef(setup.initial.bindings);
     const [pickedOptions, setPickedOptions] = React.useState<Readonly<Record<string, readonly WidgetSetupValue[]>>>({});
     const [busy, setBusy] = React.useState(false);
-    const [refusal, setRefusal] = React.useState<Extract<WidgetSetupSubmitResult, { ok: false }> | null>(null);
+    const [refusal, setRefusal] = React.useState<Extract<WidgetSetupSubmitResult, { ok: false }> | null>(
+        props.openOutcome?.result.ok === false ? props.openOutcome.result : null);
     // Gallery counts and server echoes rebuild entries. The unresolved invocation
     // keeps custody until its own receipt; a rebuilt entry cannot turn Retry into Add.
-    const submission = React.useRef<WidgetSetupStepModel['submit'] | null>(null);
+    const submission = React.useRef<WidgetSetupStepModel['submit'] | null>(props.openOutcome?.result.ok === false ? props.openOutcome.submit : null);
     // The Add pane stays open after acknowledgement. Approval keeps custody of
     // this request; only an applied Add offers an intentional additional copy.
-    const [completion, setCompletion] = React.useState<'added' | 'approvalPending' | null>(null);
+    const [completion, setCompletion] = React.useState<'added' | 'approvalPending' | null>(
+        props.openOutcome?.result.ok && props.openOutcome.result.approvalPending ? 'approvalPending' : null);
     const { readAdmission, readInherited, resolve } = setup;
     const [review, setReview] = React.useState<Readonly<{
         read: NonNullable<WidgetSetupStepModel['readAdmission']>; draft: WidgetSetupDraft; result: WidgetSetupAdmissionResult;

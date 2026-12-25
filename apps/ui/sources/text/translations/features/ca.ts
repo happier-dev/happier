@@ -5190,7 +5190,7 @@ const ca: BoardsTranslations = {
     },
     empty: {
         title: 'Tria què mostra aquest tauler',
-        body: 'Afegeix sessions, fluxos de treball, execucions o màquines a mà, o mostra una secció com Et necessita. Tu els organitzes; el tauler els manté en viu.',
+        body: 'Afegeix sessions, fluxos de treball, execucions o màquines a mà. Tu els organitzes; el tauler els manté en viu.',
         action: 'Afegeix al tauler',
         sourcedTitle: 'Ara no hi ha res',
         sourcedBody: 'Els elements que coincideixin amb l\'origen d\'aquest tauler apareixeran aquí quan arribin. També en pots afegir a mà.',

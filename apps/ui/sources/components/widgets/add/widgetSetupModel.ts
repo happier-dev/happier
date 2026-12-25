@@ -181,6 +181,14 @@ export function widgetSetupBlockingIssues(
     return resolution.fields.filter((issue) => !(issue.status === 'selection_required' && perViewer.has(issue.path)));
 }
 
+/** An Add made before its step opened and not finished: the step shows it, and a retry keeps to that same request. */
+export type WidgetSetupOpenOutcome = Readonly<{ result: WidgetSetupSubmitResult; submit: WidgetSetup['submit'] }>;
+
+/** Whether a fresh copy needs nothing from the person here. A setup only its Home can admit is answered in its step. */
+export function isWidgetSetupReady(setup: WidgetSetupStepModel): setup is WidgetSetup {
+    return setup.resolve !== undefined && widgetSetupBlockingIssues(setup.fields, setup.resolve(setup.initial)).length === 0;
+}
+
 const NO_ISSUES: readonly WidgetInputIssueV1[] = Object.freeze([]);
 
 /** How one input row reads. Follows and pinned never mix: the follow glyph, or the thing's own mark. */

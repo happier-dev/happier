@@ -5184,7 +5184,7 @@ const pt: BoardsTranslations = {
     },
     empty: {
         title: 'Escolha o que este quadro mostra',
-        body: 'Adicione sessões, fluxos de trabalho, execuções ou máquinas à mão, ou mostre uma seção como Precisa de você. Você organiza; o quadro os mantém ao vivo.',
+        body: 'Adicione sessões, fluxos de trabalho, execuções ou máquinas à mão. Você organiza; o quadro os mantém ao vivo.',
         action: 'Adicionar ao quadro',
         sourcedTitle: 'Nada por enquanto',
         sourcedBody: 'Os itens que correspondem à origem deste quadro aparecem aqui assim que chegam. Você também pode adicionar alguns à mão.',

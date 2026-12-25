@@ -17,7 +17,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { WidgetSetupStep } from '@/components/widgets/add/WidgetSetupStep';
 import { WidgetFlowPanel } from '@/components/widgets/flow/WidgetFlowPanel';
 import { listWidgetGroupProjects, resolveWidgetGroupCopyDestinations, WidgetCopyDestinationMenu, type WidgetGroupCopyDestination } from '@/components/widgets/group/widgetGroupCopy';
-import { widgetSetupBlockingIssues, type WidgetSetup, type WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
+import { isWidgetSetupReady, type WidgetSetup, type WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useWidgetInstanceDescriptor } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
 import { WidgetSetupPreview } from '@/components/widgets/surface/WidgetSetupPreview';
@@ -279,6 +279,5 @@ export function buildWidgetCopySetup(input: Readonly<{
  * leaves it to that place's setup step. Returns what happened, or null when the step is still needed.
  */
 export async function placeWidgetCopyWhenReady(setup: WidgetSetup): Promise<WidgetSetupSubmitResult | null> {
-    if (widgetSetupBlockingIssues(setup.fields, setup.resolve(setup.initial)).length > 0) return null;
-    return setup.submit(setup.initial);
+    return isWidgetSetupReady(setup) ? setup.submit(setup.initial) : null;
 }

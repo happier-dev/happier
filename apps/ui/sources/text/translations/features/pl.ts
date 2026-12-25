@@ -5214,7 +5214,7 @@ const pl: BoardsTranslations = {
     },
     empty: {
         title: 'Wybierz, co pokazuje ta tablica',
-        body: 'Dodaj ręcznie sesje, przepływy pracy, uruchomienia lub maszyny albo pokaż sekcję, np. Czeka na Ciebie. Ty je układasz; tablica trzyma je na żywo.',
+        body: 'Dodaj ręcznie sesje, przepływy pracy, uruchomienia lub maszyny. Ty je układasz; tablica trzyma je na żywo.',
         action: 'Dodaj do tablicy',
         sourcedTitle: 'Na razie nic tu nie ma',
         sourcedBody: 'Elementy pasujące do źródła tej tablicy pojawią się tutaj, gdy nadejdą. Możesz też dodać je ręcznie.',

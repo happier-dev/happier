@@ -5202,7 +5202,7 @@ const de: BoardsTranslations = {
     },
     empty: {
         title: 'Wähle, was dieses Board zeigt',
-        body: 'Füge Sessions, Workflows, Läufe oder Rechner von Hand hinzu oder zeige einen Bereich wie „Braucht dich“. Du ordnest sie an; das Board hält sie live.',
+        body: 'Füge Sessions, Workflows, Läufe oder Rechner von Hand hinzu. Du ordnest sie an; das Board hält sie live.',
         action: 'Zum Board hinzufügen',
         sourcedTitle: 'Gerade nichts hier',
         sourcedBody: 'Passende Einträge erscheinen hier, sobald sie eintreffen. Du kannst auch welche von Hand hinzufügen.',

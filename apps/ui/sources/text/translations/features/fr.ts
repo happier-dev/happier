@@ -5225,7 +5225,7 @@ const fr: BoardsTranslations = {
     },
     empty: {
         title: 'Choisis ce que montre ce tableau',
-        body: 'Ajoute à la main des sessions, workflows, exécutions ou machines, ou affiche une section comme « A besoin de toi ». Tu les arranges ; le tableau les garde en direct.',
+        body: 'Ajoute à la main des sessions, workflows, exécutions ou machines. Tu les arranges ; le tableau les garde en direct.',
         action: 'Ajouter au tableau',
         sourcedTitle: 'Rien pour le moment',
         sourcedBody: 'Les éléments qui correspondent à la source de ce tableau apparaissent ici à leur arrivée. Tu peux aussi en ajouter à la main.',
