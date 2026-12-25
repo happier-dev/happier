@@ -267,18 +267,9 @@ describe('persistence', () => {
             saveLocalPetSourcesBySourceKey({
                 'managed:blink': {
                     sourceKey: 'managed:blink',
-                    source: {
-                        kind: 'happierManagedLocal',
-                        packagePath: '/Users/tester/.happy-dev/pets/imports/blink',
-                        sourceKey: 'managed:blink',
-                    },
+                    kind: 'happierManagedLocal',
+                    petId: 'blink-local',
                     displayName: 'Blink local',
-                    manifest: {
-                        id: 'blink-local',
-                        displayName: 'Blink local',
-                        description: 'Imported from Codex.',
-                        spritesheetPath: 'spritesheet.webp',
-                    },
                     mediaType: 'image/webp',
                     digest: 'sha256:local',
                     sizeBytes: 256,

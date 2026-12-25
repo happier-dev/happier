@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountWorkspaceRefV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { prepareRestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
@@ -42,7 +42,7 @@ it("reads the person's own prompts as text for a start on another person's Machi
     homes.artifacts(serverId).replaceStoredRow({ ...row, owner: { kind: 'team', teamId: 'team' }, access: 'view', canManageGrants: false, canDelete: false });
     homes.artifacts(serverId).seedAccountGrant(id, 'guest', 'view');
   }
-  const folder = (id: string, source?: object) => ({ id, serverId: homeId, machineId: 'other-machine', rootPath: `/work/${id}`, projectKey: id, createdAtMs: 1, ...(source ? { source } : {}) });
+  const folder = (id: string, source?: ProjectAccountWorkspaceRefV1['source']): ProjectAccountWorkspaceRefV1 => ({ id, serverId: homeId, machineId: 'other-machine', rootPath: `/work/${id}`, projectKey: id, createdAtMs: 1, ...(source ? { source } : {}) });
   homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({
     workspaceRefs: [folder('shop', { sourceId: 'team-shop', revision: 1 }), folder('own')],
     organizations: [{ key: { kind: 'project-organization', serverId: homeId, projectKey: 'own' }, revision: 1, value: { promptStack: [entry('own.notes', 'notes')] } }] }) });

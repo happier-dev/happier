@@ -81,11 +81,13 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
             ...(index === 0 ? { onlyWhen: { kind: 'exists' as const,
                 value: { kind: 'trigger_event' as const, event, path: ['readiness'] } } } : {}),
         })) });
+        const machineId = run.machineId;
+        if (!machineId) throw new Error('Expected the accepted Run fixture to have a Machine');
         const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
             admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('unexpected_leaf_admission'); },
                 eventOccurrence: { event, payload: { readiness: 'accepted-ready', privateNotes: 'unreferenced' } } },
-            effects: { resolveTargetAvailability: async () => true }, context: { source: { kind: 'inline' }, inputs: {}, machineId: run.machineId,
-                executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+            effects: { resolveTargetAvailability: async () => true }, context: { source: { kind: 'inline' }, inputs: {}, machineId,
+                executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
                 origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
         if (!accepted.ok) throw new Error(`fixture_materialization_failed:${accepted.error.code}`);
         const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
@@ -472,8 +474,11 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         }
 
         const { createWorkflowRunDetailActions } = await import('./workflowRunDetailActions');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const customActions = createWorkflowRunDetailActions({
-            execute: async () => ({ ok: true, result: { invocations: [{ id: 'bad' }], parentRevision: 1 } }),
+            execute: createFrontDoorActionExecute({
+                execute: async () => ({ ok: true, result: { invocations: [{ id: 'bad' }], parentRevision: 1 } }),
+            }),
         });
         await expect(customActions.listInvocations({ runId: 'run-1' })).rejects.toThrow();
     });

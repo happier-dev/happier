@@ -46,12 +46,14 @@ afterEach(async () => { standardCleanup(); await home.reset(); storage.setState(
 async function serveRun(metadata?: { title: string }, unopened = false,
     source: WorkflowRunAcceptedContextV1['source'] = { kind: 'inline' }, access: 'owner' | 'view' = 'owner',
     invocationRecordIds: readonly string[] = []) {
+    const machineId = run.machineId;
+    if (!machineId) throw new Error('Expected the accepted Run fixture to have a Machine');
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
         definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait',
             document: { text: 'Continue', references: [], attachments: [] } }] }),
         admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
-        context: { source, inputs: {}, machineId: run.machineId,
-            executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        context: { source, inputs: {}, machineId,
+            executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } }, ...(metadata ? { metadata } : {}) },
     });
     if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 
 import {
@@ -6,7 +7,7 @@ import {
 } from '@/sync/domains/settings/secretBindings';
 
 function createPublishedProfile(secretBindings: Record<string, string>): AiLaunchProfile {
-    return { v: 2, id: 'published', name: 'Published', extraEnvironmentVariables: [],
+    return { v: SESSION_PRESET_BODY_VERSION, id: 'published', name: 'Published', extraEnvironmentVariables: [],
         defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
         createdAt: 1, updatedAt: 1, envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }],
         artifactId: 'document', secretBindings };
