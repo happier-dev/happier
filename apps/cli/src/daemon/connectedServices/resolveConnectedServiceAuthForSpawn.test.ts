@@ -1934,7 +1934,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     expect(connectedServiceAuth!.env.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON).toContain('"kind":"group"');
   });
 
-  it.each(['missing', 'inactive'] as const)('rejects a qualified CLI group at daemon admission when it is %s', async state => {
+  it.each(['missing', 'empty'] as const)('rejects a qualified CLI group at daemon admission when it is %s', async state => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-missing-active-test-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-missing-active-test-'));
 
@@ -1972,9 +1972,13 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       baseDir,
       credentials,
       api,
-    })).rejects.toMatchObject({
+    })).rejects.toMatchObject(state === 'empty' ? {
+      code: 'no_eligible_member',
+      serviceId: 'happier.agent.codex/openai-codex',
+      failureCause: { code: 'no_eligible_member', phase: 'client_start', failureReason: 'session_configuration_invalid' },
+    } : {
       name: 'ConnectedServiceSpawnAuthGroupAuthorityError',
-      kind: state === 'missing' ? 'group_missing' : 'active_profile_missing',
+      kind: 'group_missing',
       serviceId: 'happier.agent.codex/openai-codex',
       groupId: 'codex-main',
     });

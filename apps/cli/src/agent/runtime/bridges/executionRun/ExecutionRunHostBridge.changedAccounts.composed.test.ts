@@ -12,6 +12,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { ConnectedServiceSpawnNoEligibleMemberError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 
@@ -29,7 +30,11 @@ function createPool() {
         change(next: string | null) { active = next; generation += 1; },
         isCurrent: () => opened === generation,
         open() {
-            if (!active) return { refused: { ok: false as const, errorCode: 'no_eligible_member' as const, errorMessage: 'Every account of this pool is used up' } };
+            if (!active) {
+                const error = new ConnectedServiceSpawnNoEligibleMemberError([], 'happier.agent.codex/openai-codex');
+                return { refused: { ok: false as const, errorCode: error.code, errorMessage: error.code,
+                    ...(error.failureCause ? { failureCause: error.failureCause } : {}) } };
+            }
             used.push(active);
             opened = generation;
             return {};
@@ -42,6 +47,7 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
     native: ReturnType<typeof createNativeSessionBoundary>;
     write(text: string, requestedAction?: PendingRequestedActionV1): Promise<void>;
     rows(): Promise<unknown>;
+    resume(): Promise<unknown>;
     read(): Promise<ReturnType<typeof ExecutionRunGetResponseSchema.parse>['run']>;
 }>) => Promise<void>) {
     const native = createNativeSessionBoundary(() => CONVERSATION);
@@ -73,6 +79,8 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
                     expect(response.status, await response.text()).toBe(200);
                 },
                 rows: async () => (await (await fetch(url, { headers })).json()).pending,
+                resume: async () => await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE,
+                    { runId: RUN, resume: true }, { verifiedPeerAuthority: 'present_user' }),
                 read: async () => ExecutionRunGetResponseSchema.parse(await fixture.rpc.invokeLocal(
                     SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: RUN }, { verifiedPeerAuthority: 'present_user' })).run,
             });
@@ -143,18 +151,32 @@ it('ends with that reason when the pool changed again before the message got thr
     });
 });
 
-it('ends with the reason of the pool when none of its accounts can be used', { timeout: 90_000 }, async () => {
+it('explains blocked messages and lets the person resume the same Run after refilling the pool', { timeout: 90_000 }, async () => {
     const pool = createPool();
-    await withIdleRun(pool, async ({ native, write, rows, read }) => {
+    await withIdleRun(pool, async ({ native, write, rows, read, resume }) => {
         await answerFirst(native, rows);
         pool.change(null);
         await write('second question');
+        await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'failed', error: { code: 'no_eligible_member' } }), { timeout: 10_000 });
+        pool.change('restored account');
         await write('third question');
-        await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'failed', error: { code: 'no_eligible_member', message: 'Every account of this pool is used up' } }), { timeout: 10_000 });
+        const issue = { failureCause: { code: 'no_eligible_member' } };
         await vi.waitFor(async () => expect(await rows()).toMatchObject(['second question', 'third question'].map(localId => (
-            { localId, deliveryStatus: { status: 'blocked' } }))), { timeout: 10_000 });
+            { localId, deliveryStatus: { status: 'blocked', runtimeIssueV1: issue } }))), { timeout: 10_000 });
+        expect(await read()).toMatchObject({ error: { runtimeIssueV1: issue } });
         expect(native.opens).toHaveLength(1);
         expect(handedOver(native)).toEqual([['before the change']]);
         expect(pool.used).toEqual(['first account']);
+
+        expect(await resume()).toMatchObject({ ok: true });
+        await native.waitForOpens(2);
+        expect(native.opens[1]).toMatchObject({ kind: 'resume', providerSessionId: CONVERSATION });
+        expect(pool.used).toEqual(['first account', 'restored account']);
+        await write('after resuming');
+        await native.waitForInputs(2);
+        expect(handedOver(native)).toEqual([['before the change'], ['after resuming']]);
+        native.complete('Answer after resuming');
+        await vi.waitFor(async () => expect(await rows()).toMatchObject(['second question', 'third question'].map(localId => (
+            { localId, deliveryStatus: { status: 'blocked' } }))), { timeout: 10_000 });
     });
 });

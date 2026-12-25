@@ -372,7 +372,11 @@ export class ConnectedServiceSpawnModelUnavailableError extends Error {
 
 export class ConnectedServiceSpawnNoEligibleMemberError extends Error {
   readonly code = CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember;
-  readonly failureCause: Readonly<{ code: 'usage_limit'; phase: 'client_start'; failureReason: 'usage_limit' }> | undefined;
+  readonly failureCause:
+    | Readonly<{ code: 'usage_limit'; phase: 'client_start'; failureReason: 'usage_limit' }>
+    | Readonly<{ code: typeof CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember;
+        phase: 'client_start'; failureReason: 'session_configuration_invalid' }>
+    | undefined;
   constructor(
     readonly excluded: ConnectedServiceAuthGroupMemberExclusions,
     readonly serviceId: ConnectedAccountServiceKey,
@@ -382,6 +386,10 @@ export class ConnectedServiceSpawnNoEligibleMemberError extends Error {
       ? ` (${excluded.map(member => `${member.profileId}:${member.reason}`).join(', ')})`
       : ''}`);
     this.name = 'ConnectedServiceSpawnNoEligibleMemberError';
+    if (excluded.length === 0) {
+      this.failureCause = { code: this.code, phase: 'client_start', failureReason: 'session_configuration_invalid' };
+      return;
+    }
     this.failureCause = excluded.some(member => member.reason === 'quota_exhausted')
       && excluded.every(member => member.reason === 'quota_exhausted' || member.reason === 'disabled')
       ? { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' }
@@ -809,6 +817,9 @@ async function resolveCredentialBindings(params: Readonly<{
         serviceId: selection.serviceId,
         groupId: selection.groupId,
       });
+    }
+    if (group.members.length === 0) {
+      throw new ConnectedServiceSpawnNoEligibleMemberError([], selection.serviceId);
     }
     const teamMember = params.admitTeamGroupMember && readActiveTeamCredentialGroupMember(group);
     if (teamMember && 'teamCredential' in teamMember) {
