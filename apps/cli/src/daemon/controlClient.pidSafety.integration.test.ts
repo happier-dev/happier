@@ -129,7 +129,7 @@ describe('daemon control client PID safety', { concurrent: false }, () => {
     }
   }, 30_000);
 
-  it('replaces legacy daemon state and lock records whose live PID belongs to an unrelated process', async () => {
+  it('replaces daemon state and lock records whose live PID was reused by an unrelated process', async () => {
     const homeDir = createTempDirSync('happier-cli-daemon-recycled-pid-');
     try {
       envScope.patch({
@@ -164,7 +164,10 @@ describe('daemon control client PID safety', { concurrent: false }, () => {
         startedWithCliVersion: '0.3.0',
         controlToken: 'stale-token',
       }), 'utf-8');
-      writeFileSync(configuration.daemonLockFile, String(child.pid), 'utf-8');
+      // The record names when its daemon started, which this process didn't. A bare PID, the released 0.2 form, proves
+      // nothing and blocks the start with a message instead (persistence.daemonLock.test.ts).
+      writeFileSync(configuration.daemonLockFile, JSON.stringify({ t: 'happier_daemon_lock_v2', pid: child.pid,
+        ownerToken: '00000000-0000-4000-8000-000000000123', processStartedAtMs: Date.now() - 60_000, createdAtMs: Date.now() - 60_000 }), 'utf-8');
 
       await expect(inspectDaemonRunningStateAndCleanupStaleState()).resolves.toEqual({ status: 'not-running' });
       const lockHandle = await acquireDaemonLock(2, 1);
@@ -257,33 +260,10 @@ describe('daemon control client PID safety', { concurrent: false }, () => {
       controlToken: 'test-token',
     });
 
-    const daemonPort = 43210;
-    const realFetch = globalThis.fetch;
+    const daemonPort = await reserveEphemeralPort();
 
     try {
-      await app.ready();
-      stubUndiciFetch(async (input: any, init?: any) => {
-        const url = new URL(typeof input === 'string' ? input : input.url);
-        if (url.hostname !== '127.0.0.1' || Number(url.port) !== daemonPort) {
-          return await realFetch(input, init);
-        }
-
-        const method = (init?.method ?? 'GET').toUpperCase();
-        const payload = typeof init?.body === 'string' ? init.body : init?.body != null ? String(init.body) : undefined;
-        const headers = new Headers(init?.headers ?? {});
-
-        const injectRes = await app.inject({
-          method,
-          url: `${url.pathname}${url.search}`,
-          headers: Object.fromEntries(headers.entries()),
-          payload,
-        });
-
-        return new Response(injectRes.payload, {
-          status: injectRes.statusCode,
-          headers: injectRes.headers as any,
-        });
-      });
+      await app.listen({ host: '127.0.0.1', port: daemonPort });
 
       // Correct token => running.
       writeFileSync(
@@ -334,8 +314,7 @@ describe('daemon control client PID safety', { concurrent: false }, () => {
       HAPPIER_DAEMON_HTTP_TIMEOUT: '500',
     });
 
-    const daemonPort = 43210;
-    const realFetch = globalThis.fetch;
+    const daemonPort = await reserveEphemeralPort();
 
     try {
       // Override ping timeout and verify it is used (instead of a hardcoded value).
@@ -364,30 +343,7 @@ describe('daemon control client PID safety', { concurrent: false }, () => {
 
       const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
 
-      await app.ready();
-      stubUndiciFetch(async (input: any, init?: any) => {
-        const url = new URL(typeof input === 'string' ? input : input.url);
-        if (url.hostname !== '127.0.0.1' || Number(url.port) !== daemonPort) {
-          return await realFetch(input, init);
-        }
-
-        const method = (init?.method ?? 'GET').toUpperCase();
-        const payload =
-          typeof init?.body === 'string' ? init.body : init?.body != null ? String(init.body) : undefined;
-        const headers = new Headers(init?.headers ?? {});
-
-        const injectRes = await app.inject({
-          method,
-          url: `${url.pathname}${url.search}`,
-          headers: Object.fromEntries(headers.entries()),
-          payload,
-        });
-
-        return new Response(injectRes.payload, {
-          status: injectRes.statusCode,
-          headers: injectRes.headers as any,
-        });
-      });
+      await app.listen({ host: '127.0.0.1', port: daemonPort });
 
       writeFileSync(
         configuration.daemonStateFile,
@@ -429,18 +385,9 @@ describe('daemon control client PID safety', { concurrent: false }, () => {
       import('./controlClient'),
     ]);
 
-    // Point at a port that we force fetch to fail for.
-    const daemonPort = 43210;
-    const realFetch = globalThis.fetch;
+    // Nobody listens on this port.
+    const daemonPort = await reserveEphemeralPort();
     try {
-      stubUndiciFetch(async (input: any, init?: any) => {
-        const url = new URL(typeof input === 'string' ? input : input.url);
-        if (url.hostname === '127.0.0.1' && Number(url.port) === daemonPort) {
-          throw new TypeError('fetch failed');
-        }
-        return await realFetch(input, init);
-      });
-
       writeFileSync(
         configuration.daemonStateFile,
         JSON.stringify(
@@ -470,7 +417,7 @@ describe('daemon control client PID safety', { concurrent: false }, () => {
     }
   }, 30_000);
 
-  it('checkIfDaemonRunningAndCleanupStaleState replaces a definitively dead PID even when state is fresh', async () => {
+  it('checkIfDaemonRunningAndCleanupStaleState removes the state of a definitively dead PID even when it is fresh', async () => {
     const homeDir = createTempDirSync('happier-cli-daemon-dead-fresh-');
     envScope.patch({
       HAPPIER_HOME_DIR: homeDir,
@@ -502,13 +449,13 @@ describe('daemon control client PID safety', { concurrent: false }, () => {
       );
 
       await expect(inspectDaemonRunningStateAndCleanupStaleState()).resolves.toEqual({ status: 'not-running' });
-      expect(existsSync(configuration.daemonStateFile)).toBe(true);
+      expect(existsSync(configuration.daemonStateFile)).toBe(false);
     } finally {
       removeTempDirSync(homeDir);
     }
   }, 30_000);
 
-  it('checkIfDaemonRunningAndCleanupStaleState treats dead stale state as replaceable without client deletion', async () => {
+  it('checkIfDaemonRunningAndCleanupStaleState removes dead stale state', async () => {
     const homeDir = createTempDirSync('happier-cli-daemon-dead-stale-');
     envScope.patch({
       HAPPIER_HOME_DIR: homeDir,
@@ -542,7 +489,7 @@ describe('daemon control client PID safety', { concurrent: false }, () => {
       await expect(inspectDaemonRunningStateAndCleanupStaleState()).resolves.toEqual({
         status: 'not-running',
       });
-      expect(existsSync(configuration.daemonStateFile)).toBe(true);
+      expect(existsSync(configuration.daemonStateFile)).toBe(false);
     } finally {
       removeTempDirSync(homeDir);
     }
