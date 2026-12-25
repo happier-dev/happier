@@ -73,6 +73,7 @@ import {
 import {
     authorizePluginExecLaunchForHost,
     authorizeResolvedProjectExecLaunchForHost,
+    admitAndPrepareAgentProjectForHost,
     issueAgentNativeLaunchQualifierForHost,
     resolveNativeExecutableForHost,
     resolvePluginExecPathForHost,
@@ -192,6 +193,7 @@ type Invocation = {
     readonly services: PluginServices;
     readonly bindDiscussionHostEvents?: (witness: AgentInvocationTurnAdmissionWitness | undefined) => PluginServices['events']['host'];
     readonly prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+    readonly readAgentProjectToPrepare?: () => HostAgentNativeLaunchPreparation | undefined;
     /** Whether this Run's launch waits for a person's answer about the Project's setup steps. */
     readonly watchProjectSetupQuestion?: (listener: (open: boolean) => void) => Readonly<{ dispose(): void }>;
     readonly prepareNativeOperation?: (signal: AbortSignal, cwd?: string,
@@ -547,6 +549,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         services: PluginServices;
         bindDiscussionHostEvents?: Invocation['bindDiscussionHostEvents'];
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+        /** While a person waits for this start and its Project hasn't been prepared: the preparation, which can ask them. */
+        readAgentProjectToPrepare?: Invocation['readAgentProjectToPrepare'];
         watchProjectSetupQuestion?: Invocation['watchProjectSetupQuestion'];
         prepareNativeOperation?: Invocation['prepareNativeOperation'];
         readMemberTranscriptFilesystem?: Invocation['readMemberTranscriptFilesystem'];
@@ -1138,6 +1142,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 services: created.services,
                 ...(created.bindDiscussionHostEvents ? { bindDiscussionHostEvents: created.bindDiscussionHostEvents } : {}),
                 ...(created.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: created.prepareAgentNativeLaunch } : {}),
+                ...(created.readAgentProjectToPrepare ? { readAgentProjectToPrepare: created.readAgentProjectToPrepare } : {}),
                 ...(created.watchProjectSetupQuestion ? { watchProjectSetupQuestion: created.watchProjectSetupQuestion } : {}),
                 ...(created.prepareNativeOperation ? { prepareNativeOperation: created.prepareNativeOperation } : {}),
                 ...(created.readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem: created.readMemberTranscriptFilesystem } : {}),
@@ -3014,6 +3019,15 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 if (operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1' && operation.phase === 'admit') {
                     await admitInvocationNativeLaunch(invocation, operation.agentLaunchKind, signal,
                         () => { requireInvocation(sessionId, runner, retainedAgent, operation, dispatchInput); });
+                    return result(operation, null);
+                }
+                if (operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1' && operation.project) {
+                    const prepareAgentNativeLaunch = invocation.readAgentProjectToPrepare?.();
+                    if (prepareAgentNativeLaunch) await admitAndPrepareAgentProjectForHost({ ...operation.project, prepareAgentNativeLaunch,
+                        agentIsolation: invocation.agentIsolation, agentNativeLaunch: true, agentLaunchKind: operation.agentLaunchKind,
+                        sessionMcpContext: operation.sessionMcpContext, mcpLaunchMaterial: operation.mcpLaunchMaterial,
+                        signal: signal ? AbortSignal.any([invocation.controller.signal, signal]) : invocation.controller.signal,
+                        assertCurrent() { requireInvocation(sessionId, runner, retainedAgent, operation, dispatchInput); } });
                     return result(operation, null);
                 }
                 const nativeLaunch = operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'

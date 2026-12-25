@@ -276,6 +276,21 @@ describe('runner daemon PluginServices v1 protocol', () => {
         ]) expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse(invalid).success).toBe(false);
     });
 
+    it('prepares a Project only from a folder and environment, without launching anything', () => {
+        const base = { kind: 'plugin_exec.resolved_agent_launch.authorize_v1', requestId: 'request-project', invocationId: 'invocation-1',
+            agentLaunchKind: 'exec' };
+        const project = { cwd: '/work', env: { PATH: '/usr/bin' } };
+        const operation = { ...base, phase: 'project', project };
+        expect(RunnerDaemonPluginServiceOperationV1Schema.parse(operation)).toEqual(operation);
+        const launch = { command: '/native/agent', args: [], env: {} };
+        for (const invalid of [
+            { ...base, phase: 'project' },
+            { ...operation, launch },
+            { ...operation, phase: 'admit' },
+            { ...operation, phase: 'resolved', launch },
+        ]) expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse(invalid).success).toBe(false);
+    });
+
     it('rejects malformed managed Provider bootstraps through the schema result', () => {
         expect(RunnerDaemonManagedProviderBootstrapV1Schema.safeParse({}).success).toBe(false);
     });

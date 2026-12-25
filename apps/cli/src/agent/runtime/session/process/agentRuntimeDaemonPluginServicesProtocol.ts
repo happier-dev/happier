@@ -1327,13 +1327,18 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         kind: z.literal('plugin_exec.resolved_agent_launch.authorize_v1'),
         ...OperationBaseSchema,
         ...OptionalWitnessSchema,
-        phase: z.optional(z.enum(['admit', 'resolved'])),
+        phase: z.optional(z.enum(['admit', 'project', 'resolved'])),
         systemToolResolutionId: z.optional(BoundedIdSchema),
         agentLaunchKind: z.enum(HOST_AGENT_ISOLATION_LAUNCH_KINDS),
         linuxUserSessionEnvironment: z.optional(LinuxUserSessionEnvironmentSchema),
         sessionMcpContext: z.optional(SessionMcpLocalContextSchema),
         mcpLaunchMaterial: z.optional(McpLaunchMaterialSchema),
         sessionEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
+        /** What the Agent's own launch will use: its folder and environment. */
+        project: z.optional(z.strictObject({
+            cwd: z.string(),
+            env: z.record(StringRecordKeySchema, z.string()).check(z.refine(hasSupportedStringRecordEntryCount)),
+        })),
         launch: z.optional(z.strictObject({
             command: z.string().check(z.minLength(1)),
             args: z.array(z.string()),
@@ -1354,7 +1359,12 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
     }).check(z.superRefine((operation, context) => {
         // Keep the existing object discriminator used by operation declaration
         // readers. The phase refines this one private operation, not its kind.
-        if (operation.phase === 'admit') {
+        if ((operation.phase === 'project') !== (operation.project !== undefined)) context.addIssue({
+            code: 'custom', path: ['project'], message: 'Only the Project phase carries a folder and environment',
+        });
+        if (operation.phase === 'project') {
+            if (operation.launch !== undefined) context.addIssue({ code: 'custom', path: ['launch'], message: 'The Project phase launches nothing' });
+        } else if (operation.phase === 'admit') {
             for (const field of ['launch', 'sessionMcpContext', 'mcpLaunchMaterial', 'linuxUserSessionEnvironment', 'systemToolResolutionId'] as const) {
                 if (Object.prototype.hasOwnProperty.call(operation, field)) context.addIssue({
                     code: 'custom', path: [field], message: 'Admission accepts no launch material',

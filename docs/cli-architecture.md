@@ -4105,7 +4105,9 @@ authorized launch, and executable leases remain exactly-once released.
 
 Cold Agent launches in 0.3 development source use
 `projectSetup/projectAgentNativeLaunch.ts` for Project association, current setup
-facts and final launch admission. A Session startup retains its original operation
+facts and final launch admission. The Session's Project is prepared before its Agent
+counts as opened, also when the Agent starts its own process later, as Claude does.
+A Session startup retains its original operation
 through native open; setup review reuses that occurrence and its worker
 reservation. One-time consent and Skip do not persist Trust, while Until it changes
 uses the approving Account's existing Trust writer and remeasures that same

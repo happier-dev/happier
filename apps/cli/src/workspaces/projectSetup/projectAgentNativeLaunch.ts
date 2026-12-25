@@ -136,8 +136,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             let prepared = await read();
             const needsSetup = ({ outcome }: Extract<ProjectAgentLaunchPreparation, { kind: 'prepared' }>) => outcome.kind === 'pendingApproval'
                 || outcome.kind === 'prepared' && !outcome.previousSuccess && outcome.plan.commands.length > 0;
-            if (prepared.kind === 'prepared' && (input.onlyAgreedSetup && prepared.outcome.kind === 'pendingApproval'
-                || needsSetup(prepared) && input.nobodyToAsk?.())) {
+            if (prepared.kind === 'prepared' && input.onlyAgreedSetup && prepared.outcome.kind === 'pendingApproval') {
                 leavesSetupOut = true;
                 prepared = await read();
             }
@@ -147,7 +146,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             const pending = (outcome: Extract<Extract<ProjectAgentLaunchPreparation, { kind: 'prepared' }>['outcome'], { kind: 'pendingApproval' }>) => ProjectSetupConsentFailureDetailsV1Schema.parse({
                 kind: 'pendingApproval', code: outcome.code, reviewedEffectDigest: outcome.plan.reviewedEffectDigest,
                 reviewedEffect: outcome.plan.reviewedEffect });
-            const baseline = prepared.outcome.plan;
+            let baseline = prepared.outcome.plan;
             let decision: ActionOperationSetupDecision | undefined;
             const preparation = (): ProjectSetupPreparationInput & Readonly<{ expectedEffectDigest?: string; skipForInvocation?: boolean }> => {
                 if (prepared.kind !== 'prepared') return fail('project_workspace_changed');
@@ -174,6 +173,17 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             if (answered?.reviewedEffectDigest === baseline.reviewedEffectDigest) {
                 decision = answered;
                 await refresh();
+            }
+            // An answer from this Session still counts here. Without one, setup and the Project's tools stay out.
+            if (needsSetup(prepared) && input.nobodyToAsk?.()) {
+                leavesSetupOut = true;
+                decision = undefined;
+                const withoutSetup = await read();
+                await assertCurrent(signal);
+                if (withoutSetup.kind === 'notAssociated') return undefined;
+                if (withoutSetup.kind === 'refused') return fail(withoutSetup.code);
+                prepared = withoutSetup;
+                baseline = prepared.outcome.plan;
             }
             const operation = input.operation;
             if (needsSetup(prepared)) {

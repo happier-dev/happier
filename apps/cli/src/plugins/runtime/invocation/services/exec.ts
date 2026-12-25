@@ -197,6 +197,7 @@ const INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS = new WeakMap<ExecService, Read
     signal: AbortSignal;
     nativeMcpPlacement?: true;
     admit(kind: HostAgentIsolationLaunchKind, signal?: AbortSignal): Promise<HostAgentNativeMcpPlacement | null | undefined>;
+    prepareProject?(project: AgentProjectLaunch, signal?: AbortSignal, nativeLaunch?: AgentNativeLaunchQualifier): Promise<void>;
     authorize: HostResolvedAgentLaunchAuthorizer;
 }>>();
 
@@ -308,6 +309,19 @@ export function issueAgentNativeLaunchQualifierForHost(service: ExecService,
     // A held provider stays live so withdrawal cannot become a daemon-UID fallback.
     if (material && readMcpLaunchMaterial) INTERNAL_NATIVE_MCP_MATERIAL.set(qualifier, readMcpLaunchMaterial);
     return qualifier as AgentNativeLaunchQualifier;
+}
+
+/** The folder and environment an Agent's own process will start with. */
+export type AgentProjectLaunch = Readonly<{ cwd: string; env: Readonly<Record<string, string>> }>;
+
+/**
+ * Prepares the Session's Project before its Agent counts as opened, and asks the person who waits for the start
+ * about its setup steps. An Agent may start its own process only with the first message, when that start is over.
+ */
+export async function prepareAgentProjectForHost(service: ExecService, project: AgentProjectLaunch,
+    signal: AbortSignal, nativeLaunch: AgentNativeLaunchQualifier): Promise<void> {
+    await INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.get(service)?.prepareProject?.(
+        { ...project, cwd: resolveSessionHostCwd(project.cwd) }, signal, nativeLaunch);
 }
 
 /** Resolved native transports still consume this exact service's preparation and finalizer. */
@@ -803,6 +817,8 @@ export function createStableRunnerPluginExecService(
             systemToolResolutionId?: string,
         ): Promise<HostAuthorizedPluginExecLaunch>;
         admitAgentNativeLaunch?(kind: HostAgentIsolationLaunchKind, signal?: AbortSignal): Promise<void>;
+        prepareAgentProject?(project: AgentProjectLaunch, options?: Readonly<{ signal?: AbortSignal; sessionMcpContext?: SessionMcpLocalContext;
+            mcpLaunchMaterial?: McpLaunchMaterial }>): Promise<void>;
         transformAgentChildLaunchEnvironment?(
             environment: Readonly<Record<string, string>>,
         ): Readonly<Record<string, string>>;
@@ -890,6 +906,11 @@ export function createStableRunnerPluginExecService(
         // The daemon owns placement and endpoint custody. This delegated Exec
         // does not publish that optional host-only capability in the runner.
         return null;
+    }, async prepareProject(project, signal, nativeLaunch) {
+        assertNativeLaunchQualifier(INTERNAL_NATIVE_LAUNCH_QUALIFIERS.get(service)!, nativeLaunch);
+        await params.prepareAgentProject?.(project, { signal, ...(nativeLaunch ? {
+            sessionMcpContext: INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.(),
+            mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : {}) });
     }, authorize: async (launch, signal, nativeLaunch, agentLaunchKind, mcpLaunchMaterial) => {
         const assertCurrent = () => {
             if (!params.isOccurrenceCurrent()) fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
@@ -1351,6 +1372,32 @@ async function finalizeHostExecLaunch(input: Readonly<{
     }
 }
 
+/** Admits whose launch this is, then prepares their Project for it. */
+export async function admitAndPrepareAgentProjectForHost(input: Readonly<{
+    cwd?: string;
+    env: Readonly<Record<string, string>>;
+    prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+    agentIsolation?: HostAgentIsolationLaunchContext;
+    sessionMcpContext?: SessionMcpLocalContext;
+    mcpLaunchMaterial?: McpLaunchMaterial;
+    agentNativeLaunch?: boolean;
+    agentLaunchKind?: HostAgentIsolationLaunchKind;
+    signal: AbortSignal;
+    assertCurrent(): void;
+    executionKind?: 'person_break_glass';
+    requesterIdentity?: HostRequesterExecutionIdentity;
+}>): Promise<Readonly<{ requesterAdmission: HostRequesterLaunchAdmission; prepared?: Awaited<ReturnType<HostAgentNativeLaunchPreparation>> }>> {
+    const requesterAdmission = await admitExecRequester(input);
+    input.assertCurrent();
+    const prepared = await input.prepareAgentNativeLaunch?.(input.signal, input.cwd, input.env,
+        createMemberProjectAccess({ context: input.agentIsolation, requesterIdentity: requesterAdmission.identity,
+            personBreakGlass: input.executionKind === 'person_break_glass', agentNativeLaunch: input.agentNativeLaunch,
+            agentLaunchKind: input.agentLaunchKind, sessionMcpContext: input.sessionMcpContext,
+            mcpLaunchMaterial: input.mcpLaunchMaterial }));
+    input.assertCurrent();
+    return { requesterAdmission, prepared };
+}
+
 /** Host-only entry for B1/B9's resolved built-in/literal Project commands.
  * SDK requests still resolve their declared executable through ExecService. */
 export async function authorizeResolvedProjectExecLaunchForHost(input: Readonly<{
@@ -1381,19 +1428,10 @@ export async function authorizeResolvedProjectExecLaunchForHost(input: Readonly<
     try {
         assertCurrent();
         validateExecLaunchInput(input.launch);
-        requesterAdmission = await admitExecRequester(input);
-        assertCurrent();
-        if (!projectLaunch && input.prepareAgentNativeLaunch) {
-            const prepared = await input.prepareAgentNativeLaunch(input.signal, input.launch.cwd, input.launch.env,
-                createMemberProjectAccess({ context: input.agentIsolation, requesterIdentity: requesterAdmission.identity,
-                    personBreakGlass: input.executionKind === 'person_break_glass', agentNativeLaunch: input.agentNativeLaunch,
-                    agentLaunchKind: input.agentLaunchKind, sessionMcpContext: input.sessionMcpContext,
-                    mcpLaunchMaterial: input.mcpLaunchMaterial }));
-            assertCurrent();
-            projectLaunch = prepared?.projectLaunch;
-            nativeExecutableOwner = prepared?.nativeExecutableOwner;
-            gitIdentity = prepared?.gitIdentity;
-        }
+        const admitted = await admitAndPrepareAgentProjectForHost({ ...input, cwd: input.launch.cwd, env: input.launch.env,
+            prepareAgentNativeLaunch: projectLaunch ? undefined : input.prepareAgentNativeLaunch, assertCurrent });
+        requesterAdmission = admitted.requesterAdmission;
+        if (admitted.prepared) ({ projectLaunch, nativeExecutableOwner, gitIdentity } = admitted.prepared);
     } catch (error) {
         input.launch.release?.();
         throw withExecLaunchNotStarted(error);

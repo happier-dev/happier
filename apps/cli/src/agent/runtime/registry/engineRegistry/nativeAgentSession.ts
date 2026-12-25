@@ -54,7 +54,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { readSessionTargetWorkspacePlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
-import { issueAgentNativeLaunchQualifierForHost, captureAgentNativeLaunchAuthorityForHost } from '@/plugins/runtime/invocation/services/exec';
+import { issueAgentNativeLaunchQualifierForHost, captureAgentNativeLaunchAuthorityForHost, prepareAgentProjectForHost } from '@/plugins/runtime/invocation/services/exec';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { repositoryCheckpointPhaseUnavailable, runRepositoryCheckpointPhase, type RepositoryCheckpointPhaseRunner } from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
@@ -3699,6 +3699,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ? projectRuntimeDescriptorForAgentSurface(admittedOpenedDescriptor)
                 : undefined;
             const commitOpen = async () => {
+                assertGenerationCurrent();
+                await prepareAgentProjectForHost(services.exec, { cwd, env: openInputs.launchEnvironment.values }, signal, nativeLaunch);
+                recordOpenPhase('project_preparation');
                 assertGenerationCurrent();
                 await attestOpenOutcome('commit', openedRuntimeDescriptor ? { openedRuntimeDescriptor } : undefined);
                 recordOpenPhase('open_attestation');

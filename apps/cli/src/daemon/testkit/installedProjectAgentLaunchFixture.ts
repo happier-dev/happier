@@ -226,7 +226,8 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     stopSession: async () => true, requestShutdown() {} }, actionsSettingsProvider ? { actionsSettingsProvider } : undefined);
   onTestFinished(() => machine.shutdown());
   const signal: AbortSignal = new AbortController().signal;
-  if (options.prepareProject !== false) {
+  /** The person agrees to the Project's tools and steps as they are now. */
+  const agreeToProject = async () => {
     const runtime = await machine.resolveProjectFiniteRuntime({ signal, requesterSessionBootstrap: f.bootstrap });
     if (!runtime) throw new Error('Missing installed requester Project runtime');
     const reviewed = await prepareProjectAgentLaunch({ cwd, machineId: 'machine', serverId, serverHttpBaseUrl: serverUrl,
@@ -236,12 +237,14 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     await createProjectSetupTrustClient({ credentials: f.bootstrap.credentials, serverHttpBaseUrl: serverUrl })
       .approveReviewedEffect({ project: reviewed.outcome.plan.project, expectedRevision: 'absent', authority: 'present_user',
         reviewedEffectDigest: reviewed.outcome.plan.reviewedEffectDigest, currentEffectDigest: reviewed.outcome.plan.reviewedEffectDigest, approvedAtMs: 1 });
-  }
+  };
+  if (options.prepareProject !== false) await agreeToProject();
   return { f, cwd, machine, rpc: machine.getMachineRoleRpcHandlerManager(), finite, signal, admission,
     installedCredentials: accountActionCredentials, actionsSettingsProvider,
     nativeEffects: () => nativeEffects, accountReads: () => [...accountReads],
     nativeRequesterIdentities: () => [...nativeRequesterIdentities],
     trustWrites: () => trustWrites,
+    agreeToProject,
     async requireSetup(command = 'printf setup') {
       trust = null;
       await writeFile(join(cwd, '.happier/project.json'), JSON.stringify({ version: 1,

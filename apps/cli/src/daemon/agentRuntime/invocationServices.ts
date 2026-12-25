@@ -1548,6 +1548,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           const invocationRetainsRegistryLease = managedProvider !== null || providerTransitionPreparation !== null;
           const nativeLaunchOperation = runSnapshot ? undefined : tracked.projectSetupOperation;
           let projectLaunchInvocation: ReturnType<typeof createRunnerAgentProjectLaunchInvocation> | undefined;
+          let projectPrepared = false;
           const setupQuestion = runSnapshot ? createRunSetupQuestion() : undefined;
           const prepareAgentNativeLaunch: ReturnType<typeof createRunnerAgentProjectLaunchInvocation>['prepareAgentNativeLaunch'] = async (...args) => {
             if (!projectLaunchInvocation) {
@@ -1649,7 +1650,9 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 await releaseSessionAccountContext(requester ?? null);
               }
             }
-            return await projectLaunchInvocation.prepareAgentNativeLaunch(...args);
+            const prepared = await projectLaunchInvocation.prepareAgentNativeLaunch(...args);
+            projectPrepared = true;
+            return prepared;
           };
           // Account/Session custody is independent of whether this Machine has
           // an optional native isolation policy/transport port installed.
@@ -1751,6 +1754,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               }),
             } satisfies typeof machineSettings } } : {}),
             prepareAgentNativeLaunch,
+            ...(nativeLaunchOperation ? { readAgentProjectToPrepare: () => projectPrepared ? undefined : prepareAgentNativeLaunch } : {}),
             ...(setupQuestion ? { watchProjectSetupQuestion: setupQuestion.watch } : {}),
             ...(prepareNativeOperation ? { prepareNativeOperation } : {}),
             ...(readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem } : {}),

@@ -1,0 +1,127 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
+  createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
+import type { startDaemonControlServer } from '@/daemon/controlServer';
+import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { authorizeResolvedAgentNativeExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+
+const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
+// The private HTTP listener is the transport boundary. The daemon's dispatcher and Project owner stay real.
+vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (input: Parameters<typeof startDaemonControlServer>[0]) => {
+  boundary.control = input;
+  return { port: 43129, stop: async () => {} };
+} }));
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
+
+it.each([
+  { agent: 'starts its process while it opens', process: 'while opening', answer: 'skip' },
+  { agent: 'starts its process beside opening, without waiting for it', process: 'beside opening', answer: 'skip' },
+  { agent: 'starts its process with the first message', process: 'first message', answer: 'skip' },
+  { agent: 'starts its process with the first message', process: 'first message', answer: 'run' },
+  { agent: 'starts its process with the first message, in a Session a person opens again,', process: 'first message', answer: 'run', reopens: true },
+] as const)('asks the person who waits for a Session about setup before an Agent that $agent counts as opened ($answer)', async ({ process: starts, answer, ...session }) => {
+  await openSession({ starts, answer, reopens: 'reopens' in session });
+}, 120_000);
+
+it.each(['beside opening', 'first message'] as const)('runs steps the person agreed to earlier in a new folder, without asking, when the Agent starts its process %s', async starts => {
+  await openSession({ starts, answer: 'agreed earlier', reopens: false });
+}, 120_000);
+
+it('opens a Session that starts again by itself without a question and without its setup steps', async () => {
+  await openSession({ starts: 'first message', answer: 'nobody', reopens: true });
+}, 120_000);
+
+async function openSession({ starts, answer, reopens }: Readonly<{ starts: 'while opening' | 'beside opening' | 'first message';
+  answer: 'skip' | 'run' | 'agreed earlier' | 'nobody'; reopens: boolean }>): Promise<void> {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined, {
+    externalActionAccountId: 'requester', ordinaryAccountSession: true,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_native_owner', machineId: 'machine' }),
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+  });
+  const { tracked, runner, retainedAgent, sessionId, cwd, signal } = h;
+  const authorityPath = join(h.f.directory, 'open-authority.json');
+  tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
+  await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
+    startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+    runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
+  const setupRan = join(cwd, 'setup-ran.txt');
+  await h.requireSetup('printf ran > setup-ran.txt');
+  if (answer === 'agreed earlier') await h.agreeToProject();
+  const runs = answer === 'run' || answer === 'agreed earlier';
+  const openedWhenAsked: boolean[] = [];
+  if (reopens) tracked.reopensSession = true;
+  if (answer !== 'nobody') tracked.projectSetupOperation = { signal, actionRequestId: 'start',
+    operationProgress: { update: () => {} }, operationOwnerUpdate: { update: () => {} },
+    operationReview: { waitForResume: async (question, producer) => {
+      openedWhenAsked.push(tracked.agentRuntimeDaemonServiceSessionOpenAttestation !== undefined);
+      // The person presses Skip, or lets the steps run this time.
+      await producer?.review({ reviewedEffectDigest: question.reviewedEffectDigest, skipForInvocation: !runs });
+    } } };
+
+  const launches: Promise<void>[] = [];
+  const attested = Promise.withResolvers<void>();
+  const runtime: AgentRuntime = { sessions: { async open(_request, context) {
+    const launch = () => {
+      const launched = authorizeResolvedAgentNativeExecLaunchForHost(context.services.exec,
+        { command: process.execPath, args: [], cwd, env: {} }, signal, context.session.services.nativeLaunch)
+        .then(authorized => authorized.release());
+      launches.push(launched);
+      return launched;
+    };
+    if (starts === 'while opening') await launch();
+    // Claude's process is ready to start only when the open is already over.
+    if (starts === 'beside opening') void attested.promise.then(launch).catch(() => undefined);
+    return {
+      send: async () => {
+        if (starts === 'first message') await launch();
+        return { status: 'admitted' };
+      },
+      watch: () => ({ dispose() {} }), dispose: async () => {},
+    };
+  } } };
+  const contributions = createExternalContributionFixtures('agent');
+  const plan = await createNativeAgentRuntimeSessionPlanFixture({
+    runtime, generationSignal: signal, ...contributions, lease: createLease('agent'), createSessionHostServiceOwners,
+    sessionInput: buildPluginSessionBindingInput({ credentials: { token: 'fixture-token', encryption: null }, directory: cwd, startedBy: 'daemon',
+      backendTarget: { kind: 'backend', backendId: 'agent' } }),
+    createInvocationServices: async () => await prepareRunnerDaemonPluginServices({ invocationId: 'open', signal,
+      local: createUnavailablePluginServices(), dispatch: async operation => {
+        const response = await h.dispatch(operation);
+        if (!response.ok) throw Object.assign(new Error(response.error.message), response.error);
+        if (response.result.kind !== 'plugin_services.result_v1') throw new Error('Missing daemon service result');
+        return decodeRunnerDaemonPluginServiceWireValueV1(response.result.value);
+      } }),
+    attestSessionOpen: async ({ phase, request, providerSessionId }) => {
+      expect(await h.dispatch({ kind: 'session.open.attest', requestId: randomUUID(), phase, request, providerSessionId })).toMatchObject({ ok: true });
+      if (phase === 'commit') attested.resolve();
+    },
+  });
+  const createRuntime = plan.config.createSessionRuntime;
+  if (!createRuntime) throw new Error('Expected the native runtime factory');
+  const session = createNativeSessionClientTestPort(sessionId);
+  const opened = await createRuntime({
+    directory: cwd, metadata: {}, machineId: 'machine', session,
+    transcriptSession: session, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+    getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
+  } as never);
+  // Opened now, and the start is over. The question came while it was still waiting.
+  const asked = answer === 'nobody' || answer === 'agreed earlier' ? [] : [false];
+  expect(tracked.agentRuntimeDaemonServiceSessionOpenAttestation).toBeDefined();
+  expect(openedWhenAsked).toEqual(asked);
+  await opened.operations.sendTurnPrompt('first', { localId: 'first', turnId: 'first' });
+  await Promise.all(launches);
+  expect(launches).toHaveLength(1);
+  expect(openedWhenAsked).toEqual(asked);
+  // Skip leaves out the steps, not the Project's own tools. Without any answer both stay out.
+  expect(existsSync(setupRan)).toBe(runs);
+  expect(h.nativeEffects() > 0).toBe(answer !== 'nobody');
+}

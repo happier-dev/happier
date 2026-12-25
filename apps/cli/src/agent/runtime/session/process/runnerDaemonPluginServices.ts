@@ -3052,6 +3052,16 @@ export async function prepareRunnerDaemonPluginServices(
             await dispatch<null>({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1',
                 ...requestBase(), phase: 'admit', agentLaunchKind: kind }, { signal });
         },
+        async prepareAgentProject(project, options) {
+            assertAvailable('exec');
+            await dispatch<null>({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...requestBase(), phase: 'project', agentLaunchKind: 'exec',
+                ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
+                ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
+                    selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),
+                project: { cwd: project.cwd, env: input.readLaunchEnvironment
+                    ? buildScopedProcessEnv({ baseEnv: input.readLaunchEnvironment(), explicitEnv: project.env }) : project.env },
+            }, options);
+        },
         async authorizeResolvedAgentNativeLaunch(launch, options, systemToolResolutionId) {
             assertAvailable('exec');
             const { stdin, release: _release, requiredFiles, launchEnvironmentKeys, hostPolicyEnvKeys, unsetEnvKeys, ...tuple } = launch;
