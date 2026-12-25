@@ -4,7 +4,11 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { registerVoiceVisualFeature } from './registerVoiceVisualFeature';
 
-const machineRpc = vi.hoisted(() => vi.fn());
+const { machineRpc, download } = vi.hoisted(() => ({ machineRpc: vi.fn(), download: vi.fn() }));
+vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/transfers/runtime/transferRuntime')>(),
+    downloadDaemonWorkspaceFileToDestination: download,
+}));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
     machineRpcWithServerScope: machineRpc,
@@ -32,31 +36,89 @@ async function mountedBrowser(access: 'see' | 'use') {
     return { feature, attempt, surface, selection };
 }
 
+async function mountBrowserControl(selection: Awaited<ReturnType<typeof mountedBrowser>>['selection']) {
+    const { browserSessionId, viewId, navigationGeneration } = selection.target;
+    const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
+    const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
+    const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+    const created = applyBrowserControlEvent(createBrowserControlState(), {
+        kind: 'sessionCreated', eventId: 'session-created', browserSessionId, profileId: 'profile', occurredAt: 1,
+    });
+    let state = applyBrowserControlEvent(created, {
+        kind: 'viewOpened', eventId: 'view-opened', browserSessionId, viewId, navigationGeneration, occurredAt: 2,
+        target: { kind: 'externalUrl', targetId: 'test-page', url: 'https://example.test/' }, platform: 'web',
+        adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
+            adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+        }),
+    });
+    const stopControl = registerBrowserRuntimeControlAdapter({ browserSessionId, managedAutomationMachineId: selection.machineId,
+        control: { readState: () => state, applyDispatchResult: () => {},
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } },
+    });
+    return {
+        stopControl,
+        readView: () => state.viewsById[viewId],
+        navigate() {
+            state = applyBrowserControlEvent(state, {
+                kind: 'navigationCommitted', browserSessionId, viewId, eventId: 'navigated', occurredAt: 4,
+                currentUrl: 'https://example.test/next', navigationGeneration: navigationGeneration + 1,
+            });
+        },
+    };
+}
+
 describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import.meta.url)))('mounted Browser Voice', () => {
+    it('retires a prepared picture when the same shared tab changes page', async () => {
+        const { feature, selection, attempt } = await mountedBrowser('see');
+        const { viewId, navigationGeneration } = selection.target;
+        const { stopControl, navigate, readView } = await mountBrowserControl(selection);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const previous = storage.getState();
+        const machine = createMachineFixture({ id: selection.machineId });
+        storage.setState({ machineRecordsByServerId: { ...previous.machineRecordsByServerId,
+            [scope.serverId]: { [machine.id]: { ...machine, metadata: { ...machine.metadata!, happyHomeDir: '/machine-home' } } },
+        } });
+        const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+        machineRpc.mockResolvedValueOnce({ protocolVersion: 1, result: BrowserContextItemV1Schema.parse({
+            v: 1, kind: 'browserScreenshot', contextId: 'screenshot', sourceViewId: viewId, sourceAdapterKind: 'chromiumSidecar',
+            fidelity: 'cdp', navigationGeneration, lifecycleState: 'available', redactionLevel: 'none', capturedAtMs: 3,
+            media: { mediaId: 'image', mediaKind: 'image', width: 1, height: 1, sizeBytes: bytes.length,
+                file: { sessionId: 'browser', storage: 'daemon', path: '/captures/page.png', mimeType: 'image/png', sha256: 'a'.repeat(64) } },
+            viewport: { width: 1, height: 1 },
+        }) });
+        download.mockImplementationOnce(async ({ destination }) => {
+            await destination.writeBytes(bytes);
+            await destination.close();
+            return { ok: true };
+        });
+        try {
+            const observation = await feature.prepareSharedSpokenTurn('what-is-on-this-page', 'Happier Voice', attempt.signal);
+            if (observation?.status !== 'sent') throw new Error(`Expected the picture, got ${JSON.stringify(observation)}`);
+            expect(observation.result.images).toEqual([{ kind: 'image', mimeType: 'image/png', bytes: new Uint8Array(bytes) }]);
+            expect(observation.result.source.isCurrent?.()).toBe(true);
+            navigate();
+            expect(readView()?.navigationGeneration).toBe(navigationGeneration + 1);
+            expect(observation.result.source.isCurrent?.()).toBe(false);
+            expect(machineRpc).toHaveBeenCalledOnce();
+            expect(download).toHaveBeenCalledOnce();
+        } finally {
+            stopControl();
+            attempt.abort();
+            storage.setState({ machineRecordsByServerId: previous.machineRecordsByServerId });
+            machineRpc.mockReset();
+            download.mockReset();
+        }
+    });
+
     it('never requests fresh Browser pixels while the shared view has a concealed draft', async () => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const { browserSessionId, viewId, navigationGeneration } = selection.target;
-        const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
-        const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
-        const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
         const { createBrowserContextAnnotationAdapter } = await import('@/sync/domains/browser/context/annotationAdapter');
         const { registerBrowserContextAnnotationAdapter } = await import('@/sync/domains/browser/context/runtimeAnnotationRegistry');
         const { startBrowserAnnotationDraft } = await import('@/sync/domains/browser/context/annotationDraft');
         const { createBrowserContextState } = await import('@/sync/domains/browser/context/state');
-        const created = applyBrowserControlEvent(createBrowserControlState(), {
-            kind: 'sessionCreated', eventId: 'session-created', browserSessionId, profileId: 'profile', occurredAt: 1,
-        });
-        const state = applyBrowserControlEvent(created, {
-            kind: 'viewOpened', eventId: 'view-opened', browserSessionId, viewId, navigationGeneration, occurredAt: 2,
-            target: { kind: 'externalUrl', targetId: 'test-page', url: 'https://example.test/' }, platform: 'web',
-            adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
-                adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
-            }),
-        });
-        const stopControl = registerBrowserRuntimeControlAdapter({ browserSessionId, managedAutomationMachineId: selection.machineId,
-            control: { readState: () => state, applyDispatchResult: () => {},
-                accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } },
-        });
+        const { stopControl, readView } = await mountBrowserControl(selection);
         const captured = BrowserContextItemV1Schema.parse({ v: 1, kind: 'browserScreenshot', contextId: 'screenshot',
             sourceViewId: viewId, sourceAdapterKind: 'chromiumSidecar', fidelity: 'cdp', navigationGeneration,
             lifecycleState: 'available', redactionLevel: 'none', capturedAtMs: 3,
@@ -67,7 +129,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             source: { uri: 'data:image/png;base64,CQ==', width: 1, height: 1, scale: 1 }, capture: captured.media, nowMs: 3,
         });
         const adapter = createBrowserContextAnnotationAdapter({
-            resolveBinding: () => ({ state: context, view: state.viewsById[viewId], browserContextEnabled: true,
+            resolveBinding: () => ({ state: context, view: readView(), browserContextEnabled: true,
                 contextCapabilities: { enabled: true, available: true, supportedContextKinds: ['browserAnnotation'],
                     supportedAdapterKinds: ['chromiumSidecar'], screenshot: { supported: true, requiresAttachmentUploads: true },
                     text: { maxSelectionChars: 20, maxSummaryChars: 20 }, disabledReasons: [], policyDeniedReasons: [] } }),

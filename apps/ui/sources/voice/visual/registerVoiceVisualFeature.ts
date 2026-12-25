@@ -158,7 +158,9 @@ function readSharedBrowserObservation(
 ): VoiceVisualMediaSource {
     const { accountScope, machineId, signal: shareSignal } = selection;
     const privateEntry = readPrivateEntryMediaSignal();
-    const isCurrent = () => !privateEntry.aborted && !shareSignal.aborted && !hasConcealedBrowserDraft(selection);
+    let isCapturedPageCurrent: (() => boolean) | undefined;
+    const isCurrent = () => !privateEntry.aborted && !shareSignal.aborted && !hasConcealedBrowserDraft(selection)
+        && (isCapturedPageCurrent?.() ?? true);
     return {
         label,
         signal: shareSignal,
@@ -176,6 +178,7 @@ function readSharedBrowserObservation(
             if (signal.aborted || !isCurrent() || !view) return null;
             // The page this shared tab shows now, and still shows when the picture is ready.
             const target = { browserSessionId, viewId, navigationGeneration: view.navigationGeneration };
+            isCapturedPageCurrent ??= () => readView()?.navigationGeneration === target.navigationGeneration;
             const { serverId } = accountScope;
             const state = storage.getState();
             const machine = state.machineRecordsByServerId?.[serverId]?.[machineId]
@@ -185,8 +188,7 @@ function readSharedBrowserObservation(
             });
             const outcome = await provider.captureViewport({ ...target, capturedAtMs: Date.now(),
                 adapterKind: view.adapterKind, browserTarget: view.target });
-            if (signal.aborted || !isCurrent() || readView()?.navigationGeneration !== target.navigationGeneration
-                || outcome.status !== 'captured') return null;
+            if (signal.aborted || !isCurrent() || outcome.status !== 'captured') return null;
             const prefix = 'data:image/png;base64,';
             const { uri } = outcome.source;
             if (!uri.startsWith(prefix)) return null;
