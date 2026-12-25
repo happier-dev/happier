@@ -121,6 +121,7 @@ export const SessionPullRequestWatchResultV1Schema: ProtocolComposableSchema<
 ]);
 
 export const SessionPullRequestWatchModeV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestWatchModeV1Schema.jsonSchema)();
+export const SessionPullRequestVisitorTextV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestVisitorTextV1Schema.jsonSchema)();
 export const SessionPullRequestFixAttemptLimitV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestFixAttemptLimitV1Schema.jsonSchema)();
 export const SessionPullRequestWatchPolicyV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestWatchPolicyV1Schema.jsonSchema)();
 export const SessionPullRequestFixSubjectV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestFixSubjectV1Schema.jsonSchema)();

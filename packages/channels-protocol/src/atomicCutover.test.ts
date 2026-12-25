@@ -13,24 +13,24 @@ describe('Channels public protocol atomic cutover', () => {
                     setup: {
                         required: true,
                         input: { kind: 'contributorDefined' },
-                        action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' },
+                        action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe' },
                     },
                     setupRemediation: {
                         required: false,
                         input: { kind: 'contributorDefined' },
-                        action: { surfaces: ['plugin', 'ui'], dangerLevel: 'writesRemote' },
+                        action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'writesRemote' },
                     },
                     connectionTest: {
                         required: true,
-                        action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' },
+                        action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe' },
                     },
                     endpointResolve: {
                         required: false,
-                        action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' },
+                        action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe' },
                     },
                     principalResolve: {
                         required: false,
-                        action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' },
+                        action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe' },
                     },
                     observationsPoll: {
                         required: false,
@@ -72,10 +72,15 @@ describe('Channels public protocol atomic cutover', () => {
             'deliveryReconcile',
             'endpointResolve',
             'messageDeliver',
+            'messageObservationSources',
+            'notificationDestinationSetup',
             'observationsPoll',
             'principalResolve',
+            'sessionStatus',
             'setup',
             'setupRemediation',
+            'webhookRegistration',
+            'webhookRemoval',
         ]);
         expect(declaredProtocol?.operations).not.toHaveProperty('webhookReceive');
 

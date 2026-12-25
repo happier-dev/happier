@@ -101,10 +101,12 @@ export const SessionPullRequestRelationWriteInputV1Schema = defineProtocolUnion(
   accountSessionPullRequestAttachV1,
   accountSessionPullRequestUnlinkV1,
 ]);
+export const SessionPullRequestRelationWriteInputV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestRelationWriteInputV1Schema.jsonSchema)();
 export const RetainedSessionPullRequestRelationV1Schema = defineProtocolObject({
   sessionId: SessionIdSchema, repositoryId: repositoryIdV1, pullRequest: ConversationPullRequestV1Schema,
   linkedAtMs: defineProtocolNumber({ integer: true, minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 }, { policy: 'closed' });
+export const RetainedSessionPullRequestRelationV1JsonSchema = /* @__PURE__ */ (() => RetainedSessionPullRequestRelationV1Schema.jsonSchema)();
 export const SessionPullRequestRelationsInputV1Schema = defineProtocolUnion([
   defineProtocolObject({ ...sessionPullRequestRelationFieldsV1, pullRequest: exactPullRequestV1 }, { policy: 'closed' }),
   defineProtocolObject({ ...sessionPullRequestRelationFieldsV1,
