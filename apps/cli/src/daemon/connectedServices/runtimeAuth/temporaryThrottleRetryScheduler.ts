@@ -408,7 +408,16 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       sessionId,
       intent,
       merge: (previous, next) => {
-        if (next.continuation?.recoveryKind !== 'capacity') return mergeTemporaryThrottleIntent(previous, next);
+        if (next.continuation?.recoveryKind !== 'capacity') {
+          // The Run's last retry was refused again and the provider named no time: each wait is longer than the last.
+          if (previous?.scope && previous.status === 'awaiting_outcome' && previous.issueFingerprint !== next.issueFingerprint
+            && previous.serviceId === next.serviceId && previous.profileId === next.profileId && previous.groupId === next.groupId
+            && next.resetAtMs === null && next.retryAfterMs === null) {
+            return { ...next, attemptCount: previous.attemptCount,
+              nextRetryAtMs: this.#scheduler.resolveNextRetryAtMs(previous.attemptCount) };
+          }
+          return mergeTemporaryThrottleIntent(previous, next);
+        }
         const sameSelection = previous?.continuation?.recoveryKind === 'capacity'
           && previous.serviceId === next.serviceId && previous.profileId === next.profileId && previous.groupId === next.groupId;
         // Older successful handoffs also wrote cancelled, without a failure streak.
@@ -531,7 +540,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     if (input.event !== 'assistant_message_end' || input.terminalStatus !== 'completed') return;
     await this.#scheduler.transact({ sessionId: input.sessionId, transaction: (current) => {
       const recoveryKind = current?.continuation?.recoveryKind;
-      const ended = current && (recoveryKind === 'capacity' || recoveryKind === 'usage_limit') && input.observedAtMs >= current.armedAtMs;
+      const ended = current && (current.scope || recoveryKind === 'capacity' || recoveryKind === 'usage_limit') && input.observedAtMs >= current.armedAtMs;
       return { intent: ended ? null : current, result: undefined };
     } });
   }

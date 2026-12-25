@@ -745,7 +745,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     }
 
     const waitBase = recovery.intent ?? checking;
-    const retryAtMs = recovery.nextRetryAtMs ?? this.#resolveNextRetryAtMs(nextAttemptCount);
+    const retryAtMs = recovery.nextRetryAtMs ?? this.resolveNextRetryAtMs(nextAttemptCount);
     const waiting = this.#markWaiting(waitBase, {
       nextRetryAtMs: retryAtMs,
       lastError: sanitizeLastError(recovery.lastError),
@@ -808,7 +808,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
         if (this.#disposed) throw error;
         logger.warn('[recovery] The result of a recovery could not be saved', { sessionId, error: readErrorMessage(error) });
         // Only the save is repeated: a second check could make the Session go on twice.
-        await new Promise<void>(resolve => this.#scheduleNotBefore({}, this.#resolveNextRetryAtMs(failures), resolve));
+        await new Promise<void>(resolve => this.#scheduleNotBefore({}, this.resolveNextRetryAtMs(failures), resolve));
       }
     }
     if (!settled) return false;
@@ -822,7 +822,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     return settled.applied;
   }
 
-  #resolveNextRetryAtMs(attemptCount: number): number {
+  resolveNextRetryAtMs(attemptCount: number): number {
     const delayMs = Math.min(
       this.#maxBackoffMs,
       this.#baseBackoffMs * (2 ** attemptCount),
@@ -891,7 +891,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
         // Nobody awaits a timer, so its failure must end here. The wait goes on, but not at once again.
         const current = this.#intentsBySessionId.get(sessionId);
         if (current && this.#awaitsWake(sessionId, current)) {
-          this.#scheduleTimerWake(sessionId, this.#resolveNextRetryAtMs(this.#getAttemptCount(current)));
+          this.#scheduleTimerWake(sessionId, this.resolveNextRetryAtMs(this.#getAttemptCount(current)));
         }
       });
     });

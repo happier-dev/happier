@@ -102,6 +102,32 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       await expect(resumed).resolves.toEqual({ status: 'resumed' });
     } finally { scheduler.dispose(); vi.useRealTimers(); }
   });
+  it('waits longer each time a Run is refused again until a turn completes, and keeps a time the provider named', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => Date.now(),
+      store: createMemoryStore().store, jitterMs: () => 0, resume: async () => ({ status: 'continued' }) });
+    let turn = 0;
+    const refused = async (timing: Readonly<{ profileId?: string; retryAfterMs?: number }> = {}) => {
+      const startedAtMs = Date.now();
+      let resumedAtMs: number | null = null;
+      const wait = scheduler.waitForRecovery({ scope: { kind: 'run', runId: 'child' }, serviceId: 'service',
+        profileId: timing.profileId ?? 'member', groupId: 'pool', issueFingerprint: 'temporary-throttle', retryAfterMs: timing.retryAfterMs ?? null,
+        continuation: { interruptedOriginId: `turn-${turn += 1}`, resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'temporary_throttle' },
+      }, new AbortController().signal).then(result => { resumedAtMs = Date.now(); return result; });
+      await vi.advanceTimersByTimeAsync(120_000);
+      await expect(wait).resolves.toEqual({ status: 'resumed' });
+      return resumedAtMs! - startedAtMs;
+    };
+    try {
+      expect([await refused(), await refused(), await refused(), await refused()]).toEqual([1_000, 2_000, 4_000, 8_000]);
+      expect(await refused({ retryAfterMs: 90_000 })).toBe(90_000);
+      expect(await refused({ profileId: 'other-member' })).toBe(1_000);
+      expect(await refused({ profileId: 'other-member' })).toBe(2_000);
+      await scheduler.recordTurnLifecycle({ sessionId: 'run:child', event: 'assistant_message_end', terminalStatus: 'completed', observedAtMs: Date.now() });
+      expect(await refused({ profileId: 'other-member' })).toBe(1_000);
+    } finally { scheduler.dispose(); vi.useRealTimers(); }
+  });
   it('publishes a Run continuation only after the shared scheduler settles its awaiting-outcome state', async () => {
     vi.useFakeTimers();
     const memory = createMemoryStore();
