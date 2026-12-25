@@ -177,8 +177,11 @@ it('names the refused tool of a Run that ended there, and says so without the na
     expect(presentExecutionRunFailureSummary(error).summary).toMatch(/read-only.*Write.*refused/i);
 });
 
-it.each(['execution_run_target_unavailable', 'execution_run_protocol_unsupported', 'invalid_output'] as const)(
-    'says why a Run failed (%s) in words, keeping the code out of the line', async (code) => {
+it.each([
+    ['execution_run_target_unavailable', /Machine/], ['execution_run_protocol_unsupported', /Machine/], ['invalid_output', /answer/],
+    ['execution_run_contribution_snapshot_unavailable', /stop the session.*send a message/],
+] as const)(
+    'says why a Run failed (%s) in words, keeping the code out of the line', async (code, words) => {
     for (const language of SUPPORTED_LANGUAGE_CODES) {
         await useLanguage(language);
         const { summary } = presentExecutionRunFailureSummary({ code });
@@ -186,7 +189,7 @@ it.each(['execution_run_target_unavailable', 'execution_run_protocol_unsupported
         expect(summary).not.toBe(t('runs.runDetails.failedWithoutCause'));
     }
     await useLanguage('en');
-    expect(presentExecutionRunFailureSummary({ code }).summary).toMatch(code === 'invalid_output' ? /answer/ : /Machine/);
+    expect(presentExecutionRunFailureSummary({ code }).summary).toMatch(words);
 });
 
 const ENGLISH_PREVIEW = SESSION_PREPARATION_FAILURE_PREVIEWS[KNOWN_CODE];

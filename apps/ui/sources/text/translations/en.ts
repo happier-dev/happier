@@ -10820,6 +10820,7 @@ const enSession = {
       machine_revoked_or_replaced: "This Machine was removed or replaced. Choose another Machine, then try again.",
       installation_mismatch: "Happier on this Machine was reinstalled after you picked it. Pick the Machine again, then try again.",
       setup_manage_required: "Setting up this Machine needs Manage access. Ask its owner for Manage access, then try again.",
+      execution_run_contribution_snapshot_unavailable: "This session couldn’t start background work. Try again. If it still fails, stop the session, then send a message to start it again.",
       execution_run_target_unavailable: "The Machine picked for this run wasn’t available. Check that it’s online, then try again.",
       invalid_output: "The agent’s answer couldn’t be read as a result. Try again, or choose another model.",
       controller_workspace_agent_unavailable: "This agent can’t work in a workspace from its controller yet. Choose “In the workspace” under your message and send again.",

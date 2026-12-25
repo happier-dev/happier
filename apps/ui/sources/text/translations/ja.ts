@@ -10449,6 +10449,7 @@ localTailscale: {
         machine_revoked_or_replaced: "このマシンは削除または置き換えられました。別のマシンを選んでから、もう一度お試しください。",
         installation_mismatch: "選んだ後にこのマシンの Happier が再インストールされました。もう一度選び直してから、お試しください。",
         setup_manage_required: "このマシンのセットアップには管理アクセスが必要です。所有者に依頼してから、もう一度お試しください。",
+        execution_run_contribution_snapshot_unavailable: "このセッションはバックグラウンド作業を開始できませんでした。もう一度お試しください。それでも失敗する場合は、セッションを停止し、メッセージを送信して再開してください。",
         execution_run_target_unavailable: "この実行に選ばれたマシンは利用できませんでした。オンラインか確認してから、もう一度お試しください。",
         invalid_output: "エージェントの回答を結果として読み取れませんでした。もう一度試すか、別のモデルを選んでください。",
         controller_workspace_agent_unavailable: "このエージェントはまだコントローラーからワークスペースで作業できません。メッセージの下で「ワークスペース内」を選んで、もう一度送信してください。",

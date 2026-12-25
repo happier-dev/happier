@@ -135,6 +135,13 @@ describe('side question failure line', () => {
     expect(presentSideQuestionFailure({ phase: 'failed', failure: lost })).toBe('This side question couldn’t be answered.');
     expect(presentSideQuestionRefusal({ ok: false, errorCode: lost.code, error: lost.code })).toBe('This side question couldn’t be answered.');
   });
+
+  it('says what helps when the session cannot start background work', () => {
+    const code = 'execution_run_contribution_snapshot_unavailable';
+    const refusal = presentSideQuestionRefusal({ ok: false, errorCode: code, error: 'Runner Agent binding immutable declaration source mismatch' });
+    expect(refusal).toMatch(/stop the session.*send a message/);
+    expect(presentSideQuestionFailure({ phase: 'failed', failure: { code } })).toBe(refusal);
+  });
 });
 
 describe('Continue as side chat', () => {

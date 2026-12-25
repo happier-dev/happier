@@ -9830,6 +9830,7 @@ export const zhHans: TranslationStructure = {
         machine_revoked_or_replaced: "这台机器已被移除或替换。请选择另一台机器，然后重试。",
         installation_mismatch: "选择这台机器后，其上的 Happier 已重新安装。请重新选择它，然后重试。",
         setup_manage_required: "设置这台机器需要管理权限。请向其所有者申请，然后重试。",
+        execution_run_contribution_snapshot_unavailable: "此会话无法启动后台工作。请重试。如果仍然失败，请停止会话，然后发送一条消息重新启动它。",
         execution_run_target_unavailable: "为此运行选择的机器不可用。请确认它在线，然后重试。",
         invalid_output: "无法将代理的回答读取为结果。请重试，或选择其他模型。",
         controller_workspace_agent_unavailable: "此代理暂时无法从其控制器在工作区中工作。请在消息下方选择“在工作区中”，然后重新发送。",

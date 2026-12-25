@@ -8528,6 +8528,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               machine_revoked_or_replaced: "這台機器已被移除或取代。請選擇另一台機器，然後重試。",
               installation_mismatch: "選擇這台機器後，其上的 Happier 已重新安裝。請重新選擇它，然後重試。",
               setup_manage_required: "設定這台機器需要管理權限。請向其擁有者申請，然後重試。",
+              execution_run_contribution_snapshot_unavailable: "此工作階段無法啟動背景工作。請重試。如果仍然失敗，請停止工作階段，然後傳送一則訊息重新啟動它。",
               execution_run_target_unavailable: "為此執行選擇的機器無法使用。請確認它在線上，然後重試。",
               invalid_output: "無法將代理的回答讀取為結果。請重試，或選擇其他模型。",
               controller_workspace_agent_unavailable: "此代理暫時無法從其控制器在工作區中工作。請在訊息下方選擇「在工作區中」，然後重新傳送。",

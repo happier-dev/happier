@@ -189,6 +189,8 @@ function resolveSessionStartupFailureCause(
     if (code === 'execution_run_target_unavailable' || code === 'execution_run_protocol_unsupported') {
         return t(`session.startFailure.cause.${code}`);
     }
+    // The Session's own process couldn't prepare the Run; stopping the Session and starting it again replaces that process.
+    if (code === 'execution_run_contribution_snapshot_unavailable') return t('session.startFailure.cause.execution_run_contribution_snapshot_unavailable');
     // The Agent answered, but the Run couldn't read a result from it; the code stays for Details.
     if (code === 'invalid_output') return t('session.startFailure.cause.invalid_output');
     if (code === EXECUTION_RUN_TOOL_REFUSED) return t('runs.runDetails.toolRefused');

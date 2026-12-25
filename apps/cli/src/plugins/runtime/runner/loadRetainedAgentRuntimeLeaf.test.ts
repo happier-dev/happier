@@ -840,6 +840,17 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
       })).resolves.toMatchObject({
         rootPath: join(versionARoot, ...packageSegments),
       });
+
+      // A Session that outlives a daemon update starts Runs with the newer version's plugins.
+      await expect(resolveRetainedBundledPluginRoot({
+        pluginId: 'happier.agent.antigravity',
+        custody: { ...custody, packagedRuntime: { ...custody.packagedRuntime, versionRootId: 'version-b' } },
+        moduleUrl: pathToFileURL(join(versionARoot, 'package-dist', 'chunk.js')).href,
+        processEnv,
+      })).resolves.toMatchObject({
+        rootPath: join(versionBRoot, ...packageSegments),
+        cacheIdentity: 'cli_version_root:version-b',
+      });
     } finally {
       await rm(homeDir, { recursive: true, force: true });
     }
