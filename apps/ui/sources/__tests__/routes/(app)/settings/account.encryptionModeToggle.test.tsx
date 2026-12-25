@@ -396,6 +396,56 @@ describe('Settings → Account (encryption mode toggle)', () => {
         }
     });
 
+    it.each([
+        ['an unencrypted Account where both modes are allowed', 'plain', 'optional', true],
+        ['an encrypted Account where turning it off is not allowed', 'e2ee', 'optional', false],
+        ['an unencrypted Account on a Home without encryption', 'plain', 'plaintext_only', false],
+    ] as const)('with Account opt-out off, decides the switch for %s', async (_name, mode, storagePolicy, offered) => {
+        useFeatureEnabledMock.mockReturnValue(false);
+        useAuthMock.mockReturnValue({
+            isAuthenticated: true,
+            credentials: { token: `t-${storagePolicy}-${mode}` },
+            logout: vi.fn(),
+            login: vi.fn(),
+        });
+        storage.getState().applyProfile({ ...profileDefaults, id: 'account-1', linkedProviders: [], username: null });
+        // This device asking for encryption never stands in the way of turning it on.
+        storage.getState().applySettingsLocal({ clientEncryptionRequirementLocalV1: 'require_e2ee' });
+        const features = createAccountFeaturesResponse({ encryptionPlaintextStorageEnabled: true, encryptionAccountOptOutEnabled: false });
+        features.capabilities.encryption.storagePolicy = storagePolicy;
+        const modeReads: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = getRequestUrl(input);
+            const method = (init?.method ?? 'GET').toUpperCase();
+            if (url.endsWith('/health') || url.endsWith('/v1/auth/ping')) return createReachabilityProbeResponse();
+            if (isFeaturesRequest(url)) return Response.json(features);
+            if (url.endsWith('/v1/account/encryption') && method === 'GET') {
+                modeReads.push(url);
+                return Response.json({ mode, updatedAt: 1 });
+            }
+            throw new Error(`Unexpected fetch: ${url} (${method})`);
+        }) as unknown as typeof fetch);
+        const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        resetServerFeaturesClientForTests();
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features } });
+
+        const { AccountEncryptionSettingsSection: AccountScreen } = await import('@/components/settings/account/AccountEncryptionSettingsSection');
+        let screen: Awaited<ReturnType<typeof renderSettingsView>> | undefined;
+        try {
+            screen = await renderSettingsView(<AccountScreen />);
+            await vi.waitFor(() => expect(modeReads.length).toBeGreaterThan(0));
+            await act(async () => {});
+            if (offered) await vi.waitFor(() => expect(findEncryptionModeSwitch(screen!)?.props).toMatchObject({ value: false, disabled: false }));
+            else expect(findEncryptionModeSwitches(screen)).toHaveLength(0);
+            // Requiring encryption is about not falling back, which this Home doesn't offer.
+            expect(findClientEncryptionRequirementSwitch(screen)).toBeNull();
+        } finally {
+            await screen?.unmount();
+            storage.getState().applySettingsLocal({ clientEncryptionRequirementLocalV1: 'follow_account' });
+            resetServerFeaturesClientForTests();
+        }
+    });
+
     it('keeps Account encryption enabled while this client requires E2EE', async () => {
         useFeatureEnabledMock.mockImplementation((featureId: string) => featureId === 'encryption.accountOptOut');
         useAuthMock.mockReturnValue({

@@ -14,11 +14,11 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { Profile } from '@/sync/domains/profiles/profile';
 import { t } from '@/text';
 
 import { ACCOUNT_SETTINGS } from './accountSettings';
+import { useCanChangeAccountEncryptionMode } from './useCanChangeAccountEncryptionMode';
 import type { AccountSecurityProjectionState } from './useAccountSecurityProjection';
 import { describeHomeRecoveryKey } from './useRecoveryKeyDisclosure';
 import { ACCOUNT_SECURITY_EMAIL_PASSWORD_CONNECT_INTENT } from './openAccountSecurityForHome';
@@ -52,9 +52,9 @@ export const AccountSignInSecuritySection = React.memo(function AccountSignInSec
 }>) {
     const router = useRouter();
     const { theme } = useUnistyles();
-    const encryptionControlsEnabled = useFeatureEnabled('encryption.accountOptOut');
     const [moreExpanded, setMoreExpanded] = React.useState(false);
     const projection = props.security.kind === 'ready' ? props.security.projection : null;
+    const { canChange: encryptionControlsEnabled } = useCanChangeAccountEncryptionMode(projection?.encryptionMode ?? null);
     const recoveryKey = describeHomeRecoveryKey(projection, props.credentials);
     const rowMetrics = usePageRowMetrics();
     const emailPasswordFacts = describeEmailPassword(props.security);

@@ -142,18 +142,22 @@ export function readBuiltInSettingsPermissionChangingV1(input: unknown, kind: 'w
 
 export const BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1 = { uiConfirmation: 'direct' } as const;
 
-export function isAccountEncryptionDowngradeSettingsInvocationV1(input: unknown): boolean {
+/** The mode a settings invocation would convert the Account to; null for every other invocation. */
+export function readAccountEncryptionConversionTargetV1(input: unknown): 'plain' | 'e2ee' | null {
   const parsed = SettingsDeclarationActionInputSchemasV1['settings.invoke'].safeParse(input);
   return parsed.success && readBuiltInSettingDeclarationV1(parsed.data.anchor)?.anchor === 'account.encryptionMode'
-    && parsed.data.input?.kind === 'account_encryption_mode_convert' && parsed.data.input.toMode === 'plain';
+    && parsed.data.input?.kind === 'account_encryption_mode_convert' ? parsed.data.input.toMode : null;
+}
+
+export function isAccountEncryptionDowngradeSettingsInvocationV1(input: unknown): boolean {
+  return readAccountEncryptionConversionTargetV1(input) === 'plain';
 }
 
 /** Both conversion directions name themselves and state their consequence here; presenters only resolve the keys. */
 export function readAccountEncryptionConversionApprovalCopyV1(input: unknown) {
-  const parsed = SettingsDeclarationActionInputSchemasV1['settings.invoke'].safeParse(input);
-  if (!parsed.success || readBuiltInSettingDeclarationV1(parsed.data.anchor)?.anchor !== 'account.encryptionMode'
-    || parsed.data.input?.kind !== 'account_encryption_mode_convert') return null;
-  if (parsed.data.input.toMode === 'e2ee') {
+  const toMode = readAccountEncryptionConversionTargetV1(input);
+  if (!toMode) return null;
+  if (toMode === 'e2ee') {
     return {
       titleKey: 'settingsAccount.enableEncryptionConfirmTitle',
       summaryKey: 'settingsAccount.enableEncryptionConfirmSummary',

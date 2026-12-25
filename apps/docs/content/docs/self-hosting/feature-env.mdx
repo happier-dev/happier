@@ -149,7 +149,7 @@ Grouped by feature family.
 
 | Variable | Kind | Type | Default | Applies | Set from | Description |
 | --- | --- | --- | --- | --- | --- | --- |
-| `HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT` | Setting | boolean | `false` | Live | Home settings or env | Let an account opt out of end-to-end encryption when storage policy allows it. |
+| `HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT` | Setting | boolean | `false` | Live | Home settings or env | Let an account turn end-to-end encryption off when storage policy is `optional`. Turning it on doesn’t need this. |
 | `HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE` | Setting | one of `e2ee`, `plain` | `e2ee` | Live | Home settings or env | Encryption mode of new accounts. Exact lower-case values. |
 | `HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST` | Setting | one of `none`, `server_sealed` | `server_sealed` | Live | Home settings or env | How plain accounts’ artifacts are stored at rest. |
 | `HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST` | Setting | one of `none`, `server_sealed` | `server_sealed` | Live | Home settings or env | How plain accounts’ credentials are stored at rest. |

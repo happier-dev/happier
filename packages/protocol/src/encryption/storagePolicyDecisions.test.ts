@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  canChangeAccountEncryptionMode,
   isSessionEncryptionModeAllowedByStoragePolicy,
   isStoredContentKindAllowedForSessionByStoragePolicy,
   resolveEffectiveDefaultAccountEncryptionMode,
@@ -34,6 +35,22 @@ describe('storagePolicyDecisions', () => {
     expect(isStoredContentKindAllowedForSessionByStoragePolicy('optional', 'e2ee', 'plain')).toBe(false);
     expect(isStoredContentKindAllowedForSessionByStoragePolicy('optional', 'plain', 'plain')).toBe(true);
     expect(isStoredContentKindAllowedForSessionByStoragePolicy('optional', 'plain', 'encrypted')).toBe(false);
+  });
+
+  it.each([
+    // An unencrypted Account may turn encryption on wherever both modes are allowed; off again needs the opt-out.
+    ['optional', false, 'plain', true],
+    ['optional', false, 'e2ee', false],
+    ['optional', true, 'plain', true],
+    ['optional', true, 'e2ee', true],
+    ['plaintext_only', false, 'plain', false],
+    ['required_e2ee', false, 'e2ee', false],
+    ['required_e2ee', false, 'plain', false],
+    // Until the Home or the Account has answered, nothing is offered on a guess.
+    ['optional', false, null, false],
+    [null, false, 'plain', false],
+  ] as const)('on a %s Home with opt-out %s, an Account in mode %s can change its mode: %s', (storagePolicy, accountOptOut, mode, expected) => {
+    expect(canChangeAccountEncryptionMode({ storagePolicy, accountOptOut, mode })).toBe(expected);
   });
 
   it('maps session encryption modes to stored content kinds', () => {

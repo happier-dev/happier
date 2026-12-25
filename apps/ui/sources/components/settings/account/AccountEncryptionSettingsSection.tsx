@@ -16,10 +16,10 @@ import { ACCOUNT_SETTINGS } from './accountSettings';
 import { Switch } from '@/components/ui/forms/Switch';
 import { HappyError } from '@/utils/errors/errors';
 import { holdsAccountE2eeMaterial, homeAccountCredentialScope, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { AccountEncryptionCurrentnessReadinessError, fetchAccountEncryptionMode, getAccountEncryptionModeScopeKey } from '@/sync/api/account/apiAccountEncryptionMode';
 import { useAccountEncryptionModeRevision } from './useAccountEncryptionMode';
+import { useCanChangeAccountEncryptionMode } from './useCanChangeAccountEncryptionMode';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { AccountEncryptionMigrateInvalidParamsReasonSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { retryPendingAccountEncryptionFirstKeyExternalAuth } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
@@ -74,7 +74,6 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
     const clientEncryptionRequirement = useSetting('clientEncryptionRequirementV1');
     const clientEncryptionRequirementLocal = useSetting('clientEncryptionRequirementLocalV1');
     const { setSetting } = useSettingActionFeedback();
-    const encryptionAccountOptOutEnabled = useFeatureEnabled('encryption.accountOptOut');
     const activeServer = useActiveServerSnapshot();
     const accountEncryptionModeRevision = useAccountEncryptionModeRevision(activeServer.serverId);
     // The presentation follows the Account, Home and key material. Reclassifying
@@ -109,6 +108,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
     const accountEncryptionMode = accountEncryptionPresentationIsCurrent
         ? accountEncryptionPresentation.mode
         : null;
+    const { canChange: canChangeEncryptionMode, accountOptOut } = useCanChangeAccountEncryptionMode(accountEncryptionMode);
     const accountEncryptionRecoveryRequired =
         accountEncryptionPresentationIsCurrent
         && accountEncryptionPresentation.recoveryRequired;
@@ -343,7 +343,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
 
     return (<>
                 {/* Analytics Section */}
-                {encryptionAccountOptOutEnabled && (
+                {canChangeEncryptionMode && (
                     <ItemGroup title={t('terminal.encryption')}>
                         <SettingRow
                             testID="settings-account-encryption-mode"
@@ -359,7 +359,8 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                     disabled={
                                         accountEncryptionModeLoading ||
                                         accountEncryptionModeSaving ||
-                                        effectiveClientEncryptionRequirement === 'require_e2ee' ||
+                                        // Requiring encryption here only stands in the way of turning it off.
+                                        (effectiveClientEncryptionRequirement === 'require_e2ee' && accountEncryptionMode === 'e2ee') ||
                                         !auth.credentials ||
                                         accountEncryptionMode == null
                                     }
@@ -471,7 +472,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                             showChevron={false}
                         />
                         {cloudComputers.state && cloudComputersBeforeEncryptionRows(cloudComputers.state, theme.colors.state.warning.foreground)}
-                        <SettingRow
+                        {accountOptOut && <SettingRow
                             setting={ACCOUNT_SETTINGS.settings.requireE2ee}
                             rightElement={
                                 <Switch
@@ -495,7 +496,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                 />
                             }
                             showChevron={false}
-                        />
+                        />}
                         {keepEncryptionKeyRow}
                         {accountEncryptionMode === 'plain' && auth.credentials && !isTokenOnlyAuthCredentials(auth.credentials) && (
                             <>
@@ -522,7 +523,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                         )}
                     </ItemGroup>
                 )}
-                {!encryptionAccountOptOutEnabled && keepEncryptionKeyRow && (
+                {!canChangeEncryptionMode && keepEncryptionKeyRow && (
                     <ItemGroup title={t('terminal.encryption')}>{keepEncryptionKeyRow}</ItemGroup>
                 )}
                 {accountEncryptionRecoveryRequired && (

@@ -100,13 +100,14 @@ import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { forgetHistoricalEncryptionKey } from '@/sync/ops/account/forgetHistoricalEncryptionKey';
 import { AccountEncryptionModeChangedError, convertAccountEncryptionMode } from '@/sync/ops/account/convertAccountEncryptionMode';
 import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE, canChangeAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { AccountSettingsHistoryRestoreInvalidError, restoreAccountSettingsFromHistorySnapshot } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import type { SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
 import type { SettingsDeclarationOperationInputV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
-import { isAccountEncryptionDowngradeSettingsInvocationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { isAccountEncryptionDowngradeSettingsInvocationV1, readAccountEncryptionConversionTargetV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { recoverHistoricalAutomationTemplates } from '@/sync/ops/account/recoverHistoricalAutomationTemplates';
 import { startAgentSignInRpc, checkAgentSignInRpc } from '@/agents/machineAgents/signIn/api';
 import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerMap } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -655,6 +656,16 @@ export function projectRetiredSessionBoardActionFailure(input: Readonly<{
 }
 
   type OpenSessionOptions = Readonly<{ serverId?: string | null; query?: Readonly<Record<string, string>> }>;
+
+function canChangeAccountEncryptionModeOnHome(
+  { snapshot, settings, mode }: Pick<Parameters<typeof resolveRuntimeFeatureDecisionFromSnapshot>[0], 'snapshot' | 'settings'> & Readonly<{ mode: 'plain' | 'e2ee' }>,
+): boolean {
+  return canChangeAccountEncryptionMode({
+    storagePolicy: snapshot.status === 'ready' ? snapshot.features.capabilities.encryption.storagePolicy : null,
+    accountOptOut: resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'encryption.accountOptOut', settings, snapshot })?.state === 'enabled',
+    mode,
+  });
+}
 
 function projectSessionModelTransitionFailure(transition: Extract<SessionModelTransitionResultV1, { ok: false }>) {
   return {
@@ -2166,6 +2177,12 @@ function deferActionPort<T>(create: () => T): () => T {
           return { ...defaultPreview, accountEncryptionNotice: ROTATED_E2EE_REENABLE_UNAVAILABLE };
         }
       }
+      if (actionId === 'settings.invoke' && accountContext && readAccountEncryptionConversionTargetV1(input) === 'e2ee') {
+        const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
+        if (snapshot.status === 'ready' && !canChangeAccountEncryptionModeOnHome({ snapshot, settings: readAccountSettingsSnapshot(), mode: 'e2ee' })) {
+          return { ...defaultPreview, accountEncryptionNotice: ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE };
+        }
+      }
       if (actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1) {
         const projectSourceTeamMove = readProjectSourceTeamMove();
         if (projectSourceTeamMove) return projectSourceTeamMove.buildApprovalPreview(input, context, defaultPreview);
@@ -2681,6 +2698,9 @@ function deferActionPort<T>(create: () => T): () => T {
                     const settings = await accountContext.readSettings();
                     assertUiAccountEncryptionModeAllowed({ mode: toMode, syncedSettings: settings, localSettings: settings });
                     const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
+                    if (toMode !== accountMode && !canChangeAccountEncryptionModeOnHome({ snapshot, settings, mode: accountMode })) {
+                      throw new HappyError(toMode === 'plain' ? t('settingsAccount.encryptionStaysOnHere') : 'feature_disabled', false, { code: 'feature_disabled' });
+                    }
                     return { sessionDraftSyncEnabled: resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'sessions.drafts', settings, snapshot })?.state === 'enabled' };
                   },
                   persistCredentials: async (...args) => {

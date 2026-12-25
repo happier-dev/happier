@@ -822,7 +822,7 @@ export const FEATURE_READER_DEFAULTS = {
         ...OFF,
         ...POLICY,
         featureId: 'encryption.accountOptOut',
-        description: 'Let an account opt out of end-to-end encryption when storage policy allows it.',
+        description: 'Let an account turn end-to-end encryption off when storage policy is `optional`. Turning it on doesn’t need this.',
     },
     encryptionDefaultAccountMode: {
         type: 'enum',

@@ -8,7 +8,6 @@ export const ACCOUNT_SETTINGS = defineSettingsPage({
     sections: {
         encryption: {
             titleKey: 'terminal.encryption',
-            featureId: 'encryption.accountOptOut',
             settings: {
                 encryptionMode: {
                     operation: { kind: 'invoke', requiresHumanInteraction: false, requiresApproval: true,

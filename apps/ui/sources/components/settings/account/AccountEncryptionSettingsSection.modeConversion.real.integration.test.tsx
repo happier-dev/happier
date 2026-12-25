@@ -119,6 +119,7 @@ const { fetchAndApplyProfile } = await import('@/sync/engine/account/syncAccount
 const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { ROTATED_E2EE_REENABLE_UNAVAILABLE } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
+const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
 const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { t } = await import('@/text');
@@ -1169,6 +1170,46 @@ it('turns encryption on from Settings for an Account created Plain on a Home tha
                 mode: 'e2ee', signedXWingRecipient: expect.any(Object), accountScopedWriteV2At: expect.any(Number) });
         });
     }, 'plain-created');
+});
+
+it('lets a Plain Account turn encryption on where turning it off is not allowed, says so first, and refuses the way back', async () => {
+    const optOut = process.env.HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT;
+    process.env.HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT = '0';
+    deleteServerFeaturesSnapshot();
+    try {
+        await withCurrentAccount(async fixture => {
+            const { accountId } = fixture.scope;
+            const mode = async () => (await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } })).encryptionMode;
+            await withEncryptionSettings(fixture, async (toggle, _alert, screen) => {
+                await toggle(true, { inspectReview: summary => {
+                    expect(summary).toContain('settingsAccount.encryptionStaysOnHere');
+                    expect(migrations).toEqual([]);
+                } });
+                expect(migrations).toEqual([200]);
+                expect(await mode()).toBe('e2ee');
+                // The switch leaves with the only change it could make.
+                await vi.waitFor(() => expect(screen.findAllByTestId('settings-account-encryption-mode-switch')).toHaveLength(0));
+            });
+        }, 'plain-created');
+        migrations.length = 0;
+        await withCurrentAccount(async fixture => {
+            const { accountId, serverId } = fixture.scope;
+            await withEncryptionSettings(fixture, async (_toggle, _alert, screen) => {
+                expect(screen.findAllByTestId('settings-account-encryption-mode-switch')).toHaveLength(0);
+                const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async () => true });
+                expect(await executor.execute('settings.invoke', { anchor: 'account.encryptionMode',
+                    input: { kind: 'account_encryption_mode_convert', toMode: 'plain' } },
+                { serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }))
+                    .toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'feature_disabled' } });
+            });
+            expect(migrations).toEqual([]);
+            expect((await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } })).encryptionMode).toBe('e2ee');
+        });
+    } finally {
+        if (optOut === undefined) delete process.env.HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT;
+        else process.env.HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT = optOut;
+        deleteServerFeaturesSnapshot();
+    }
 });
 
 /** A readable Account and one computer its Home provides, with the page open. The Home's worker, which deletes it at the provider, is `settle`. */

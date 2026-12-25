@@ -3459,6 +3459,7 @@ const ca: Copy = {
     enableEncryptionConfirmSummary: "El contingut del teu compte es xifrarà. Desa la clau de recuperació per obrir el contingut xifrat en un altre dispositiu. Torna a aparellar els ordinadors que vas aparellar mentre el xifratge estava desactivat.",
     enableEncryptionRecoveryKeyRequired: "Introdueix la clau de recuperació per activar el xifratge d’extrem a extrem. La clau es queda en aquest dispositiu.",
     rotatedE2eeReenableUnavailable: "Encara no pots tornar a activar el xifrat d’extrem a extrem en aquest compte.",
+    encryptionStaysOnHere: "Aquesta Home no et permet tornar a desactivar el xifratge.",
     encryptionUpdateRequired: "Actualitza Happier en aquest dispositiu i torna a activar el xifratge d’extrem a extrem.",
     encryptionSetupRequiredForSharedReaders: "El xifrat d’extrem a extrem està activat. Algunes persones han de completar la configuració del xifrat abans de poder obrir el contingut compartit.",
     encryptionConversionLinksRetained: "No s’ha canviat el xifrat. Revoca els enllaços als controls de compartició de cada artefacte i torna-ho a provar. El contingut no ha canviat. Crea enllaços nous després de la conversió.",

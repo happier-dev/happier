@@ -23,6 +23,7 @@ const { AccountSignInSecuritySection } = await import('./AccountSignInSecuritySe
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { useAuthEntryOptions } = await import('@/components/account/auth/useAuthEntryOptions');
 const { storage } = await import('@/sync/domains/state/storage');
+const { t } = await import('@/text');
 
 const endpoint = 'https://account-entry.example.test';
 const entryPath = '/v1/auth/entry';
@@ -177,4 +178,42 @@ it('asks as the signed Account, replacing only the reserved connection row befor
         .toEqual([null, credentials.token, credentials.token, null]));
     expect(signedOut.findByTestId(githubConnect)).toBeNull();
     await signedOut.unmount();
+});
+
+it.each([['plain', true], ['e2ee', false]] as const)('with Account opt-out off, leads a %s Account to the encryption switch: %s', async (mode, leads) => {
+    const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
+    const serverId = await homes.addHome({
+        name: 'Studio', serverUrl: endpoint, serverIdentityId: 'srv_account_entry',
+        accountId: 'account-a', credentials, currentAccount: true, accountEncryptionMode: mode,
+    });
+    const features = createRootLayoutFeaturesResponse({
+        features: { encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: false } } },
+        capabilities: { encryption: { storagePolicy: 'optional' } },
+    });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    homes.answer(serverId, `POST ${entryPath}`, { body: homeEntry(true) });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features } });
+    const screen = await renderScreen(
+        <InjectedAuthProvider credentials={credentials}>
+            <AccountSignInSecuritySection
+                homeName="Studio" credentials={credentials}
+                security={{ kind: 'ready', projection: AccountSecurityGetResponseV1Schema.parse({
+                    v: 1, encryptionMode: mode, nativeEmail: null, password: { status: 'not_enrolled', revision: null },
+                }) }}
+                profile={storage.getState().profile} applyProfile={storage.getState().applyProfile}
+            />
+        </InjectedAuthProvider>,
+    );
+    try {
+        const [header] = screen.tree.root.findAll(node => node.props.title === t('settingsAccount.moreSecurity')
+            && typeof node.props.onPress === 'function');
+        await act(async () => { header?.props.onPress(); });
+        await vi.waitFor(() => expect(screen.findByTestId('settings-account-encryption')).not.toBeNull());
+        await flushHookEffects();
+        expect(typeof screen.findByTestId('settings-account-encryption')?.props.onPress).toBe(leads ? 'function' : 'undefined');
+    } finally {
+        await screen.unmount();
+    }
 });

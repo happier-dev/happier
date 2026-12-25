@@ -207,7 +207,7 @@ HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS=github
 HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION=1
 ```
 
-To allow users to switch existing accounts (`e2ee ↔ plain`) when storage policy is `optional`, also set `HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT=1`.
+When storage policy is `optional`, people with an unencrypted account can always turn encryption on. To also let people turn it off, set `HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT=1`.
 
 ## Upgrade guidance
 

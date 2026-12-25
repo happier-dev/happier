@@ -48,7 +48,7 @@ Default E2EE server:
 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=required_e2ee
 ```
 
-Allow plaintext storage (opt-in per account):
+Allow plaintext storage, and let each account turn encryption off:
 
 ```bash
 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional
@@ -63,7 +63,7 @@ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=plaintext_only
 
 ## Account encryption mode
 
-When the server policy is `optional` and account opt-out is enabled, the UI exposes an account-level toggle:
+When the server policy is `optional`, an unencrypted account can always turn end-to-end encryption on in **Settings → Account → Sign-in & security**. Turning it off again also needs `HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT=1`; without it, the app says so before you turn encryption on, and an encrypted account sees no toggle. The two modes are:
 
 - `e2ee`: new sessions default to encrypted storage.
 - `plain`: new sessions default to plaintext storage.
@@ -170,7 +170,7 @@ If you store plaintext session content on the server, treat it as sensitive appl
 
 - **Restored settings, credentials, or Artifacts are unreadable:** restore the original storage keyring and `HANDY_MASTER_SECRET` alongside the database. Legacy rows still use the master secret; key-ID rows use their matching storage key.
 - **Older clients fail to create sessions or send messages:** the server policy is set to `plaintext_only`, which rejects encrypted writes. Switch to `optional` until all clients are updated.
-- **Account encryption toggle does not appear in the app:** verify both `HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional` and `HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT=1` are set on the server.
+- **Account encryption toggle does not appear in the app:** verify `HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional` is set on the server. An account that is already encrypted sees the toggle only with `HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT=1` as well.
 
 ## Related
 

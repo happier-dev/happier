@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
@@ -285,6 +286,19 @@ describe('the shared Action approval presentation owner', () => {
         // Turning it on is not this operation.
         expect(presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation',
             actionArgs: { ...actionArgs, input: { ...actionArgs.input, toMode: 'e2ee' } } }).title).not.toBe(name);
+    });
+    it.each(['en', 'fr'] as const)('says before turning encryption on when this Home will not let it be turned off (%s)', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const actionArgs = { anchor: 'account.encryptionMode', input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' } };
+        const limit = t('settingsAccount.encryptionStaysOnHere');
+        const confirmation = presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation', actionArgs });
+        expect(confirmation.summary).not.toContain(limit);
+        const preview = { summary: confirmation.summary, accountEncryptionNotice: ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE };
+        for (const summary of [
+            presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation', actionArgs, preview }).summary,
+            readApprovalPreviewSummary(preview, { actionId: 'settings.invoke', actionArgs }),
+        ]) expect(summary).toBe(`${confirmation.summary}\n\n${limit}`);
     });
     it.each(['en', 'fr'] as const)('discloses retained HTML copy network access and exact origins in %s', async language => {
         await preloadTranslations(language);

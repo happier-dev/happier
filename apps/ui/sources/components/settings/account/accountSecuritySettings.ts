@@ -3,8 +3,8 @@ import { accountNotificationStorageBinding } from '@/components/settings/notific
 
 /**
  * Sign-in & security's searchable settings. Rows render their labels from these declarations.
- * The encryption controls are not declared: they render only behind `encryption.accountOptOut`, and a
- * page-level declaration cannot follow that gate, so search would offer rows that are not there.
+ * The encryption controls are not declared: they render only while the Account can change its mode on this
+ * Home (`canChangeAccountEncryptionMode`), and a page-level declaration cannot follow that decision, so search would offer rows that are not there.
  */
 export const ACCOUNT_SECURITY_SETTINGS = defineSettingsPage({
     pageId: 'accountSecurity',

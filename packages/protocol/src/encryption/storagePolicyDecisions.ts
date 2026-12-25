@@ -30,6 +30,21 @@ export function isSessionEncryptionModeAllowedByStoragePolicy(
   return true;
 }
 
+/** A review notice: once this Account is encrypted, its Home doesn't let it be turned off again. */
+export const ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE = 'account_encryption_opt_out_unavailable';
+
+/**
+ * Whether an Account may change its encryption mode on its Home. Turning encryption off needs the Home's opt-out,
+ * which exists only where both modes are allowed; turning it on needs no more than that both are allowed.
+ */
+export function canChangeAccountEncryptionMode(params: Readonly<{
+  storagePolicy: EncryptionStoragePolicy | null;
+  accountOptOut: boolean;
+  mode: AccountEncryptionMode | null;
+}>): boolean {
+  return params.accountOptOut || (params.storagePolicy === 'optional' && params.mode === 'plain');
+}
+
 export function isStoredContentKindAllowedForSessionByStoragePolicy(
   storagePolicy: EncryptionStoragePolicy,
   sessionEncryptionMode: SessionEncryptionMode,
