@@ -15,10 +15,12 @@ import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import * as base64 from '../../crypto/base64.js';
 import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
-import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { sealEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '../../account/encryptionKeyFingerprintV1.js';
 import type { AvailableAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
-import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from '../../workflows/workflowRunDataKeyV1.js';
+import {
+  admitHeldWorkflowRunEncryptionV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, type WorkflowRunAccountEncryptionV1,
+} from '../../workflows/workflowRunDataKeyV1.js';
 
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocumentV1.js';
@@ -28,7 +30,8 @@ import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRu
 import { sealWorkflowRunAcceptedEnvelopesV1, projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
-import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
+import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../../account/settings/sessionAgentStartAllowListsV1.js';
 import { createWorkflowAccountRunActionOwner, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions } from './workflowDefinitions.js';
@@ -449,6 +452,98 @@ function storedRootInvocation(snapshot: ReturnType<typeof runSnapshot>, workspac
 }
 
 describe('shared Account workflow run owner', () => {
+  it.each([
+    { mode: 'plain', computer: 'own' },
+    { mode: 'e2ee', computer: 'own' },
+    { mode: 'e2ee', computer: 'shared' },
+  ] as const)('Run again anyway after a CI event on a $computer computer with a $mode Account', async ({ mode, computer }) => {
+    const { prepareWorkflowRunStartV1 } = await import('../../workflows/workflowStartPreparationV1.js');
+    const { encryption, census } = await currentRunAccountFixture(mode);
+    const originalKey = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
+    const originalKeyEnvelope = originalKey.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    const event = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-completed-v1' };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, defaults: {}, blocks: [
+        { kind: 'code', id: 'check-ci', code: 'return input;', input: [
+          { kind: 'trigger_event', event, path: ['checks', 'pullRequestNumber'] },
+          { kind: 'trigger_event', event, path: ['checks', 'headSha'] },
+        ] },
+      ] },
+      effects: { resolveTargetAvailability: async () => true },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('unexpected_leaf_admission'); },
+        eventOccurrence: { event, payload: { checks: { pullRequestNumber: 42, headSha: 'a'.repeat(40), state: 'failed' } } } },
+    });
+    if (!accepted.ok) throw new Error(`trigger_fixture_failed:${accepted.error.code}`);
+    const original = runSnapshot();
+    original.run.state = 'skipped';
+    original.keyCensus = { ...census, dataEncryptionKey: originalKeyEnvelope, callerDataEncryptionKey: originalKeyEnvelope };
+    original.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...originalKey.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
+      acceptedSnapshot: accepted.snapshot,
+    }));
+
+    const replayRunId = '22222222-2222-4222-8222-222222222222';
+    let runEncryption: WorkflowRunAccountEncryptionV1 = encryption;
+    if (computer === 'shared') {
+      const contentRoot = 'material' in encryption ? encryption.material.material.contentRoot : undefined;
+      if (!contentRoot || encryption.witness.mode !== 'e2ee') throw new Error('shared_run_fixture_has_no_encrypted_key');
+      const runDataKey = randomBytes(32);
+      const dataEncryptionKey = base64.encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+        purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes,
+      }));
+      const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: encryption.witness }, {
+        runId: replayRunId, birth: { runDataKey: base64.encodeBase64(runDataKey), dataEncryptionKey,
+          launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+            allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
+      });
+      if (held.kind !== 'available') throw new Error('shared_run_fixture_key_unavailable');
+      runEncryption = held;
+    }
+    let replay: ReturnType<typeof runSnapshot> | undefined;
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          if (operation.runId === runId) return original;
+          if (replay && operation.runId === replayRunId) return replay;
+          if (operation.prepareAdmission) return { run: null, keyCensus: { ...census, runId: operation.runId } };
+        }
+        if (operation.operation === 'run-key.census') return { ...census, runId: operation.runId };
+        if (operation.operation === 'admit') {
+          const keyEnvelope = operation.recipientKeyEnvelopes?.[0]?.encryptedDataKey ?? null;
+          replay = { ...runSnapshot(), run: { ...runSnapshot().run, id: operation.runId },
+            acceptedEnvelope: String(operation.acceptedEnvelope), keyCensus: { ...census, runId: operation.runId,
+              dataEncryptionKey: keyEnvelope, callerDataEncryptionKey: keyEnvelope } };
+          return { kind: 'created', run: replay.run };
+        }
+        throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      } }),
+      resolveEncryption: async () => runEncryption, randomBytes,
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const prepared = prepareWorkflowRunStartV1({ definition: accepted.snapshot.authoredDefinition,
+      acceptedContext: accepted.snapshot, replay: { runId } });
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId: replayRunId, source: prepared.source,
+      inputs: prepared.inputs, executionTarget: prepared.executionTarget });
+    const start = owner.execute({ actionId: 'workflow.run.start', input, context });
+    if (computer === 'shared') {
+      await expect(start).rejects.toMatchObject({ code: 'waiting_for_keys' });
+      expect(replay).toBeUndefined();
+      return;
+    }
+    await expect(start).resolves.toMatchObject({ admission: 'created' });
+    const detail = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get',
+      input: { runId: replayRunId, includeUsage: false, includeTriggerEventValues: true }, context }));
+    expect(detail.triggerEventValues).toEqual([
+      { event, path: ['checks', 'pullRequestNumber'], value: 42 },
+      { event, path: ['checks', 'headSha'], value: 'a'.repeat(40) },
+    ]);
+  });
+
   it.each(['plain', 'e2ee'] as const)('opens only the demanded trigger values on an opted-in %s Run detail read', async mode => {
     const snapshot = runSnapshot();
     const { encryption, census } = await currentRunAccountFixture(mode);

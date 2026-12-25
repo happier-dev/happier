@@ -103,6 +103,58 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(starter.eventSeed?.eventRef).toEqual(event);
   });
 
+  it('investigates the same pull request when a person runs an unchanged CI event again anyway', async () => {
+    const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'check-first-ci-failure');
+    if (!starter?.eventSeed) throw new Error('Expected the CI gallery starter');
+    const definition = withoutWorkflowStepRole(
+      { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, 'investigate-ci',
+    );
+    const workspace = { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() };
+    const headSha = 'a'.repeat(40);
+    const materialization = {
+      definition,
+      context: { source: { kind: 'inline' as const }, inputs: {}, machineId: workspace.machineId,
+        executionTarget: { kind: 'session' as const }, workspaceTarget: { project: workspace },
+        authorization: { principal: { kind: 'host' as const } } },
+      effects: { resolveTargetAvailability: async () => true },
+    };
+    const original = await materializeWorkflowAcceptedSnapshotV1({ ...materialization, admission: {
+      kind: 'trigger', workDepth: 0, admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }),
+      eventOccurrence: { event: starter.eventSeed.eventRef,
+        payload: { repository: { nameWithOwner: 'acme/widgets' }, checks: {
+          pullRequestNumber: 42, headSha, currentHeadSha: headSha, selection: 'required', complete: true, state: 'failed',
+        } } },
+    } });
+    if (!original.ok) throw new Error(JSON.stringify(original.error));
+    const conversations: unknown[] = [];
+    const run = (input: Parameters<ReturnType<typeof createTestWorkflowCoordinator>['run']>[0]) =>
+      createTestWorkflowCoordinator({
+        store: createInMemoryWorkflowCoordinatorStore(),
+        resolveWorkspace: async () => ({ ok: true, workspace }),
+        executeStep: async ({ input, beforeInputAdmission }) => {
+          await beforeInputAdmission();
+          conversations.push(input.values);
+          return { kind: 'completed', result: 'investigated' };
+        },
+      }).run(input);
+    const first = await run({ ...original.snapshot, runId: 'ci-first' });
+    expect(first, JSON.stringify(first)).toMatchObject({ state: 'succeeded', observationFingerprint: expect.any(String) });
+    if (!first.observationFingerprint) throw new Error('Expected the CI fingerprint');
+    const skipped = await run({ ...original.snapshot, runId: 'ci-unchanged',
+      previousObservationFingerprint: { fingerprint: first.observationFingerprint } });
+    expect(skipped).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    expect(conversations).toHaveLength(1);
+
+    const rerun = await materializeWorkflowAcceptedSnapshotV1({ ...materialization, admission: { kind: 'user' },
+      replay: { snapshot: original.snapshot } });
+    if (!rerun.ok) throw new Error(JSON.stringify(rerun.error));
+    await expect(run({ ...rerun.snapshot, runId: 'ci-run-again' })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(conversations).toHaveLength(2);
+    expect(conversations[1]).toEqual(conversations[0]);
+    expect(conversations[1]).toEqual([JSON.stringify({ repository: 'acme/widgets', pullRequestNumber: 42,
+      headSha, selection: 'required' })]);
+  });
+
   it.each([true, false])('settles the selected arm of an engine-less scheduled run (healthy = %s)', async (healthy) => {
     const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
     const definition = {
