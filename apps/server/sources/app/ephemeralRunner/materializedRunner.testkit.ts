@@ -19,6 +19,7 @@ export type MaterializedEphemeralRunnerFixture = Readonly<{
     machineId: string;
     installationId: string;
     installationPublicKey: string;
+    installationPrivateKey: string;
     installationProof: MachineInstallationProofV1;
     /** Restricted Runner bearer for the exact materialized Session and Machine. */
     token: string;
@@ -126,6 +127,7 @@ export async function createMaterializedEphemeralRunnerFixture(
         machineId,
         installationId,
         installationPublicKey,
+        installationPrivateKey,
         installationProof: signMachineInstallationProof({
             payload: { version: 1, installationId, machineId, accountId: account.id },
             privateKey: installationPrivateKey,

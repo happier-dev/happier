@@ -1,7 +1,6 @@
 import { join } from "node:path";
 
 import { FeaturesResponseSchema } from "@happier-dev/protocol/features/payload/featuresResponseSchema";
-import type { MachineInstallationProofV1 } from "@happier-dev/protocol";
 import Fastify, { type FastifyInstance } from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -47,7 +46,7 @@ describe("a Session Runner starting up", () => {
         const serverIdentityId = await getOrCreateServerIdentityId();
         await initializeServerIdentityCache();
         const { createRestrictedMachineRpcClient } = await importCliModule<{
-            createRestrictedMachineRpcClient: (input: Readonly<{ registerHandlers: (rpc: unknown) => void; installationProof: MachineInstallationProofV1 }> & Record<string, unknown>) => RunnerMachineClient;
+            createRestrictedMachineRpcClient: (input: Readonly<{ registerHandlers: (rpc: unknown) => void; installationPrivateKey: string }> & Record<string, unknown>) => RunnerMachineClient;
         }>("../../../../../cli/src/ephemeralRunner/createRestrictedMachineRpcClient");
         const runner = await createMaterializedEphemeralRunnerFixture({ sessionActive: true });
 
@@ -72,7 +71,7 @@ describe("a Session Runner starting up", () => {
             runtimeToken: runner.token,
             serverFeaturesSnapshot: { status: "ready", provenance: "authenticated", features: FeaturesResponseSchema.parse({ features: {} }) },
             transportEnvironment: {},
-            installationProof: runner.installationProof,
+            installationPrivateKey: runner.installationPrivateKey,
             transport: { encryptionMode: "plain" },
             registerHandlers: () => undefined,
         });
