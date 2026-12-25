@@ -15,7 +15,6 @@ import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccoun
 import { readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
-import { createWorkspaceEffectScmRegistry, prepareAdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
 import { startPrivateProjectSyncChannel } from '@/workspaces/activation/privateProjectCheckoutProcess';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -30,18 +29,10 @@ import {
   acquireWorkspaceSyncTestScmRuntime,
   createStartedProductionDaemonWorkspaceSyncRuntime as createProductionDaemonWorkspaceSyncRuntime,
   createWorkspaceSyncNativeProcessTestBoundary,
+  warmWorkspaceSyncTestScmWorker,
 } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 
-// Compile the source control plugins once, the way the first copy's worker loads them. Otherwise that copy
-// pays for it within its own time limit.
-{
-  const lease = await acquireWorkspaceSyncTestScmRuntime();
-  const guestHome = await mkdtemp(join(tmpdir(), 'managed-session-seed-plugins-'));
-  const { effect } = await prepareAdmittedScmEffect({ registry: lease.registry, managedGuest: true });
-  await (await createWorkspaceEffectScmRegistry(effect, { managedGuestHome: guestHome })).dispose();
-  await lease.release();
-  await rm(guestHome, { recursive: true, force: true });
-}
+await warmWorkspaceSyncTestScmWorker();
 
 async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 'empty' = 'git',
   nativeCommands?: Parameters<typeof createWorkspaceSyncNativeProcessTestBoundary>[0]) {

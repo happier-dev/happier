@@ -136,6 +136,20 @@ export async function acquireWorkspaceSyncTestScmRuntime(onPhase?: (phase: strin
     });
 }
 
+/**
+ * Compiles the source control plugins once, the way the first copy's worker loads them. Otherwise that copy
+ * pays for it within its own time limit.
+ */
+export async function warmWorkspaceSyncTestScmWorker(): Promise<void> {
+  const { createWorkspaceEffectScmRegistry, prepareAdmittedScmEffect } = await import('@/workspaces/activation/workspaceEffect');
+  const lease = await acquireWorkspaceSyncTestScmRuntime();
+  const guestHome = await mkdtemp(join(tmpdir(), 'managed-scm-worker-plugins-'));
+  const { effect } = await prepareAdmittedScmEffect({ registry: lease.registry, managedGuest: true });
+  await (await createWorkspaceEffectScmRegistry(effect, { managedGuestHome: guestHome })).dispose();
+  await lease.release();
+  await rm(guestHome, { recursive: true, force: true });
+}
+
 /** Native artifact/process boundaries with the real broker, controller and target admission. */
 export function createWorkspaceSyncNativeProcessTestBoundary(options: Readonly<{
   onCommand?: (command: MutagenControlCommandV1) => Promise<void>;

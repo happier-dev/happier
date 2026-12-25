@@ -35,7 +35,9 @@ import { readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from
 import { registerManagedWorkspaceTarget } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { openProject } from '@/workspaces/activation/openProject';
 import { createStartedProductionDaemonWorkspaceSyncRuntime as createProductionDaemonWorkspaceSyncRuntime } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
-import { acquireWorkspaceSyncTestScmRuntime, createWorkspaceSyncNativeProcessTestBoundary } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
+import { acquireWorkspaceSyncTestScmRuntime, createWorkspaceSyncNativeProcessTestBoundary, warmWorkspaceSyncTestScmWorker } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
+
+await warmWorkspaceSyncTestScmWorker();
 
 it('reports the guest command failure before accepting a managed folder', async () => {
   const serverId = 'srv_managed_holder_refusal';

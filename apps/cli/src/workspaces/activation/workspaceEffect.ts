@@ -74,10 +74,11 @@ export async function prepareAdmittedScmEffect(input: Readonly<{
   providerId?: string;
   managedGuest?: boolean;
 }>): Promise<Readonly<{ effect: AdmittedScmEffect; assertCurrent(): void }>> {
-  await activateScmRuntimeContributionsOnDemand(input.registry);
+  // A cloud computer only copies local files: no code host is asked there, and its plugins would be sent and loaded for nothing.
+  await activateScmRuntimeContributionsOnDemand(input.registry, !input.managedGuest);
   const contributes = input.registry.contributes;
   const providerId = input.providerId;
-  const scmHostingProviders = (contributes.scmHostingProviders ?? []).filter(entry => providerId === undefined || `${entry.pluginId}/${entry.definition.id}` === providerId);
+  const scmHostingProviders = input.managedGuest ? [] : (contributes.scmHostingProviders ?? []).filter(entry => providerId === undefined || `${entry.pluginId}/${entry.definition.id}` === providerId);
   const admittedBackendPlugins = new Set([...(input.registry.scmBackendsById?.values() ?? [])].map(entry => entry.pluginId));
   const scmBackends = (contributes.scmBackends ?? []).filter(entry => entry.pluginId && admittedBackendPlugins.has(entry.pluginId));
   const pluginIds = [...new Set([...scmBackends, ...scmHostingProviders].flatMap(entry => entry.pluginId ? [entry.pluginId] : []))];
