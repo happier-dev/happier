@@ -17,6 +17,13 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { db } from '../../../../server/sources/storage/db';
 import { forwardRpcCall } from '../../../../server/sources/app/api/socket/rpc/forwardRpcCall';
 
+// The installed-daemon journey runs on an ordinary host outside the finite jobs slice.
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) =>
+    args[0] === '/proc/self/cgroup' ? Promise.resolve('0::/user.slice/session.scope\n') : actual.readFile(...args) };
+});
+
 let captureDirectory: string;
 let capturePath: string;
 let fixture: Awaited<ReturnType<typeof startInstalledDaemonFixture>>;
