@@ -65,7 +65,7 @@ export function ProductLiveNowButton(
           aria-expanded={open}
           accessibilityLabel={label}
           onPress={() => changeOpen(!open)}
-          style={({ hovered }: Readonly<{ hovered?: boolean }>) => [
+          style={({ hovered }: Readonly<{ pressed: boolean; hovered?: boolean }>) => [
             styles.pill,
             open || hovered ? styles.pillOn : null,
           ]}

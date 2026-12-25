@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Line, Polygon } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -43,7 +43,7 @@ const DROP_HEIGHT_PX = 30;
 const WORDS_INSIDE_WEDGE_FROM = 0.5;
 
 /** The drop words sit low in the lost wedge, where the dashed edge has already moved left (BRIEF §12 funnel). */
-function dropWordsPlacement(from: number, to: number) {
+function dropWordsPlacement(from: number, to: number): StyleProp<ViewStyle> {
   return from - to >= WORDS_INSIDE_WEDGE_FROM
     ? [styles.dropWords, styles.dropWordsInside, { left: `${to * 100}%`, right: `${(1 - from) * 100}%` }]
     : [styles.dropWords, { left: `${from * 100}%`, right: 0 }];
@@ -392,7 +392,7 @@ export function ProductFunnelCard(
                         },
                   )
                 }
-                style={({ hovered }: Readonly<{ hovered?: boolean }>) => [
+                style={({ hovered }: Readonly<{ pressed: boolean; hovered?: boolean }>) => [
                   styles.step,
                   props.phone ? styles.stepPhone : null,
                   hovered ? styles.stepHover : null,

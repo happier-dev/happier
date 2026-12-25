@@ -187,7 +187,7 @@ const KpiTile = React.memo(function KpiTile(
       accessibilityState={{ selected: props.selected }}
       accessibilityLabel={`${label}: ${formatProductValue(kpi.id, props.unavailable ? null : kpi.value, locale)}${comparison ? `, ${comparison}` : ''}`}
       onPress={() => props.onSelect(kpi.id)}
-      style={({ hovered }: Readonly<{ hovered?: boolean }>) => [
+      style={({ hovered }: Readonly<{ pressed: boolean; hovered?: boolean }>) => [
         styles.tile,
         props.grid ? styles.tileGrid : null,
         tileEdges(props.grid, props.index, props.count),
@@ -457,7 +457,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s8,
   },
   shiftKey: {
-    ...theme.typography.mono,
+    ...Typography.mono(),
     color: theme.colors.text.primary,
     flexShrink: 1,
   },

@@ -289,7 +289,7 @@ function readProductPropertyKeys(
   offset: number,
   signal: AbortSignal,
 ) {
-  const eventFilter = input.filters.find(filter => filter.dimension === 'event' && filter.operator === 'is');
+  const eventFilter = input.filters.flatMap(filter => filter.dimension === 'event' && filter.operator === 'is' ? [filter] : [])[0];
   return reads.analytics('properties', {
     since: input.now - input.windowMs,
     until: input.now,

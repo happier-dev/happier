@@ -459,7 +459,7 @@ const BreakdownRow = React.memo(function BreakdownRow(
       aria-pressed={props.state === 'chosen'}
       accessibilityLabel={labelParts.join(', ')}
       onPress={props.onPress}
-      style={({ hovered }: Readonly<{ hovered?: boolean }>) => [
+      style={({ hovered }: Readonly<{ pressed: boolean; hovered?: boolean }>) => [
         styles.rowPress,
         hovered ? styles.rowHover : null,
       ]}

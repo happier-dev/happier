@@ -507,7 +507,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       })
     : null;
   const release =
-    filters.find((entry) => entry.dimension === 'release') ?? null;
+    filters.flatMap((entry) => (entry.dimension === 'release' ? [entry] : []))[0] ?? null;
   const filteredEmpty = filters.length > 0 && ready.totalEvents === 0;
   const allReleases = t('deploymentTelemetry.product.filter.allReleases');
   const filterLine = impact ? (

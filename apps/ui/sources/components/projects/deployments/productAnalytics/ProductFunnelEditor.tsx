@@ -400,7 +400,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s8,
   },
   // The number and the tools stand on the step's first field, whose second line is its path.
-  indexSlot: { height: FIELD_BOX_METRICS.heightPx, justifyContent: 'center' },
+  indexSlot: { height: FIELD_BOX_METRICS.minHeightPx, justifyContent: 'center' },
   index: {
     width: 20,
     height: 20,
@@ -412,7 +412,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.secondary,
     fontVariant: ['tabular-nums'],
   },
-  tools: { flexDirection: 'row', alignItems: 'center', height: FIELD_BOX_METRICS.heightPx },
+  tools: { flexDirection: 'row', alignItems: 'center', height: FIELD_BOX_METRICS.minHeightPx },
   editorFields: { flexGrow: 1, flexShrink: 1, minWidth: 0, gap: theme.space.s6 },
   addLine: {
     flexDirection: 'row',

@@ -588,7 +588,7 @@ function TrendOverlay(
               },
             ]}
           >
-            {({ hovered }: Readonly<{ hovered?: boolean }>) => (
+            {({ hovered }: Readonly<{ pressed: boolean; hovered?: boolean }>) => (
               <View
                 style={[styles.tag, hovered ? styles.tagHover : null]}
                 onLayout={(event) => {

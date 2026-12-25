@@ -483,7 +483,6 @@ const styles = StyleSheet.create((theme) => ({
   badgeTodo: {
     borderWidth: 1,
     borderColor: theme.colors.border.strong,
-    backgroundColor: theme.colors.surface.float,
   },
   badgeDone: {
     backgroundColor: theme.colors.surface.selected,
@@ -493,17 +492,14 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border.strong,
     borderTopColor: theme.colors.text.primary,
     borderRightColor: theme.colors.text.primary,
-    backgroundColor: theme.colors.surface.float,
   },
   badgeFail: {
     borderWidth: 1,
     borderColor: theme.colors.state.danger.textForeground,
-    backgroundColor: theme.colors.surface.float,
   },
   badgeUnknown: {
     borderWidth: 1,
     borderColor: theme.colors.state.warning.foreground,
-    backgroundColor: theme.colors.surface.float,
   },
   badgeText: {
     ...Typography.variant('micro'),
