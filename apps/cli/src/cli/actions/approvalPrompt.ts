@@ -65,6 +65,7 @@ async function describeApprovalPrompt(
   signal: AbortSignal,
   readPreview?: () => Promise<unknown>,
   getInput?: () => unknown,
+  readTargetName?: CliActionApprovalPresenterOptions['readTargetName'],
 ): Promise<string | undefined> {
   if (actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) return describeRollbackReview(await readPreview?.());
   const prompt = 'Approve this Action?';
@@ -98,7 +99,26 @@ async function describeApprovalPrompt(
       }
     }
   }
-  return await describeActionSummaryPrompt(actionId, getInput, prompt);
+  return await describeIrreversiblePrompt(actionId, getInput, prompt, readTargetName)
+    ?? await describeActionSummaryPrompt(actionId, getInput, prompt);
+}
+
+/** Names what will be gone: the Action, its own summary and the things it is aimed at. */
+async function describeIrreversiblePrompt(actionId: string, getInput: (() => unknown) | undefined, prompt: string,
+  readTargetName: CliActionApprovalPresenterOptions['readTargetName']): Promise<string | undefined> {
+  const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+  const spec = await loadActionSpecAsync(actionId).catch(() => undefined);
+  if (!spec?.irreversible || !getInput) return;
+  const actionArgs = getInput();
+  const { describeApprovalActionFields } = await import('@happier-dev/protocol/actions/actionApprovalPresentation');
+  const targets = await Promise.all(describeApprovalActionFields({ actionId, actionArgs }).rows.map(async row => {
+    if (row.kind !== 'value' || row.technical || row.valueFormat !== undefined && row.valueFormat !== 'code') return [];
+    const name = row.reference && await readTargetName?.(row.reference).catch(() => undefined);
+    return [`${row.title}: ${name ?? row.value}`];
+  }));
+  const summary = await describeActionSummaryPrompt(actionId, getInput, '');
+  return [spec.title, ...summary.trim().split('\n'), ...targets.flat()].filter(Boolean).map(terminalText)
+    .concat("This can't be undone.", '', prompt).join('\n');
 }
 
 /** Machine access permission writes use Home's non-Machine present-user guard. */
@@ -121,13 +141,15 @@ export async function presentCliActionApproval(
   const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
   const custody = TeamArtifactCustodyReviewV1Schema.safeParse(readRecord(preview).teamArtifactCustody);
   const decidedInApp = options.appOnly || await needsMachineAccessOwnerApproval(options);
+  const asksHere = !decidedInApp && options.approve !== true && isInteractiveTerminal();
+  const pointToApp = () => { if (!options.json) console.error(`Awaiting approval ${artifactId} — approve in the app`); };
   if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
     data: { kind: 'approval_request_created', artifactId, actionId: options.actionId,
       ...(erasure.success ? { accountErasure: erasure.data } : {}),
       ...(custody.success ? { teamArtifactCustody: custody.data } : {}) },
   } satisfies SessionControlJsonEnvelope));
   else {
-    if (decidedInApp || options.approve !== true) console.error(`Awaiting approval ${artifactId} — approve in the app`);
+    if (!asksHere && (decidedInApp || options.approve !== true)) pointToApp();
     if (erasure.success) for (const { name, memberCount } of erasure.data.sharedEnvironments) {
       console.error(`${terminalText(name)} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`);
     }
@@ -140,21 +162,25 @@ export async function presentCliActionApproval(
   if (!approve) {
     // Only a person at this terminal decides here. Without one, or when the
     // prompt fails, the request stays open for another surface to decide.
-    if (!isInteractiveTerminal()) return;
+    if (!asksHere) return;
     try {
-      const prompt = await describeApprovalPrompt(options.actionId, signal, readPreview, options.getInput);
-      if (!prompt) return;
+      const prompt = await describeApprovalPrompt(options.actionId, signal, readPreview, options.getInput, options.readTargetName);
+      if (!prompt) { pointToApp(); return; }
+      // Settled elsewhere meanwhile: no question is left to ask.
+      signal.throwIfAborted();
       approve = await promptConfirmYesNo(prompt, { default: 'no', signal });
     } catch (error) {
       if (signal.aborted) throw error;
       // Terminal Ctrl+C retires this wait without deciding the durable Ask.
       if (error instanceof Error && error.name === 'AbortError') {
+        pointToApp();
         return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
       }
+      pointToApp();
       return;
     }
   }
   const decision = await decide(approve ? 'approve' : 'reject');
   return !approve && decision.ok
-    ? { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' } : decision;
+    ? { ok: false, errorCode: 'approval_rejected', error: 'You said no. Nothing was changed.' } : decision;
 }

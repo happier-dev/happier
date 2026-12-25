@@ -6,6 +6,7 @@ import type { ActionCliHelpDeclaration } from './helpDeclarations';
 import { actionCliCommandPattern } from './commandPatterns';
 import { actionCliEnvelopeKind } from './commandPresentationMetadata';
 import { readPrivateCliInput } from './privateInput';
+import { ACTION_CLI_YES_FLAG, takesYesFlag } from './flags';
 export { renderActionCliHelpModel } from './helpModel';
 export type { ActionCliHelpRow, ActionCliHelpModel } from './helpModel';
 import { ACTION_CLI_PROJECT_DIRECTORY_FLAG, ACTION_CLI_WORKSPACE_REF_ID_FLAG } from './executionTarget';
@@ -40,6 +41,9 @@ function buildCliOptionRows(command: CompiledActionCliCommand, wholeInputAllowed
           label: `${ACTION_CLI_SERVER_ID_FLAG} <serverId>`,
           description: `Use credentials and endpoint for an exact saved Home${command.requiresServerId ? ' [required]' : ''}`,
         }]
+      : []),
+    ...(command.spec.irreversible === true && takesYesFlag(command)
+      ? [{ label: ACTION_CLI_YES_FLAG, description: 'Answer the question with yes; needed when no terminal can ask' }]
       : []),
     ...(wholeInputAllowed
       ? [{ label: `${ACTION_CLI_WHOLE_INPUT_FLAG} <json>`, description: 'Whole Action input as JSON' }]

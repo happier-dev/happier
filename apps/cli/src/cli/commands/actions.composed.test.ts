@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 
 const credentialBoundary = vi.hoisted(() => ({ readStoredCredentials: vi.fn<() => Promise<StoredCredentials | null>>(async () => null) }));
-const approvalTerminal = vi.hoisted(() => ({ promptInput: vi.fn(async () => 'yes'), isInteractiveTerminal: vi.fn(() => false) }));
+const approvalTerminal = vi.hoisted(() => ({ promptInput: vi.fn(async (_message?: string, _options?: { signal?: AbortSignal }) => 'yes'), isInteractiveTerminal: vi.fn(() => false) }));
 vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
   promptInput: approvalTerminal.promptInput,
@@ -664,6 +664,10 @@ describe('actions root command', () => {
       throw new Error('Unexpected forwarded-approval Home write');
     });
     approvalTerminal.isInteractiveTerminal.mockReturnValueOnce(!yes);
+    // Like the terminal, a question that is still open closes when the settled result arrives; nobody answers it.
+    approvalTerminal.promptInput.mockImplementation(async (_message, options) => await new Promise<never>((_resolve, reject) => {
+      options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason), { once: true });
+    }));
     await handleActionsCommand(['invoke', request.actionId, '--input-json', JSON.stringify(input), ...(yes ? ['--yes'] : []), '--json'], {
       readCredentialsFn: async () => stored,
       // Full credentialed host owns person authority; only Home HTTP and the
@@ -674,7 +678,7 @@ describe('actions root command', () => {
         resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }),
     });
     expect(JSON.parse(output), output).toMatchObject({ ok: true, data: receipt });
-    expect(approvalTerminal.promptInput).not.toHaveBeenCalled();
+    approvalTerminal.promptInput.mockImplementation(async () => 'yes');
     expect(native).toHaveBeenCalledOnce();
   });
 

@@ -253,8 +253,10 @@ describe('approved folder visual through native publication and fork', () => {
                     const matches = output.logs.flatMap(line => line.match(/https?:\/\/[^\s]+#k=[^\s]+/g) ?? []);
                     expect(matches.length).toBe(1);
                     link = new URL(matches[0]!);
-                    const ask = errors.mock.calls.map(([line]) => String(line)).find(line => line.startsWith('Awaiting approval '));
-                    const approvalId = ask?.match(/^Awaiting approval (\S+)/)?.[1];
+                    // The question at this terminal settled it, so nothing points to the App.
+                    expect(errors.mock.calls.flat().join('\n')).not.toContain('Awaiting approval');
+                    const executed = await deps.approvalsList!({ status: 'executed', limit: 10, serverId: null });
+                    const approvalId = executed.items.find(item => item.actionId === ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1)?.artifactId;
                     if (!approvalId) throw new Error('The terminal did not present a durable approval');
                     const receipt = ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId: approvalId }));
                     expect(receipt.status).toBe('executed');

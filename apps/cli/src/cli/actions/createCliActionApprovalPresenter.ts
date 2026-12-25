@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
@@ -15,6 +16,7 @@ export type CliActionApprovalPresenterOptions = Readonly<{
   appOnly?: boolean;
   credentialToken?: string;
   getInput?: () => unknown;
+  readTargetName?: (reference: ApprovalActionReference) => Promise<string | undefined>;
 }>;
 
 export const terminalText = (value: string) => stripVTControlCharacters(value).replace(/\p{Cc}/gu, ' ');

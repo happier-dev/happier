@@ -307,6 +307,38 @@ describe('CLI Action approval presenter', () => {
     }
   });
 
+  it('names what can’t be undone in its one question, without sending the person to the App', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    installInteractiveTerminal(input, output);
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const ask = async (actionId: string, actionInput: unknown, answer: string) => {
+      let shown = '';
+      const prompted = new Promise<void>(resolve => output.on('data', chunk => {
+        shown += String(chunk);
+        if (shown.includes('[y/N]')) resolve();
+      }));
+      const pending = createCliActionApprovalPresenter({ actionId, json: false, envelopeKind: 'secrets_delete',
+        getInput: () => actionInput,
+        readTargetName: async reference => reference.kind === 'savedSecret' ? 'Work key' : undefined,
+      })('approval_1', new AbortController().signal, async decision => ({ ok: true, result: { decision } }));
+      await prompted;
+      input.write(answer);
+      const outcome = await pending;
+      output.removeAllListeners('data');
+      return { shown: stripVTControlCharacters(shown), outcome };
+    };
+    try {
+      const secret = await ask('secrets.delete', { secretId: 'secret-1', expectedUpdatedAt: 4 }, 'y\r');
+      expect(secret.shown).toContain('Work key');
+      expect(secret.outcome).toEqual({ ok: true, result: { decision: 'approve' } });
+      const environment = await ask('deployments.environments.delete', { environmentId: 'staging-1', serverId: 'home', expectedRevision: 2 }, 'n\r');
+      expect(environment.shown).toContain('staging-1');
+      expect(environment.outcome).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+      expect(stderr).not.toHaveBeenCalled();
+    } finally { input.destroy(); output.destroy(); }
+  });
+
   it('leaves the approval open for another surface when no terminal can answer it', async () => {
     Object.defineProperty(process.stdin, 'isTTY', {
       value: false,

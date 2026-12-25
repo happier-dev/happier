@@ -33,6 +33,56 @@ function commandFor(path: readonly string[]) {
   return command;
 }
 
+describe('--yes on a command that can’t be undone', () => {
+  const token = (kind: 'account' | 'terminal') => `h.${Buffer.from(JSON.stringify({ sub: 'me', tokenEpoch: 1,
+    provenance: { v: 1, kind, authority: kind === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.s`;
+  const stdin = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+
+  it.each([
+    ['the person signed in with their Account', 'account', undefined, 'approve'],
+    ['a CLI signed in by pairing', 'terminal', undefined, null],
+    ['an Agent’s shell in a Session', 'account', 'session-1', null],
+  ] as const)('answers its question only for %s', async (_who, kind, agentBridgeSessionId, answered) => {
+    const command = commandFor(['machines', 'remove']);
+    Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
+    const openedTerminal = vi.spyOn(await import('@/terminal/prompts/promptInput'), 'isInteractiveTerminal').mockReturnValue(false);
+    const executeSessionMcpActionFn = vi.fn(async () => ({ ok: true as const, result: { kind: 'approval_request_created', artifactId: 'ask-1' } }));
+    const decide = vi.fn(async () => ({ ok: true as const, result: { removed: true } }));
+    const createExecutorFn = vi.fn((params: { onApprovalRequested?: Function; refuseUnansweredAsk?: true }) => ({
+      resolveSessionTarget: vi.fn(async () => ({ ok: true as const, sessionId: 'session-1' })),
+      execute: vi.fn(async () => await params.onApprovalRequested?.('ask-1', new AbortController().signal, decide)
+        ?? { ok: true as const, result: { kind: 'approval_request_created', artifactId: 'ask-1' } }),
+    }));
+    const run = async (...flags: string[]) => {
+      const output = captureConsoleJsonOutput();
+      try {
+        await runCompiledActionCliCommand({ command, argv: [...command.path, '--machine-id', 'machine-1', ...flags, '--json'],
+          ...(agentBridgeSessionId ? { agentBridgeSessionId } : {}),
+          deps: { readCredentialsFn: vi.fn(async () => ({ token: token(kind) } as never)), getServerProfileFn: getServerProfile,
+            hasSessionMcpContextFn: () => false, executeSessionMcpActionFn, createExecutorFn: createExecutorFn as never,
+            createServerFeaturesSnapshotStoreFn: vi.fn(() => ({ refresh: vi.fn(async () => ({})) } as never)) } });
+        return output.json();
+      } finally { output.restore(); }
+    };
+    try {
+      const result = await run('--yes');
+      expect(decide.mock.calls).toEqual(answered ? [[answered]] : []);
+      expect(result).toMatchObject({ ok: true, data: answered ? { removed: true } : { kind: 'approval_request_created' } });
+      // Without --yes and without a terminal only the person's own command is told not to leave a request behind.
+      await run();
+      expect(createExecutorFn.mock.calls.map(([params]) => params.refuseUnansweredAsk))
+        .toEqual(agentBridgeSessionId ? [] : [undefined, answered ? true : undefined]);
+      // An Agent's --yes says nothing to the Session that decides its request.
+      expect(executeSessionMcpActionFn.mock.calls).toEqual(agentBridgeSessionId
+        ? Array(2).fill(['machines.remove', { machineId: 'machine-1' }, expect.anything()]) : []);
+    } finally {
+      openedTerminal.mockRestore();
+      if (stdin) Object.defineProperty(process.stdin, 'isTTY', stdin); else Reflect.deleteProperty(process.stdin, 'isTTY');
+      process.exitCode = 0;
+    }
+  });
+});
+
 describe('CLI action surface parity defaults (canonical owner)', () => {
   it('defaults protocol wire version v=1 on teams list without --v 1 while rejecting invalid explicit --v', async () => {
     const command = commandFor(['teams', 'list']);

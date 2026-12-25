@@ -491,6 +491,13 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         actionId: requested, json, envelopeKind: 'actions_invoke', approve,
         credentialToken: credentials.token,
         getInput: () => approvalInput,
+        readTargetName: async (reference): Promise<string | undefined> => await (await import('@/cli/actions/ownTerminalAnswer')).readApprovalTargetName(reference, async (actionId, listInput) => {
+          const options = { credentials, readCredentials, externalActionClient: true as const, refuseUnansweredAsk: true as const,
+            ...(serverIdentityId ? { serverIdentityId } : {}) };
+          return await (await deps.createExecutorFn(fixedServer ? { ...options, ...fixedServer } : options))
+            .execute(actionId, listInput, { ...actionContext(signal), actionRequestId: randomUUID(),
+              ...(fixedServer ? { serverId: fixedServer.serverId } : {}), ...(serverIdentityId ? { serverIdentityId } : {}) });
+        }),
       })
     : undefined;
   let certificatePorts: Awaited<ReturnType<typeof import('@/cli/actions/adapters/certificateIdentity').createCliCertificateIdentityPorts>> | undefined;
@@ -512,8 +519,11 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       });
     }
   }
+  const answersHere = localInvocation?.spec.irreversible === true && !approve && credentials
+    && (await import('@/cli/actions/ownTerminalAnswer')).answersOwnTerminalQuestion(localInvocation.spec, credentials.token);
   const executorOptions = credentials ? {
     credentials,
+    ...(answersHere && !(await import('@/terminal/prompts/promptInput')).isInteractiveTerminal() ? { refuseUnansweredAsk: true as const } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}),
     readCredentials,
     externalActionClient: true as const,

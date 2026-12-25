@@ -12391,7 +12391,11 @@ invoke their Action on the `agent` surface with `account_automation` authority a
 `automationRun` caller, the same surface as workflow steps (owner decision,
 2026-11-15), so they follow Agent approval routing. A CLI approval prompt decides
 only when a person is at an interactive terminal; otherwise the request stays open
-for another surface to decide. The person's own
+for another surface to decide. A command for an irreversible Action also takes `--yes`, which
+answers that one question. It counts only for the person's own Account sign-in: a paired CLI, a
+limited token and a command in an Agent's shell keep their request. With that sign-in, no terminal and no
+`--yes`, an Action that asks is refused with `action_interactive_review_required` and leaves no
+request. The person's own
 UI interaction retains the designed confirmation without a self-approval request.
 Contextual safety uses that same policy; it does not grant execution authority. The executor supplies contextual safety
 after input admission, never from a caller's assertion that a target is private.

@@ -65,12 +65,12 @@ import {
   SavedSecretsInputReadApproval,
 } from './adapters/savedSecretsInput';
 import {
-  WORKFLOW_START_CLI_YES_FLAG,
   commandTransportValueFlags,
   hasFlagBeforeTerminator,
   readTransportMachineId,
 } from './executeCommand';
-import { sessionPlacementRefusal } from './flags';
+import { ACTION_CLI_YES_FLAG, sessionPlacementRefusal, takesYesFlag } from './flags';
+import { answersOwnTerminalQuestion, readApprovalTargetName } from './ownTerminalAnswer';
 
 type Executor = Pick<
   ReturnType<typeof createCliActionExecutorFromCredentials>,
@@ -482,18 +482,29 @@ export async function runParsedActionCliCommand(params: Readonly<{
     };
     const { createCliActionApprovalPresenter } = await import('./createCliActionApprovalPresenter');
     const terminal = isArtifactPublicLinkCreate && !json && !isSessionMcp ? await import('@/terminal/prompts/promptInput') : null;
+    const typedYes = takesYesFlag(command)
+      && argvBeforeOptionTerminator(actionCliCommandInputArgv(command, params.argv)).includes(ACTION_CLI_YES_FLAG);
+    const isWorkflowStart = command.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+    const answersHere = answersOwnTerminalQuestion(command.spec, credentials.token);
+    const approve = isWorkflowStart ? typedYes : params.confirmedByPerson === true || answersHere && typedYes;
+    const { isInteractiveTerminal } = await import('@/terminal/prompts/promptInput');
     const executorOptions = {
       credentials,
       shareAccountEncryptionModeCache: true,
+      ...(answersHere && !approve && !isInteractiveTerminal() ? { refuseUnansweredAsk: true as const } : {}),
       ...(!linkJson ? { onApprovalRequested: createCliActionApprovalPresenter({
         actionId: command.actionId,
         json,
         envelopeKind: kind,
         credentialToken: credentials.token,
-        ...(command.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !isSessionMcp ? {
-          approve: argvBeforeOptionTerminator(actionCliCommandInputArgv(command, params.argv)).includes(WORKFLOW_START_CLI_YES_FLAG),
-        } : params.confirmedByPerson ? { approve: true } : {}),
+        approve,
         getInput: () => input,
+        readTargetName: async (reference): Promise<string | undefined> => await readApprovalTargetName(reference, async (actionId, listInput) => {
+          const options = { ...executorOptions, onApprovalRequested: undefined, refuseUnansweredAsk: true as const };
+          return await (await deps.createExecutorFn(fixedServer ? { ...options, ...fixedServer } : options))
+            .execute(actionId, listInput, { surface: 'cli', actionRequestId: randomUUID(),
+              ...(fixedServer ? { serverId: fixedServer.serverId } : {}), ...(serverIdentityId ? { serverIdentityId } : {}) });
+        }),
       }) } : {}),
       ...(terminal?.isInteractiveTerminal() ? {
         // The prompt can use /dev/tty with redirected stdout on POSIX. Keep the link on that terminal.

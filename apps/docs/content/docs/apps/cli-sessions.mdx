@@ -626,6 +626,9 @@ That means:
 A command you type at your own signed-in terminal usually runs right away. Happier still asks when the action can’t be
 undone, lets other people in, or is one you or your Team set to **Ask first**.
 
+In the unreleased 0.3 CLI, a command that can’t be undone names what will be gone and asks once, right in your terminal.
+Add `--yes` to answer in advance. A script has no terminal to ask in, so there the command only runs with `--yes`.
+
 When a command is approval-gated, the CLI returns an “approval request created” payload instead of executing immediately.
 Approve/deny in the app Inbox:
 

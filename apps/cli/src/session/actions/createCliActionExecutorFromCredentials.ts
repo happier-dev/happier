@@ -512,6 +512,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   /** Receives the exact dispatch boundary for Home-owned HTTP Actions. */
   onAccountServerRequestIssued?: () => void;
   onApprovalRequested?: Parameters<typeof CreateCliActionExecutor>[0]['onApprovalRequested'];
+  /** Nobody can answer here: an Action that asks is refused instead of leaving a request in the Inbox. */
+  refuseUnansweredAsk?: true;
   onPublicLinkIssued?: Parameters<typeof CreateCliActionExecutor>[0]['onPublicLinkIssued'];
   managedAcquireSignInCustody?: Parameters<typeof CreateCliActionExecutor>[0]['managedAcquireSignInCustody'];
   /**
@@ -1744,6 +1746,28 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // must not send its host/CLI context back through its own root endpoint.
       if (params.pluginActionExecutionOwner === 'current_process' && !requireDaemonIngress) return { context };
       const originalCliCaller = isOriginalCliActionContext(context);
+      // The implicit daemon hop and an unanswered Ask read the policy the executor applies; it still decides at dispatch.
+      const readCliAsk = async (spec: ActionSpec, actionInput: unknown) => {
+        if (!params.actionsSettingsProvider) {
+          await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
+        }
+        const policy = params.actionsSettingsProvider ?? createActionSettingsProvider({
+          scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        });
+        const authority = context.authority === 'account_automation' ? 'account_automation' : resolveInvocationAuthority({
+          credential: 'terminal', surface: 'cli',
+        });
+        return resolveActionApprovalRouting({ actionId: spec.id, spec, input: actionInput,
+          settings: policy.getActionsSettings(), context: { ...context, surface: 'cli', authority } });
+      };
+      if (params.refuseUnansweredAsk && originalCliCaller && !isPluginActionExecutionDispatchId(actionId)) {
+        const spec = await loadActionSpec(ActionIdSchema.parse(actionId));
+        const ask = await readCliAsk(spec, input);
+        if (ask.required && !ask.deciderRequirement) return { context, invocation: createOneShotPatInvocation(async () => ({
+          ok: false, errorCode: 'action_interactive_review_required', effectAttempted: false,
+          error: "This needs your yes and there is no terminal to ask in. Nothing was done. Run it again with --yes.",
+        })) };
+      }
       // Team-backed Options need the signed root before a Resource can read
       // through the broker, even when its plugin executes in Account placement.
       requireDaemonIngress ||= originalCliCaller && actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1
@@ -1872,17 +1896,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         // Read the same credential-scoped policy and authority owners as the
         // executor; a confirmation alone cannot waive explicit Ask or elevate
         // an automation caller. Core admission still rechecks before effects.
-        if (!params.actionsSettingsProvider) {
-          await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
-        }
-        const policy = params.actionsSettingsProvider ?? createActionSettingsProvider({
-          scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
-        });
-        const authority = context.authority === 'account_automation' ? 'account_automation' : resolveInvocationAuthority({
-          credential: 'terminal', surface: 'cli',
-        });
-        liveResultCustody = resolveActionApprovalRouting({ actionId: spec.id, spec, input: admittedInput,
-          settings: policy.getActionsSettings(), context: { ...context, surface: 'cli', authority } }).required;
+        liveResultCustody = (await readCliAsk(spec, admittedInput)).required;
       }
       const placement = resolveOriginalAccountActionPlacement(spec, admittedInput, context);
       if (!placement.ok) return { context, invocation: createOneShotPatInvocation(async () => placement) };

@@ -7,6 +7,7 @@ import type { CompiledActionCliCommand } from './compileSingleCommand';
 import { renderActionCliCommandHelp } from './singleCommandHelp';
 import { actionCliEnvelopeKind, loadActionCliPresentation } from './commandPresentation';
 import { secretCliArgumentError } from './privateInput';
+import { ACTION_CLI_YES_FLAG, takesYesFlag } from './flags';
 import {
   ACTION_CLI_HELP_FLAGS,
   ACTION_CLI_JSON_OUTPUT_FLAG,
@@ -90,8 +91,6 @@ export function commandTransportValueFlags(command: CompiledActionCliCommand): r
   ];
 }
 
-export const WORKFLOW_START_CLI_YES_FLAG = '--yes';
-
 /**
  * Removes CLI-owned tokens while preserving argv order and every remaining byte.
  * `--` and everything after it survives, so a flag-looking literal message stays
@@ -102,6 +101,7 @@ export function stripTransportTokens(
   tokens: readonly string[],
 ): readonly string[] {
   const transportValueFlags = commandTransportValueFlags(command);
+  const takesYes = takesYesFlag(command);
   const kept: string[] = [];
   let positionalOnly = false;
   for (let index = 0; index < tokens.length; index += 1) {
@@ -109,7 +109,7 @@ export function stripTransportTokens(
     if (positionalOnly) { kept.push(token); continue; }
     if (token === '--') { positionalOnly = true; kept.push(token); continue; }
     const name = token.includes('=') ? token.slice(0, token.indexOf('=')) : token;
-    if (command.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && token === WORKFLOW_START_CLI_YES_FLAG) continue;
+    if (takesYes && token === ACTION_CLI_YES_FLAG) continue;
     if (name === ACTION_CLI_JSON_OUTPUT_FLAG || ACTION_CLI_HELP_FLAGS.includes(name as typeof ACTION_CLI_HELP_FLAGS[number])) continue;
     if (transportValueFlags.includes(name)) {
       if (!token.includes('=')) index += 1;
@@ -244,7 +244,7 @@ export function describeCompiledActionCliCommandArgvPolicy(command: CompiledActi
 }> {
   const flags = describeActionCliCommandFlags(command);
   return Object.freeze({
-    booleanFlags: Object.freeze([ACTION_CLI_JSON_OUTPUT_FLAG, ...ACTION_CLI_HELP_FLAGS, ...flags.booleanFlags]),
+    booleanFlags: Object.freeze([ACTION_CLI_JSON_OUTPUT_FLAG, ...ACTION_CLI_HELP_FLAGS, ...(takesYesFlag(command) ? [ACTION_CLI_YES_FLAG] : []), ...flags.booleanFlags]),
     valueFlags: Object.freeze([
       ...command.transportMachineIdFlags,
       ...command.transportProjectTargetFlags,
