@@ -6,7 +6,9 @@ import { afterAll, beforeAll, expect, it, vi, type MockInstance } from 'vitest';
 import nacl from 'tweetnacl';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema, CONNECTED_PURPOSE_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectVerifiedOtherResourceRecipientV1, readResourceBirthRecipientStateV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -1210,6 +1212,31 @@ it('turns encryption on from Settings for an Account created Plain on a Home tha
             if (!converted) throw new Error('Conversion did not retain the device credential');
             await expect(fetchAccountEncryptionCurrentness(converted, { request: fixture.request })).resolves.toMatchObject({
                 mode: 'e2ee', signedXWingRecipient: expect.any(Object), accountScopedWriteV2At: expect.any(Number) });
+        });
+    }, 'plain-created');
+});
+
+it('turns encryption on, off and on again for an unencrypted Account with a saved Workflow of its own', async () => {
+    await withCurrentAccount(async fixture => {
+        const artifactId = randomUUID();
+        const header = encodePlainArtifactStoredContent({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, title: 'Nightly check' });
+        const body = encodePlainArtifactStoredContent({ body: '{}' });
+        const created = await fixture.request('/v1/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: artifactId, header, body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+        expect(created.status, await created.clone().text()).toBe(200);
+        const readTag = async () => (await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { dataEncryptionKey: true } })).dataEncryptionKey[0];
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(true);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            // The owner's own copy proves later that they saved this Workflow themselves.
+            expect(await readTag()).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+            await toggle(false);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+            const plain = await fixture.request(`/v1/artifacts/${artifactId}`);
+            expect(await plain.json()).toMatchObject({ dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header, body });
+            await toggle(true);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200, 200]);
+            expect(await readTag()).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
         });
     }, 'plain-created');
 });

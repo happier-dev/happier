@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
 import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1, type ResourceCallerAccessV1, type ResourceRecipientKeyEnvelopeInputV1,
     type ResourceRecipientCensusRowV1, type ResourceRecipientKeyEnvelopeCommitResponseV1, type ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG,
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG,
     readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { summarizeResourceRecipientReadinessV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentAccountResourceRecipientsInTx, type AccountResourceRecipientAdmission, type AccountResourceRecipientRefusal, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
@@ -749,7 +749,6 @@ export async function validateResourceAccountEncryptionMigrationKeysInTx(tx: Tx,
     if (input.toMode === 'plain') return envelopes.length === 0;
     const owner = envelopes.find(envelope => envelope.recipientAccountId === input.ownerAccountId);
     const target = input.targetRecipient;
-    const tag = ENCRYPTED_DATA_KEY_OTHER_TAG;
     const ownerFingerprint = target?.recipientAccountId === input.ownerAccountId ? target.bindingFingerprint : null;
     if (!owner || !ownerFingerprint || owner.recipientContentPublicKeyFingerprint !== ownerFingerprint) return false;
     const audience = input.recipients.filter(recipient => recipient.recipientAccountId !== input.ownerAccountId);
@@ -761,7 +760,10 @@ export async function validateResourceAccountEncryptionMigrationKeysInTx(tx: Tx,
     }
     if (envelopes.length !== expected.size) return false;
     for (const envelope of envelopes) {
-        if (readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey) !== tag
+        const tag = readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey);
+        // An owner may keep their own copy under their own content root, as on a normal save.
+        const ownCopy = tag === ENCRYPTED_DATA_KEY_SELF_TAG && envelope.recipientAccountId === input.ownerAccountId;
+        if ((tag !== ENCRYPTED_DATA_KEY_OTHER_TAG && !ownCopy)
             || expected.get(envelope.recipientAccountId) !== envelope.recipientContentPublicKeyFingerprint) return false;
         expected.delete(envelope.recipientAccountId);
     }

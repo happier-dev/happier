@@ -634,8 +634,9 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             Buffer.from(item.dataEncryptionKey, "base64"),
         );
         if (protectedE2ee) {
+            const ownerTag = readEncryptedDataKeyEnvelopeV1Tag(dataEncryptionKey);
             if (!targetRecipient || targetRecipient.recipientAccountId !== params.accountId
-                || readEncryptedDataKeyEnvelopeV1Tag(dataEncryptionKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG
+                || (ownerTag !== ENCRYPTED_DATA_KEY_OTHER_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG)
                 || (provenanceDataEncryptionKey !== null
                     && readEncryptedDataKeyEnvelopeV1Tag(provenanceDataEncryptionKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG)) {
                 return { status: "invalid_content" };
