@@ -5,6 +5,7 @@ import type { JsonValue } from '@happier-dev/protocol';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, projectDeploymentPreparationAdmissionV1,
   projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -16,6 +17,7 @@ import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } f
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import credentialAxios from '@/api/client/credentialAxios';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
@@ -64,12 +66,16 @@ describe('managed controller invocation codec', () => {
     const envelope = ExternalActionRequestEnvelopeSchema.parse(accountEncryptionMode === 'e2ee'
       ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: actionInput, randomBytes: tweetnacl.randomBytes })
       : { v: 1 as const, requestId: binding.requestId, target, input: actionInput });
+    // The App's Retry asks in place first and sends that answer along.
+    const pressed = { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
+      ...(actionId === 'machines.managed.bootstrap.retry' ? { presentUserConfirmation: { actionId, accountId: 'member', serverId: homeId,
+        requestId: binding.requestId, target, inputDigest: computeActionInputApprovalDigestV1(actionId, actionInput) } } : {}) };
     const authorization = sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-managed-root', binding: {
       ...binding, custodianAccountId: 'company', accountEncryptionMode,
       machineId: target.machineId, installationId: 'company-installation',
       ...(actionId !== 'machines.managed.acquire' ? { managedAdmission: projectExternalActionManagedAdmissionV1(actionId, actionInput) } : {}),
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-    } }), material, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
+    } }), material, invocation: pressed,
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     // This codec-only harness has no native creation-review adapter. Keep its
     // demanded child policy explicit, so the root still exercises its UI default.
@@ -91,6 +97,9 @@ describe('managed controller invocation codec', () => {
       sessionId: 'cli-global', serverId: 'profile', serverIdentityId: homeId, serverHttpBaseUrl: homeHttpUrl,
       externalActionMachineInstallationId: 'company-installation', externalActionMachineRequestPrivateKey: installation.secretKey,
       pluginActionExecutionOwner: 'current_process',
+      // The daemon runs a confirmed Action through its operation owner.
+      runActionOperation: createHostActionOperationRuntime({ serverId: homeId, machineId: target.machineId,
+        resolveAccountId: async () => 'company' }).runActionOperation,
       // The real review owner reads the retained controller before Inspect and Retry.
       // Stop at the native adapter so the codec harness never contacts a provisioner.
       managedMachineAction: async request => {
@@ -144,7 +153,7 @@ describe('managed controller invocation codec', () => {
       const execution = envelope.v === 2 ? openExternalActionResponseV2({ envelope: result.response,
         request: envelope, binding, material }) : 'execution' in result.response ? result.response.execution : null;
       // The native boundary refusal and exact operand prove dispatch after opening.
-      expect(execution).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+      expect(execution, refusalDiagnostic(execution)).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
       expect(dispatch).toHaveBeenCalledExactlyOnceWith(actionId, actionInput);
       expect(await run(false)).toMatchObject({ kind: 'invalid_request',
         errorCode: envelope.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope' });
@@ -156,8 +165,8 @@ describe('managed controller invocation codec', () => {
         const absent = sealManagedControllerActionCodecV1({ authorization, material,
           installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
         const otherToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'other-company' })).toString('base64url')}.signature`;
-        // A signed origin can reach approval creation. The foreign requester
-        // still cannot use the controller Account's private Artifact custody.
+        // A signed origin can reach approval creation. This computer has no sign-in of the requester,
+        // so it saves no Ask and says that they must sign in themselves.
         const observed = [];
         for (const variant of [
           { name: 'cli origin', execute: () => run(true, cli, 'cli') },
@@ -176,7 +185,7 @@ describe('managed controller invocation codec', () => {
         const diagnostics = JSON.stringify(observed);
         for (const item of observed) {
           expect(item.kind, diagnostics).toBe('response');
-          expect(item.outcome, diagnostics).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+          expect(item.outcome, diagnostics).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
         }
       }
       // Crossed mode × envelope. An E2EE root never downgrades to V1. A plain root may
@@ -188,7 +197,7 @@ describe('managed controller invocation codec', () => {
       const { requesterAccountContext: _codec, ...root } = authorization;
       const crossedAuthorization = sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
         ...root, binding: { ...root.binding, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(crossed) } }),
-      material, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
+      material, invocation: pressed,
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
       const crossedResult = await run(true, crossedAuthorization, 'ui', true, executor, crossed);
       if (accountEncryptionMode === 'e2ee') {

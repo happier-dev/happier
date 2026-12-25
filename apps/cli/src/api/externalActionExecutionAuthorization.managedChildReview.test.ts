@@ -180,14 +180,13 @@ it.each([
             target: { kind: 'machine', machineId: scenario === 'other confirmation Machine' ? 'other-controller' : 'controller' },
             inputDigest: computeActionInputApprovalDigestV1('machines.managed.acquire', parentInput) } };
     const result = await parent.execute('machines.managed.acquire', parentInput, context);
-    if (scenario === 'other confirmation Machine' || scenario === 'other confirmation requester' || scenario === 'other request') {
-        expect(result).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
-        expect(childResult).toBeUndefined(); expect(asks).toEqual([]); expect(effects).toBe(0);
-    } else if (scenario === 'declared') {
+    if (scenario === 'declared') {
         expect(result, result.ok ? undefined : JSON.stringify({ result, childResult, asks, effects })).toMatchObject({ ok: true });
         expect(childResult).toMatchObject({ ok: true, result: { kind: 'accepted', operationId: 'isolation' } });
         expect(asks).toEqual([]); expect(effects).toBe(1);
-    } else if (scenario === 'undeclared') {
+    } else if (scenario === 'undeclared' || scenario === 'other confirmation Machine'
+        || scenario === 'other confirmation requester' || scenario === 'other request') {
+        // The person's own press creates the computer. An answer to something else doesn't cover its isolation step, which asks for itself.
         expect(result, JSON.stringify({ result, childResult, asks })).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
         expect(childResult).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
         expect(asks).toEqual([childAction]); expect(effects).toBe(0);

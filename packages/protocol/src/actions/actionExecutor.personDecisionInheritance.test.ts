@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { createActionExecutor } from './actionExecutor.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
 import type { ActionExecutorContext } from './executor/types.js';
+import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
 import { createHostReviewedChildPortV1, readHostReviewedParentV1, type HostReviewedParentV1 } from './executor/deploymentRoleChild.js';
 
 const adminAccess = 'machines.setup.adminAccess.set';
@@ -30,6 +33,9 @@ const person: ActionExecutorContext = { ...agent, surface: 'ui', authority: 'pre
 /** The new computer admits the step anew from the reviewed parent that travelled to it, without the approval itself. */
 const onGuest: ActionExecutorContext = { ...agent, defaultSessionMachineId: 'guest', externalActionTarget: { kind: 'machine', machineId: 'guest' } };
 
+const answerToAnotherRequest = (input: unknown) => ({ actionId: acquire, accountId: 'owner', serverId: 'home', requestId: 'other-request',
+  target: { kind: 'machine' as const, machineId: 'controller' }, inputDigest: computeActionInputApprovalDigestV1(acquire, input) });
+
 /** Approval storage, the controller and the administrator writer are the process boundaries; every decision stays real. */
 function createJourney(child: ReturnType<typeof childInput> | null = childInput()) {
   const asks = new Map<string, ApprovalRequestV2>();
@@ -51,6 +57,7 @@ function createJourney(child: ReturnType<typeof childInput> | null = childInput(
       asks.set(artifactId, next);
       return { ok: true };
     },
+    actionAutomations: createEmptyActionAutomationPortV1('owner'),
     isApprovalExecutionOriginCurrent: async () => true,
     managedMachineAction: async ({ context }) => {
       created += 1;
@@ -143,6 +150,31 @@ describe('a person\'s decision on an Action that changes permissions in one of i
     expect(journey.asks.size).toBe(1);
     expect(journey.created()).toBe(0);
   });
+
+  it.each([
+    { caller: 'an Agent', context: agent, asks: { ok: true, result: { kind: 'approval_request_created' } } },
+    { caller: 'an API token', context: { ...agent, surface: 'api' as const, externalActionCredential: {
+      accountId: 'owner', principalId: 'token', credentialId: 'token', grant: API_TOKEN_FULL_GRANT_V1 } },
+    // It must ask too; only the signed origin that such an Ask is saved with is missing here.
+    asks: { ok: false, errorCode: 'approval_origin_unavailable' } },
+  ])('asks and makes no computer when $caller brings the person\'s answer to another request', async ({ context, asks }) => {
+    const journey = createJourney(null);
+    const input = creation({ ...creation().enrollmentIdentity as object, adminAccessAtCreation: 'none' });
+    const result = await journey.executor.execute(acquire, input, { ...context, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+      presentUserConfirmation: answerToAnotherRequest(input) });
+    expect(result, JSON.stringify(result)).toMatchObject(asks);
+    expect(journey.created()).toBe(0);
+  });
+
+  it.each([{ access: 'none', created: 1 }, { access: 'preauthorized', created: 0 }])(
+    'lets the person\'s own press create, and asks first when it gives administrator access ($access)', async ({ access, created }) => {
+      const journey = createJourney(null);
+      const input = creation({ ...creation().enrollmentIdentity as object, adminAccessAtCreation: access });
+      const result = await journey.executor.execute(acquire, input, { ...person,
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }), presentUserConfirmation: answerToAnotherRequest(input) });
+      expect(journey.created(), JSON.stringify(result)).toBe(created);
+      if (!created) expect(result).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+    });
 
   it('keeps the step\'s own rule when it starts on its own', async () => {
     const journey = createJourney();
