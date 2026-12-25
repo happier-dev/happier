@@ -84,7 +84,8 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
     }, [crewDraftId, seed]);
     const close = () => {
         if (fromTeam && router.canGoBack()) router.back();
-        else router.replace(fromTeam ? teamSharedKindPath(fromTeam, 'crews') : crewSettingsHref(CREWS_COLLECTION_ROOT, serverId));
+        else if (fromTeam) router.replace(teamSharedKindPath(fromTeam, 'crews'));
+        else router.replace(crewSettingsHref(CREWS_COLLECTION_ROOT, serverId));
     };
     const initial = crewId !== null ? opened?.ok ? asEditorInitial(opened.value) : null
         : crewDraftId ? seed && asUnsavedInitial(seed) : NEW_CREW;
