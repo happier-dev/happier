@@ -786,6 +786,27 @@ export type WorkflowApprovedOperationNativeAccountV1 = Readonly<{
   isCurrent: () => Promise<boolean>;
 }>;
 
+/** The person who approved this Action, or the reviewed Action whose child it is. */
+function readApprovingAccountId(context: ActionExecutorContext,
+  parent: Readonly<{ actionId: ActionId; input: unknown }>,
+  nativeAccount?: WorkflowApprovedOperationNativeAccountV1): string | null {
+  const proof = context.presentUserApproval;
+  if (proof && context.approvedActionReplay && context.approvedActionReplay.artifactId === proof.artifactId
+    && proof.actionId === parent.actionId && proof.requestId === context.actionRequestId
+    && proof.inputDigest === computeActionInputApprovalDigestV1(parent.actionId, parent.input)
+    && proof.decidingAccountId) return proof.decidingAccountId;
+  const child = readHostReviewedChildOperationV1(context, parent.actionId, parent.input);
+  if (!child || !isHostAdmittedReviewedChildPolicyV1(child, parent.actionId, parent.input)) return null;
+  // The issuer admits the exact child; durable authoring retains the person
+  // who reviewed its original parent, not a fabricated child decision.
+  if (proof?.decidingAccountId && proof.decidingAccountId === context.runtimeAccountId
+    && (!nativeAccount || nativeAccount.accountId === proof.decidingAccountId && nativeAccount.serverId === context.serverId)
+    && proof.actionId === child.parent.actionId
+    && proof.inputDigest === computeActionInputApprovalDigestV1(proof.actionId, child.parent.input)) return proof.decidingAccountId;
+  return child.approvedBy && child.approvedBy.accountId === context.runtimeAccountId
+    && child.approvedRequestId !== undefined && child.approvedRequestId === context.actionRequestId ? child.approvedBy.accountId : null;
+}
+
 /** One person-consent producer for the Run, saved trigger and API token. */
 export async function prepareWorkflowApprovedOperation(params: Readonly<{
   parent: Readonly<{ actionId: ActionId; input: WorkflowApprovedOperationV1['parent']['input'] }>;
@@ -796,30 +817,7 @@ export async function prepareWorkflowApprovedOperation(params: Readonly<{
   materializedLeaves?: Readonly<WorkflowAcceptedSnapshotV1['materializedLeaves']>;
 }>): Promise<WorkflowApprovedOperationV1> {
   const { context, parent } = params;
-  const proof = context.presentUserApproval;
-  let accountId: string | null = null;
-  if (proof && context.approvedActionReplay && context.approvedActionReplay.artifactId === proof.artifactId
-    && proof.actionId === parent.actionId && proof.requestId === context.actionRequestId
-    && proof.inputDigest === computeActionInputApprovalDigestV1(parent.actionId, parent.input)
-    && proof.decidingAccountId) accountId = proof.decidingAccountId;
-  if (!accountId && proof?.decidingAccountId && proof.decidingAccountId === context.runtimeAccountId
-    && (!params.nativeAccount || params.nativeAccount.accountId === proof.decidingAccountId
-      && params.nativeAccount.serverId === context.serverId)) {
-    const child = readHostReviewedChildOperationV1(context, parent.actionId, parent.input);
-    // The issuer admits the exact child; durable authoring retains the person
-    // who reviewed its original parent, not a fabricated child decision.
-    if (child && isHostAdmittedReviewedChildPolicyV1(child, parent.actionId, parent.input)
-      && proof.actionId === child.parent.actionId
-      && proof.inputDigest === computeActionInputApprovalDigestV1(proof.actionId, child.parent.input)) {
-      accountId = proof.decidingAccountId;
-    }
-  }
-  if (!accountId) {
-    const child = readHostReviewedChildOperationV1(context, parent.actionId, parent.input);
-    if (child?.approvedBy && child.approvedBy.accountId === context.runtimeAccountId
-      && child.approvedRequestId !== undefined && child.approvedRequestId === context.actionRequestId
-      && isHostAdmittedReviewedChildPolicyV1(child, parent.actionId, parent.input)) accountId = child.approvedBy.accountId;
-  }
+  let accountId = readApprovingAccountId(context, parent, params.nativeAccount);
   if (!accountId) {
     const authorization = context.externalActionExecutionAuthorization;
     const binding = authorization?.binding;
@@ -2124,7 +2122,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // A new Run reuses the frozen program, not its previous
         // requester. Retain the origin location without editing the prior Run.
         const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter,
-          outsideStartSourceKind: _priorOutsideStart, newSessionApprovalProfileId: _priorSessionDefault,
+          startApprovedBy: _priorApproval, outsideStartSourceKind: _priorOutsideStart, newSessionApprovalProfileId: _priorSessionDefault,
           ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
         const { approvalProfileId: _priorProfile, approvalProfileSource: _priorProfileSource,
           approvalProfileTeamOrGroupDerived: _priorDerivedProfile, ...actionPolicy } = origin.actionPolicy
@@ -2274,6 +2272,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (replaySource) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
         replaySource.snapshot.keyCensus, () => replaySource.accepted.visibleTeamId, context.signal);
       let accepted = snapshot;
+      // An Agent asked and the owner said yes. Somebody else's yes in a shared Session doesn't speak for the owner.
+      if (accepted.origin && !accepted.origin.authenticatedStarterV1
+        && readApprovingAccountId(args.context, combined?.parent ?? args) === accountId) {
+        accepted = { ...accepted, origin: { ...accepted.origin, startApprovedBy: { accountId } } };
+      }
       // Only the exact witnessed parent review covers its materialized children.
       // Ordinary starts and unsupported deferred/live-only inputs keep per-child approval.
       if (combined || args.context.presentUserApproval) {

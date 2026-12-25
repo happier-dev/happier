@@ -11,7 +11,6 @@ import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failu
 import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema, projectApprovalExecutionOutcomeUnknownV1, type ActionFailureCauseV1, type ActionOperationCredentialUseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalExecutionV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ApprovalExecutionOriginV1, ApprovalRequesterConfirmationV1, PluginSourceCustodyV1, TargetActionApprovalReplayPlacementV1, PluginActionPresentUserGatePolicy } from '@happier-dev/protocol';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -145,8 +144,8 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
     fingerprint: string;
     /** Durable identity when approval is Artifact-owned. */
     artifactId?: string;
-    /** Witnessed approval identity; null preserves an anonymous historical decision. */
-    actor?: ActionActorV1 | null;
+    /** The person who said yes, when the approval names one. */
+    approvedBy?: Readonly<{ accountId: string }>;
     /** A durable replay's admitted review fact; live approvals leave it to this invocation's checks. */
     personReviewed?: boolean;
     /** Captured host writer for the caller-visible outcome. */
@@ -341,7 +340,7 @@ export function createTargetActionExecutor(deps: Readonly<{
     recordOperationCredentialUse?: (use: ActionOperationCredentialUseV1) => void;
     /** The gate admitted these exact operands as a host-reviewed child. */
     reviewedChild?: true;
-    currentIntentAdmitted?: true;
+    currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }> }>;
   }>, serviceBinding: PluginInvocationServiceBinding) => Promise<TargetActionExecutionResult>;
   /** Projects failures and, with `purpose: 'result'`, successful values. */
   redactFailureText?: (action: ResolvedTargetAction, value: string, purpose?: 'result') => string;
@@ -378,12 +377,12 @@ export function createTargetActionExecutor(deps: Readonly<{
 
   const prepare = async (args: ExecuteArgs): Promise<Readonly<
     | { kind: 'settled'; result: TargetActionHostExecutionResult }
-    | { kind: 'ready'; actor?: ActionActorV1 | null; run: () => Promise<TargetActionHostExecutionResult> }
+    | { kind: 'ready'; run: () => Promise<TargetActionHostExecutionResult> }
   >> => {
       let action: ResolvedTargetAction | null = null;
       let approvalArtifactId: string | undefined;
       let currentIntentAdmitted = false;
-      let actor: ActionActorV1 | null | undefined;
+      let approvedBy: Readonly<{ accountId: string }> | undefined;
       let automationNotices: ActionExecuteResult['automationNotices'];
       let settleExecution: Extract<TargetActionCurrentIntentResult, { status: 'approved' }>['settleExecution'];
       const operationCredentialUses: ActionOperationCredentialUseV1[] = [];
@@ -543,7 +542,7 @@ export function createTargetActionExecutor(deps: Readonly<{
                 // Automatic checks alone never stand in for the person's approval.
                 currentIntentAdmitted = intent.personReviewed ?? isApprovalPersonReviewedV1({ automaticChecks });
                 approvalArtifactId = intent.artifactId;
-                actor = intent.actor;
+                approvedBy = intent.approvedBy;
                 settleExecution = intent.settleExecution;
               }
               return intent;
@@ -599,7 +598,7 @@ export function createTargetActionExecutor(deps: Readonly<{
               ...(args.signal ? { signal: args.signal } : {}),
               ...(settleExecution ? { recordOperationCredentialUse } : {}),
               ...(admission.reviewedChild ? { reviewedChild: true as const } : {}),
-              ...(currentIntentAdmitted ? { currentIntentAdmitted: true as const } : {}),
+              ...(currentIntentAdmitted ? { currentIntentAdmitted: approvedBy ? { approvedBy } : {} } : {}),
             }, serviceBinding);
           } catch (error) {
             result = failed('plugin_action_execution_failed', error);
@@ -608,7 +607,7 @@ export function createTargetActionExecutor(deps: Readonly<{
         })();
         return runPromise;
       };
-      return Object.freeze({ kind: 'ready' as const, ...(actor === undefined ? {} : { actor }), run });
+      return Object.freeze({ kind: 'ready' as const, run });
   };
 
   return Object.freeze({

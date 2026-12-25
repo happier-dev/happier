@@ -18,7 +18,6 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 
 import { ActionOperationProgressV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { FileDownloadDestinationV1Schema, FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { ActionExecuteResult, ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -304,7 +303,6 @@ export type TargetActionInvocationPreparation = Readonly<
     | { kind: 'settled'; result: TargetActionInvocationResult }
     | {
         kind: 'ready';
-        actor?: ActionActorV1 | null;
         run(options?: Readonly<{
             signal?: AbortSignal;
             operationProgress?: TargetActionOperationProgressPort;
@@ -619,7 +617,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         correlationId: string,
         lifetime: PluginInvocationLifetime,
         sharedSaveAdmission?: PluginSharedSaveAdmission,
-        currentIntentAdmitted?: true,
+        currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }> }>,
     ): Promise<TargetActionInvocationResult> {
         const { registration } = indexed;
         const admittedContext = invocation.approvalContext;
@@ -798,7 +796,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             actionId: 'action.invoke',
                             input: { action: { pluginId: registration.pluginId, localId: registration.localId }, input },
                             context, reviewAdmitted: true,
-                        }).parent } : {}),
+                        }).parent, ...currentIntentAdmitted } : {}),
                     ...(reviewedParentByPress ? { reviewedParentByPress: true as const } : {}),
                     ...(ownUiPress ? { presentUserIntent: 'confirmed' as const } : {}),
                     ...(operationAcceptance && operationOwnerUpdate ? { finiteOperation: Object.freeze({
@@ -1633,7 +1631,6 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             let runPromise: Promise<TargetActionInvocationResult> | null = null;
             return Object.freeze({
                 kind: 'ready' as const,
-                ...(prepared.actor === undefined ? {} : { actor: prepared.actor }),
                 run(options?: Readonly<{
                     signal?: AbortSignal;
                     operationProgress?: TargetActionOperationProgressPort;

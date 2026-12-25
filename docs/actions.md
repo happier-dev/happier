@@ -11916,7 +11916,11 @@ person saved keeps the question, and so do steps from a repository file, which o
 push to. Steps in a Workflow inside this one don't ask when the owner or their Agent saved
 it and every Workflow in the Run: the ones around it choose the values it gets. The Run
 keeps who saved each in `frozenChildrenSavedBy`. A Run an Agent
-started itself keeps that question, and so does a triggered `deployments.deploy`, whose trigger page has the person's own choice. An
+started itself keeps that question, and so does a triggered `deployments.deploy`, whose trigger page has the person's own choice.
+A start that an Agent asked for and the Run's owner approved counts like their own start: the Run
+keeps it in `origin.startApprovedBy`. An automatic yes, another Agent's or another person's doesn't
+count, and a repeated Run doesn't inherit it. In a person's own Run a plugin Action's own question
+goes too. Approving a pull request or asking for changes still asks (`publishesReviewDecisionV1`). An
 explicit Ask first, an approval profile and person-only Actions hold in every Run.
 One rule at the trigger covers every event source. A source only declares whether
 people the owner never let in can write to it: `automation.source.strangersCanWrite`

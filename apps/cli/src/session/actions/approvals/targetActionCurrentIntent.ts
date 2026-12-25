@@ -10,6 +10,7 @@ import { projectTargetActionApprovalInput, resolveApprovalRequestApproveAdmissio
 import type { createCliApprovalsArtifactStore } from './artifactStore';
 import { persistTargetActionReceipt } from './targetActionSettlement';
 import { buildTargetActionApprovalDecisionResult, createTargetActionAutomaticContinuationV1 } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { readApprovingPersonV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { traceExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
@@ -223,7 +224,8 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
     const writeExecution = deps.createExecutionUpdater?.(artifactId) ?? (request => update({ artifactId, request }));
     const claimed = await writeExecution(executionClaim);
     if (!claimed.ok) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
-    return { status: 'approved', fingerprint, artifactId,
+    const approvedBy = readApprovingPersonV1(decidedRequest.data);
+    return { status: 'approved', fingerprint, artifactId, ...(approvedBy ? { approvedBy } : {}),
       ...(decidedRequest.data.automaticChecks?.notices ? { automationNotices: decidedRequest.data.automaticChecks.notices } : {}),
       settleExecution: async ({ artifactId: admittedArtifactId, execution }) => {
         if (admittedArtifactId !== artifactId) throw new Error('approval_stale');

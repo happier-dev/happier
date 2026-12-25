@@ -685,6 +685,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                     ...(seed.actionInput === undefined ? {} : { actionInput: seed.actionInput }),
                     ...(seed.reviewedParentByPress ? { reviewedParentByPress: seed.reviewedParentByPress } : {}),
                     ...(seed.currentIntentParent ? { currentIntentParent: seed.currentIntentParent } : {}),
+                    ...(seed.approvedBy ? { approvedBy: seed.approvedBy } : {}),
                     ...(seed.presentUserIntent ? { presentUserIntent: seed.presentUserIntent } : {}),
                     ...(seed.finiteOperation ? { finiteOperation: seed.finiteOperation } : {}),
                     ...(seed.workflowActionContext ? { workflowActionContext: seed.workflowActionContext } : {}),

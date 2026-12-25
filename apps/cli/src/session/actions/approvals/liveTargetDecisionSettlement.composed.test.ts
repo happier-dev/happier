@@ -81,7 +81,8 @@ it.each([
     expect(await pending).toEqual({ status: 'rejected', code });
   } else {
     const admitted = await pending;
-    expect(admitted).toMatchObject({ status: 'approved' });
+    // The person's own yes travels with the live call.
+    expect(admitted).toMatchObject({ status: 'approved', approvedBy: { accountId: 'owner' } });
     expect(stored).toMatchObject({ status: 'executing' });
     if (admitted?.status !== 'approved' || !admitted.settleExecution) throw new Error('Missing live execution receipt port');
     await admitted.settleExecution({ artifactId, execution: { ok: true, effectAttempted: true } });

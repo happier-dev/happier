@@ -69,10 +69,12 @@ export function buildWorkflowActionContext(execution: Readonly<{
       || execution.origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true);
   // Others can change a repository file, so its steps ask. A Workflow inside this one gets its values from the
   // Workflows around it, so its steps ask too as soon as one of them isn't the owner's.
-  const stepSavedByOwner = starter !== undefined && execution.source !== undefined && execution.source.kind !== 'repo'
-    && isWorkflowVersionOfOwner(execution.source, starter.requester.accountId)
+  const startApprovedBy = starter === undefined ? execution.origin?.startApprovedBy?.accountId : undefined;
+  const ownerAccountId = starter?.requester.accountId ?? startApprovedBy;
+  const stepSavedByOwner = ownerAccountId !== undefined && execution.source !== undefined && execution.source.kind !== 'repo'
+    && isWorkflowVersionOfOwner(execution.source, ownerAccountId)
     && (execution.sourceKey === '$root' || execution.frozenChildrenSavedBy !== undefined
-      && Object.values(execution.frozenChildrenSavedBy).every(savedBy => savedBy?.accountId === starter.requester.accountId));
+      && Object.values(execution.frozenChildrenSavedBy).every(savedBy => savedBy?.accountId === ownerAccountId));
   const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
     ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
     : undefined);
@@ -110,6 +112,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
         ? { workflowId: execution.source.definitionId } : {}),
       authorization: execution.authorization,
       ...(stepSavedByOwner ? { stepSavedByOwner: true as const } : {}),
+      ...(startApprovedBy ? { startApprovedByOwner: true as const } : {}),
       ...(starter && !execution.origin?.actionRequestAttributionV1 ? {
         authenticatedStarterV1: starter,
         ...(personStarted && (starterSurface === 'cli' || starterSurface === 'ui')

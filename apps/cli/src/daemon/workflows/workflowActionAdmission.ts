@@ -142,13 +142,14 @@ export function isWorkflowVersionOfOwner(source: WorkflowAcceptedSnapshotV1['sou
 }
 
 /**
- * What this Run's owner already said yes to: the review stored with the Run, or their own press on Start.
- * The press covers a version they or their own Agent saved. One that another person saved asks at its steps.
+ * What this Run's owner already said yes to: the review stored with the Run, or their own press on Start or on Approve
+ * when their Agent asked to start it. The press covers a version they or their own Agent saved. One that another person saved asks at its steps.
  */
 export function readWorkflowRunConsent(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): WorkflowApprovedOperationV1 | undefined {
   if (accepted.approvedOperation) return accepted.approvedOperation;
   const { source, origin } = accepted;
-  if (run.origin.kind !== 'direct' || origin?.authenticatedStarterV1?.requester.accountId !== run.ownerAccountId) return undefined;
+  if (run.origin.kind !== 'direct'
+    || (origin?.authenticatedStarterV1?.requester ?? origin?.startApprovedBy)?.accountId !== run.ownerAccountId) return undefined;
   if (!isWorkflowVersionOfOwner(source, run.ownerAccountId)) return undefined;
   const steps = readWrittenWorkflowSteps(accepted);
   return steps.length === 0 ? undefined

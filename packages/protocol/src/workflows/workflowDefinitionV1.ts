@@ -320,6 +320,8 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
     requestRef: ActionRequestAttributionV1Schema.shape.requestRef,
     requester: ActionRequestRequesterV1Schema,
   })),
+  /** The Run's owner said yes to this start, which their Agent asked for. */
+  startApprovedBy: z.optional(z.strictObject({ accountId: ActionRequestRequesterV1Schema.shape.accountId })),
   // No longer written or read. Runs admitted while outside events were restricted by default still hold both.
   outsideStartSourceKind: z.optional(OutsideWorkflowStartSourceKindV1Schema),
   newSessionApprovalProfileId: z.optional(ApprovalProfileIdV1Schema),

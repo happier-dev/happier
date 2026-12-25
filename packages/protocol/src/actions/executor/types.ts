@@ -545,6 +545,8 @@ export type ActionWorkflowRunCaller = Readonly<{
   authenticatedStarterPolicySurface?: Extract<keyof ActionSurfaces, 'cli' | 'ui'>;
   /** This step stands in a version that the Run's owner or their own Agent saved. Live only, never stored. */
   stepSavedByOwner?: true;
+  /** The Run's owner said yes to its start, which an Agent asked for. Live only, never stored. */
+  startApprovedByOwner?: true;
   /** Host-owned contained invitation; the Workflow retains ordinary Session startup. */
   discussionModelReservation?: Readonly<{ discussionId: string; participantSlotId: string; policySurface?: keyof ActionSurfaces }>;
 }>;

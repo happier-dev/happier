@@ -1153,14 +1153,14 @@ describe('Workflow approved operation private custody', () => {
     const currentDefinition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'apply', actionId,
       input: Object.fromEntries(Object.entries(input).map(([key, value]) => [key, { kind: 'literal', value }])) }] };
     const base = snapshot();
-    const run = async (start: Readonly<{ savedBy?: string; person?: false; ask?: true; neverAsk?: true }> = {}) => {
+    const run = async (start: Readonly<{ savedBy?: string; person?: false; approved?: true; ask?: true; neverAsk?: true }> = {}) => {
       const written = WorkflowAcceptedSnapshotV1Schema.parse({ ...base, definition: currentDefinition, authoredDefinition: currentDefinition,
         materializedLeaves: base.materializedLeaves.map(leaf => ({ ...leaf, actionId, actionInput: input,
           actionContract: { ...leaf.actionContract, secretInputPaths: [] } })),
         source: { kind: 'saved', definitionId: 'bd7ee83d-32c2-4eb1-9d35-efcf5212ef98', revision: { headerVersion: 1, bodyVersion: 1 },
           savedBy: { kind: 'person', accountId: start.savedBy ?? accountId } },
-        origin: { kind: 'direct', actionPolicy: { surface: 'ui', authority: start.person === false ? 'account_automation' : 'present_user' },
-          ...(start.person === false ? {} : { authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId } } }) } });
+        origin: { kind: 'direct', actionPolicy: { surface: 'ui', authority: start.person === false || start.approved ? 'account_automation' : 'present_user' },
+          ...(start.person === false ? {} : start.approved ? { startApprovedBy: { accountId } } : { authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId } } }) } });
       const h = await fixture(false, false, written);
       await h.admit(input);
       const reader = createWorkflowApprovedOperationReader({ nativeAccountId: accountId, storage: h.storage, resolveEncryption: async () => h.encryption });
@@ -1196,7 +1196,7 @@ describe('Workflow approved operation private custody', () => {
         : await executor.execute(ActionIdSchema.parse(actionId), input, context);
       return { outcome, reviews };
     };
-    for (const start of [{}, { neverAsk: true }] as const) {
+    for (const start of [{}, { neverAsk: true }, { approved: true }] as const) {
       const own = await run(start);
       expect(own.reviews, JSON.stringify({ start, outcome: own.outcome })).toContainEqual({ actionId: 'workflow.run.start', input: {} });
       expect(own.reviews, JSON.stringify(start)).not.toContain(undefined);

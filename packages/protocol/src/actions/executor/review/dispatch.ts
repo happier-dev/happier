@@ -4,7 +4,7 @@ import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionIdV1Schema, R
 import type { WorkflowSessionScopeV1 } from '../../../workflows/workflowSessionScopeV1.js';
 import { normalizeId } from '../inputReading.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
-import type { ReviewCommentV1 } from '../../../reviews/comments/v1.js';
+import { publishesReviewDecisionV1, type ReviewCommentV1 } from '../../../reviews/comments/v1.js';
 import { reviewCommentFindingScopeV1 } from '../../../reviews/comments/findingIdentity.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorThrownError.js';
@@ -109,9 +109,8 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         // A Workflow publishes in the person's name, but approving or asking for changes needs their own yes to this step.
         // The forge publisher claims before it sends anything, and the Home sees no verdict kind, so the claim is refused here.
         if (actionId === 'reviews.comments.claimPublicationDispatch') {
-          const { verdict } = parsed.data as AdmittedActionInputById[typeof actionId];
           const initiating = readInitiatingActionCallerV1(ctx.actionCaller)?.kind;
-          if (verdict && verdict.kind !== 'comment' && (initiating === 'workflowRun' || initiating === 'automationRun')
+          if (publishesReviewDecisionV1(parsed.data) && (initiating === 'workflowRun' || initiating === 'automationRun')
             && !readHostReviewedChildOperationV1(ctx, actionId, parsed.data)) {
             return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
           }

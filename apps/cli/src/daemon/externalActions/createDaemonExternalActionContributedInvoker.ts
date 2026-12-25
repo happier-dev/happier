@@ -12,7 +12,7 @@ import { restoreApprovalAutomaticContextV1 } from '@happier-dev/protocol/actions
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { projectTargetActionApprovalInvocationV1, StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { isApprovalPersonReviewedV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
+import { isApprovalPersonReviewedV1, readApprovingPersonV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { createTargetActionApprovalDecision, buildTargetActionApprovalDecisionResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ActionOperationCredentialUseV1Schema, projectActionFailureCauseV1, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -430,6 +430,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             };
             // Replay consumes the admitted review: a check-only pass never admits host effects.
             const personReviewed = isApprovalPersonReviewedV1(approved);
+            const approvedBy = readApprovingPersonV1(approved);
             replayContext.hostReviewedChild = createHostReviewedChildPortV1({
               actionId: 'action.invoke', input: { action, input: approved.input }, context: replayContext,
               ...(personReviewed ? { reviewAdmitted: true as const } : {}),
@@ -469,6 +470,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               // its stored fingerprint to the operands about to execute.
               requestCurrentIntent: async () => ({
                 status: 'approved', fingerprint: approved.subjectFingerprint, artifactId, personReviewed,
+                ...(approvedBy ? { approvedBy } : {}),
               }),
               approvalContext: { ...approvalContext,
                 ...(input.createFileDownloadPublisher ? { prepareFileDownload: input.createFileDownloadPublisher(approvalContext) } : {}),

@@ -1,0 +1,132 @@
+import { expect, it } from 'vitest';
+
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { createActionExecutor, createWorkflowAccountRunActionOwner, createWorkflowActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
+import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
+import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+
+import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
+import { createExternalActionRuntime } from './externalActionRuntime.testkit';
+
+const owner = 'account-1';
+const runId = '1283b2cc-47fb-4324-b19a-3053514b5002';
+const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{ kind: 'action', id: 'call', actionId: 'webhooks.call',
+    input: { url: { kind: 'literal', value: 'https://hooks.example.test/run' }, body: { kind: 'literal', value: null } } }] });
+
+/** An Agent asks for a plugin Action that starts a Workflow; `decider` answers the Action's question. */
+async function startThroughApprovedPluginAction(decider: Readonly<{ accountId: string; authority: 'present_user' | 'account_automation' }>) {
+    let acceptedEnvelope: string | undefined;
+    const runs = createWorkflowAccountRunActionOwner({
+        resolveAccountId: async () => owner,
+        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+        randomBytes: () => { throw new Error('A plain Account needs no key material'); },
+        definitions: { get: async () => { throw new Error('The Workflow is inline'); } },
+        prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-local', directory: '/repo', checkoutRootPath: '/repo' } } }),
+        resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+            readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } }),
+        // Only Home's Run storage is a stand-in.
+        storage: { async execute(operation) {
+            if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+            if (operation.operation !== 'admit') throw new Error('Unexpected Run storage operation');
+            acceptedEnvelope = String(operation.acceptedEnvelope);
+            return { kind: 'created', run: { id: runId, sourceArtifactId: null, ownerAccountId: owner, visibleTeamId: null, origin: { kind: 'direct' },
+                state: 'queued', revision: 0, machineId: 'machine-local', workflowCustodyState: 'pending', originDeliveryAckRevision: null, finishedAt: null,
+                attentionSeenFailureAt: null, failureUnseen: false, invocationAttentionRequired: false, attentionRequired: false,
+                availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
+                createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' } };
+        } },
+    });
+    const workflows = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs });
+    const services = createProductionPluginInvocationServiceOwners({
+        invokeContributedAction: async () => { throw new Error('Unexpected contributed child'); },
+        actionExecutor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            // The Session's folder comes from its host.
+            workflowAction: async args => await workflows({ ...args, context: { ...args.context,
+                workflowStartProject: { machineId: 'machine-local', directory: '/repo' } } }) }),
+    });
+    const runtime = createExternalActionRuntime('global', 'acme.external', async context => {
+        await context.services.actions.execute('workflow.run.start', { runId, source: { kind: 'inline', definition } });
+    }, undefined, undefined, undefined, services, 'writesRemote', undefined, { surfaces: ['agent'] });
+    const acquireRuntimeRegistryLease = async (): Promise<PluginRuntimeRegistryLease> => ({
+        registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {},
+    });
+    let stored: TargetActionApprovalRequestV1 | null = null;
+    const read = async () => stored;
+    const executor = createActionExecutor({
+        invokeContributedAction: createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease,
+            requestCurrentIntent: createTargetActionCurrentIntentAdapter({ create: async request => { stored = request; return { artifactId: 'panel-start' }; }, read }) }),
+        approvalsGet: read,
+        targetActionApprovalReplay: createDaemonExternalActionContributedApprovalReplay({
+            credentials: { token: 'fixture', encryption: null }, acquireRuntimeRegistryLease, isApprovalExecutionOriginCurrent: async () => true,
+            targetActionApprovals: { targetActionApprovalsGet: read, targetActionApprovalsUpdate: async ({ request }) => {
+                stored = TargetActionApprovalRequestV1Schema.parse(request);
+                return { ok: true };
+            } },
+        }),
+    });
+    try {
+        const asked = await executor.execute('action.invoke', { action: { pluginId: 'acme.external', localId: 'inspect' }, input: {} }, {
+            surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 },
+            serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: owner, executionRunTargetMachineId: 'machine-local',
+            callerPermissionMode: 'default',
+        });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'panel-start' } });
+        const decided = await executor.execute('approval.request.decide', { artifactId: 'panel-start', decision: 'approve' },
+            { surface: 'ui', authority: decider.authority, actionCaller: { kind: 'host' }, runtimeAccountId: decider.accountId });
+        if (!acceptedEnvelope) throw new Error(JSON.stringify({ decided, stored }));
+    } finally {
+        await runtime.dispose();
+        await services.dispose();
+    }
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner, runId } });
+    if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+    return opened.content;
+}
+
+function asks(accepted: WorkflowAcceptedSnapshotV1, step: 'webhook' | 'pluginSavesDocument' | 'pluginQuestion', ask = false): boolean {
+    const run = buildWorkflowActionContext({ runId, source: accepted.source, sourceKey: '$root', authorization: accepted.authorization,
+        ...(accepted.origin ? { origin: accepted.origin } : {}) });
+    const context: ActionExecutorContext = step === 'pluginSavesDocument'
+        ? { ...run, surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'acme.external', initiatingCaller: run.actionCaller } as never } : run;
+    const action = step === 'webhook' ? 'webhooks.call' as const : step === 'pluginSavesDocument' ? 'artifact.create' as const : 'action.invoke' as const;
+    const profileActionId = 'acme.external/actions/save' as const;
+    return resolveActionApprovalRouting({ actionId: action, spec: getActionSpec(action), input: {}, context,
+        ...(step === 'pluginQuestion' ? { profileActionId, defaultConfirmation: true, defaultUiConfirmation: true } : {}),
+        settings: normalizeActionsSettingsV1({ v: 1, actions: ask
+            ? { [step === 'pluginQuestion' ? profileActionId : action]: { approvalRequiredSurfaces: ['agent', 'plugin'] } } : {} }),
+    }).required;
+}
+
+it('counts the owner\'s yes to the plugin Action an Agent asked for as their own start', async () => {
+    const accepted = await startThroughApprovedPluginAction({ accountId: owner, authority: 'present_user' });
+    expect({ webhook: asks(accepted, 'webhook'), document: asks(accepted, 'pluginSavesDocument'), question: asks(accepted, 'pluginQuestion') })
+        .toEqual({ webhook: false, document: false, question: false });
+    // The same yes doesn't cover steps that another person saved.
+    const saved = { kind: 'saved', definitionId: 'shared', revision: 1, savedBy: { accountId: 'somebody-else' } };
+    expect(asks({ ...accepted, source: saved } as unknown as WorkflowAcceptedSnapshotV1, 'webhook')).toBe(true);
+    // An Ask the person chose for the Action still asks.
+    expect({ webhook: asks(accepted, 'webhook', true), question: asks(accepted, 'pluginQuestion', true) }).toEqual({ webhook: true, question: true });
+});
+
+it.each([
+    { answered: 'another person in the shared Session', accountId: 'guest', authority: 'present_user' as const },
+    { answered: 'an Agent', accountId: owner, authority: 'account_automation' as const },
+])('keeps asking in the Run when $answered said yes', async decider => {
+    const accepted = await startThroughApprovedPluginAction(decider);
+    expect({ webhook: asks(accepted, 'webhook'), document: asks(accepted, 'pluginSavesDocument'), question: asks(accepted, 'pluginQuestion') })
+        .toEqual({ webhook: true, document: true, question: true });
+});

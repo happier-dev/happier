@@ -45,7 +45,7 @@ import type {
 } from '@happier-dev/plugin-sdk/interactions';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -112,6 +112,7 @@ export type PluginActionsServiceSeed = Readonly<{
     reviewedParentByPress?: PluginInvocationServicesSeed['reviewedParentByPress'];
     actionInput?: PluginInvocationServicesSeed['actionInput'];
     currentIntentParent?: PluginInvocationServicesSeed['currentIntentParent'];
+    approvedBy?: PluginInvocationServicesSeed['approvedBy'];
     presentUserIntent?: PluginInvocationServicesSeed['presentUserIntent'];
     finiteOperation?: PluginInvocationServicesSeed['finiteOperation'];
     /** Host-only finite invocation cause; never a fallback for an active-turn reader. */
@@ -1092,7 +1093,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const executeReviewedChild = executeLocalServiceDetail ?? executeSessionPublication;
         // A saved trigger keeps consent only when the person confirmed exactly this call in the
         // plugin's own open page. HTML an agent wrote arrives as the App itself, without that page,
-        // and a replayed approval doesn't say who approved, so neither counts.
+        // and the yes to a plugin's Action didn't show the trigger's steps, so neither counts.
         const requesterBinding = source?.externalActionExecutionAuthorization?.binding;
         const confirmedCall = params.seed.reviewedParent?.actionId === ACTION_INVOKE_ACTION_ID_V1
             && isJsonObject(params.seed.reviewedParent.input) ? params.seed.reviewedParent.input : undefined;
@@ -1102,10 +1103,13 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 { pluginId: params.seed.plugin.id, localId: params.seed.contribution?.id })
             && sameStrictJsonValue(confirmedCall.input, params.seed.actionInput)
             ? requesterBinding ? readAuthenticatedActionRequesterAccountIdV1(requesterBinding) : source?.runtimeAccountId : null;
+        // A Run keeps who said yes to the Action that starts it: the owner's own yes covers its steps.
+        const approvedBy = triggerPerson ? { accountId: triggerPerson }
+            : actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && confirmedParent && reviewedParent === confirmedParent ? params.seed.approvedBy : undefined;
         const execute = () => reviewedParent ? invokeHostReviewedChildV1({
             parent: reviewedParent,
             context: executionContext,
-            ...(triggerPerson ? { approvedBy: { accountId: triggerPerson } } : {}),
+            ...(approvedBy ? { approvedBy } : {}),
             requesterCustodySource: source,
             // Contribution refs already have their canonical action.invoke
             // envelope. The shared issuer owns target preparation, not this adapter.

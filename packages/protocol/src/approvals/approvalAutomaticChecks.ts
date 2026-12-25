@@ -136,6 +136,16 @@ export function isApprovalPersonReviewedV1(request: Readonly<{
   return request.automaticChecks?.humanApprovalRequired !== false;
 }
 
+/** The person who said yes, when one did. An automatic check or an Agent that answers names nobody. */
+export function readApprovingPersonV1(request: Readonly<{
+  decision?: z.infer<typeof ApprovalDecisionV2Schema>;
+  automaticChecks?: Readonly<{ humanDecision?: z.infer<typeof ApprovalDecisionV2Schema> }>;
+}>): Readonly<{ accountId: string }> | undefined {
+  const decision = request.automaticChecks ? request.automaticChecks.humanDecision : request.decision;
+  return decision?.kind === 'approve' && decision.authority === 'present_user' && decision.decidingAccountId
+    ? { accountId: decision.decidingAccountId } : undefined;
+}
+
 /** A check-only pass is execution admission, never a forged person decision. */
 export function isApprovalRequestExecutionApproved(request: Readonly<{
   decision?: Readonly<{ kind: string }>;

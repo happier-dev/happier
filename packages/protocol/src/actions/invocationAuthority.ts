@@ -30,14 +30,19 @@ export function readInitiatingActionCallerV1(caller: ActionExecutorContext['acti
   return caller;
 }
 
+/** The owner started this Run themselves, or said yes when their Agent asked to start it. */
+export function isOwnWorkflowStartV1(run: Readonly<{ kind: 'workflowRun'; authenticatedStarterPolicySurface?: unknown; startApprovedByOwner?: true }>): boolean {
+  return run.authenticatedStarterPolicySurface !== undefined || run.startApprovedByOwner === true;
+}
+
 /**
- * A step in a Workflow version that the Run's owner or their Agent saved, in a Run a person started or a trigger they
- * switched on: the owner's yes for what the step does. A Run an Agent started itself isn't one.
+ * A step in a Workflow version that the Run's owner or their Agent saved, in a Run they started, a start they approved or a
+ * trigger they switched on: the owner's yes for what the step does. A Run an Agent started itself isn't one.
  */
 export function isOwnWorkflowStepV1(caller: ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller']): boolean {
   const run = readInitiatingActionCallerV1(caller);
   return run?.kind === 'workflowRun' && 'stepSavedByOwner' in run && run.stepSavedByOwner === true
-    && (run.authenticatedStarterPolicySurface !== undefined || run.automation !== undefined && run.automation.cause.kind !== 'manual');
+    && (isOwnWorkflowStartV1(run) || run.automation !== undefined && run.automation.cause.kind !== 'manual');
 }
 
 /** The same call without any answer given beforehand: the person's own step, an approval profile or a yes for the Session. */

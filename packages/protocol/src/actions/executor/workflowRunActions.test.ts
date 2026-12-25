@@ -2495,6 +2495,50 @@ definition:
     }
   });
 
+  it.each([
+    { name: 'the owner', decidingAccountId: 'account-1', repeats: false, recorded: true },
+    { name: 'another person in a shared Session', decidingAccountId: 'guest', repeats: false, recorded: false },
+    { name: 'nobody for a repeated Run', decidingAccountId: undefined, repeats: true, recorded: false },
+  ])('records who approved a start an Agent asked for: $name', async ({ decidingAccountId, repeats, recorded }) => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const binding = { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1' } as const;
+    const prior = runSnapshot();
+    prior.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { ...binding, runId }, acceptedSnapshot: { ...acceptedSnapshotResult.snapshot,
+        origin: { kind: 'direct', originSessionId: 'origin-1', startApprovedBy: { accountId: 'account-1' } } } }));
+    const admittedRunId = repeats ? '22222222-2222-4222-8222-222222222222' : runId;
+    let acceptedEnvelope = '';
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (repeats && operation.operation === 'get' && operation.runId === runId) return prior;
+        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        acceptedEnvelope = String(operation.acceptedEnvelope);
+        return { kind: 'created', run: { ...runSnapshot().run, id: admittedRunId } };
+      } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
+        machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId: admittedRunId, source: { kind: 'inline', definition, ...(repeats ? { replay: { runId } } : {}) } });
+    expect(await owner.execute({ actionId: 'workflow.run.start', input, context: { surface: 'agent', authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 }, defaultSessionId: 'origin-1',
+      runtimeAccountId: 'account-1', callerPermissionMode: 'default', actionRequestId: 'request',
+      sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({ permissionCeiling: 'default' }),
+      agentStartContext: { caller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine-a', directory: '/repo', configuration: { permissionMode: 'default',
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } } },
+        roles: {}, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4 },
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } },
+      ...(decidingAccountId ? { approvedActionReplay: { artifactId: 'question' }, presentUserApproval: { artifactId: 'question',
+        actionId: 'workflow.run.start', requestId: 'request', decidingAccountId,
+        inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', input) } } : {}) } })).toMatchObject({ admission: 'created' });
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope), binding: { ...binding, runId: admittedRunId } });
+    if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+    expect(opened.content.origin?.startApprovedBy).toEqual(recorded ? { accountId: 'account-1' } : undefined);
+  });
+
   it.each(['person', 'replay-person', 'replay-autonomous', 'replay-attributed', 'autonomous', 'wire-only', 'revoked'] as const)('records only the authenticated direct person starter (%s)', async caller => {
     let acceptedEnvelope = '';
     const replay = caller === 'replay-person' || caller === 'replay-autonomous' || caller === 'replay-attributed';

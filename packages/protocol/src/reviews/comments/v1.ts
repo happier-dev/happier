@@ -1,3 +1,4 @@
+import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -271,6 +272,17 @@ export type ReviewCommentFingerprintV1 = z.infer<typeof ReviewCommentFingerprint
 
 const REVIEW_COMMENT_SUGGESTION_DISPOSITIONS_V1 = ['suggest_fix', 'suggest_ignore'] as const;
 export type ReviewCommentSuggestionDispositionV1 = typeof REVIEW_COMMENT_SUGGESTION_DISPOSITIONS_V1[number];
+
+/**
+ * Whether this publication approves a pull request or asks for changes. That takes the person's own yes to this step,
+ * also in their own Workflow. Reads the publication's plan, its dispatch claim and a pending review's plain verdict.
+ */
+export function publishesReviewDecisionV1(input: unknown): boolean {
+  const record = readRecord(input);
+  const verdict = 'publicationPlan' in record ? readRecord(record.publicationPlan).verdict : record.verdict;
+  const kind = typeof verdict === 'string' ? verdict : readRecord(verdict).kind;
+  return kind === 'approve' || kind === 'requestChanges';
+}
 
 export function isReviewCommentSuggestionDispositionV1(value: unknown): value is ReviewCommentSuggestionDispositionV1 {
   return REVIEW_COMMENT_SUGGESTION_DISPOSITIONS_V1.some(disposition => disposition === value);

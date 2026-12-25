@@ -70,6 +70,8 @@ describe('Workflow steps under the default question', () => {
   const cause = { kind: 'trigger', triggerId: 'hourly', triggerKind: 'schedule', occurredAt: 1, evidence: {} } as never;
   const triggered = { ...run, automation: { automationId: 'automation', cause } };
   const started = { ...run, authenticatedStarterPolicySurface: 'ui' } as const;
+  // An Agent asked to start it and the owner said yes.
+  const approved = { ...run, startApprovedByOwner: true } as const;
   const none = { v: 1, actions: {} } as const;
   const asks = (actionId: 'machines.command.run' | 'webhooks.call' | 'usage.recap.deliver' | 'usage.recap.private.deliver' | 'deployments.deploy' | 'billing.plan.change' | 'billing.plan.cancel' | 'billing.restore',
     actionCaller: NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']>['actionCaller'],
@@ -77,9 +79,8 @@ describe('Workflow steps under the default question', () => {
     resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), input: {}, settings: normalizeActionsSettingsV1(settings),
       context: { surface: 'agent', authority: 'account_automation', actionCaller, ...extra } }).required;
 
-  it.each(['machines.command.run', 'webhooks.call', 'usage.recap.deliver', 'usage.recap.private.deliver'] as const)('runs %s without a question when a person started the Run or a trigger did', actionId => {
-    expect(asks(actionId, started)).toBe(false);
-    expect(asks(actionId, triggered)).toBe(false);
+  it.each(['machines.command.run', 'webhooks.call', 'usage.recap.deliver', 'usage.recap.private.deliver'] as const)('runs %s without a question when a person started or approved the Run or a trigger did', actionId => {
+    for (const caller of [started, approved, triggered]) expect(asks(actionId, caller)).toBe(false);
     // An Agent's own call and a Run an Agent started itself keep the question.
     expect(asks(actionId, { kind: 'host' })).toBe(true);
     expect(asks(actionId, run)).toBe(true);
@@ -102,7 +103,7 @@ describe('Workflow steps under the default question', () => {
   });
 
   it('asks for a step in a version another person saved', () => {
-    for (const caller of [started, triggered]) expect(asks('machines.command.run', { ...caller, stepSavedByOwner: undefined })).toBe(true);
+    for (const caller of [started, approved, triggered]) expect(asks('machines.command.run', { ...caller, stepSavedByOwner: undefined })).toBe(true);
   });
 
   it('keeps an Ask the person set for the Action and a restricted profile', () => {
@@ -114,9 +115,43 @@ describe('Workflow steps under the default question', () => {
     }
   });
 
-  it('deploys without a question in a Run a person started, and leaves it to the choice on the trigger otherwise', () => {
+  it('deploys without a question in a Run a person started or approved, and leaves it to the choice on the trigger otherwise', () => {
     expect(asks('deployments.deploy', started)).toBe(false);
+    expect(asks('deployments.deploy', approved)).toBe(false);
     expect(asks('deployments.deploy', triggered)).toBe(true);
+  });
+
+  describe('a plugin Action that asks by default', () => {
+    const profileActionId = 'acme.posts/actions/publish' as const;
+    const asksPlugin = (actionCaller: Parameters<typeof asks>[1], input: unknown = {}, settings: Parameters<typeof normalizeActionsSettingsV1>[0] = none,
+      extra: object = {}) => resolveActionApprovalRouting({ actionId: 'action.invoke', spec: getActionSpec('action.invoke'), input, profileActionId,
+      defaultConfirmation: true, defaultUiConfirmation: true, settings: normalizeActionsSettingsV1(settings),
+      context: { surface: 'agent', authority: 'account_automation', actionCaller, ...extra } }).required;
+
+    it('runs in the person\'s own Workflow without its question, and asks everywhere else', () => {
+      for (const caller of [started, approved, triggered]) {
+        expect(asksPlugin(caller)).toBe(false);
+        expect(asksPlugin({ ...caller, stepSavedByOwner: undefined })).toBe(true);
+      }
+      expect(asksPlugin(run)).toBe(true);
+      expect(asksPlugin({ kind: 'host' })).toBe(true);
+    });
+
+    it('asks when the person chose Ask for it or a restricted profile applies', () => {
+      const ask = { v: 1, actions: { [profileActionId]: { approvalRequiredSurfaces: ['agent' as const] } } } as const;
+      for (const caller of [started, approved, triggered]) {
+        expect(asksPlugin(caller, {}, ask)).toBe(true);
+        expect(asksPlugin(caller, {}, none, { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID })).toBe(true);
+      }
+    });
+
+    it.each([
+      { name: 'publishes a review as a comment', input: { publicationPlan: { verdict: { kind: 'comment', body: 'Fine' } } }, required: false },
+      { name: 'approves a pull request', input: { publicationPlan: { verdict: { kind: 'approve', body: 'Fine' } } }, required: true },
+      { name: 'asks for changes with a pending review', input: { reviewId: '7', verdict: 'requestChanges' }, required: true },
+    ])('$name: question $required', ({ input, required }) => {
+      for (const caller of [started, approved, triggered]) expect(asksPlugin(caller, input)).toBe(required);
+    });
   });
 });
 

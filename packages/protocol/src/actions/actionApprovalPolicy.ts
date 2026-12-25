@@ -1,7 +1,8 @@
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
-import { isOwnWorkflowStepV1 } from './invocationAuthority.js';
+import { isOwnWorkflowStartV1, isOwnWorkflowStepV1 } from './invocationAuthority.js';
 import { matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRoundBindingV1.js';
+import { publishesReviewDecisionV1 } from '../reviews/comments/v1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
@@ -337,13 +338,13 @@ function requiresDefaultApprovalFloor(
     && !readBuiltInSettingsPermissionChangingV1(input) && isNonConsequentialSettingDeclaration(readRecord(input).anchor)) {
     return false;
   }
-  // A Run a person started, or a trigger they switched on, is their yes for the steps they or their Agent saved.
+  // A Run a person started or approved, or a trigger they switched on, is their yes for the steps they or their Agent saved.
   // Another person's version keeps the question, and so do a Run an Agent started itself and a triggered deployment:
   // its trigger page has the person's own choice.
   // What a step's plugin Action does with it is part of that step.
   const initiating = readInitiatingActionCallerV1(ctx?.actionCaller);
   if (isOwnWorkflowStepV1(initiating) && (actionId !== 'deployments.deploy'
-    || initiating?.kind === 'workflowRun' && initiating.authenticatedStarterPolicySurface !== undefined)) return false;
+    || initiating?.kind === 'workflowRun' && isOwnWorkflowStartV1(initiating))) return false;
   if (safety === 'danger') {
     if (surface.kind === 'ambiguous') return true;
     if (policy?.directSurfaces?.includes(surface.surface)) return false;
@@ -438,7 +439,9 @@ export function isApprovalRequiredByActionsSettings(
 
   return builtInSpec !== null
     ? defaultConfirmation === true || requiresDefaultApprovalFloor(builtInSpec, ctx, defaultSafety, input, mountedHostedUiDirect)
-    : contributedApprovalDefault === true;
+    // In the person's own Run a plugin Action's question was answered with the start, as for a built-in one.
+    // Approving a pull request or asking for changes still takes their yes to that step.
+    : contributedApprovalDefault === true && (!isOwnWorkflowStepV1(ctx?.actionCaller) || publishesReviewDecisionV1(input));
 }
 
 /** The explicit preference layer, shared by root preparation and ordinary execution. */
