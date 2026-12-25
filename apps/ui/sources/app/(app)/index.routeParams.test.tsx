@@ -150,7 +150,7 @@ it.each([homeOrigin, savedAlias])('opens consent and sends the decision to the a
     expect(JSON.parse(String(decisionInit?.body))).toEqual({
         decision: 'approve',
         consent_token: resumedConsent.consentToken,
-        grant: expect.objectContaining({ actions: null, approve: false }),
+        grant: expect.objectContaining({ actions: null, approve: true }),
     });
     expect(route.replace).not.toHaveBeenCalled();
 });
