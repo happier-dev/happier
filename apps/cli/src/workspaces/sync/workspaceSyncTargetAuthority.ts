@@ -62,7 +62,7 @@ import {
 } from './workspaceSyncTargetBootstrap';
 import { matchesWorkspaceSyncFinalReadyFact, type WorkspaceSyncRequesterCopyCustody } from './workspaceSyncFinalReadyFact';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
-import type { WorkspaceSyncSourceRootLoan } from './workspaceSyncTypes';
+import type { WorkspaceSyncCopySourceRequester, WorkspaceSyncSourceRootLoan } from './workspaceSyncTypes';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { DirectPeerOnDemandTransferScope } from '@/machines/transfer/directPeerTransport';
 import type { TransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
@@ -221,8 +221,10 @@ export type WorkspaceSyncTargetAuthority = Readonly<{
   readDependenciesAsInstalledWriter(request: ProjectWorkerDependencyQueryV1, context?: RpcHandlerContext, signal?: AbortSignal): Promise<unknown> | null;
   inspectCommittedCopyAtTarget(request: WorkspaceSyncCommittedCopyRequest, context?: RpcHandlerContext): Promise<void>;
   removeCommittedCopyAtTarget(request: WorkspaceSyncCommittedCopyRequest, context?: RpcHandlerContext): Promise<void>;
-  /** Owner-local: lend retained spoke custody for a finite source read. */
-  borrowSourceRootForCopy(request: Readonly<{ operationId: string; workspaceRefId: string }>): Promise<WorkspaceSyncSourceRootLoan | null>;
+  /** Owner-local: lend retained spoke custody for a finite source read. `requester` also finds that person's
+   * own link here, which only their rows hold. */
+  borrowSourceRootForCopy(request: Readonly<{ operationId: string; workspaceRefId: string;
+    requester?: WorkspaceSyncCopySourceRequester }>): Promise<WorkspaceSyncSourceRootLoan | null>;
   preflightHandoffTargetReplacementHere(request: HandoffTargetReplacementPreflightV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<HandoffTargetReplacementPreflightResultV1>;
   preflightHandoffTargetReplacementAtTarget(request: HandoffTargetReplacementPreflightV1 & Readonly<{ signal?: AbortSignal; targetManaged?: WorkspaceSyncLocalManagedTarget }>, context?: RpcHandlerContext): Promise<HandoffTargetReplacementPreflightResultV1>;
   stageConflictResolutionHere(request: WorkspaceSyncTargetConflictStageV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<void>;
@@ -2710,6 +2712,16 @@ export function createWorkspaceSyncTargetAuthority(
     return binding === undefined || isDeepStrictEqual(routing.sourceWriter, binding.sourceWriter);
   };
 
+  /** The person's own link into this folder, found by the admission it was made with. */
+  const findAdmittedSpoke = async (requester: WorkspaceSyncCopySourceRequester | undefined) => {
+    const canonicalRoot = requester && await realpath(requester.rootPath).catch(() => null);
+    if (!canonicalRoot) return undefined;
+    const matches = [...physicalRetained.entries()].filter(([, entry]) => entry.relationshipId !== null && entry.endpointRole === 'beta'
+      && entry.sourceWriterTargetRouting?.source.sourceContext.machineAdmission.actorAccountId === requester.accountId
+      && entry.handle.owner.canonicalRoot === canonicalRoot);
+    return matches.length === 1 ? { authorityKey: matches[0]![0], entry: matches[0]![1] } : undefined;
+  };
+
   // Another person's Machine holds no requester Account custody. A signed writer's
   // Replace then finds the person's own link through the loan its signed admission made.
   const resolveAdmittedReplacementLoan = async (rawRouting: unknown, request: HandoffTargetReplacementPreflightV1) => {
@@ -3136,13 +3148,12 @@ export function createWorkspaceSyncTargetAuthority(
     },
     inspectCommittedCopyAtTarget: async (request, context) => await committedCopyAtTarget(request, 'inspect', context),
     removeCommittedCopyAtTarget: async (request, context) => await committedCopyAtTarget(request, 'remove', context),
-    borrowSourceRootForCopy: async ({ operationId, workspaceRefId }) => {
+    borrowSourceRootForCopy: async ({ operationId, workspaceRefId, requester }) => {
       const native = await nativeExecutionForEndpoint(workspaceRefId);
       if (native) return native.borrowSourceRootForCopy({ operationId, workspaceRefId });
       const snapshot = getSnapshot();
       const workspace = resolveWorkspaceRefById(snapshot?.workspaceRefs ?? [], workspaceRefId, localServerId);
-      if (!workspace || !isLocalWorkspace(workspace) || workspace.serverId.trim() !== localServerId) return null;
-      const relationships = (snapshot?.relationships ?? []).filter((relationship) => {
+      const relationships = !workspace || !isLocalWorkspace(workspace) || workspace.serverId.trim() !== localServerId ? [] : (snapshot?.relationships ?? []).filter((relationship) => {
         if (!relationship.enabled) return false;
         const alpha = resolveWorkspaceRefById(snapshot?.workspaceRefs ?? [], relationship.alphaWorkspaceRefId, localServerId);
         const beta = resolveWorkspaceRefById(snapshot?.workspaceRefs ?? [], relationship.betaWorkspaceRefId, localServerId);
@@ -3155,14 +3166,17 @@ export function createWorkspaceSyncTargetAuthority(
         });
         return roles && (roles.targetEndpointRole === 'alpha' ? alpha.id : beta.id) === workspaceRefId;
       });
-      if (relationships.length === 0) return null;
-      if (relationships.length !== 1) throw authorityError('relationship_not_ready', 'Workspace sync source has conflicting retained target owners');
-      const { authorityKey, entry } = await requireRetainedRelationshipEndpoint({ relationship: relationships[0]!, workspace });
+      if (relationships.length > 1) throw authorityError('relationship_not_ready', 'Workspace sync source has conflicting retained target owners');
+      const relationship = relationships[0];
+      const admitted = relationship ? undefined : await findAdmittedSpoke(requester);
+      if (!relationship && !admitted) return null;
+      const { authorityKey, entry } = admitted ?? await requireRetainedRelationshipEndpoint({ relationship: relationship!, workspace: workspace! });
       return await exclusive(authorityKey, async () => {
         if (physicalRetained.get(authorityKey) !== entry || !entry.readyPublished) {
           throw authorityError('relationship_not_ready', 'Workspace sync source is not a committed linked spoke');
         }
-        await assertRetainedRelationshipEndpointCurrent({ authorityKey, entry, workspace });
+        if (admitted) await assertRetainedRootIdentity({ authorityKey, entry, rootPath: entry.targetRootPath });
+        else await assertRetainedRelationshipEndpointCurrent({ authorityKey, entry, workspace: workspace! });
         const priorOwner = sourceLoanOwners.get(operationId);
         if (priorOwner && priorOwner !== authorityKey) throw authorityError('relationship_not_ready', 'Workspace copy source loan conflicts with an active operation');
         const members = sourceLoans.get(authorityKey) ?? new Set<string>();

@@ -75,6 +75,9 @@ export type WorkspaceSyncSourceRootLoan = Readonly<{
   release(): Promise<void>;
 }>;
 
+/** Whose copy reads the folder. It is lent out of a link of the same person. */
+export type WorkspaceSyncCopySourceRequester = Readonly<{ accountId: string; rootPath: string }>;
+
 /** Daemon-local lifecycle interface; wire shapes remain protocol-owned. */
 export interface ManagedWorkspaceSync {
   /** Concrete lifecycle owners provide this; a missing applicable producer remains unknown. */
@@ -88,7 +91,8 @@ export interface ManagedWorkspaceSync {
   }> | null>;
   /** True from the moment a link's engine may write until the controller has stopped it and given its folders back. */
   holdsLinkRoots(relationshipId: string): boolean;
-  borrowSourceRootForCopy(operationId: string, workspaceRefId: string): Promise<WorkspaceSyncSourceRootLoan | null>;
+  borrowSourceRootForCopy(operationId: string, workspaceRefId: string,
+    requester?: WorkspaceSyncCopySourceRequester): Promise<WorkspaceSyncSourceRootLoan | null>;
   get(relationshipId: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1 | null>;
   list(signal?: AbortSignal, relationshipIds?: ReadonlySet<string>): Promise<readonly WorkspaceSyncStatusV1[]>;
   watchStatuses(request: WorkspaceSyncStatusWatchRequestV1, signal?: AbortSignal, admittedRelationshipIds?: ReadonlySet<string>): Promise<WorkspaceSyncStatusWatchResultV1>;

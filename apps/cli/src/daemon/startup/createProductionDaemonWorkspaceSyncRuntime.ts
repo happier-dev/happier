@@ -2515,11 +2515,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       return ref ? isManagedWorkspaceRefV2(ref) ? ref : { serverId: ref.serverId, machineId: ref.machineId, rootPath: ref.rootPath } : null;
     },
     rootOwnershipManager,
-    borrowLinkedSourceRoot: async (operationId, workspaceRefId) => {
+    borrowLinkedSourceRoot: async (operationId, workspaceRefId, requester) => {
       const copySource = runtime?.handoffAdapter.resolvePreparedManagedCopySource?.(operationId, workspaceRefId);
       if (copySource) return { handle: copySource.ownership, release: async () => undefined };
       const current = executionRegistry()?.getByOperationId(operationId);
-      if (!current) return targetAuthority.borrowSourceRootForCopy({ operationId, workspaceRefId });
+      if (!current) return targetAuthority.borrowSourceRootForCopy({ operationId, workspaceRefId, ...(requester ? { requester } : {}) });
       if (current.execution.managedTarget) {
         const native = await managedNative(current.relationshipId ?? operationId, workspaceRefId);
         return native ? native.borrowSourceRootForCopy({ operationId, workspaceRefId }) : null;
@@ -2530,7 +2530,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         && capture.execution.accountRowsCustody.serverId === current.execution.accountRowsCustody.serverId
         && (capture.execution.nativeSync || capture.execution.executionIdentity?.kind === 'isolated')) ?? current;
       if (!owner.execution.nativeSync) {
-        if (!owner.execution.executionIdentity) return null;
+        if (!owner.execution.executionIdentity) {
+          return targetAuthority.borrowSourceRootForCopy({ operationId, workspaceRefId, ...(requester ? { requester } : {}) });
+        }
         throw compositionError('agent_isolation_unavailable', 'The captured native Sync source is unavailable');
       }
       return owner.execution.nativeSync.borrowSourceRootForCopy({ operationId, workspaceRefId });
@@ -2823,6 +2825,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         } else {
           const loan = await runtime?.managedWorkspaceSync.borrowSourceRootForCopy(
             bootstrapInput.operationId, sourceWorkspaceRefId,
+            ...(context?.machineAdmission ? [{ accountId: context.machineAdmission.actorAccountId, rootPath: sourceRef.rootPath }] : []),
           ) ?? null;
           if (loan) {
             sourceOwnership = loan.handle;

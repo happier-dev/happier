@@ -21,7 +21,7 @@ import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { resolveWorkspaceSyncRelationshipEndpointRoles } from './workspaceSyncRelationshipEndpoints';
 import { probeScmExecutableAvailable } from '@/scm/runtime';
-import type { ManagedWorkspaceSync, ReadWorkspaceSyncFileResultV1, ReadWorkspaceSyncFileV1, WorkspaceContentPolicyV1, WorkspaceSyncConflictPageRequestV1, WorkspaceSyncConflictPageV1, WorkspaceSyncCopyOnceV1, WorkspaceSyncFlushExpectation, WorkspaceSyncRelationshipPreparation, WorkspaceSyncRelationshipV1, WorkspaceSyncSourceRootLoan, WorkspaceSyncSourceSeedEndpoints, WorkspaceSyncStatusV1 } from './workspaceSyncTypes';
+import type { ManagedWorkspaceSync, WorkspaceSyncCopySourceRequester, ReadWorkspaceSyncFileResultV1, ReadWorkspaceSyncFileV1, WorkspaceContentPolicyV1, WorkspaceSyncConflictPageRequestV1, WorkspaceSyncConflictPageV1, WorkspaceSyncCopyOnceV1, WorkspaceSyncFlushExpectation, WorkspaceSyncRelationshipPreparation, WorkspaceSyncRelationshipV1, WorkspaceSyncSourceRootLoan, WorkspaceSyncSourceSeedEndpoints, WorkspaceSyncStatusV1 } from './workspaceSyncTypes';
 import { observeWorkspaceSyncEntryAtRoot, readWorkspaceSyncFileAtRoot } from './workspaceSyncFileRead';
 import { assertWorkspaceSyncStatusClean, isWorkspaceSyncStatusClean } from './workspaceSyncPreparation';
 import type { LiveWorkProducerV1, LiveWorkInventoryV1, LiveWorkItemV1 } from '@/daemon/lifecycle/managedActivity';
@@ -135,7 +135,7 @@ export type WorkspaceSyncControllerOptions = Readonly<{
     ownershipHandles?: readonly WorkspaceRootOwnershipHandle[];
   }> | void>;
   recoverCopyOnceTarget?: WorkspaceSyncCopyOnceTargetRecovery;
-  borrowLinkedSourceRoot?: (operationId: string, workspaceRefId: string) => Promise<WorkspaceSyncSourceRootLoan | null>;
+  borrowLinkedSourceRoot?: (operationId: string, workspaceRefId: string, requester?: WorkspaceSyncCopySourceRequester) => Promise<WorkspaceSyncSourceRootLoan | null>;
   admitRelationshipTransfer?(relationshipId: string, signal?: AbortSignal): Promise<void>;
   openMachineCarrierTunnel?: (
     input: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>,
@@ -916,12 +916,13 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }
   }
 
-  async borrowSourceRootForCopy(operationId: string, workspaceRefId: string): Promise<WorkspaceSyncSourceRootLoan | null> {
+  async borrowSourceRootForCopy(operationId: string, workspaceRefId: string,
+    requester?: WorkspaceSyncCopySourceRequester): Promise<WorkspaceSyncSourceRootLoan | null> {
     const shared = await this.borrowSharedHubSource(operationId, workspaceRefId);
     if (shared.length > 0) {
       return { handle: shared[0]!, release: async () => await this.releaseSharedHubParticipation(operationId) };
     }
-    return await this.borrowLinkedSourceRoot?.(operationId, workspaceRefId) ?? null;
+    return await this.borrowLinkedSourceRoot?.(operationId, workspaceRefId, requester) ?? null;
   }
 
   private async releaseSharedHubParticipation(participantId: string): Promise<void> {

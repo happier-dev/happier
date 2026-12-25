@@ -3215,8 +3215,9 @@ describe('workspace sync target bootstrap authority', () => {
     const published = snapshot(alphaRoot, betaRoot);
     const harness = createAuthorityHarness({
       localMachineId: 'machine-b', localAccountId: 'owner',
-      getProjectSnapshot: () => ({ ...published, relationships: [relationship] }),
+      getProjectSnapshot: () => rows,
     });
+    let rows = { ...published, relationships: [relationship] };
     const context = (phase: 'prepare' | 'release'): RpcHandlerContext => {
       const requesterAdmission = { actorAccountId: requester, custodianAccountId: 'owner', machineId: 'machine-a',
         installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
@@ -3255,6 +3256,16 @@ describe('workspace sync target bootstrap authority', () => {
       const again = harness.authority.prepareBootstrapHere({ ...request, targetBootstrap: undefined });
       if (requester === 'owner') await expect(again).resolves.toMatchObject({ state: 'ready', rootFingerprint: prepared.rootFingerprint });
       else await expect(again).rejects.toMatchObject({ code: 'bootstrap_definition_conflict' });
+
+      // Another person's link is in their rows, not in this computer's owner's. The folder is lent to that person's own copy only.
+      rows = { ...published, workspaceRefs: [], relationships: [] };
+      const borrow = (accountId: string, rootPath: string) => harness.authority.borrowSourceRootForCopy({
+        operationId: 'copy-back', workspaceRefId: 'workspace-beta', requester: { accountId, rootPath } });
+      expect(await borrow('somebody-else', betaRoot)).toBeNull();
+      expect(await borrow(requester, alphaRoot)).toBeNull();
+      const loan = await borrow(requester, betaRoot);
+      expect(loan?.handle.owner.canonicalRoot).toBe(betaRoot);
+      await loan?.release();
     } finally {
       await harness.authority.releaseAllRetainedBootstraps();
       await harness.cleanup();
