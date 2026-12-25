@@ -38,6 +38,7 @@ import { apiSocket } from '@/sync/api/session/apiSocket';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
 import { QualifiedConnectedAccountCredentialDeleteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -1455,6 +1456,14 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const screen = await renderScreen(element());
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-machine-setup')).not.toBeNull());
+            // The installation names the computer as the person knows it, never by its id.
+            const machine = { ...selection.resolveExecutionTarget()!.machine, access: { custodian: { accountId: 'account-a', displayName: 'Owner' },
+                role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };
+            await act(async () => { storage.getState().applyMachines([machine], true, { sourceServerId: getActiveServerSnapshot().serverId }); });
+            await act(async () => { await screen.update(element({ ...selection,
+                state: { kind: 'offline', target: selection.selectedTarget!, snapshot: { ...selection.candidates[0]!, availability: 'offline' } } })); });
+            expect(screen.getTextContent()).toContain(t('machinePresets.setup.tab.offline', { machine: getMachineSentenceName(machine) }));
+            await act(async () => { await screen.update(element()); });
             expect(screen.findHostByTestId('connected-account-manual:token')).toBeNull();
             expect(authenticationCommands).toEqual([]);
             await screen.pressByTestIdAsync('connected-account-machine-setup:skip');

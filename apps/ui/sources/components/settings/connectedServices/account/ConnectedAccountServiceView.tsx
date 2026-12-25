@@ -133,6 +133,7 @@ import { ConnectedServiceBrowserHandoff, ConnectedServiceSetupFlowActions, Conne
 import { ConnectedAccountMachineInstallation } from '../setup/ConnectedAccountMachineInstallation';
 import { presentConnectSheet } from '../setup/ConnectedServiceSetupModal';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import {
@@ -2248,7 +2249,7 @@ const ConnectedAccountServiceController = React.memo(
         const installation = machineInstallationPending && machineSetupDeclaration ? (
             <ConnectedAccountMachineInstallation key={installationScope} declaration={machineSetupDeclaration}
                 serverId={serverId} machineId={selectedMachineId}
-                machineName={selectedExecutionTarget?.displayName ?? selectedMachineId}
+                machineName={getMachineSentenceName(selectedExecutionTarget?.machine)}
                 online={selectedExecutionTarget ? targetSelection.state.kind === 'online' : null}
                 localize={localizeServiceText} onCancel={panelCancel}
                 onReady={configurationValues => setCompletedInstallation({ scope: installationScope, configuration: configurationValues })} />
