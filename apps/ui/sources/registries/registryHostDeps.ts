@@ -351,17 +351,23 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     }
                 }
                 if (!first) {
-                    if (attempted) throw firstFailure;
-                    // Plugins and browser extensions live on a computer; the rest is the Account's own.
+                    // Plugins and browser extensions live on a computer; the rest is the Account's own, so a computer
+                    // that fails doesn't hold it back. What only a computer knows stays without an answer.
                     if (context.externalActionTarget || filter?.kind === 'plugin' || filter?.kind === 'browserExtension') {
-                        throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+                        throw attempted ? firstFailure : new RegistryFetchErrorV1({ state: 'needs_machine' });
                     }
                     const { checkAccountHeldUpdates } = await import('./accountUpdateCheck');
-                    return checkAccountHeldUpdates(account, { filter, readSources, admitSource, readLatest: readLatestInApp,
+                    const held = await checkAccountHeldUpdates(account, { filter, readSources, admitSource, readLatest: readLatestInApp,
                         ctx: { http, signal: readSignal, sha256Bytes: bytes => digest('SHA-256', bytes), withAppCatalog: memo.appCatalogIndexes },
                         registry: { readRegistryItem: innerHost.readRegistryItem, readRegistrySource: innerHost.readRegistrySource,
                             fetchRegistrySkillFiles: innerHost.filesForPointer, readLinkSkills: innerHost.readLinkSkills,
-                            fetchLinkSkillFiles: innerHost.fetchLinkSkillFiles } });
+                            fetchLinkSkillFiles: innerHost.fetchLinkSkillFiles } }).catch((error: unknown) => {
+                        assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                        throw attempted ? firstFailure : error;
+                    });
+                    // With nothing of the Account's own to answer for, the computer's failure is the answer.
+                    if (attempted && held.results.length === 0) throw firstFailure;
+                    return held;
                 }
                 // Native plugins and browser profiles are local to each Machine.
                 const includeExtensions = filter?.kind === undefined || filter.kind === 'browserExtension';

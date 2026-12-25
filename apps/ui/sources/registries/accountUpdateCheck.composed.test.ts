@@ -6,6 +6,7 @@ import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/serv
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createPromptRegistrySkillFixture } from '@/dev/testkit/harness/promptMachineTransferBoundary';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -13,6 +14,7 @@ import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 beforeAll(loadSyncSingletonForTests);
 afterEach(async () => {
@@ -21,7 +23,7 @@ afterEach(async () => {
     resetRuntimeFetch();
 });
 
-it('finds and keeps a newer skill for an Account without any computer', async () => {
+it.each(['has no computer', "has a computer that can't check"])('finds and keeps a newer skill for an Account that %s', async computer => {
     const source = { id: 'team-skills', title: 'Team skills', format: 'git' as const, kinds: ['skill' as const],
         url: 'https://github.com/fixture/skills', enabled: true, addedAt: 0 };
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
@@ -43,6 +45,9 @@ it('finds and keeps a newer skill for an Account without any computer', async ()
         await home.hydrateAccountSettings();
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { createUiPromptLibraryArtifactStore } = await import('@/sync/ops/promptLibrary/promptLibraryArtifactStore');
+        // A computer is addressed through its Home's identity.
+        const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+        await setServerProfileIdentityForUrl('https://account-update-check.test', 'srv_account_update_check');
         const account = await captureLazyActionAccountContext(home.home.id);
         const { item, files } = createPromptRegistrySkillFixture({ sourceId: source.id, itemId: 'review', title: 'Review',
             files: [{ path: 'SKILL.md', content: '---\nname: review\n---\nRead the diff' }] });
@@ -54,6 +59,8 @@ it('finds and keeps a newer skill for an Account without any computer', async ()
             body: JSON.stringify(PromptBundleBodyV1Schema.parse({ v: 1, createdAtMs: 0, updatedAtMs: 0,
                 entries: files.map(file => ({ ...file, contentKind: 'utf8' })) })) });
         const skillId = typeof created === 'string' ? created : created.artifactId;
+        if (computer !== 'has no computer') await publishMachineInventoryForTest(account.accountLifetime.scope,
+            [createMachineFixture({ id: 'refusing', activeAt: Date.now() })]);
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor();
         const context = { surface: 'ui', authority: 'present_user', serverId: home.home.id } as const;
@@ -65,6 +72,9 @@ it('finds and keeps a newer skill for an Account without any computer', async ()
         // The library shows what the check kept, not only what this page still holds.
         await expect(executor.execute('skills.list', {}, context)).resolves.toMatchObject({ ok: true,
             result: { items: expect.arrayContaining([expect.objectContaining({ skillId, upstream: expect.objectContaining({ state: 'update_available' }) })]) } });
+        // Only a computer can answer for what is installed on it: its failure stays a failure.
+        await expect(executor.execute('registries.updates.check', { kind: 'plugin' }, context)).resolves.toMatchObject({ ok: false,
+            errorCode: computer === 'has no computer' ? 'needs_machine' : 'action_failed' });
         account.dispose();
     } finally { await home.dispose(); }
 });

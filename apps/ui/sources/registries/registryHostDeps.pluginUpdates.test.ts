@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
     installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -104,6 +105,11 @@ it('preserves an admitted registry failure diagnostic through the UI host and Ac
         createMachineFixture({ id: machineId, activeAt: Date.now() }),
     ] });
     await account.publishMachines(scope.serverId, [createMachineFixture({ id: machineId, activeAt: Date.now() })]);
+    // The Account's own rows are readable and hold nothing to check.
+    const catalog = createPromptLibraryCatalogBoundary();
+    for (const path of ['/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/registry-sources']) {
+        account.home.answer(scope.serverId, `GET ${path}`, { select: async () => ({ body: await (await catalog.handle(path))!.json() }) });
+    }
     const details = { requiredFact: 'registry_access', remedy: 'request_access' };
     await answerExternalActionAccountForHome(account.home, scope.serverId, {
         machineId, actionId: 'registries.updates.check', tokenEpoch: 0, requesterInvocation: 'none',
