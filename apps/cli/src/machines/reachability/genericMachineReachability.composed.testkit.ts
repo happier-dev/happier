@@ -1439,7 +1439,9 @@ export function createGenericHostNativeBoundary(params: Readonly<{
     setOnNetworkMutation(callback: (() => void | Promise<void>) | undefined) { onNetworkMutation = callback; },
     setOnDockerUnitMutation(callback: ((operation: 'disable' | 'enable') => void | Promise<void>) | undefined) { onDockerUnitMutation = callback; },
     setNetworkProfile(value: string) { networkProfile = value; },
-    engineReads: () => calls.filter(call => call.executable === 'docker').length };
+    engineReads: () => calls.filter(call => call.executable === 'docker').length,
+    /** Resolving which engine is there, apart from Inspect's list of the containers Happier installed. */
+    engineResolutions: () => calls.filter(call => call.executable === 'docker' && call.args[0] === 'info').length };
 }
 
 export async function installGenericNativeIdentityBoundary() {

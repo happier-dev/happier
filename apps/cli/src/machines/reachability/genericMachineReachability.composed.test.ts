@@ -645,7 +645,7 @@ describe.each([
         if (result.ok) throw new Error('Expected selected-profile refusal');
         expect(result.details).toBeUndefined();
         expect(request).toMatchObject({ v: 2, execution: { effectAttempted: false } });
-        expect(fixture.hostNative.engineReads()).toBe(0);
+        expect(fixture.hostNative.engineResolutions()).toBe(0);
         expect(fixture.hostNative.dockerUnitMutations).toEqual([]);
         expect(await fixture.home.readConnectorGrantCount()).toBe(0);
         expect(fixture.elevation.launches).toHaveLength(0);
@@ -665,7 +665,7 @@ describe.each([
       }
       // The native admission owner resolves the local engine before checking
       // its collision with the retained Compose project.
-      expect(fixture.hostNative.engineReads()).toBe(1);
+      expect(fixture.hostNative.engineResolutions()).toBe(1);
       expect(fixture.hostNative.dockerUnitMutations).toEqual([]);
       expect(result).toMatchObject({ ok: false, errorCode: 'effect_in_progress',
         effectAttempted: false });
@@ -876,7 +876,12 @@ describe('local Docker setup before profile refusal', () => {
       // No grant was acquired: absence is not evidence of post-join cleanup.
       await expect(lstat(`/run/happier-machine-credentials/${encodeURIComponent(installationId)}.setup-key`))
         .rejects.toMatchObject({ code: 'ENOENT' });
-    } finally { await api.dispose(); }
+    } finally {
+      // A plugin process whose end could not be confirmed keeps the Machine's
+      // setup held. It ends with this case, so the next join is free again.
+      await machineNativeEffectAdmission.reconcileUnknown({ keys: [{ kind: 'machineSetup' }], observeSettled: async () => true });
+      await api.dispose();
+    }
   }, 120_000);
 });
 

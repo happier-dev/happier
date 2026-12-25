@@ -167,6 +167,15 @@ async function receive(chunk) {
     const original = fsSync[name];
     fsSync[name] = (path, ...args) => original(nativePath(path), ...args);
   }
+  // Transfer folders live in that home too; their names come back as the member sees them.
+  const memberPath = path => typeof path === 'string' && (path === backing || path.startsWith(backing + sep))
+    ? nativeHome + path.slice(backing.length) : path;
+  const homePath = path => typeof path === 'string' && (path === nativeHome || path.startsWith(nativeHome + sep))
+    ? backing + path.slice(nativeHome.length) : path;
+  for (const name of ['statSync', 'lstatSync', 'readdirSync', 'readFileSync', 'rmSync', 'unlinkSync', 'mkdtempSync', 'realpathSync']) {
+    const original = fsSync[name];
+    fsSync[name] = Object.assign((path, ...args) => memberPath(original(homePath(path), ...args)), { native: original.native });
+  }
   const execFile = childProcess.execFile;
   childProcess.execFile = (file, ...args) => execFile(nativePath(file), ...args);
   syncBuiltinESMExports();
