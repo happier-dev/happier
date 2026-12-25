@@ -123,7 +123,7 @@ it.each(['retained', 'other-machine', 'released', 'omitted-deadline'])(
         let worker;
         try {
             worker = startAutomationWorker({ token, credentials, machineId, env: process.env });
-            await worker.catchUp();
+            await worker.resume();
             expect(paths.filter(path => path === '/v3/automations/runs/claim')).toHaveLength(1);
             expect(await db.automationWorkerClaimReceipt.count({ where: { accountId: account.id } })).toBe(2);
             const emptyReceipt = await db.automationWorkerClaimReceipt.findFirstOrThrow({
@@ -315,7 +315,7 @@ it.each(['deleted', 'live'])('reclaims accepted Automation custody after causal 
             worker = startAutomationWorker({ token, credentials, machineId, env: process.env,
                 // The worker also hands over the requester's credentials; this coordinator serves one Account.
                 coordinateWorkflowRun: claim => coordinateWorkflowRun(claim) });
-            await worker.catchUp();
+            await worker.resume();
             expect(claimedRunIds).toEqual([retained[0].id]);
             expect(claimedDepths).toEqual([undefined]);
             await vi.waitFor(async () => {

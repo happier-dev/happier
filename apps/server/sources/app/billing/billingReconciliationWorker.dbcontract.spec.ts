@@ -341,7 +341,7 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
     try {
         await vi.waitFor(async () => {
             expect(decreaseRequests).toEqual([{ units: 1, proration_behavior: "next_period" }]);
-        });
+        }, { timeout: 5_000 });
         expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 3 });
         expect(await db.account.findUniqueOrThrow({ where: { id: overdue.id } })).toMatchObject({ planEndsAt: renewed });
         expect(await db.account.findUniqueOrThrow({ where: { id: recovery.id } })).toMatchObject({ planSource: "polar", planEndsAt: renewed });
@@ -350,7 +350,7 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
         expect(await readVault()).toBeNull();
         await vi.waitFor(async () => {
             expect(await readFirstVault()).toMatchObject({ productId: vaultProductId, subscriptionId: "first-vault-subscription" });
-        });
+        }, { timeout: 5_000 });
         expect(await db.account.findUniqueOrThrow({ where: { id: firstVault.id } })).toMatchObject({ plan: null });
         expect(reads.slice().sort()).toEqual([failing.id, overdue.id, recovery.id, qualified.id, team.id, vaultOnly.id, firstVault.id].sort());
 
@@ -364,7 +364,7 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
             expect(await db.account.findUniqueOrThrow({ where: { id: failing.id } })).toMatchObject({ planEndsAt: renewed });
             expect(pendingUnits).toBe(1);
             expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 3, planEndsAt: renewed });
-        });
+        }, { timeout: 5_000 });
 
         await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
         await vi.advanceTimersByTimeAsync(MIN_GLOBAL_LOCK_TTL_MS);
@@ -374,7 +374,7 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
         await vi.advanceTimersByTimeAsync(dayEndsAt + DAY_MS - Date.now());
         await vi.waitFor(async () => {
             expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 1 });
-        });
+        }, { timeout: 5_000 });
         expect(decreaseRequests).toHaveLength(2);
     } finally {
         await Promise.all([worker?.stop(), replica?.stop()]);

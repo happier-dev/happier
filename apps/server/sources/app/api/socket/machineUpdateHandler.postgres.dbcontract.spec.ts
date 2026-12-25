@@ -21,6 +21,7 @@ import { lockMachinePresenceInTx, markMachinePresenceInactive, persistMachinePre
 import { createMachinePresenceDeadlineOwner, recordMachineDisconnect } from "@/app/presence/timeout";
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
 import { inTx, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
+import { withConnectionLimit } from "@/storage/prismaClientConstruction";
 import * as privacyKit from "privacy-kit";
 
 import { createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from "../testkit/socketHarness";
@@ -214,6 +215,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
             vi.stubEnv("HANDY_MASTER_SECRET", "machine-publication-postgres-secret");
             vi.stubEnv("AUTH_REQUIRED_LOGIN_PROVIDERS", "");
             vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "0");
+            // 18 requests at once, the held row and the waiting writer. The default follows the number of processors.
+            vi.stubEnv("DATABASE_URL", withConnectionLimit(process.env.DATABASE_URL!, 24));
             initDbPostgres();
             await db.$connect();
             await auth.init();

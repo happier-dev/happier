@@ -2426,12 +2426,19 @@ jobs:
         run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.integration.config.ts scripts/migrations/sessionAttentionLineage.sqlite.integration.spec.ts
 
       - name: Migrate (Postgres)
+        id: migrate
         env:
           HAPPIER_DB_PROVIDER: postgres
           DATABASE_URL: postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/happier?sslmode=disable
         run: pnpm --dir apps/server run migrate:full:deploy
 
+      - name: Build the workspace packages
+        # Two journeys start the Stack's and the CLI's own scripts, which load built packages.
+        run: pnpm run build:packages
+
       - name: Run db contract suite (Postgres)
+        # Also after a failed build: every other file runs from source.
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
         env:
           HAPPIER_DB_PROVIDER: postgres
           DATABASE_URL: postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/happier?sslmode=disable
