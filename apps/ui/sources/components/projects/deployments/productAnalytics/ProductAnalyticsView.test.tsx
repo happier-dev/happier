@@ -1193,22 +1193,26 @@ describe('ProductAnalyticsView', () => {
   it('lets the person choose an exact older receipt from its marker cluster before navigating', async () => {
     const data = createProductAnalyticsFixture();
     const olderAt = data.trend[5]!.at;
-    const receipt = (id: string, at: number) => ({
+    const receipt = (id: string, at: number, state: 'succeeded' | 'running_unverified' | 'failed' = 'succeeded') => ({
       v: 1 as const, id, environmentId: 'env', targetLinkId: 'link',
-      revision: 1, operation: 'deploy' as const, state: 'succeeded' as const,
+      revision: 1, operation: 'deploy' as const, state,
       requestKey: id, requestedByAccountId: 'account', actionOperationId: id,
       requestedAtMs: at - 1_000, settledAtMs: at, contentArtifactId: null,
       contentHeaderVersion: 1, contentBodyVersion: 1,
     });
+    // An app without a health check settles as running; a failed deploy never became a release.
+    const receipts = [
+      receipt('serving', data.trend.at(-2)!.at),
+      receipt('failed', olderAt + 2_000, 'failed'),
+      receipt('previous-2', olderAt + 1_000),
+      receipt('previous-1', olderAt, 'running_unverified'),
+    ];
     const reads = createTelemetryCaptureReads(async () => { throw new Error('No chart reads expected'); }, {
       scope: { serverId: 'server', accountId: 'account' }, collectorMachineId: 'collector',
       environmentId: 'env', serverIdentityId: 'server',
-    }, async () => ({ ok: true, items: [
-      receipt('serving', data.trend.at(-2)!.at),
-      receipt('previous-2', olderAt + 1_000),
-      receipt('previous-1', olderAt),
-    ], nextCursor: null }));
+    }, async ({ state }) => ({ ok: true, items: receipts.filter(item => state === undefined || item.state === state), nextCursor: null }));
     const markers = await readProductMarkers(reads, 'serving', new AbortController().signal);
+    expect(markers.map(({ id }) => id)).toEqual(['serving', 'previous-2', 'previous-1']);
     const onOpenRelease = vi.fn();
     const readImpact = vi.fn(async () => createProductImpactFixture());
     const screen = await renderScreen(view({ data: { ...data, markers }, onOpenRelease, readImpact }));

@@ -66,6 +66,7 @@ import {
 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { HostedAnalyticsOverviewInputV1Schema, HostedAnalyticsOverviewResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { deploymentSettledReceiptStateV1 } from '@happier-dev/deployment-protocol/v1';
 import { decodeDeploymentReceiptHistoryPageV1, type DeploymentReceiptListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -140,7 +141,7 @@ export type TelemetryUsagePricesRead = (
 ) => Promise<unknown>;
 type TelemetryReceiptsRead = (input: DeploymentReceiptListInputV1, signal?: AbortSignal) => Promise<unknown>;
 
-async function readProductDeploymentReceiptPage(
+async function readProductDeploymentReceipts(
   readReceipts: TelemetryReceiptsRead,
   input: Parameters<TelemetryReceiptsRead>[0],
   signal?: AbortSignal,
@@ -150,7 +151,8 @@ async function readProductDeploymentReceiptPage(
   if (failure) throw createActionExecuteFailureError(failure);
   const page = decodeDeploymentReceiptHistoryPageV1(raw, input.environmentId);
   if (!page.ok) throw new HappyError(page.error, false, { code: page.error });
-  return page;
+  // An app without a health check settles as running, not as succeeded: it is a release all the same.
+  return page.items.filter(receipt => deploymentSettledReceiptStateV1(receipt.state) === 'succeeded');
 }
 
 /** Both reads use the same front door scoped to the mounted caller. */
@@ -415,9 +417,9 @@ export function createTelemetryCaptureReads(
     },
     async productReceipts(signal?: AbortSignal) {
       if (!readReceipts || environment.worktree) return [];
-      return (await readProductDeploymentReceiptPage(readReceipts, {
-        serverId: environment.scope.serverId, environmentId: environment.environmentId, state: 'succeeded',
-      }, signal)).items;
+      return readProductDeploymentReceipts(readReceipts, {
+        serverId: environment.scope.serverId, environmentId: environment.environmentId, orderBy: 'settledAt',
+      }, signal);
     },
     /** `funnelId` compares that named funnel's conversion; null compares the Environment's first funnel. */
     compareProduct(windowMs: number, funnelId: string | null, signal?: AbortSignal) {
@@ -732,9 +734,9 @@ export function createHostedAnalyticsReads(
     metrics: unsupported,
     compareService: unsupported,
     async productReceipts(signal) {
-      return (await readProductDeploymentReceiptPage(readReceipts, {
-        serverId: environment.scope.serverId, environmentId: environment.environmentId, state: 'succeeded',
-      }, signal)).items;
+      return readProductDeploymentReceipts(readReceipts, {
+        serverId: environment.scope.serverId, environmentId: environment.environmentId, orderBy: 'settledAt',
+      }, signal);
     },
     async compareProduct(windowMs, funnelId, signal) {
       const execute = scopedHomeActionExecutor(environment.scope);
