@@ -12,6 +12,7 @@ import { resolveSavedSecretSlotBindingIdV1 } from '@happier-dev/protocol/provide
 import { t } from '@/text';
 import type { DaemonProviderModelProjectionGroupV1 } from '@happier-dev/protocol/rpc';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
+import { formatConnectedAccountNameInline, type QualifiedConnectedAccountTargetPresentation } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 
 export type RouteSelection = ProviderBoundModelRef | SessionModelRefV2 | null;
@@ -21,7 +22,8 @@ export type ProviderRouteSource = Readonly<{
     suppressedConnectedServiceIds?: readonly string[];
 }> & Partial<Pick<DaemonProviderModelProjectionGroupV1, 'authorization' | 'rows'>>;
 export type SessionRoute = Readonly<
-    { kind: 'unknown' } |
+    /** `pending`: what names this route is still being read; without it the answer is that nothing names it. */
+    { kind: 'unknown'; pending?: true } |
     { kind: 'native'; sourceLabel: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown'; connectedCount: number; modelId: string | null } |
     /** No `connectionId` when only the Session's own binding names the connected account. */
     { kind: 'provider'; connectionId: string | null; sourceLabel: string | null; modelId: string; unavailable: boolean;
@@ -43,6 +45,8 @@ export type SessionRoutePresentationInput = Readonly<{
     /** Safe names from the existing Account presentation owner; null retains an unreadable target. */
     connectedAccountTargetLabels?: readonly Readonly<{ target: QualifiedConnectedAccountPurposeBindingTargetV1; label: string | null }>[];
     sources?: readonly ProviderRouteSource[];
+    /** The names or sources above have not answered yet. */
+    answerPending?: boolean;
     teamSources?: readonly Readonly<{ teamId: string; resourceId: string; displayName: string }>[];
 }>;
 
@@ -178,7 +182,10 @@ export function presentSessionRouteChip(
     native: Readonly<{ label: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown' }>,
 ): Readonly<{ label: string }> | null {
     const route = presentSessionRouteSource(presentation, native);
-    if (route === null) return readRunningRoute(presentation).kind === 'unknown' ? { label: t('common.unavailable') } : null;
+    if (route === null) {
+        const running = readRunningRoute(presentation);
+        return running.kind === 'unknown' ? { label: t(running.pending ? 'common.loading' : 'common.unavailable') } : null;
+    }
     return {
         label: route.kind === 'armed' ? t('connectedServices.authChip.nextVia', { source: route.source })
             : route.kind === 'own_sign_in' ? t('connectedServices.authChip.runsThroughOwnSignIn')
@@ -202,6 +209,14 @@ export function presentSessionRouteSource(
     if (!source) return null;
     return applied.kind === 'native' && native.authSource === 'native'
         ? { kind: 'own_sign_in', source: t('connectedServices.authModal.nativeAuthTitle') } : { kind: 'source', source };
+}
+
+/** One account or pool as a route names it; null when the Account no longer has it. */
+export function connectedAccountRouteLabel(
+    presentation: Pick<QualifiedConnectedAccountTargetPresentation, 'primaryLabel' | 'identityLabel' | 'targetMissing'>,
+): string | null {
+    return presentation.targetMissing ? null : formatConnectedAccountNameInline({
+        primaryLabel: presentation.primaryLabel, identityLabel: presentation.identityLabel ?? null });
 }
 
 export function readProviderRouteConnectionId(selection: RouteSelection): string | null {
@@ -254,7 +269,7 @@ export function resolveSessionRoutePresentation(input: SessionRoutePresentationI
             const source = projected?.source ?? (binding && appliedBinding ? input.appliedProviderSource : null);
             // The person connected an account, so the account names this route, never the service that forwards to it.
             const sourceLabel = binding ? accountLabelFor([binding]) : source?.connectionName ?? null;
-            if (sourceLabel === null) return { kind: 'unknown' };
+            if (sourceLabel === null) return { kind: 'unknown', ...(input.answerPending ? { pending: true as const } : {}) };
             return { kind: 'provider', connectionId: source?.connectionId ?? null, sourceLabel, modelId: selection.modelId,
                 unavailable: source?.authorization?.authorized !== true,
                 connectedAccountEndpointTemplateId: selection.endpointTemplateId,

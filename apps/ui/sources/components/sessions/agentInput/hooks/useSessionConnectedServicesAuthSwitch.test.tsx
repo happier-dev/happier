@@ -364,6 +364,7 @@ vi.mock('@/text', async () => {
             if (key === 'connectedServices.authChip.connectedCountLabel') {
                 return `Auth: ${String(params?.count ?? '')}`;
             }
+            if (key === 'connectedServicesCollection.accountLabelNumbered') return `${String(params?.service)} account ${String(params?.number)}`;
             if (key === 'connectedServices.purposeTargets.ownSignIn') return `${String(params?.agent)}’s own sign-in`;
             if (key === 'connectedServices.authSwitch.status.restarting') {
                 return 'Restarting session';
@@ -544,6 +545,26 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 ? { kind: 'provider', sourceLabel: source } : { kind: 'unknown' });
             expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe(present
                 ? t('connectedServices.authChip.runsThrough', { source }) : t('common.unavailable'));
+        } finally { await hook.unmount(); }
+    });
+
+    it('names an unnamed account as New Session does, by its place in the whole list', async () => {
+        const service = { pluginId: 'happier.machine.vercel', localId: 'vercel-account' };
+        profileState.current.connectedAccountsV4 = [v4Account({ ...service, accountId: 'vercel-named', displayName: 'Studio' }),
+            v4Account({ ...service, accountId: 'vercel-first' }), v4Account({ ...service, accountId: 'vercel-work' })];
+        const purpose = { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'model-inference' };
+        const selection = { source: 'connected_account' as const, agentTargetKey: 'agent:happier.agent.codex/codex',
+            modelId: 'anthropic/claude-sonnet-4.6', purpose, endpointTemplateId: 'vercel-anthropic' };
+        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+            sessionId: 'unnamed-account', agentId: 'codex', machineId: null,
+            connectedAccounts: CODEX_CONNECTED_ACCOUNTS, sessionMetadata: {}, applyBinding: setSessionConnectedServiceAuthBindingMock,
+            settings: { connectedServicesDefaultProfileByServiceId: {} }, switchingDisabledReason: null,
+            route: { phase: 'running', selection, appliedSelection: selection,
+                appliedConnectedAccountBindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'vercel-work' } } }] },
+        }));
+        try {
+            // The same literal as New Session's `account-provider-picked` case; the service itself is titled "Vercel account".
+            expect(hook.getCurrent().routePresentation?.applied).toMatchObject({ kind: 'provider', sourceLabel: 'Vercel account account 2' });
         } finally { await hook.unmount(); }
     });
 

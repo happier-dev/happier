@@ -72,6 +72,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     emitWhenAllNative?: ConnectedServicesParams['emitWhenAllNative'];
     modelSelection?: ConnectedServicesParams['modelSelection'];
     providerSources?: ConnectedServicesParams['providerSources'];
+    providerSourcesPending?: boolean;
     routeSources?: ConnectedServicesParams['routeSources'];
     providerSettings?: ConnectedServicesParams['providerSettings'];
     providerProjection?: ConnectedServicesParams['providerProjection'];
@@ -131,6 +132,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         modelSelection: params.modelSelection,
         emitWhenAllNative: params.emitWhenAllNative,
         providerSources: params.providerSources,
+        providerSourcesPending: params.providerSourcesPending,
         routeSources: params.routeSources,
         nativeAgentTargetKey: params.selectedBackendTargetKey,
         managedSessionDefaults: params.managedSessionDefaults,

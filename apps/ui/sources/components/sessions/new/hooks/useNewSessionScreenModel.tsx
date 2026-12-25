@@ -2409,6 +2409,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         routeSources: newSessionRouteSources,
         modelSelection: selectedTeamCredentialModel ? { ...selectedTeamCredentialModel, source: 'team_resource' } : modelSelection?.ref ?? null,
         providerSources: selectedRouteProviderSources,
+        providerSourcesPending: selectedRouteProjection.status === 'pending',
         providerSettings: providerSettingsForProfileIntent,
         providerProjection: currentProjectionInputs?.pluginProjectionV2,
         modelRouteTeamSources: teamCredentialCatalog.resources.map(resource => ({ teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable') })),
@@ -2940,7 +2941,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const creationModelPickerProps = React.useMemo<React.ComponentProps<typeof SessionModelPicker> | undefined>(() => {
         if (!creationProfile) return undefined;
         const hostCatalog = creationProfile.modelCatalog;
-        const projection = hostCatalog ? hostCatalog.providerProjection : providerModelProjection.data;
+        const projection = hostCatalog ? hostCatalog.providerProjection : providerModelProjection.shownData;
         const savedProjection = !hostCatalog ? projection?.combinedProjection?.savedConnections : undefined;
         return {
             agentTargetKey: selectedBackendTargetKey,
@@ -2968,7 +2969,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onSelect: selectCreationModel,
         };
     }, [modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, hiddenNativeModelKeys, modelOptions,
-        modelOptionsProbeState, pickerModelSelection, providerModelProjection.data, providerModelProjection.error,
+        modelOptionsProbeState, pickerModelSelection, providerModelProjection.shownData, providerModelProjection.error,
         providerModelProjection.pendingApproval, providerModelProjection.refresh, providerModelProjection.refreshFailures, providerModelProjection.status,
         providerModelProjection.combinedProjectionRequested,
         selectCreationModel, selectedBackendTargetKey, selectedUiAgentType, teamCredentialCatalog.declarationContext]);
@@ -2984,7 +2985,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             declarationContext: teamCredentialCatalog.declarationContext,
             nativeModels: picker?.nativeModels ?? modelOptions,
             providerGroups: creationProfile?.modelCatalog && !selectedConnectedAccount
-                ? picker?.providerGroups ?? [] : selectedRouteProviderSources ?? [],
+                // A model just chosen keeps the name its list gave it while its own source is still being read.
+                ? picker?.providerGroups ?? [] : selectedRouteProviderSources ?? providerModelProjection.shownData?.groups ?? [],
             hiddenNativeModelKeys,
             providerProjectionAuthoritative: creationProfile?.modelCatalog && !selectedConnectedAccount
                 ? picker?.providerProjectionAuthoritative === true : selectedRouteProjection.status === 'success',
@@ -3004,7 +3006,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         };
     }, [creationModelPickerProps, creationProfile?.modelCatalog, hiddenNativeModelKeys,
         modelOptions, pickerModelSelection, selectedRouteProjection.data, selectedRouteProjection.status,
-        selectedBackendTargetKey, selectedConnectedAccount, selectedRouteProviderSources, teamCredentialCatalog.declarationContext, teamCredentialCatalog.displayNames,
+        selectedBackendTargetKey, selectedConnectedAccount, selectedRouteProviderSources, providerModelProjection.shownData, teamCredentialCatalog.declarationContext, teamCredentialCatalog.displayNames,
         teamCredentialCatalog.homeNameByTeamId, teamCredentialCatalog.resourceStatusByKey, teamCredentialCatalog.resources,
         teamCredentialCatalog.teamNameById]);
 
@@ -5766,7 +5768,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             teamCredentialCatalogCondition: teamCredentialCatalog.condition,
             selectedTeamCredentialModel,
             onSelectTeamCredentialModel: selectDraftTeamModel,
-            providerModelGroups: providersFeatureEnabled ? providerModelProjection.data?.groups ?? [] : [],
+            providerModelGroups: providersFeatureEnabled ? providerModelProjection.shownData?.groups ?? [] : [],
             declarationContext: teamCredentialCatalog.declarationContext,
             providerModelProjectionAuthoritative: providerModelProjection.status === 'success',
             providerModelProjectionResolving: providerModelProjection.status === 'pending',
@@ -5774,7 +5776,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             providerModelProjectionFailures: providersFeatureEnabled ? providerModelProjection.refreshFailures : [],
             retryProviderModelProjection: providersFeatureEnabled ? providerModelProjection.refresh : null,
             providerModelProjectionApproval: providersFeatureEnabled ? providerModelProjection.pendingApproval : null,
-            providerCombinedProjection: providersFeatureEnabled ? providerModelProjection.data?.combinedProjection : undefined,
+            providerCombinedProjection: providersFeatureEnabled ? providerModelProjection.shownData?.combinedProjection : undefined,
             providerCombinedProjectionRequested: providersFeatureEnabled ? providerModelProjection.combinedProjectionRequested : false,
             providerCurrentSelectionRecovery: providersFeatureEnabled
                 ? savedProviderProjection

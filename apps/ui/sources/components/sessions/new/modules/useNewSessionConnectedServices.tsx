@@ -7,7 +7,9 @@ import { presentSessionSpawnNewConnectedAccountFailure } from '@/sync/ops/action
 import type { SessionSetupConnectedAccountsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { presentNativeRouteSourceLabel, presentSessionRouteChip, presentSessionRouteSource, resolveSessionRoutePresentation, readProjectedConnectedAccountRoute, readProviderRouteConnectionId, projectProviderRouteSignInPurposes, readProviderConnectionDisclosureSource, providerConnectionSourceLabel, type RouteSelection, type ProviderRouteSource, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
+import { readConnectedAccountRouteBindings } from '@/providers/session/readSessionConnectedAccountRouteBindings';
+import { useProjectedQualifiedConnectedAccountTargetPresentations, type ProjectedQualifiedConnectedAccountTarget } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
+import { connectedAccountRouteLabel, presentNativeRouteSourceLabel, presentSessionRouteChip, presentSessionRouteSource, resolveSessionRoutePresentation, readProjectedConnectedAccountRoute, readProviderRouteConnectionId, projectProviderRouteSignInPurposes, readProviderConnectionDisclosureSource, providerConnectionSourceLabel, type RouteSelection, type ProviderRouteSource, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
 
 import { t } from '@/text';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -16,7 +18,7 @@ import { createConnectedServicesAuthActionChip } from '@/components/sessions/age
 import {
   resolveConnectedServiceProfileActionRoute,
 } from '@/sync/domains/connectedServices/resolveConnectedServiceProfileActionRoute';
-import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { FeatureDecisionScopeParams } from '@/hooks/server/useFeatureDecision';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -94,6 +96,7 @@ export type NewSessionConnectedServicesResult = Readonly<{
 }>;
 
 const NO_BINDINGS_BY_SERVICE_ID: Readonly<Record<string, never>> = {};
+const NO_ROUTE_TARGETS: readonly ProjectedQualifiedConnectedAccountTarget[] = [];
 const NO_CONNECTED_SERVICES: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {} };
 
 function resolveDefaultAuthWarningLabel(warningCode: ConnectedServicesAuthWarningCode | undefined): string | undefined {
@@ -125,6 +128,8 @@ export function useNewSessionConnectedServices(params: Readonly<{
   includeNativeAuthOption?: boolean;
   modelSelection?: RouteSelection;
   providerSources?: readonly ProviderRouteSource[];
+  /** The selected source is still being read, so its absence from `providerSources` says nothing yet. */
+  providerSourcesPending?: boolean;
   /** The selected Agent's Gateways and Providers for the "Runs through" popover; omitted, it names none. */
   routeSources?: SessionRouteSources;
   nativeAgentTargetKey?: string;
@@ -285,13 +290,14 @@ export function useNewSessionConnectedServices(params: Readonly<{
   }, [activeScope, binding, hasOptimisticBindings, inheritsPurposeDefaults, purposeScope, purposeCatalog.revision,
     purposeCatalog.value, connectedAccountDefaultsStatus, targetServerId]);
   const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
+  const localizePluginText = useProjectedPluginLocalizedTextResolver();
   /** Public applied-descriptor title; neutral fallback for an unknown service. */
   const resolveServiceTitle = React.useCallback((serviceId: string) => {
     const service = parseQualifiedPluginContributionKey(serviceId);
     return service
-      ? resolveQualifiedConnectedServiceRegistryDisplayName(connectedServicesRegistry, service, t)
+      ? resolveQualifiedConnectedServiceRegistryDisplayName(connectedServicesRegistry, service, t, localizePluginText)
       : serviceId;
-  }, [connectedServicesRegistry]);
+  }, [connectedServicesRegistry, localizePluginText]);
 
   const connectedServicesFeatureScope = React.useMemo<FeatureDecisionScopeParams | undefined>(() => {
     const trimmedTargetServerId = targetServerId?.trim() ?? '';
@@ -583,11 +589,24 @@ export function useNewSessionConnectedServices(params: Readonly<{
   const nativeAuthSource = connectedAccountDefaultsStatus !== 'ready' ? 'unknown' as const
     : authLabel.connectedCount === 0 ? 'native' as const
     : authLabel.connectedCount === supportedConnectedServiceIds.length ? 'connected' as const : 'mixed' as const;
+  // The account this start would use names its route, exactly as the Session it starts will.
+  const routeBinding = React.useMemo(() => readConnectedAccountRouteBindings({
+    selection: params.modelSelection, bindings: connectedServicesBindingsPayload ?? authoredConnectedServices,
+    projection: params.providerProjection ?? null,
+  })[0], [params.modelSelection, connectedServicesBindingsPayload, authoredConnectedServices, params.providerProjection]);
+  const routeTargets = React.useMemo(() => routeBinding ? [{ key: 'route', target: routeBinding.target }] : NO_ROUTE_TARGETS, [routeBinding]);
+  const routeNames = useProjectedQualifiedConnectedAccountTargetPresentations(targetServerId, routeTargets);
+  const routeName = routeNames.presentationsByKey.route;
   const routePresentation = React.useMemo(() => resolveSessionRoutePresentation({
     phase: 'draft', selection: params.modelSelection ?? null, sources: params.providerSources,
+    selectedConnectedAccountBinding: routeBinding,
+    connectedAccountTargetLabels: routeBinding && routeName
+      ? [{ target: routeBinding.target, label: connectedAccountRouteLabel(routeName) }] : undefined,
+    answerPending: routeBinding ? routeNames.loading : params.providerSourcesPending,
     native: { label: authLabel.label, connectedCount: authLabel.connectedCount, authSource: nativeAuthSource },
     teamSources: params.modelRouteTeamSources,
-  }), [params.modelSelection, params.providerSources, params.modelRouteTeamSources, authLabel, nativeAuthSource]);
+  }), [params.modelSelection, params.providerSources, params.providerSourcesPending, params.modelRouteTeamSources, authLabel, nativeAuthSource,
+    routeBinding, routeName, routeNames.loading]);
 
   // Direct delivery says where agents run on the selected Machine now (MI-2), from facts its record holds.
   const directDelivery = useDirectDeliveryDisclosure(params.sourceMachineId, targetServerId);

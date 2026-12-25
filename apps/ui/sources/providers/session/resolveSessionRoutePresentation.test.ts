@@ -50,6 +50,10 @@ describe('session route presentation', () => {
             .toMatchObject({ kind: 'provider', sourceLabel: 'Gateway' });
         expect(resolveSessionRoutePresentation({ ...input, selection: { ...selection,
             purpose: { ...purpose, purpose: 'another-purpose' } } }).pending).toEqual({ kind: 'unknown' });
+        // A draft whose account is still being read is loading; only an answer without it is unavailable.
+        const draft = { phase: 'draft' as const, selection, native, selectedConnectedAccountBinding: pool };
+        expect(presentSessionRouteChip(resolveSessionRoutePresentation({ ...draft, answerPending: true }), native)).toEqual({ label: t('common.loading') });
+        expect(presentSessionRouteChip(resolveSessionRoutePresentation(draft), native)).toEqual({ label: t('common.unavailable') });
     });
 
     it('names and admits the projected Connected Account route for the exact endpoint and model', () => {

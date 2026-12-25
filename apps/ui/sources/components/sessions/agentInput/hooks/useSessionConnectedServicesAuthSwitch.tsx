@@ -12,7 +12,7 @@ import { EMPTY_INPUT_OPTIONS, INPUT_OPTIONS_LOADING, type InputFieldOptionsState
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import * as React from 'react';
-import { presentArmedSessionRouteSource, presentNativeRouteSourceLabel, presentSessionRouteChip, presentSessionRouteSource, resolveSessionRoutePresentation, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
+import { connectedAccountRouteLabel, presentArmedSessionRouteSource, presentNativeRouteSourceLabel, presentSessionRouteChip, presentSessionRouteSource, resolveSessionRoutePresentation, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
 import { useConnectedAccountIdentityPrivacy, type ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -48,7 +48,7 @@ import {
 import { buildConnectedServiceUxDiagnosticAlertButtons } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnosticAlertActions';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { NewSessionConnectedServicesSelectionContent } from '@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent';
 import { resolveUnavailableNativeSignInServiceIds } from '@/components/sessions/connectedServices/unavailableNativeSignInServiceIds';
 import type { SessionRouteSources } from '@/components/sessions/new/components/useSessionRouteSourceSections';
@@ -76,7 +76,6 @@ import {
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
-    formatConnectedAccountNameInline,
     presentConnectedAccountPurposeTeamResource,
     presentQualifiedConnectedAccountTarget,
     presentQualifiedConnectedAccountTargets,
@@ -597,6 +596,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         : params.serverId ? binding?.scope ?? null : undefined, selectConnectedMetadataLabels);
     const router = useRouter();
     const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
+    const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const teamCredentialContextRef = React.useRef({
         serverId: params.serverId ?? null,
         resources: params.teamCredentialResources ?? [],
@@ -1132,9 +1132,9 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     const resolveServiceTitle = React.useCallback((serviceId: string) => {
         const service = parseQualifiedPluginContributionKey(serviceId);
         return service
-            ? resolveQualifiedConnectedServiceRegistryDisplayName(connectedServicesRegistry, service, t)
+            ? resolveQualifiedConnectedServiceRegistryDisplayName(connectedServicesRegistry, service, t, localizePluginText)
             : t('connectedServices.fallbackName');
-    }, [connectedServicesRegistry]);
+    }, [connectedServicesRegistry, localizePluginText]);
 
     /** The own sign-in inside a sentence ("Continue via …", "Next via …"), where it needs its Agent's name. */
     const ownSignInLabel = params.agentTitle
@@ -1166,12 +1166,8 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             return { key: String(index), target, serviceTitle: resolveServiceTitle(buildQualifiedPluginContributionKey(service)) };
         }), accounts: accountProfile?.connectedAccountsV4 ?? [], groups: accountProfile?.connectedAccountGroupsV4 ?? [],
             labelsByKey, presentIdentity: present });
-        const connectedAccountTargetLabels = bindings.map(({ target }, index) => {
-            const presentation = presentations[String(index)];
-            return { target, label: presentation.targetMissing ? null : formatConnectedAccountNameInline({
-                primaryLabel: presentation.primaryLabel, identityLabel: presentation.identityLabel ?? null,
-            }) };
-        });
+        const connectedAccountTargetLabels = bindings.map(({ target }, index) => (
+            { target, label: connectedAccountRouteLabel(presentations[String(index)]) }));
         return resolveSessionRoutePresentation({ ...params.route, native: appliedNativeRoute, connectedAccountTargetLabels });
     }, [appliedNativeRoute, params.route, accountProfile?.connectedAccountsV4, accountProfile?.connectedAccountGroupsV4,
         labelsByKey, resolveServiceTitle, present]);

@@ -894,6 +894,7 @@ describe('New Session selected credential launch gate', () => {
         { native: 'signedOut' as const, connected: false, selected: 'provider-catalog-unavailable', acpReady: true, ready: true },
         { native: 'signedIn' as const, connected: false, selected: 'required-catalog-unavailable', acpReady: true, ready: false },
         { native: 'signedOut' as const, connected: false, selected: 'account-provider', acpReady: true, ready: true },
+        { native: 'signedIn' as const, connected: false, selected: 'account-provider-picked', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native-with-provider', acpReady: true, ready: false },
         // Uncertain Provider facts never hold Start: the Machine's own start answers with the exact reason.
         { native: 'signedOut' as const, connected: false, selected: 'provider-unconfirmed', acpReady: true, ready: true },
@@ -906,7 +907,13 @@ describe('New Session selected credential launch gate', () => {
             ref: { service, accountId: 'work' }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
             status: 'connected', kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
             displayName: 'Work', providerIdentity: {}, expiresAt: null,
-        }] : [] });
+        }] : scenario.selected === 'account-provider-picked' ? ['vercel-named', 'vercel-first', 'vercel-work'].map(id => ({
+            ref: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: id },
+            revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+            status: 'connected', kind: 'token', authenticationModeId: 'token', configurationReady: true, configurationRevision: null,
+            // Three accounts of one service; only the first has a name of its own.
+            ...(id === 'vercel-named' ? { displayName: 'Studio' } : {}), providerIdentity: {}, expiresAt: null,
+        })) : [] });
         const machineRow = createPlainMachineRowFixture({ id: 'credential-devbox', accountId });
         const http = createHomeHubArtifactHttpBoundary(accountId, profile, { machines: [machineRow] });
         const features = buildServerFeaturesResponse();
@@ -1032,9 +1039,17 @@ describe('New Session selected credential launch gate', () => {
                 descriptor: { id: nativeModelRef.modelId, name: 'Claude work model' } }],
         })] });
         let nativeStatus = scenario.native;
+        const accountRead = createDeferred<void>();
         rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: Record<string, unknown> }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
             if (method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
+                if (scenario.selected === 'account-provider-picked') {
+                    const connectedServices = payload?.connectedServices as { bindingsByServiceId: Record<string, unknown> } | undefined;
+                    if (connectedServices?.bindingsByServiceId['happier.machine.vercel/vercel-account']) await accountRead.promise;
+                    return payload?.includeSavedConnections === true ? { ...accountProjection, combinedProjection: {
+                        savedConnections: { status: 'success', groupCount: 0 }, managedSources: { status: 'success' },
+                    } } : accountProjection;
+                }
                 if (payload?.includeSavedConnections === true) {
                     return { ...providerProjection, combinedProjection: {
                         savedConnections: { status: 'success', groupCount: providerProjection.groups.length },
@@ -1122,6 +1137,50 @@ describe('New Session selected credential launch gate', () => {
                     expect(current.wizardProps.footer.canCreate).toBe(true);
                 });
             } finally { await screen.unmount(); }
+            return;
+        }
+        if (scenario.selected === 'account-provider-picked') {
+            writeNewSessionDraftToRepository({ scope, draftId, draft: { ...connectedDraft,
+                agentTarget: { kind: 'agent', identity: consumer }, backendNewSessionOptionStateByTargetKey: {} } });
+            const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+            const { AgentInputChipPickerPanel } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPanel');
+            const { sessionModelSelectionKey } = await import('@/components/sessions/modelPicker/sessionModelSelectionKey');
+            let current!: Extract<ReturnType<typeof useNewSessionScreenModel>, { variant: 'simple' }>['simpleProps'];
+            const close = () => {};
+            function Picker() {
+                const model = useNewSessionScreenModel({ draftId });
+                if (model.variant !== 'simple') throw new Error('Expected simple launcher');
+                current = model.simpleProps;
+                return <InjectedAuthProvider credentials={connection.credentials}><AgentInputChipPickerPanel title="Agent"
+                    options={current.agentPickerOptions ?? []} selectedOptionId={current.agentPickerSelectedOptionId}
+                    onSelect={current.onAgentPickerSelect ?? close} onRequestClose={close} /></InjectedAuthProvider>;
+            }
+            const readBar = async () => {
+                const bar = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}><NewSessionSimplePanel {...current} /></InjectedAuthProvider>);
+                try { return bar.getTextContent(); } finally { await bar.unmount(); }
+            };
+            const screen = await renderScreen(<Picker />);
+            try {
+                await act(async () => { current.onAgentPickerVisibilityChange?.(true); });
+                const row = `model-picker-overlay-option:${sessionModelSelectionKey(accountModel)}`;
+                await vi.waitFor(() => expect(screen.findByTestId(row)).toBeTruthy());
+                await screen.pressByTestIdAsync(row);
+                await vi.waitFor(() => expect(current.modelPickerPresentation?.selected).toEqual(accountModel));
+                await vi.waitFor(() => expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
+                    && JSON.stringify(request.payload?.connectedServices ?? {}).includes('vercel-work'))).toBe(true));
+                // The account's own list has not answered: the row, the model's name and the account's name stay.
+                const chosen = async () => {
+                    expect(screen.findByTestId(row)).toBeTruthy();
+                    const bar = await readBar();
+                    expect(bar).toContain('Claude Sonnet');
+                    expect(bar).toContain(t('connectedServices.authChip.runsThrough', { source: 'Vercel account account 2' }));
+                    expect(bar).not.toContain(t('common.unavailable'));
+                };
+                await chosen();
+                await act(async () => { accountRead.resolve(); });
+                await flushHookEffects();
+                await chosen();
+            } finally { accountRead.resolve(); await screen.unmount(); }
             return;
         }
         const pickWorkAccount = async (props: Pick<Extract<ReturnType<typeof useNewSessionScreenModel>, { variant: 'simple' }>['simpleProps'], 'agentInputExtraActionChips'>) => {

@@ -1,4 +1,5 @@
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -21,10 +22,23 @@ export function readSessionConnectedAccountRouteBindings(input: Readonly<{
     agentId: string | null;
     projection: PluginProjectionV2 | null;
 }>): readonly QualifiedConnectedAccountPurposeBindingV1[] {
-    const selection = input.selection;
-    if (!selection || !('source' in selection) || selection.source !== 'connected_account') return NO_BINDINGS;
-    const bindings = readSessionConnectedServiceBindings({ metadata: input.metadata, agentId: input.agentId ?? '' });
-    if (!bindings) return NO_BINDINGS;
+    if (!isConnectedAccountSelection(input.selection)) return NO_BINDINGS;
+    return readConnectedAccountRouteBindings({ selection: input.selection, projection: input.projection,
+        bindings: readSessionConnectedServiceBindings({ metadata: input.metadata, agentId: input.agentId ?? '' }) });
+}
+
+function isConnectedAccountSelection(selection: RouteSelection | undefined): selection is Extract<NonNullable<RouteSelection>, { source: 'connected_account' }> {
+    return Boolean(selection && 'source' in selection && selection.source === 'connected_account');
+}
+
+/** The same join for bindings that are not in a Session yet: the ones a New Session would start with. */
+export function readConnectedAccountRouteBindings(input: Readonly<{
+    selection: RouteSelection | undefined;
+    bindings: ConnectedServiceBindingsV2 | null;
+    projection: PluginProjectionV2 | null;
+}>): readonly QualifiedConnectedAccountPurposeBindingV1[] {
+    const { bindings, selection } = input;
+    if (!isConnectedAccountSelection(selection) || !bindings) return NO_BINDINGS;
     const { consumer, purpose } = selection.purpose;
     // Naming the account must not wait for the Machine: bundled declarations answer until its projection does.
     const declarations = readAccountProviderDeclaration(buildQualifiedPluginContributionKey(consumer),
