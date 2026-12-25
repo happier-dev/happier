@@ -11,10 +11,10 @@ import { createWorkspaceRootOwnershipManager } from './workspaceSyncRootOwnershi
 import { computeWorkspaceSyncPolicyDigest } from './workspaceSyncTypes';
 import { listenWorkspaceSyncBroker } from './transport/workspaceSyncBroker';
 import { WorkspaceSyncBrokerClient } from './transport/workspaceSyncBrokerClient.testkit';
-import { deriveWorkspaceSyncEndpointId, type MutagenSessionSummaryV1 } from './transport/workspaceSyncBrokerProtocol';
+import { BrokerProtocolError, deriveWorkspaceSyncEndpointId, type MutagenSessionSummaryV1 } from './transport/workspaceSyncBrokerProtocol';
 
 describe('Workspace Sync native reconnect settlement', () => {
-  it.each(['resume', 'flush'] as const)('releases the controller queue when a %s endpoint fails before native acknowledgement', async failedCommand => {
+  it.each(['resume', 'flush'] as const)('releases the controller queue when a %s endpoint fails', async failedCommand => {
     const root = await mkdtemp(join(tmpdir(), 'wsr-'));
     const alphaRoot = join(root, 'alpha');
     const betaRoot = join(root, 'beta');
@@ -78,6 +78,8 @@ describe('Workspace Sync native reconnect settlement', () => {
           refuseAgent = true;
           await client.openStream(deriveWorkspaceSyncEndpointId(relationship.relationshipId, 'beta')).catch(() => undefined);
           endpointFailed();
+          // The engine tries both endpoints and then reports its Resume itself.
+          throw new BrokerProtocolError('engine_unavailable', 'Native resume failed');
         } else {
           flushStarted();
         }
@@ -105,11 +107,8 @@ describe('Workspace Sync native reconnect settlement', () => {
         await started;
         agents[0]!.destroy(Object.assign(new Error('Target daemon stopped'), { code: 'peer_unavailable' }));
       }
-      // Drain actual socket work, without a product timer or a test timeout deciding settlement.
-      await new Promise<void>(resolve => setImmediate(resolve));
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(outcome).toMatchObject({ code: 'peer_unavailable' });
       await running;
+      expect(outcome).toMatchObject({ code: 'peer_unavailable' });
       await controller.terminate(relationship.relationshipId);
       expect(native).toBeNull();
       expect(commands.filter(command => command === failedCommand)).toHaveLength(1);

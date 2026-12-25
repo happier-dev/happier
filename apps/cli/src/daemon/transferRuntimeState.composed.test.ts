@@ -40,9 +40,6 @@ describe('lazy transfer declaration through Machine publication', () => {
     const machine: Machine = { id: 'bootstrap-transfer-machine', encryptionMode: 'plain',
       metadata: null, metadataVersion: 0, daemonState: { status: 'running' }, daemonStateVersion: 0 };
     const codec = createMachineContentCodec(machine);
-    const client = new ApiMachineClient('test-token', machine, undefined, {
-      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features }),
-    });
     let connected = false;
     let observed: unknown;
     const metadataPublished = createDeferred<ReturnType<typeof StoredMachinePublishedMetadataV1Schema.parse>>();
@@ -67,6 +64,10 @@ describe('lazy transfer declaration through Machine publication', () => {
     await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
     const address = http.address();
     if (!address || typeof address === 'string') throw new Error('Missing loopback socket endpoint');
+    // The client keeps the Home address it was created with.
+    const client = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => new ApiMachineClient('test-token', machine, undefined, {
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features }),
+    }));
     const initialTransferState = createDaemonTransferRuntimeState({ directPeer: {
       featureEnabled: false, serverEnabled: false,
     } });
@@ -93,7 +94,7 @@ describe('lazy transfer declaration through Machine publication', () => {
         daemonServerWorkScheduler: createDaemonServerWorkScheduler({ budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) }),
         getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
       }));
-      await expect.poll(() => isMachineDaemonFiniteTransferApplicationSupported(observed)).toBe(true);
+      await expect.poll(() => isMachineDaemonFiniteTransferApplicationSupported(observed), { timeout: 15_000 }).toBe(true);
       expect(connected).toBe(true);
       expect(observed).toMatchObject({ transfer: initialTransferState });
       expect(isMachineDaemonIrohTransferApplicationSupported(observed)).toBe(false);

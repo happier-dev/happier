@@ -3,6 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createConnectedServicesProjectionRetryScheduler } from './connectedServicesProjectionRetryScheduler';
 
+// The scheduler takes its timers from node:timers, which fake timers don't replace.
+const fakeTimers = { setTimer: (callback: () => void, delayMs: number) => setTimeout(callback, delayMs),
+  clearTimer: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer) };
+
 describe('connected-services projection retry scheduler', () => {
   it('runs one coalesced successor after the current work settles without overlapping it', async () => {
     const first = createDeferred<void>();
@@ -50,6 +54,7 @@ describe('connected-services projection retry scheduler', () => {
       const scheduler = createConnectedServicesProjectionRetryScheduler({
         baseDelayMs: 100,
         maxDelayMs: 1_000,
+        ...fakeTimers,
       });
 
       scheduler.schedule(work);
@@ -73,7 +78,7 @@ describe('connected-services projection retry scheduler', () => {
     try {
       const pendingWork = createDeferred<void>();
       const work = vi.fn(() => pendingWork.promise);
-      const scheduler = createConnectedServicesProjectionRetryScheduler({ baseDelayMs: 10, maxDelayMs: 100 });
+      const scheduler = createConnectedServicesProjectionRetryScheduler({ baseDelayMs: 10, maxDelayMs: 100, ...fakeTimers });
       scheduler.schedule(work);
       await vi.advanceTimersByTimeAsync(10);
       expect(work).toHaveBeenCalledOnce();
@@ -119,7 +124,7 @@ describe('connected-services projection retry scheduler', () => {
     try {
       const first = createDeferred<void>();
       const calls: string[] = [];
-      const scheduler = createConnectedServicesProjectionRetryScheduler({ baseDelayMs: 10, maxDelayMs: 100 });
+      const scheduler = createConnectedServicesProjectionRetryScheduler({ baseDelayMs: 10, maxDelayMs: 100, ...fakeTimers });
       scheduler.schedule(async () => {
         calls.push('A');
         await first.promise;

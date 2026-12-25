@@ -1,7 +1,9 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -73,21 +75,34 @@ describe('runner lifecycle hooks through the daemon contribution owner', () => {
     });
     try {
       const path = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: home, publicReleaseRing: configuration.publicReleaseRing });
+      // The runner's client connects by itself, so the daemon's side is a real loopback listener.
+      const answer: { request?: (body: string, token: string | undefined) => Promise<unknown> } = {};
+      const listener = createServer(async (incoming, outgoing) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+        const token = incoming.headers['x-happier-daemon-token'];
+        const body = await answer.request!(Buffer.concat(chunks).toString('utf8'), typeof token === 'string' ? token : undefined).catch(() => null);
+        if (body === null) { incoming.socket.destroy(); return; }
+        outgoing.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+      });
+      await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+      onTestFinished(() => { listener.closeAllConnections(); listener.close(); });
+      const listenerAddress = listener.address() as AddressInfo;
       const authority = await publishAgentRuntimeDaemonServiceAuthority({ happyHomeDir: home, publicReleaseRing: configuration.publicReleaseRing,
-        path, sessionId, httpPort: daemon.controlPort, capability: 'A'.repeat(43), retainedAgent,
+        path, sessionId, httpPort: listenerAddress.port, capability: 'A'.repeat(43), retainedAgent,
         runner: { pid: process.pid, processStartTimeMs: 123, processCommandHash: hashProcessCommand(command), snapshotIdentity: 'version:hooks' },
         readPluginHardRevocationRevision: async () => 0 });
       env.patch({ [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: path });
       const input = boundary.input as Parameters<typeof startDaemonControlServer>[0];
       const requests: unknown[] = [];
-      vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
-        const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init.body)));
-        expect(new Headers(init.headers).get('x-happier-daemon-token')).toBe(authority.document.capability);
+      answer.request = async (body, token) => {
+        const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(body));
+        expect(token).toBe(authority.document.capability);
         requests.push(request);
         const result = await input.agentRuntimeDaemonServices!.dispatch(request, { sessionId, runner: authority.document.runner,
           retainedAgent, invocationContext: { cwd: home, environment: {}, providerBindingActive: false }, isCurrent: async () => true });
-        return new Response(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse(result)), { status: 200 });
-      });
+        return AgentRuntimeDaemonServiceResponseV1Schema.parse(result);
+      };
       const event = { eventId: 'executionRun.started' as const, happySessionId: sessionId, payload: {
         runId: 'run-1', intent: 'review', runtimeTargetKeys: ['agent:hook-agent'], retentionPolicy: 'ephemeral' as const,
         runClass: 'bounded' as const, ioMode: 'request_response' as const,
@@ -108,7 +123,7 @@ describe('runner lifecycle hooks through the daemon contribution owner', () => {
       } });
       expect(JSON.parse(await readFile(marker, 'utf8'))).toMatchObject({ sessionId: 'child-session', text: 'hello child' });
       let failedDispatches = 0;
-      vi.stubGlobal('fetch', async () => { failedDispatches += 1; throw new TypeError('fetch failed'); });
+      answer.request = async () => { failedDispatches += 1; throw new Error('The daemon went away'); };
       await expect(dispatchBridgeLifecycleHookEvent({ happyHomeDir: home, event })).rejects.toBeDefined();
       expect(failedDispatches).toBe(1);
     } finally { await daemon.stopControlServer(); await daemonSessionMutationCustody.close(); await fixture.dispose(); await rm(home, { recursive: true, force: true }); }
