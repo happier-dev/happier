@@ -1,5 +1,5 @@
 import { asksAfterTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
-import { buildFieldOptionRows } from './fieldHelp';
+import { booleanFlagUsage, buildFieldOptionRows } from './fieldHelp';
 export { buildFieldOptionRows } from './fieldHelp';
 import { ActionCliHelpRow, ActionCliHelpModel, renderActionCliHelpModel } from './helpModel';
 import type { ActionCliHelpDeclaration } from './helpDeclarations';
@@ -117,7 +117,7 @@ export function buildActionCliCommandUsageLine(command: CompiledActionCliCommand
       && command.variadicPositional?.path !== field.path
     ))
     .map((field) => (field.kind === 'boolean'
-      ? `[${field.flag}]`
+      ? `[${booleanFlagUsage(field)}]`
       : field.kind === 'json'
         ? `[${field.aliases[0] ?? `${field.flag}-json`} <json>]`
         : `[${field.flag} <value>]`));

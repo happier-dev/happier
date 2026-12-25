@@ -709,10 +709,20 @@ export function parseActionCliInput(
     const { field, form } = match;
 
     if (form === 'boolean_true' || form === 'boolean_false') {
-      if (inlineValue !== null) return failure(`Option ${name} does not accept a value.`);
+      const choices = form === 'boolean_true' ? field.choices : null;
+      if (inlineValue !== null && !choices) return failure(`Option ${name} does not accept a value.`);
+      if (inlineValue !== null && !choices?.includes(inlineValue)) {
+        return failure(`Invalid ${name}: expected ${choices?.join(' or ')}.`);
+      }
       const conflict = claim(field, name);
       if (conflict) return conflict;
-      value[field.path] = form === 'boolean_true';
+      const next = tokens[index + 1];
+      if (inlineValue === null && choices && next !== undefined && choices.includes(next)) {
+        value[field.path] = next;
+        index += 1;
+      } else {
+        value[field.path] = inlineValue ?? (form === 'boolean_true');
+      }
       continue;
     }
 

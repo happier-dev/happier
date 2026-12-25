@@ -123,6 +123,11 @@ export function resolveFieldKind(rawSchema: JsonSchemaObject, root: JsonSchemaOb
       return { kind: first.kind, choices: variants.every(variant => variant.choices !== null)
         ? Object.freeze([...new Set(variants.flatMap(variant => variant.choices ?? []))]) : null };
     }
+    const text = variants.find(variant => variant.kind === 'enum')?.choices;
+    if (variants.length === 2 && variants.some(variant => variant.kind === 'boolean')
+      && text?.length === 2 && text.includes('yes') && text.includes('no')) {
+      return { kind: 'boolean', choices: text };
+    }
     // A name that may also be given sealed, as an object: typed text can only mean the text.
     if (variants.every(({ kind, choices }) => kind === 'json' || kind === 'string' && choices === null)
       && arms.every((arm, index) => variants[index]!.kind === 'string'
@@ -256,7 +261,7 @@ export function compileActionCliFieldsFromJsonSchema(params: Readonly<{
       required: requiredPaths.has(path) || hint?.required === true,
       title: typeof hint?.title === 'string' ? hint.title : null,
       description: typeof hint?.description === 'string' ? hint.description : null,
-      choices: readHintChoices(hint) ?? choices,
+      choices: kind === 'boolean' ? choices : readHintChoices(hint) ?? choices,
       optionsSourceId: typeof hint?.optionsSourceId === 'string' ? hint.optionsSourceId : null,
       listSeparator: hint?.listSeparator ?? null,
       maxSelections: hint?.maxSelections ?? null,

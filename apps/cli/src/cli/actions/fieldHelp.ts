@@ -19,9 +19,13 @@ export function describeFieldKind(field: ActionCliField): string {
   }
 }
 
+export function booleanFlagUsage(field: ActionCliField, flag = field.flag): string {
+  return field.choices ? `${flag} [${field.choices.join('|')}]` : flag;
+}
+
 export function optionLabel(field: ActionCliField): string {
   if (field.kind === 'boolean') {
-    return [field.flag, ...field.aliases, `--no-${field.flag.slice(2)}`].join(', ');
+    return [...[field.flag, ...field.aliases].map((flag) => booleanFlagUsage(field, flag)), `--no-${field.flag.slice(2)}`].join(', ');
   }
   const spellings = field.kind === 'json'
     ? [`${field.flag}-json <json>`, ...field.aliases.map((alias) => `${alias} <json>`)]

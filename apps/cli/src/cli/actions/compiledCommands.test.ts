@@ -13,7 +13,7 @@ import {
   findCompiledActionCliCommand,
   listCompiledActionCliCommands,
 } from './compiledCommands';
-import { buildActionCliHelpModel } from './commandHelp';
+import { buildActionCliHelpModel, projectActionCliHelpDeclaration } from './commandHelp';
 import { readActionCliServerId } from './actionServerTarget';
 import { stripTransportTokens } from './executeCommand';
 import { actionCliCommandPattern, resolveActionCliCommandPathCompletionCandidates } from './commandPatterns';
@@ -55,6 +55,37 @@ it('discovers signed-in document link Join with the advertised Saved Secret JSON
     wholeInputSchema: command.wholeInputSchema, bindInput: command.spec.cli?.bindInput,
     context: { actionId: command.actionId, invocationId: 'document-link-join', commandPath: path },
   })).toMatchObject({ ok: true, input });
+});
+
+it.each([
+  [['--can-approve-permissions', 'yes'], true],
+  [['--can-approve-permissions', 'no'], false],
+  [['--can-approve-permissions=no'], false],
+  [['--can-approve-permissions'], true],
+  [['--no-can-approve-permissions'], false],
+] as const)('sets a Session grant with %j', (flags, canApprovePermissions) => {
+  const path = ['session', 'access', 'grant', 'set'];
+  const command = findCompiledActionCliCommand(path);
+  if (!command) throw new Error('Missing Session grant command');
+  const subject = { kind: 'account', accountId: 'recipient' };
+  const parsed = parseActionCliCommandInput(command, [...path, '--session-id', 'session-1',
+    '--subject-json', JSON.stringify(subject), '--access-level', 'edit', ...flags]);
+  if (!parsed.ok) throw new Error(parsed.message);
+  expect(composeActionCliInput({
+    parsed, canonicalSchema: command.spec.inputSchema, callerSchema: command.callerSchema,
+    wholeInputSchema: command.wholeInputSchema, bindInput: command.spec.cli?.bindInput,
+    context: { actionId: command.actionId, invocationId: 'session-grant', commandPath: path },
+  })).toMatchObject({ ok: true, input: { sessionId: 'session-1', subject, accessLevel: 'edit', canApprovePermissions } });
+});
+
+it('advertises the Session grant permission choices in projected help', () => {
+  const command = findCompiledActionCliCommand(['session', 'access', 'grant', 'set']);
+  if (!command) throw new Error('Missing Session grant command');
+  const help = projectActionCliHelpDeclaration(command);
+  expect(help.usageLine).toContain('--can-approve-permissions [yes|no]');
+  expect(help.help.options).toContainEqual(expect.objectContaining({
+    label: '--can-approve-permissions [yes|no], --no-can-approve-permissions',
+  }));
 });
 
 it('admits explicit managed Delete flags with the required dependency confirmation', () => {

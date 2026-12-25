@@ -40,7 +40,16 @@ function createSessionAccessActionSpecs() {
     safety: 'danger',
     requiredAuthority: 'account_automation',
     executionPlacement: 'account',
-    cli: { commands: [{ path: ['session', 'access', 'grant', 'set'], visibility: 'canonical' }] },
+    cli: {
+      commands: [{ path: ['session', 'access', 'grant', 'set'], visibility: 'canonical' }],
+      inputSchema: lazyZodSchema(() => z.strictObject({
+        ...SessionAccessGrantSetActionInputV1Schema.shape,
+        canApprovePermissions: z.union([
+          z.boolean(),
+          z.pipe(z.enum(['yes', 'no']), z.transform((value) => value === 'yes')),
+        ]),
+      })),
+    },
     placements: [],
     bindings: { mcpToolName: 'session_access_grant_set' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
