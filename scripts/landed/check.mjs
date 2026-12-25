@@ -390,10 +390,14 @@ export async function tests({ entry, sha, tell }) {
   const changed = lines(git('diff', '--name-only', entry.sha, sha));
   const near = nearestTests(changed, files, read);
   const failed = entry.sha === sha ? [] : Object.values(entry.failures).map(failure => failure.file).filter(file => TEST.test(file));
-  const due = [...new Set([...failed, ...waiting(entry.sha === sha ? ['round'] : ['round', 'revision']), ...near])].filter(file => known.has(file));
+  // Those near new changes, edited ones first, and those that wait longest take turns, so that neither holds up the other.
+  const longest = waiting(entry.sha === sha ? ['round'] : ['round', 'revision']);
+  const turns = Array.from({ length: Math.max(near.length, longest.length) }, (_, i) => [near[i], longest[i]]).flat();
+  const due = [...new Set([...failed, ...turns])].filter(file => known.has(file));
   const chosen = due.slice(0, TESTS_PER_ROUND);
   const open = entry.open = Object.fromEntries(Object.entries(entry.open ?? {}).filter(([file]) => known.has(file)));
-  const leave = (group, reason, next) => { for (const file of group) open[file] = { reason, next }; };
+  const leave = (group, reason, next) => { for (const file of group) open[file] = { reason, next, at: open[file]?.at ?? Date.now() }; };
+  Object.assign(entry, { at: sha, files: files.filter(file => TEST.test(file)).length, ran: Object.fromEntries(Object.entries(entry.ran ?? {}).filter(([file]) => known.has(file))) });
   // Through enough files nearly every test is reached. Those far away are a number, a list of them would never get shorter.
   const later = due.slice(TESTS_PER_ROUND);
   leave(later.filter(file => failed.includes(file) || changed.includes(file) || open[file]), 'wait for the next rounds', 'round');
@@ -447,7 +451,7 @@ export async function tests({ entry, sha, tell }) {
     if (leftOut.length && setups[setup + 1]) groups.push({ folder, kind, setups, setup: setup + 1, group: leftOut });
     leave(leftOut, 'the configuration leaves it out', 'change');
     const events = compare(entry, { failures, keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) && (!seen.has(failure.file) || skipped.has(key)) }, sha, 'tests', read);
-    for (const file of seen) { ran.add(file); (entry.ran ??= {})[file] = sha; }
+    for (const file of seen) { ran.add(file); entry.ran[file] = sha; }
     tell({ events, now: [] });
   };
   // Those that only name their test files share one run.
@@ -581,6 +585,29 @@ function took({ seconds, projects = [], worker }) {
   return [...projects, ...projects.length && rest > 60 ? [`preparing and waiting ${rest} s`] : [], ...worker ? [`on ${worker}`] : []].join(', ');
 }
 
+/** Results are of different ages: what was read at the newest commit, at which older ones, and never. Each with its own errors. */
+function apart(name, entry, newest) {
+  const [what, done] = name === 'types' ? ['packages', 'read'] : ['test files', 'run'];
+  const readAt = name === 'types' ? new Map(Object.entries(entry.packages ?? {}).filter(([, one]) => one.sha).map(([folder, one]) => [folder, one.sha])) : new Map(Object.entries(entry.ran ?? {}));
+  const all = name === 'types' ? Object.keys(entry.packages ?? {}).length : entry.files;
+  if (!all) return [];
+  const errors = Map.groupBy(Object.entries(entry.failures), ([key, { folder, file }]) => key.startsWith('start file ') ? 'start' : readAt.get(name === 'types' ? folder : file));
+  const wrong = sha => errors.get(sha)?.length ?? 0;
+  const older = [...Map.groupBy([...readAt.values()].filter(sha => sha !== newest), sha => sha)].map(([sha, { length }]) => [sha, length]).sort((a, b) => b[1] - a[1]);
+  const sum = i => older.reduce((total, one) => total + (i ? one[1] : wrong(one[0])), 0);
+  const never = all - readAt.size;
+  const unread = name === 'types' ? Object.keys(entry.packages).filter(folder => !readAt.has(folder)) : [];
+  const turns = Object.values(entry.open ?? {}).filter(({ next }) => next === 'round');
+  const since = Math.min(...turns.map(({ at }) => at ?? Date.now()));
+  return [
+    `at this commit: ${[...readAt.values()].filter(sha => sha === newest).length} of ${all} ${what} ${done}, ${wrong(newest)} errors`,
+    ...older.length ? [`at older commits: ${sum(1)} ${what}, ${sum(0)} errors (${older.map(([sha, number]) => `${sha.slice(0, 11)}: ${number} ${what}, ${wrong(sha)} errors`).join('; ')})`] : [],
+    ...never ? [`never ${done}: ${never} ${what}${unread.length ? ` (${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ', ...' : ''})` : ''}${wrong(undefined) ? `, ${wrong(undefined)} errors seen before a check of them ended` : ''}`] : [],
+    ...turns.length ? [`${turns.length} wait for their turn, the longest since ${clock(since)} (${Math.floor((Date.now() - since) / 3_600_000)} hours)`] : [],
+    ...wrong('start') ? [`start files that do not load: ${wrong('start')}`] : [],
+  ];
+}
+
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
 export function render(state, { running = {}, landing, note, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', '', ...state.still ? [`**Generated files: ${standsStill(state.still)}`.replace(', ', '**, '), ''] : [], ...note ? [note, ''] : []];
@@ -601,11 +628,12 @@ export function render(state, { running = {}, landing, note, restart }) {
     for (const [folder, { reason, tried }] of packages) if (reason && tried === entry.sha) own.push(`types of ${folder}: ${reason}`);
     if (waiting.length) own.push(`types of ${waiting.length} packages at this revision, they wait for their turn: ${waiting.map(([folder]) => folder).slice(0, 5).join(', ')}${waiting.length > 5 ? ', ...' : ''}`);
     const count = Object.keys(entry.failures).length;
-    const read = packages.filter(([, one]) => one.sha).length;
-    const so = read < packages.length ? `only ${read} of ${packages.length} packages read, ${count ? `${count} failures in those` : 'nothing known about the others'}` : `${count} failures known`;
+    const newest = entry.at ?? entry.sha;
+    const parts = apart(name, entry, newest);
     // A round's files count only once the follower has seen them arrive.
     const missing = name === 'generated' && entry.landed !== entry.sha && (entry.notLanded ?? `what was out of date at ${entry.sha.slice(0, 11)} is not on v0.3 yet, the next complete round makes it again`);
-    out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? `NOT COMPLETE, ${so}` : count ? `${count} failures` : missing ? 'made' : 'green'} at ${entry.sha.slice(0, 11)}${name === 'types' ? `, which is ${entry.source ?? 'a commit of v0.3'} with its generated files: what landed after that is not in here` : ''}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
+    out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? 'NOT COMPLETE' : count ? parts.length ? 'NOT GREEN' : `${count} failures` : missing ? 'made' : 'green'} at ${newest.slice(0, 11)}${name === 'types' ? `, which is ${entry.source ?? 'a commit of v0.3'} with its generated files: what landed after that is not in here` : ''}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
+    out.push(...parts.map(part => `  - ${part}`));
     // Nothing else looks at these files, so what is wrong with them stays here until it is repaired.
     if (name === 'generated') out.push(...[missing, ...Object.values(entry.failures).map(({ text }) => text)].filter(Boolean).map(text => `  - ${text.slice(0, 1500)}`));
     // An error counts where its file lives, whichever package's check came upon it, and once, as in the lists by Lane.
@@ -626,7 +654,7 @@ export function render(state, { running = {}, landing, note, restart }) {
       out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${took(one)} | ${now} |`);
     }
     const clean = packages.filter(([folder, one]) => one.sha && !shown.some(([other]) => other === folder)).length;
-    if (packages.length) out.push('', `${clean} more packages have no error. ${packages.filter(([, one]) => !one.sha && !one.tried).length} packages were never read yet.`, '');
+    if (packages.length) out.push('', `${clean} more packages had no error when they were last read.`, '');
   }
   if (landing && !landing.includes('NOT landed')) out.push(`- ${landing}`);
   const all = STEPS.flatMap(name => Object.values(state[name]?.failures ?? {}).map(failure => ({ ...failure, fresh: failure.known && failure.since === (state[name].packages?.[failure.folder]?.sha ?? state[name].sha) })));

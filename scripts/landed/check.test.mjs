@@ -116,7 +116,7 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'echo no memory; exit 3' } }));
   commit('chore: break the command', 'FIVE');
   const unread = await types();
-  assert.match(render({ types: unread }, { restart: 'R' }), /types\*\*: NOT COMPLETE, 1 failures[\s\S]*not run: types of packages\/b: .*no memory/u);
+  assert.match(render({ types: unread }, { restart: 'R' }), /types\*\*: NOT COMPLETE at [^\n]*(?:\n  - [^\n]*)*, 1 errors[\s\S]*not run: types of packages\/b: .*no memory/u);
   assert.equal(Object.keys(unread.failures).length, 1, 'what was known stays open');
 
   write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck } }));
@@ -344,7 +344,7 @@ test('tests that were stopped are named and not green', async t => {
   write('packages/a/vitest.config.ts', "throw new Error('no such setup');\n");
   commit('test: add one', 'TWO');
   const { page } = await tests();
-  assert.match(page, /\*\*tests\*\*: NOT COMPLETE, 0 failures/u);
+  assert.match(page, /\*\*tests\*\*: NOT COMPLETE at [^\n]*\n  - at this commit: 0 of 1 test files run, 0 errors\n  - never run: 1 test files/u);
   assert.match(page, /not run: tests of packages\/a[^\n]*no such setup[^\n]*: src\/one\.test\.ts/u);
 
   // Of a run that ends in the middle, the file that was still running is the one to look at.
@@ -369,7 +369,7 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   commit('test: skip one, add two and three', 'THREE');
   const open = await tests();
   assert.equal(Object.keys(open.failures).length, 1, 'a failure stays until its file ran green');
-  assert.match(open.page, /\*\*tests\*\*: NOT COMPLETE, 1 failures/u);
+  assert.match(open.page, /\*\*tests\*\*: NOT COMPLETE at [^\n]*\n  - at this commit: 1 of 3 test files run, 0 errors\n  - at older commits: 1 test files, 1 errors /u);
   assert.match(open.page, /not run: tests of packages\/a: skipped[^\n]*: src\/one\.test\.ts/u);
   assert.match(open.page, /not run: tests of packages\/a: the configuration leaves [^\n]*: src\/two\.integration\.test\.ts/u);
   assert.doesNotMatch(open.page, /three/u);
@@ -394,15 +394,34 @@ test('ordinary tests of several packages share one run', async t => {
   assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
 });
 
-test('what had to wait goes before what is near a new change', async t => {
-  const { repo, file, commit, tests } = await repositoryWithTests(t, source => source.replace('TESTS_PER_ROUND = 300', 'TESTS_PER_ROUND = 1'));
-  for (const name of ['one', 'two']) file(name, "it('is one', () => expect(value).toBe(1));");
-  commit('test: add two', 'TWO');
-  const waiting = /wait for the next rounds: src\/(\w+)\./u;
-  const [, name] = waiting.exec((await tests()).page);
-  file('three', "it('is one', () => expect(value).toBe(1));");
-  commit('test: add one more', 'THREE');
-  assert.equal(waiting.exec((await tests()).page)[1], 'three', `${name} waited longer`);
+test('a red test runs first, then new edits and the longest waiting ones take turns, however many edits keep coming', async t => {
+  const { file, commit, tests } = await repositoryWithTests(t, source => source.replace('TESTS_PER_ROUND = 300', 'TESTS_PER_ROUND = 3'));
+  const add = (names, is = 1) => { for (const name of names) file(name, `it('is one', () => expect(value).toBe(${is}));`); };
+  let before = {};
+  const round = async () => {
+    const { ran, page } = await tests();
+    const now = Object.keys(ran).filter(path => ran[path] !== before[path]).map(path => /(\w+)\.test/u.exec(path)[1]).sort();
+    before = { ...ran };
+    return { now, page };
+  };
+  const old = ['old1', 'old2', 'old3', 'old4', 'old5'];
+  add(['red'], 2);
+  add(old);
+  commit('test: add six', 'TWO');
+  const first = await round();
+  assert.deepEqual(first.now, ['old1', 'old2', 'old3']);
+  assert.match(first.page, /3 wait for their turn, the longest since [^\n]* UTC \(0 hours\)/u);
+  for (const [i, waited] of ['old4', 'old5', 'red'].entries()) {
+    const edits = [`new${i}a`, `new${i}b`, `new${i}c`];
+    add(edits);
+    commit('test: add three more', 'THREE');
+    const { now } = await round();
+    assert.equal(now.filter(name => edits.includes(name)).length, 2, `round ${i} runs new edits: ${now}`);
+    assert.ok(now.includes(waited), `round ${i} runs what waited longest: ${now}`);
+  }
+  add(['more']);
+  commit('test: add one more', 'FOUR');
+  assert.ok((await round()).now.includes('red'), 'a red one comes before both');
 });
 
 test('a test that was red the first time it ran here is nobody\'s, the page tells its error and the last landing in the code beside it', async t => {
@@ -477,6 +496,16 @@ test('counts an error at the package its file lives in, and sorts what is open b
   assert.match(page, /\| Lane \| in product code \| in tests \|\n\|---\|---\|---\|\n\| (?:ONE \| 1 \| 0|TWO \| 1 \| 1) \|/u);
   assert.match(page, /### ONE \(1\)\n- apps\/cli\/src\/a\.ts/u);
   assert.doesNotMatch(page, /- apps\/cli\/src\/a\.test\.ts/u);
+});
+
+test('says apart what was read at this commit, what at an older one and what never, each with its own errors', () => {
+  const error = (file, folder) => ({ file, folder, text: `${file} is wrong`, since: 'x' });
+  const types = render({ types: { sha: 'new', packages: { 'packages/a': { sha: 'new' }, 'packages/b': { sha: 'old1' }, 'packages/c': { sha: 'old1' }, 'packages/d': { sha: 'old2' }, 'packages/e': {} },
+    failures: { a: error('packages/a/x.ts', 'packages/a'), b: error('packages/b/x.ts', 'packages/b'), c: error('packages/b/y.ts', 'packages/c') } } }, { restart: 'R' });
+  assert.match(types, /types\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 5 packages read, 1 errors\n  - at older commits: 3 packages, 2 errors \(old1: 2 packages, 2 errors; old2: 1 packages, 0 errors\)\n  - never read: 1 packages \(packages\/e\)\n/u);
+  const tests = render({ tests: { sha: 'before', at: 'new', files: 10, ran: { 'packages/a/x.test.ts': 'new', 'packages/a/y.test.ts': 'before' }, failures: { x: error('packages/a/y.test.ts'), z: error('packages/a/y.test.ts') },
+    open: { 'packages/a/z.test.ts': { reason: 'wait for the next rounds', next: 'round', at: Date.now() - 5 * 3_600_000 } } } }, { restart: 'R' });
+  assert.match(tests, /tests\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 10 test files run, 0 errors\n  - at older commits: 1 test files, 2 errors \(before: 1 test files, 2 errors\)\n  - never run: 8 test files\n  - 1 wait for their turn, the longest since [^\n]* \(5 hours\)\n/u);
 });
 
 test('reads messages with and without a file, takes the nearest tests first, shows what did not run', () => {
