@@ -93,7 +93,8 @@ computer, directly or from a Workflow: in a Session, or as a background Run
 without one. The agent then works as you, with your sign-ins on that computer.
 It can also list, read, continue and stop your background Runs there, including
 those you started in the app. It doesn't see background Runs other people started
-on that computer. On someone else's computer, a token can't use background Runs.
+on that computer. On someone else's computer, a token can't use background Runs
+or start a Workflow yet: the call is refused at once and nothing is started.
 Happier checks that the token is still valid right before each of these calls.
 Revoking the token stops later calls; work that has already started finishes.
 On an encrypted account, background Runs and Workflows also work with a token that was
