@@ -1081,7 +1081,10 @@ describe('consented native accounting collector', () => {
                 expect(replayed).toEqual([20, 30]);
                 expect([...accepted.keys()]).toEqual([20, 30, 40]);
                 expect(coverageStatuses.at(-1)).toBe('partial');
-                expect((await store.read()).sources[0]).toMatchObject({ cursor: 'next', pending: [expect.objectContaining({ observedAt: 10 })] });
+                expect((await store.read()).sources[0]).toMatchObject({ cursor: 'next', coverage: { complete: true }, pending: [expect.objectContaining({ observedAt: 10 })] });
+                refusing = false;
+                await collector.retryPendingPublication();
+                expect(coverageStatuses.at(-1)).toBe('complete');
                 return;
             }
             if (scenario === 'independent subjects') {

@@ -11713,8 +11713,12 @@ pending for the writer to finish.
 Accounting frontiers advance only past applied records. A projector exception
 returns `read_failed` without publishing a new cursor, so retrying the previous
 cursor can apply that record. A log that was shortened, rewritten or replaced is
-read again from its beginning on its own: the other logs keep their place, and
-coverage becomes incomplete because what that log held before can be gone.
+read again from its beginning on its own, and the other logs keep their place.
+Coverage becomes incomplete only when that log, or one that is gone, had not been
+read to its end. Read records stay counted, so an Agent that deletes its old logs
+leaves coverage complete. A half-read log that comes back is read on. A last line
+that was cut off, and records written between the last read and the deletion, can
+be missing without a sign.
 Malformed or unsupported content retains explicit incomplete coverage.
 An explicit `maxSerializedBytes` bounds the complete
 serialized result, including the cursor. When omitted, the SDK JSONL reader

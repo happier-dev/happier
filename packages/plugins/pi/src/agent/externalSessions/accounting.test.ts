@@ -98,7 +98,7 @@ describe('Pi source accounting through the external-session contribution', () =>
     await rm(file);
     await appendFile(child, line(message('child-after-cleanup', 'child-new', 40)));
     const appended = await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor });
-    expect(appended).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: false }, observations: [
+    expect(appended).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: true }, observations: [
       { nativeSessionId: 'child', inferenceId: 'child-after-cleanup', parentNativeSessionId: 'session-one',
         project: { rootPath: '/native/child-project' }, observation: { tokens: { total: 49 } } },
     ] } });
@@ -135,7 +135,7 @@ describe('Pi source accounting through the external-session contribution', () =>
       + line(message('paid-b', null, 10)) + line(message('off-branch-next', null, 20)));
     await utimes(file, new Date(2_000_000_000_000), new Date(2_000_000_000_000));
     expect(await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor }))
-      .toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: false }, observations: [
+      .toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: true }, observations: [
         { nativeSessionId: 'session-two', inferenceId: 'paid-b' }, { nativeSessionId: 'session-two', inferenceId: 'off-branch-next' }] } });
   });
   it('counts copied fork entries under their exact parent identity and omits unwitnessed copies', async () => {
@@ -171,7 +171,7 @@ describe('Pi source accounting through the external-session contribution', () =>
     if (!initial?.ok || initial.value.outcome !== 'advanced') return;
     await appendFile(file, JSON.stringify(message('partial', null, 30)));
     const partial = await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor });
-    expect(partial).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [], coverage: { complete: false } } });
+    expect(partial).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [], coverage: { complete: true } } });
     if (!partial?.ok || partial.value.outcome !== 'advanced') return;
     await appendFile(file, '\n');
     const completed = await contribution.readAccounting?.({ ...request, cursor: partial.value.nextCursor });
@@ -179,18 +179,18 @@ describe('Pi source accounting through the external-session contribution', () =>
     if (!completed?.ok || completed.value.outcome !== 'advanced') return;
     expect(await contribution.readAccounting?.({ ...request, cursor: completed.value.nextCursor })).toEqual({ ok: true, value: { outcome: 'unchanged' } });
   });
-  it('reports truncation and replacement instead of skipping new accounting', async () => {
+  it('reads a log again that was emptied or replaced, instead of skipping new accounting', async () => {
     const { file, contribution, request } = await setup();
     const initial = await contribution.readAccounting?.(request);
     expect(initial).toMatchObject({ ok: true, value: { outcome: 'advanced' } });
     if (!initial?.ok || initial.value.outcome !== 'advanced') return;
     await writeFile(file, '');
     expect(await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor }))
-      .toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [], coverage: { complete: false } } });
+      .toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [], coverage: { complete: true } } });
     await rename(file, `${file}.old`);
     await writeFile(file, line({ type: 'session', version: 3, id: 'session-two', cwd: '/native/pi-project', timestamp: '2026-01-01T00:00:00.000Z' })
       + line(message('new-file', null, 40)));
     expect(await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor }))
-      .toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'new-file' }], coverage: { complete: false } } });
+      .toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'new-file' }], coverage: { complete: true } } });
   });
 });

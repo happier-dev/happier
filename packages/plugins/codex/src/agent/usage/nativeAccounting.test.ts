@@ -49,7 +49,7 @@ it('discovers and accounts a compressed-only rollout once, then replays a replac
     discoveredFileCount: 1, watchFileChanges: { files: [file] },
   } } });
   await expect(contribution.readAccounting?.({ ...request, cursor: first.value.nextCursor, changedFiles: [file] }))
-    .resolves.toMatchObject({ ok: true, value: { outcome: 'advanced', observations: first.value.observations, coverage: { complete: false, reason: 'native_source_history_unavailable' } } });
+    .resolves.toMatchObject({ ok: true, value: { outcome: 'advanced', observations: first.value.observations, coverage: { complete: true } } });
   await expect(contribution.readAccounting?.({ ...request, cursor: fresh.value.nextCursor, changedFiles: [`${file}.zst`] }))
     .resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
 });
@@ -107,7 +107,7 @@ it('resumes bounded archive pages using the plain rollout’s legacy observation
   await writeFile(`${file}.zst`, zstdCompressSync(records.replace('"input_tokens":120', '"input_tokens":121')));
   const rewritten = await contribution.readAccounting?.({ ...request, cursor: original.value.nextCursor, changedFiles: [`${file}.zst`] });
   if (!rewritten?.ok || rewritten.value.outcome !== 'advanced') throw new Error('Missing rewritten archive');
-  expect(rewritten.value.coverage).toEqual({ complete: false, reason: 'native_source_history_unavailable' });
+  expect(rewritten.value.coverage).toEqual(original.value.coverage);
   expect(rewritten.value.observations.slice(0, -1)).toEqual(original.value.observations.slice(0, -1));
   expect(rewritten.value.observations.at(-1)?.observation.tokens?.input).toBe(121);
 });
@@ -410,4 +410,28 @@ it.each(['', '.zst'])('goes on in each log while others are touched or rewritten
   await utimes(join(dir, `rollout-touched.jsonl${extension}`), new Date(2_000_000_000_000), new Date(2_000_000_000_000));
   await write('rewritten', [31, 41]);
   expect((await read(first.cursor)).rows).toEqual(['rewritten:31', 'rewritten:41']);
+});
+it.each(['', '.zst'])('stays exact when a rollout goes after it was read to its end, and not before (rollout.jsonl%s)', async extension => {
+  const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')); roots.push(homePath);
+  const dir = join(homePath, 'archived_sessions'); await mkdir(dir);
+  const records = [{ type: 'session_meta', payload: { id: 'native' }, timestamp: '2026-01-01T00:00:00.000Z' },
+    ...Array.from({ length: 2000 }, (_, index) => ({ type: 'token_usage_record', timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, index + 1)).toISOString(),
+      payload: { thread_id: 'native', response_id: `reply-${index}`, model: 'gpt-5.4', usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } } }))]
+    .map(record => JSON.stringify(record) + '\n').join('');
+  const file = join(dir, `rollout.jsonl${extension}`);
+  await writeFile(file, extension ? zstdCompressSync(records) : records);
+  const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } });
+  const read = async (cursor?: string) => {
+    const result = await contribution.readAccounting?.({ ...accountingRequest(homePath), ...(cursor ? { cursor } : {}) });
+    if (!result?.ok || result.value.outcome !== 'advanced') throw new Error(`Expected an advanced read, got ${JSON.stringify(result)}`);
+    return { cursor: result.value.nextCursor, rows: result.value.observations.length, coverage: result.value.coverage };
+  };
+  const half = await read();
+  expect(half.coverage).toEqual({ complete: false, reason: 'reading' });
+  let whole = half; let rows = half.rows;
+  while (whole.coverage.reason === 'reading') { whole = await read(whole.cursor); rows += whole.rows; }
+  expect({ rows, coverage: whole.coverage }).toEqual({ rows: 2000, coverage: { complete: true } });
+  await rm(file);
+  expect(await read(whole.cursor)).toMatchObject({ rows: 0, coverage: { complete: true } });
+  expect(await read(half.cursor)).toMatchObject({ rows: 0, coverage: { complete: false, reason: 'native_history_left_unread' } });
 });

@@ -95,12 +95,89 @@ it('rereads the whole source once when its projection changes, without reporting
   expect(corrected).toMatchObject({ ids: ['appended', 'first', 'second'], coverage: { complete: true } });
   await expect(read(corrected.cursor, undefined, undefined, 'next')).resolves.toMatchObject({ ok: true, value: { outcome: 'unchanged' } });
 
-  // History that went missing stays missing, whether it went before the change or with it.
+  // What was read of a log stays counted when the log goes, whether it goes before the change or with it.
   await rm(second);
-  const lost = { complete: false, reason: 'native_source_history_unavailable' };
-  expect(await advance(corrected.cursor, undefined, undefined, 'later')).toMatchObject({ ids: ['appended', 'first'], coverage: lost });
+  expect(await advance(corrected.cursor, undefined, undefined, 'later')).toMatchObject({ ids: ['appended', 'first'], coverage: { complete: true } });
   const before = await advance(corrected.cursor, undefined, undefined, 'next');
-  expect(await advance(before.cursor, undefined, undefined, 'later')).toMatchObject({ ids: ['appended', 'first'], coverage: lost });
+  expect(await advance(before.cursor, undefined, undefined, 'later')).toMatchObject({ ids: ['appended', 'first'], coverage: { complete: true } });
+});
+
+it('calls a history incomplete only while a log that went or was rewritten had not been read to its end', async () => {
+  const { root, file, read } = await setup();
+  const long = join(root, 'long.jsonl');
+  const records = Array.from({ length: 2500 }, (_, index) => line(`long-${index}`, 1)).join('');
+  const unread = { complete: false, reason: 'native_history_left_unread' };
+  const advance = async (cursor?: string, changed?: readonly string[], projection?: string) => {
+    const result = await read(cursor, changed, undefined, projection);
+    if (!result.ok || result.value.outcome !== 'advanced') throw new Error(`Expected an advanced read, got ${JSON.stringify(result)}`);
+    return { ids: result.value.observations.map(row => row.inferenceId!), cursor: result.value.nextCursor, coverage: result.value.coverage };
+  };
+  await writeFile(long, records);
+  const half = await advance();
+  expect(half.coverage).toEqual({ complete: false, reason: 'reading' });
+
+  // It goes with its other half. No later read of another log, and no reread of the source, hides that.
+  await rename(long, `${long}.away`);
+  const gone = await advance(half.cursor);
+  expect(gone).toMatchObject({ ids: ['first'].filter(id => !half.ids.includes(id)), coverage: unread });
+  await appendFile(file, line('second', 20));
+  const appended = await advance(gone.cursor, [file]);
+  expect(appended).toMatchObject({ ids: ['second'], coverage: unread });
+  expect((await advance(appended.cursor, undefined, 'next')).coverage).toEqual(unread);
+
+  // It comes back, and the rest is read.
+  await rename(`${long}.away`, long);
+  const whole = await advance(appended.cursor);
+  expect(whole.coverage).toEqual({ complete: true });
+  const ids = [...half.ids, ...whole.ids].filter(id => id.startsWith('long-'));
+  expect(ids).toHaveLength(2500); expect(new Set(ids).size).toBe(2500);
+
+  // Rewritten when half of it was read, or after all of it was.
+  await writeFile(long, line('rewritten', 1));
+  expect(await advance(whole.cursor)).toMatchObject({ ids: ['rewritten'], coverage: { complete: true } });
+  expect(await advance(half.cursor)).toMatchObject({ ids: expect.arrayContaining(['rewritten']), coverage: unread });
+  // Replaced by another log while a new declaration rereads the source: its unread half is still missing.
+  await writeFile(`${long}.next`, line('replaced', 1));
+  await rename(`${long}.next`, long);
+  expect(await advance(half.cursor, undefined, 'next')).toMatchObject({ ids: expect.arrayContaining(['replaced']), coverage: unread });
+});
+
+it('reads a long log to its end whatever its time says', async () => {
+  const { root, file, read } = await setup();
+  await rm(file);
+  const long = join(root, 'long.jsonl');
+  await writeFile(long, Array.from({ length: 2500 }, (_, index) => line(`long-${index}`, 1)).join(''));
+  await utimes(long, new Date(0), new Date(0));
+  let cursor: string | undefined; let reason: string | undefined; let rows = 0; let pages = 0;
+  do {
+    const result = await read(cursor);
+    if (!result.ok || result.value.outcome !== 'advanced') throw new Error(`Expected an advanced read, got ${JSON.stringify(result)}`);
+    ({ nextCursor: cursor, coverage: { reason } } = result.value); rows += result.value.observations.length; pages += 1;
+  } while (reason === 'reading');
+  expect({ rows, reason, isPaged: pages > 1 }).toEqual({ rows: 2500, reason: undefined, isPaged: true });
+});
+
+it('drops the mark an older reader left for a log that was only gone, without reading anything again', async () => {
+  const { read } = await setup();
+  const first = await read();
+  if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  const saved = JSON.parse(Buffer.from(first.value.nextCursor, 'base64url').toString());
+  const marked = Buffer.from(JSON.stringify({ ...saved, incomplete: true, incompleteReason: 'native_source_history_unavailable' })).toString('base64url');
+  expect(await read(marked)).toEqual({ ok: true, value: { outcome: 'advanced', observations: [], coverage: { complete: true }, nextCursor: first.value.nextCursor } });
+});
+
+it('misses nothing in a last line that was cut off, also when its log goes', async () => {
+  const { file, read } = await setup();
+  await appendFile(file, '{"id":"second","tot');
+  const first = await read();
+  expect(first).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'first' }], coverage: { complete: true } } });
+  if (!first.ok || first.value.outcome !== 'advanced') return;
+  expect(await read(first.value.nextCursor)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+  // Its Agent takes the broken line away and goes on.
+  await writeFile(file, line('first', 10) + line('third', 30));
+  expect(await read(first.value.nextCursor)).toMatchObject({ ok: true, value: { observations: [{ inferenceId: 'third' }], coverage: { complete: true } } });
+  await rm(file);
+  expect(await read(first.value.nextCursor)).toMatchObject({ ok: true, value: { observations: [], coverage: { complete: true } } });
 });
 
 it('lists the source again only for a change that can add or remove a log', async () => {
@@ -138,7 +215,7 @@ it('lists the source again only for a change that can add or remove a log', asyn
 
   await rm(file);
   await expect(listed(file)).resolves.toMatchObject({ listed: true,
-    result: { ok: true, value: { outcome: 'advanced', coverage: { reason: 'native_source_history_unavailable' } } } });
+    result: { ok: true, value: { outcome: 'advanced', observations: [], coverage: { complete: true } } } });
 });
 
 it('lists a long history once for all its pages and once more at its end, missing nothing that changed meanwhile', async () => {
@@ -157,7 +234,7 @@ it('lists a long history once for all its pages and once more at its end, missin
     cursor = page.value.nextCursor;
     pages++;
     if (page.value.coverage.reason !== 'reading') {
-      expect(page.value.coverage).toEqual({ complete: false, reason: 'native_source_history_unavailable' });
+      expect(page.value.coverage).toEqual({ complete: true });
       break;
     }
     if (pages === 1) {
@@ -191,7 +268,7 @@ it('reaches the end of a long history when logs it has read are touched, shorten
     cursor = page.value.nextCursor;
     pages++;
     if (page.value.coverage.reason !== 'reading') {
-      expect(page.value.coverage).toEqual({ complete: false, reason: 'native_source_history_unavailable' });
+      expect(page.value.coverage).toEqual({ complete: true });
       break;
     }
     if (pages > 20) throw new Error('The read does not end');
@@ -279,7 +356,7 @@ it('reads a larger same-inode rewrite from its beginning instead of treating its
   const after = await stat(file);
   expect(after.ino).toBe(before.ino);
   expect(after.size).toBeGreaterThan(before.size);
-  expect(await read(initial.value.nextCursor)).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: false, reason: 'native_source_history_unavailable' }, observations: [
+  expect(await read(initial.value.nextCursor)).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: true }, observations: [
     { inferenceId: 'rewritten-first', observation: { tokens: { total: 20 } } },
     { inferenceId: 'rewritten-second', observation: { tokens: { total: 30 } } },
   ] } });
@@ -338,9 +415,7 @@ it.each(['append', 'create'] as const)('stats only the witnessed JSONL %s after 
   await rm(changedFile);
   const removed = await read(actual.value.nextCursor, [changedFile]);
   expect(removed).toEqual(await read(actual.value.nextCursor));
-  expect(removed).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: {
-    complete: false, reason: 'native_source_history_unavailable',
-  } } });
+  expect(removed).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [], coverage: { complete: true } } });
 });
 
 it('sizes bounded appends without re-encoding the retained inventory for each record', async () => {
@@ -390,18 +465,18 @@ it('fits bounded pages and resumes exactly at the first unread multibyte observa
   expect(await read(undefined, undefined, 1)).toMatchObject({ ok: false, code: 'agent_error', retryable: false });
 });
 
-it('drains a bounded sibling file and retains partial coverage until the original tail completes', async () => {
+it('drains a bounded sibling file while the last line of another is still being written', async () => {
   const { root, file, read } = await setup();
   const sibling = join(root, 'sibling.jsonl');
   const ids = Array.from({ length: 12 }, (_, index) => `sibling-${index}`);
   await appendFile(file, '{"id":"tail","total":20');
   const initial = await read();
   if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Expected initial accounting');
-  expect(initial.value.coverage).toEqual({ complete: false, reason: 'partial_appended_record' });
+  expect(initial.value.coverage).toEqual({ complete: true });
   await writeFile(sibling, ids.map(id => line(id, 20)).join(''));
   const all = await read();
   if (!all.ok || all.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
-  expect(all.value.coverage).toEqual({ complete: false, reason: 'partial_appended_record' });
+  expect(all.value.coverage).toEqual({ complete: true });
   expect(await read(initial.value.nextCursor, [sibling])).toMatchObject({ ok: true, value: {
     outcome: 'advanced', coverage: all.value.coverage, observations: all.value.observations.slice(1),
   } });
@@ -481,11 +556,11 @@ it('avoids per-line envelope serialization across non-usage records and multi-ch
   await writeFile(file, `${lines.join('\n')}\n${JSON.stringify({ kind: 'usage', id: 'rewritten', total: 99 })}\n${JSON.stringify({ kind: 'usage', id: 'extra', total: 1 })}\n`);
   const rewritten = await readFile(appended.value.nextCursor, 1024 * 1024);
   if (!rewritten.ok || rewritten.value.outcome !== 'advanced') throw new Error('Expected the rewritten log');
-  expect(rewritten.value.coverage).toEqual({ complete: false, reason: 'native_source_history_unavailable' });
+  expect(rewritten.value.coverage).toEqual({ complete: true });
   expect(rewritten.value.observations.map(row => row.inferenceId)).toEqual([...Array.from({ length: 10 }, (_, i) => `u-${i}`), 'rewritten', 'extra']);
 });
 
-it('pages an exact file hint within the retained partial coverage envelope', async () => {
+it('pages an exact file hint within its budget while another log ends in an unfinished line', async () => {
   const { root, file, read } = await setup();
   const sibling = join(root, 'sibling.jsonl');
   await appendFile(file, '{"id":"tail","total":20');
@@ -495,7 +570,7 @@ it('pages an exact file hint within the retained partial coverage envelope', asy
 
   const unbounded = await read(initial.value.nextCursor, [sibling]);
   if (!unbounded.ok || unbounded.value.outcome !== 'advanced') throw new Error('Expected unbounded sibling append');
-  expect(unbounded.value.coverage).toEqual({ complete: false, reason: 'partial_appended_record' });
+  expect(unbounded.value.coverage).toEqual({ complete: true });
 
   const budget = Buffer.byteLength(JSON.stringify(unbounded)) - 1;
   const first = await read(initial.value.nextCursor, [sibling], budget);
@@ -517,7 +592,7 @@ it('pages complete observations when the changed file ends in an incomplete appe
   await appendFile(file, line('second', 20) + line('third', 30) + '{"id":"tail","total":40');
   const unbounded = await read(initial.value.nextCursor, [file]);
   if (!unbounded.ok || unbounded.value.outcome !== 'advanced') throw new Error('Expected appended accounting');
-  expect(unbounded.value.coverage).toEqual({ complete: false, reason: 'partial_appended_record' });
+  expect(unbounded.value.coverage).toEqual({ complete: true });
 
   const budget = Buffer.byteLength(JSON.stringify(unbounded)) - 1;
   const first = await read(initial.value.nextCursor, [file], budget);

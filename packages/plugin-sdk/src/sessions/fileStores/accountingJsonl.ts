@@ -24,6 +24,10 @@ export type AgentAccountingJsonlState = Record<string, string>;
 type RecordWitness = { start: number; end: number; hash: string };
 type Frontier = { identity: string; size: number; mtime: number; offset: number; state: AgentAccountingJsonlState; lastRecord?: RecordWitness;
   view?: { physicalSize: number; decodedSize: number } };
+/** The time of a log in which a page ended early. Seen again, it is read on. A log whose last line was cut off is finished. */
+const UNFINISHED = 0;
+const isUnfinished = ({ mtime, offset, size }: Frontier): boolean => mtime === UNFINISHED && offset < size;
+const HISTORY_UNREAD = 'native_history_left_unread';
 type Cursor = { v: 1; source: string; projection?: string; files: Record<string, Frontier>; incomplete: boolean; incompleteReason?: string };
 type LogicalFilePath = (physicalPath: string) => string | null;
 type AccountingJsonlFileFormat = Readonly<{
@@ -140,10 +144,10 @@ function sameJsonlState(a: AgentAccountingJsonlState, b: AgentAccountingJsonlSta
 
 const SHA256_B64URL_PLACEHOLDER = 'A'.repeat(43);
 
-/** Reread every file from its start. The files stay listed, so one that has since gone still counts as lost history. */
+/** Reread every file from its start. One that no read has finished stays listed, because it can be gone since. */
 function restartFrontiers(files: Record<string, Frontier>): Record<string, Frontier> {
-  return Object.fromEntries(Object.entries(files).map(([key, { identity, mtime, view }]) =>
-    [key, { identity, size: 0, mtime, offset: 0, state: {}, ...(view ? { view } : {}) }]));
+  return Object.fromEntries(Object.entries(files).filter(([, frontier]) => isUnfinished(frontier)).map(([key, { identity, size, mtime }]) =>
+    [key, { identity, size, mtime, offset: 0, state: {} }]));
 }
 
 async function* completeRecords(path: string, startOffset: number, size: number, signal: AbortSignal,
@@ -225,26 +229,27 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
   let previous = params.cursor ? decode(params.cursor) : null;
   const ok = (value: AgentExternalSessionsReadAccountingResult): AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult> => ({ ok: true, value });
   if (params.cursor && (!previous || previous.source !== source)) return ok({ outcome: 'gap_or_cursor_expired' });
+  // An older reader gave this reason for every log that went, also after it had read it to its end.
+  const hadOldMark = previous?.incompleteReason === 'native_source_history_unavailable';
+  if (previous && hadOldMark) previous = { ...previous, incomplete: false, incompleteReason: undefined };
   const reprojects = previous !== null && previous.projection !== params.projection;
   if (previous && reprojects) {
-    const historyLost = previous.incompleteReason === 'native_source_history_unavailable';
+    const historyLost = previous.incompleteReason === HISTORY_UNREAD;
     previous = { v: 1, source, files: restartFrontiers(previous.files), incomplete: historyLost,
-      ...(historyLost ? { incompleteReason: previous.incompleteReason } : {}) };
+      ...(historyLost ? { incompleteReason: HISTORY_UNREAD } : {}) };
   }
   const cursor: Cursor = { v: 1, source, files: {}, incomplete: false, ...previous,
     ...(params.projection === undefined ? {} : { projection: params.projection }) };
   cursor.files = { ...cursor.files };
   const observations: AgentExternalSessionAccountingObservation[] = [];
-  let changed = !previous || reprojects;
+  let changed = !previous || reprojects || hadOldMark;
   const budget = params.invocation.maxSerializedBytes;
-  const recordIssue = () => cursor.incomplete ? cursor.incompleteReason ?? 'unrecognized_accounting_record' : undefined;
+  const recordIssue = () => cursor.incomplete ? cursor.incompleteReason ?? 'unrecognized_accounting_record'
+    : Object.values(cursor.files).some(isUnfinished) ? HISTORY_UNREAD : undefined;
   const advanced = (nextCursor: string, rows: readonly AgentExternalSessionAccountingObservation[], reason: string | undefined) =>
     ok({ outcome: 'advanced', observations: rows, nextCursor,
       coverage: reason === undefined ? { complete: true } : { complete: false, reason } });
-  const partialTailReason = () => Object.values(cursor.files).some(({ offset, size }) => offset < size)
-    ? 'partial_appended_record' : undefined;
-  const result = (pagePending = false) => advanced(encode(cursor), observations,
-    pagePending ? 'reading' : recordIssue() ?? partialTailReason());
+  const result = (pagePending = false) => advanced(encode(cursor), observations, pagePending ? 'reading' : recordIssue());
   const fits = (value: unknown) => budget === undefined || jsonBytes(value) <= budget;
   try {
     const { fileFormat } = params;
@@ -306,12 +311,9 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
       for (const { key } of listed) admittedFileKeys.add(key);
       for (const key of Object.keys(cursor.files)) {
         if (admittedFileKeys.has(key)) continue;
-        // Cleanup of one native file does not invalidate witnessed append offsets
-        // and lineage in the other files. Missing history remains explicit.
-        delete cursor.files[key];
+        // Agents delete their own old logs. What was read of them stays counted, and the other logs keep their place.
         changed = true;
-        cursor.incomplete = true;
-        cursor.incompleteReason = 'native_source_history_unavailable';
+        if (!isUnfinished(cursor.files[key]!)) delete cursor.files[key];
       }
       return listed;
     };
@@ -362,10 +364,6 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
     const readingEnvelopeBytes = budget === undefined ? 0 : jsonBytes(advanced('', [], 'reading'));
     const measureAdvancedEnvelope = () => Math.max(readingEnvelopeBytes, jsonBytes(advanced('', [], recordIssue())));
     let advancedEnvelopeBytes = budget === undefined ? 0 : measureAdvancedEnvelope();
-    const partialTailEnvelopeBytes = budget === undefined ? 0 : jsonBytes(advanced('', [], 'partial_appended_record'));
-    // Count retained unfinished tails once so exact-file reads can budget a
-    // terminal partial result without walking the retained cursor per record.
-    let retainedPartialTails = budget === undefined ? 0 : Object.values(cursor.files).filter(({ offset, size }) => offset < size).length;
     let observationBytes = 0;
     const materializeLastRecord = (target: Frontier, pending: Readonly<{ start: number; end: number; rawLine: Buffer }> | undefined) => {
       if (pending) {
@@ -397,20 +395,21 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
       const format = path === logical ? undefined : fileFormat;
       const archivedPlain = known && !known.view && format?.retainsPlainFrontierInReadView === true;
       const isSameFile = known && (archivedPlain || known.identity === identity(info) && Boolean(known.view) === Boolean(format));
-      // An archive that the previous page left early is read on.
-      if (isSameFile && !archivedPlain && info.mtimeMs === known.mtime && info.size === (known.view?.physicalSize ?? known.size)
+      // A log that the previous page left early is read on.
+      if (isSameFile && !isUnfinished(known) && !archivedPlain && info.mtimeMs === known.mtime && info.size === (known.view?.physicalSize ?? known.size)
         && (!known.view || known.size === known.view.decodedSize)) continue;
       const readFile = async (readPath: string): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult> | undefined> => {
         const size = format ? (await stat(readPath)).size : info.size;
         // Only metadata changes require a content read. The exact retained final
         // record distinguishes append, or a new time alone, from a truncate/rewrite between scans.
-        const goesOn = isSameFile && size >= known.size && (known.offset === 0 || known.lastRecord !== undefined
+        const goesOn = isSameFile && size >= known.offset && (known.offset === 0 || known.lastRecord !== undefined
           && await matchesRecordWitness(readPath, known.lastRecord, params.invocation.signal));
         const prior = goesOn ? known : undefined;
-        if (known && !prior) {
-          // This log was shortened, rewritten or replaced: it alone is read again. What it held before can be gone.
+        // Otherwise this log was shortened, rewritten or replaced, and it alone is read again. What was read of it stays
+        // counted; only what no read had reached can be gone.
+        if (known && !prior && isUnfinished(known)) {
           cursor.incomplete = true;
-          cursor.incompleteReason = 'native_source_history_unavailable';
+          cursor.incompleteReason = HISTORY_UNREAD;
           if (budget !== undefined) {
             cursorEnvelopeBytes = jsonBytes({ ...cursor, files: {} });
             advancedEnvelopeBytes = measureAdvancedEnvelope();
@@ -427,13 +426,12 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           fileBytes += frontierBytes - (known ? jsonBytes(known) : 0);
         }
         cursor.files[key] = frontier;
-        if (budget !== undefined && known && known.offset < known.size) retainedPartialTails -= 1;
         if (frontier.offset === size) return;
         let pendingLastLine: Readonly<{ start: number; end: number; rawLine: Buffer }> | undefined;
         const pause = (lastLine: typeof pendingLastLine) => {
           materializeLastRecord(frontier, lastLine);
-          // A budget pause is ready work, unlike an unchanged partial tail.
-          frontier.size = frontier.offset;
+          // A budget pause is ready work, unlike a last line that is still being written.
+          frontier.mtime = UNFINISHED;
           const page = result(true);
           if (fromCensus && files && page.ok && page.value.outcome === 'advanced') {
             pausedListings.set(source, { cursor: page.value.nextCursor, files: files.slice(index) });
@@ -475,12 +473,9 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
             cursorEnvelopeBytes = jsonBytes({ ...cursor, files: {} });
             advancedEnvelopeBytes = measureAdvancedEnvelope();
           }
-          // Unread bytes in the current file can end with an unfinished record.
-          const coverageEnvelopeBytes = retainedPartialTails > 0 || frontier.offset < size
-            ? Math.max(advancedEnvelopeBytes, partialTailEnvelopeBytes) : advancedEnvelopeBytes;
           const needsFrontierMeasure = projection.observations.length > 0 || !oldWitness || incompleteChanged
             || !sameJsonlState(frontier.state, oldState)
-            || (coverageEnvelopeBytes + Math.ceil((cursorEnvelopeBytes + fileBytes + 64) * 4 / 3) + observationBytes > budget);
+            || (advancedEnvelopeBytes + Math.ceil((cursorEnvelopeBytes + fileBytes + 64) * 4 / 3) + observationBytes > budget);
           if (!needsFrontierMeasure) continue;
 
           const nextFrontierBytes = jsonBytes(frontier);
@@ -488,7 +483,7 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           frontierBytes = nextFrontierBytes;
           // Base64url is unpadded and its alphabet needs no JSON escaping.
           const cursorBytes = cursorEnvelopeBytes + fileBytes;
-          const pageBytes = coverageEnvelopeBytes + Math.ceil(cursorBytes * 4 / 3) + observationBytes;
+          const pageBytes = advancedEnvelopeBytes + Math.ceil(cursorBytes * 4 / 3) + observationBytes;
           if (pageBytes <= budget) continue;
 
           observations.splice(observations.length - projection.observations.length);
@@ -501,7 +496,6 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         }
         materializeLastRecord(frontier, pendingLastLine);
         if (budget !== undefined) {
-          if (frontier.offset < frontier.size) retainedPartialTails += 1;
           const finalFrontierBytes = jsonBytes(frontier);
           fileBytes += finalFrontierBytes - frontierBytes;
         }

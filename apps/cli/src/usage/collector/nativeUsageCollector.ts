@@ -650,7 +650,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     }
                 }
                 current.cursor = value.nextCursor;
-                if (current.coverage?.reason !== 'source_replaced' && current.coverage?.reason !== 'gap_or_cursor_expired') current.coverage = value.coverage;
+                current.coverage = value.coverage;
                 if (!isNativeIngestError(current.error)) delete current.error;
                 if (write.length) {
                     publishableRows = !heldSessionLinks.size || write.some(({ row }) => {

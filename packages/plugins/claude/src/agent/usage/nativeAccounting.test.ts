@@ -84,7 +84,30 @@ it('goes on in each conversation when Claude only touches a log, and reads a rew
   expect(touched).toMatchObject({ ids: [], isComplete: true });
   await appendFile(log('touched'), reply('touched', 'touched-3'));
   await writeFile(log('rewritten'), reply('rewritten', 'rewritten-1'));
-  expect(await read(touched.cursor)).toMatchObject({ ids: ['rewritten-1', 'touched-3'], isComplete: false });
+  expect(await read(touched.cursor)).toMatchObject({ ids: ['rewritten-1', 'touched-3'], isComplete: true });
+});
+it('stays exact when Claude deletes an old log that was read to its end, and not before', async () => {
+  const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-accounting-')); roots.push(configDir);
+  const dir = join(configDir, 'projects', 'project'); await mkdir(dir, { recursive: true });
+  const log = (sessionId: string) => join(dir, `${sessionId}.jsonl`);
+  const replies = (sessionId: string, count: number) => Array.from({ length: count }, (_, index) => JSON.stringify({ type: 'assistant', sessionId,
+    uuid: `record-${sessionId}-${index}`, cwd: '/project', timestamp: '2026-01-01T00:00:00.000Z',
+    message: { id: `${sessionId}-${index}`, model: 'claude-opus-5', usage: { input_tokens: 10, output_tokens: 5 } } }) + '\n').join('');
+  const contribution = createClaudeExternalSessionsContribution({ env: { CLAUDE_CONFIG_DIR: configDir } });
+  const read = async (cursor?: string) => {
+    const result = await contribution.readAccounting?.({ source: { kind: 'claudeConfig', configDir }, signal: new AbortController().signal, ...(cursor ? { cursor } : {}) });
+    if (!result?.ok || result.value.outcome !== 'advanced') throw new Error(`Expected an advanced read, got ${JSON.stringify(result)}`);
+    return { cursor: result.value.nextCursor, rows: result.value.observations.length, coverage: result.value.coverage };
+  };
+  await writeFile(log('a-long'), replies('a-long', 1500)); await writeFile(log('b-old'), replies('b-old', 2));
+  const half = await read();
+  expect(half.coverage).toEqual({ complete: false, reason: 'reading' });
+  let whole = half; let rows = half.rows;
+  while (whole.coverage.reason === 'reading') { whole = await read(whole.cursor); rows += whole.rows; }
+  expect({ rows, coverage: whole.coverage }).toEqual({ rows: 1502, coverage: { complete: true } });
+  await rm(log('a-long')); await rm(log('b-old'));
+  expect(await read(whole.cursor)).toMatchObject({ rows: 0, coverage: { complete: true } });
+  expect(await read(half.cursor)).toMatchObject({ rows: 0, coverage: { complete: false, reason: 'native_history_left_unread' } });
 });
 it('leaves out the replies a forked conversation copied from the one it came from', async () => {
   const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-accounting-')); roots.push(configDir);
