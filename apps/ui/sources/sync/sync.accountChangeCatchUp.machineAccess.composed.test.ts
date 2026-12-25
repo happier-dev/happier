@@ -1,5 +1,5 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
-import { ACCOUNT_TOKEN, type SyncAccountChangeWakeSchedulingHarness, accountChangeWake, changesResponse, jsonResponse, restoreTestAccount } from './accountChangeCatchUpTestFixture';
+import { ACCOUNT_ID, ACCOUNT_TOKEN, type SyncAccountChangeWakeSchedulingHarness, accountChangeWake, changesResponse, jsonResponse, restoreTestAccount } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it, vi } from 'vitest';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -33,23 +33,40 @@ describe('sync AccountChange catch-up projection · Machine access and pending h
         const { Encryption } = await import('./encryption/encryption');
         const { encodeBase64, decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
         const { computeMachineOwnerEnvelopeFingerprintV1 } = await import('@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { updateMachineOwnerShareStatementV1 } = await import('@happier-dev/protocol/machines/machineOwnerShareStatementV1');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const homeId = 'srv_00000000-0000-4000-8000-000000000073';
+        const installationId = 'installation';
         const secret = new Uint8Array(32).fill(73);
         const author = await Encryption.create(secret);
         author.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const ids = ['remote-recipient-a', 'remote-recipient-b'];
         const keys = new Map(ids.map((id, index) => [id, new Uint8Array(32).fill(index + 81)]));
         await author.initializeMachines(keys);
-        const access = { custodian: { accountId: 'custodian', displayName: 'Custodian' }, role: 'manage' as const,
+        // Only the person whose computer it is prepares the keys of the people they let in.
+        const access = { custodian: { accountId: ACCOUNT_ID, displayName: 'Custodian' }, role: 'manage' as const,
             resourceMode: 'e2ee' as const, accessState: 'ready' as const };
+        // The computer's own record says whom its owner shared it with. Keys are only prepared under that record.
+        const shareWithTeam = async (machineId: string, metadata: object) => {
+            let shared: Record<string, unknown> = { ...metadata };
+            expect(await updateMachineOwnerShareStatementV1({ contentRoot: deriveAccountContentRootV2(secret),
+                randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+                identity: { homeId, accountId: ACCOUNT_ID, machineId, installationId },
+                change: { principal: { kind: 'team', teamId: 'team' }, role: 'use' }, port: {
+                    read: async () => ({ status: 'ready', metadata: shared, metadataVersion: 0 }),
+                    compareAndSwap: async write => { shared = write.metadata; return { status: 'applied', metadata: shared, metadataVersion: 1 }; },
+                } })).toBe('applied');
+            return { ...metadata, ownerShareStatement: shared.ownerShareStatement };
+        };
         const rows = await Promise.all(ids.map(async id => {
             const machine = createMachineFixture({ id, access, storageMode: 'e2ee' });
             const envelope = encodeBase64(await author.encryptEncryptionKey(keys.get(id)!, { suite: 'legacy', purpose: 'machine' }));
-            return { id: machine.id, seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
+            return { id: machine.id, installationId, seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
                 active: machine.active, activeAt: machine.activeAt, metadataVersion: machine.metadataVersion,
                 access, storageMode: 'e2ee' as const, kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null,
                 managedMachineRef: null,
-                metadata: await author.getMachineEncryption(id)!.encryptMetadata(machine.metadata!),
+                metadata: await author.getMachineEncryption(id)!.encryptMetadata({ ...machine.metadata!, ...await shareWithTeam(id, machine.metadata!) }),
                 daemonState: null, daemonStateVersion: 1,
                 keyBasis: { dataEncryptionKey: envelope, metadataVersion: 1, daemonStateVersion: 1 },
                 dataEncryptionKey: envelope };
@@ -57,7 +74,7 @@ describe('sync AccountChange catch-up projection · Machine access and pending h
         const rowsById = new Map(rows.map(row => [row.id, row]));
         const envelopeReads: string[] = [];
         await restoreTestAccount({ credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') },
-            accountMode: 'e2ee', runtimeRequest: (path, init) => {
+            accountMode: 'e2ee', serverIdentityId: homeId, runtimeRequest: (path, init) => {
                 if (path === '/v1/machines') return jsonResponse(rows);
                 if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(
                     init?.body, id => rowsById.get(id) ?? null,
@@ -67,7 +84,7 @@ describe('sync AccountChange catch-up projection · Machine access and pending h
                 const machine = rowsById.get(machineId);
                 if (!machine?.dataEncryptionKey) return jsonResponse({ kind: 'refused', code: 'machine_unavailable' });
                 envelopeReads.push(machineId);
-                return jsonResponse({ machineId, custodianAccountId: 'custodian', encryptionMode: 'e2ee',
+                return jsonResponse({ machineId, installationId, custodianAccountId: ACCOUNT_ID, encryptionMode: 'e2ee',
                     machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(machine.keyBasis!.dataEncryptionKey!)),
                     callerDataEncryptionKey: machine.dataEncryptionKey, nextCursor: null,
                     content: { metadata: machine.metadata, metadataVersion: machine.metadataVersion,
