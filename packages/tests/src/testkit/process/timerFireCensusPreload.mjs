@@ -154,6 +154,7 @@ if (witnessDir && axiosUrl) {
     const custody = stack.includes('reconcilePendingProviderInputCustodyBeforeMaterialization');
     const exactOwner = exactGetOwners.find(([, site]) => stack.includes(site))?.[0];
     const owner = stack.includes('readPendingQueueV2ActivationEligibilityFromServer') ? 'activation'
+      : stack.includes('readPendingQueueV2ActivationCandidateFromServer') ? 'activation-candidate'
       : stack.includes('listPendingQueueV2ResetStartDemands') ? 'reset'
       : custody && push ? 'custody-push'
       : custody && stack.includes('sessionProviderInputConsumer.ts') ? 'custody-preclaim'

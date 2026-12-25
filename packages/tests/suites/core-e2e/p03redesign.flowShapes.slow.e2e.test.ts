@@ -453,6 +453,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             captureResponseBody: (entry) => entry.method === 'GET'
                 && (routeOf(entry.path) === '/v2/sessions/:id/pending'
                     || routeOf(entry.path) === '/v2/sessions/:id'
+                    || routeOf(entry.path) === '/v2/changes'
                     || (routeOf(entry.path) === '/v1/sessions/:id/messages'
                         && new URL(entry.path, 'http://fixture.invalid').searchParams.get('roles') === SESSION_MEMORY_TRANSCRIPT_ROLES.join(','))),
             onRequestStart: (request, connectionId) => {
@@ -878,8 +879,14 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                     max: 2,
                     key(request: Candidate, turn: TurnRequests) {
                         if (request.caller !== 'daemon' || request.method !== 'GET' || request.recorded.statusCode !== 200
-                            || request.recorded.path !== `/v2/sessions/${encodeURIComponent(turn.sessionId)}/pending`
-                            || witnessForTurn(request, turn)?.owner !== 'activation') return undefined;
+                            || request.recorded.path !== `/v2/sessions/${encodeURIComponent(turn.sessionId)}/pending`) return undefined;
+                        const owner = witnessForTurn(request, turn)?.owner;
+                        // The second look before a start. The running host may have claimed the row since the first look.
+                        if (owner === 'activation-candidate') {
+                            return turn.requests.some(candidate => initialActivationWitness(candidate, turn))
+                                ? `${turn.sessionId}:${turn.pendingLocalId}` : undefined;
+                        }
+                        if (owner !== 'activation') return undefined;
                         const snapshot = pendingSnapshotSchema.safeParse(readCapturedJson(request.recorded.responseBody));
                         if (!snapshot.success || !snapshot.data.pending.some(row => row.localId === turn.pendingLocalId && row.messageRole === 'user')) return undefined;
                         return `${turn.sessionId}:${turn.pendingLocalId}`;
@@ -904,6 +911,22 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                         if (get.pendingPush && (get.pendingPush.sessionId !== turn.sessionId
                             || get.pendingPush.version !== snapshot.data.pendingVersion)) return undefined;
                         return `${turn.sessionId}:${turn.pendingLocalId}:${snapshot.data.pendingVersion}`;
+                    },
+                },
+                {
+                    // The daemon reads its own Machine again after that record changed. The change falls into any one Turn;
+                    // a message that caused it would show in the next Turn too, and only one is free.
+                    name: 'changed Machine record',
+                    max: 1,
+                    key(request: Candidate, turn: TurnRequests, turnIndex: number) {
+                        if (turnIndex === 0 || request.caller !== 'daemon' || request.recorded.statusCode !== 200
+                            || !['GET /v1/machines/:id', 'POST /v1/machines/read-batch'].includes(`${request.method} ${request.route}`)) return undefined;
+                        const announced = turn.requests.some(feed => {
+                            if (feed.caller !== 'daemon' || !isFeedRead(feed)) return false;
+                            const page = z.object({ changes: z.array(z.object({ kind: z.string() })) }).safeParse(readCapturedJson(feed.recorded.responseBody));
+                            return page.success && page.data.changes.some(change => change.kind === 'machine');
+                        });
+                        return announced ? request.route : undefined;
                     },
                 },
                 {
@@ -1042,13 +1065,11 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                 indexerReads: 0, daemonNonFeedReads: 0, followRouteReads: 0, workflowOriginPulls: 0 };
             // The first Turn also opens the Agent and settles the start; what it may read is what was measured.
             const firstTurn = { ...none, modeReads: 6, hostFeedReads: 2, indexerReads: 1, daemonNonFeedReads: 8 };
-            // A read that a message costs shows in every later Turn, while a change to the computer's own record falls into
-            // one of them, so the middle value of the three later Turns must be 0.
-            const [first, ...later] = charges;
-            const middle = Object.fromEntries(Object.keys(none).map((name) => [name,
-                later.map((charge) => charge[name as keyof typeof none]).sort((a, b) => a - b)[Math.floor(later.length / 2)]]));
-            expect(Object.entries(first!).filter(([name, reads]) => reads > firstTurn[name as keyof typeof none])).toEqual([]);
-            expect(middle).toEqual(none);
+            // Every later Turn is judged by itself, so one dear Turn cannot hide behind two cheap ones.
+            const laterTurn = { ...none, daemonNonFeedReads: 1 };
+            const overLimit = charges.map((charge, index) => Object.entries(charge)
+                .filter(([name, reads]) => reads > (index === 0 ? firstTurn : laterTurn)[name as keyof typeof none]));
+            expect(overLimit).toEqual(charges.map(() => []));
         });
 
     });
