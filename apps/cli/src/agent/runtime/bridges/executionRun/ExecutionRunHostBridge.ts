@@ -151,7 +151,7 @@ import { createRetainedExecutionRunInputDelivery, readRetainedExecutionRunInputT
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
-import { commitRuntimeTurnFailureMarker } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+import { commitRuntimeTurnCancellationMarker, commitRuntimeTurnFailureMarker } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { buildExecutionRunProfileStartParams } from './profileStart';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { projectExecutionRunTranscriptBody } from './sidechainStreamText';
@@ -1275,7 +1275,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         // What waited for this turn can go now. A one-shot Run looks itself before it ends.
         if (!bounded && !controller.turnInFlight) consumer.wake();
       },
-      ...(bounded ? { prepareNextBoundedTurn: bounded.prepareNextTurn } : { onTurnComplete: publishTurn, onTurnFailed: publishTurn }),
+      ...(bounded ? { prepareNextBoundedTurn: bounded.prepareNextTurn } : {
+        onTurnComplete: publishTurn, onTurnFailed: publishTurn,
+        // Somebody stopped this turn and the Run goes on. The marker settles whoever waits for its answer.
+        onTurnCancelled: async (event) => {
+          if (!isCurrent()) return;
+          await controller.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'turn-cancelled' });
+          const transcript = this.createSessionOwnedRunScope(runId, controller)?.projectRunTranscriptSession();
+          if (!transcript) throw createExecutionRunTranscriptCustodyError();
+          await commitRuntimeTurnCancellationMarker({ session: transcript, provider: this.parentProvider, event });
+        },
+      }),
       beforeNativeInputDispatch: (localId, steer) => {
         const incumbentAcceptance = (steer || controller.turnInFlight)
           ? controller.pendingInputAcceptance ?? (bounded ? Promise.resolve('accepted' as const) : undefined) : undefined;

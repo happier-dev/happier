@@ -72,6 +72,7 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     onTurnComplete?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number }>) => Promise<void>;
     onTurnFailed?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
         failure: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-failed' }> }>) => Promise<void>;
+    onTurnCancelled?: (event: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-cancelled' }>) => Promise<void>;
     sessionRunContext?: SessionRunPromptContextV1;
     readInitialProfileContext?: () => string;
     /** The input the Run starts with: the task as the Agent reads it, and the form only this input's turn answers in. */
@@ -191,6 +192,11 @@ export function createRetainedExecutionRunInputDelivery(
                     failure: event };
                 controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
                     controller, () => options.onTurnFailed!({ ...failed, rawText: controller.buffer }), options.onInputTurnUpdated,
+                );
+            }
+            if (event.kind === 'turn-cancelled' && acceptedInput && options.onTurnCancelled) {
+                controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
+                    controller, () => options.onTurnCancelled!(event), options.onInputTurnUpdated,
                 );
             }
             if (controller.currentInputTurn?.turnId === event.turnId) {

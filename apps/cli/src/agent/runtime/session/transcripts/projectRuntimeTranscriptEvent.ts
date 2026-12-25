@@ -16,6 +16,7 @@ import type { SkillUsageAccount } from '@/prompts/skills/store/skillUsage';
 
 export {
   commitRequiredRuntimeTranscriptMessage,
+  commitRuntimeTurnCancellationMarker,
   commitRuntimeTurnFailureMarker,
   RuntimeTranscriptRequiredAdmissionError,
   useSessionScopedRuntimeToolIds,

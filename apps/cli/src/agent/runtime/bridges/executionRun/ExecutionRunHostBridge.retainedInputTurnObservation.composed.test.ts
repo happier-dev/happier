@@ -44,6 +44,9 @@ import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcrip
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
 import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 import { SessionMessageReplyMutationV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { waitForSessionInputResult } from '@/session/services/sendSessionMessage';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import axios from 'axios';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { CommittedTranscriptMessageOptions } from '@/api/session/transcriptPort';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
@@ -1704,6 +1707,93 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             await controller.pendingHostBarrier;
             expect(transcriptPublications.filter(item => item.body.type === 'turn_failed' || item.localId?.endsWith(':runtime_issue'))).toEqual([]);
         } finally { await attachment.release(); }
+    });
+
+    it.each(['Stop', 'Stop and send'] as const)('tells whoever waits for the answer that the turn was stopped by %s', async choice => {
+        const agent = createNativeSessionBoundary();
+        const native = createNativeAgentSessionInteractionHostRuntime({
+            runtime: { sessions: { open: request => agent.open(request) } },
+            lease: { pluginId: 'fixture.native', pluginVersion: '1.0.0', agentId: 'fixture.native/default',
+                localAgentId: 'default', occurrenceId: 'stopped-turn', isCurrent: () => true },
+            options: { cwd: '/repo', runId: 'run-1', scope: 'session_owned', backendId: TEST_BACKEND_ID, permissionMode: 'read_only' },
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn', 'steer'], cancel: true },
+            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+        });
+        const backend = createLazyExecutionRunHostRuntime({ resolveRuntime: async () => native });
+        const rows: ExecutionRunAdmittedPendingInputV1[] = [];
+        let pending!: ExecutionRunPendingInputBinding;
+        const { manager, internals, attachment, replyMutations, transcriptPublications } = composeRetainedRun(undefined, undefined, false, 'sidechain-1', backend, false, {
+            bindExecutionRunPendingInput: binding => { pending = binding; return {
+                getMetadataSnapshot: () => createTestMetadata(),
+                waitForMetadataUpdate: async () => await new Promise<boolean>(() => undefined),
+                shouldAttemptPendingMaterialization: () => rows.length > 0,
+                reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
+                materializeNextPendingMessageSafely: async () => {
+                    if (rows[0]?.pendingProviderAction !== 'interrupt_and_send' && binding.foregroundState() !== 'ready') return { type: 'no_pending' };
+                    const input = rows.shift();
+                    if (!input) return { type: 'no_pending' };
+                    binding.consume(input);
+                    return { type: 'materialized', localId: input.localId!, seq: null, content: null };
+                },
+                observeProviderInputSettlement: async () => true,
+                readHomeConnection: () => 1,
+                waitForHomeConnection: async () => {},
+                readDurableProviderInputAcceptanceV1: async () => 'accepted',
+                dispose() {},
+            }; },
+        });
+        const send = (text: string, localId: string, pendingProviderAction: 'send' | 'interrupt_and_send' = 'send') => {
+            rows.push({ role: 'user', content: { type: 'text', text }, localId, authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction });
+            pending.wake?.();
+        };
+        // The waiter opens a Session by its full id; the bridge fixture calls the same Session 'session-1'.
+        const askedSessionId = `c${'f'.repeat(24)}`;
+        // The Home holds a reply read until this message's reply is stored.
+        const readStoredOutcome = (localId: string) => (replyMutations as { requestLocalId: string; operation: { outcome: unknown } }[])
+            .find(mutation => mutation.requestLocalId === localId)?.operation.outcome;
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const notFound = Object.assign(new Error('Message not found'), { isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } } });
+            if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
+                contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+            const reply = /by-local-id\/([^/]+)\/reply(\?wait=settled)?$/.exec(url);
+            if (reply) {
+                const localId = reply[1]!;
+                if (reply[2]) await vi.waitFor(() => { if (!readStoredOutcome(localId)) throw new Error(`No reply for ${localId}`); });
+                const outcome = readStoredOutcome(localId);
+                const read = { v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing', ...(outcome ? { outcome } : {}) } };
+                return { status: 200, data: reply[2] ? { v: 1, settled: 'reply', reply: read } : read };
+            }
+            if (url.includes('/pending')) return { status: 200, data: { pending: [] } };
+            if (url.includes('/by-local-id/')) throw notFound;
+            if (/\/v2\/sessions\/[^/]+$/.test(url)) return { status: 200, data: { session: createSessionRecordFixture({
+                id: askedSessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
+            throw new Error(`Unexpected read: ${url}`);
+        });
+        const waitForReply = (localId: string) => waitForSessionInputResult({ credentials: { token: 'waiting-session', encryption: null },
+            idOrPrefix: askedSessionId, localId, observeReply: true, observeThroughHomeReplyWait: true, observation: { kind: 'no_deadline' } });
+        try {
+            const provisioned = await backend.provisionRuntime();
+            internals.controllers.get('run-1')!.runtimeId = provisioned.runtimeId;
+            send('Work', 'asked-input');
+            await vi.waitFor(() => expect(manager.getPublic('run-1')?.inputTurns?.current?.inputIds).toEqual(['asked-input']));
+            const waiting = waitForReply('asked-input');
+            const { occurrenceId, current } = manager.getPublic('run-1')!.inputTurns!;
+            if (choice === 'Stop') await expect(manager.cancelCurrentTurn('run-1', { occurrenceId, turnId: current!.turnId })).resolves.toMatchObject({ ok: true });
+            send('Do this instead', 'next-input', choice === 'Stop' ? 'send' : 'interrupt_and_send');
+            expect(await waiting).toEqual(expect.objectContaining({ ok: true, result: { kind: 'fulfilled', outcome: { kind: 'cancelled' } } }));
+            await vi.waitFor(() => expect(manager.getPublic('run-1')?.inputTurns?.current?.inputIds).toEqual(['next-input']));
+            await projectRuntimeTranscriptEvent({ session: internals.createSessionOwnedRunScope('run-1')!.projectRunTranscriptSession(), provider: 'test.agent', event: {
+                kind: 'transcript-message-committed', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, role: 'assistant', text: 'Done instead.',
+                turnId: manager.getPublic('run-1')!.inputTurns!.current!.turnId, messageId: 'next-answer',
+            } });
+            agent.complete('Done instead.');
+            await vi.waitFor(() => expect(manager.getPublic('run-1')?.inputTurns?.last?.inputIds).toEqual(['next-input']));
+            await internals.controllers.get('run-1')!.pendingHostBarrier;
+            expect(readStoredOutcome('next-input')).toEqual({ kind: 'answer', result: { sessionId: 'session-1', messageId: 'committed:next-answer' } });
+            expect(replyMutations).toHaveLength(2);
+            expect(transcriptPublications.filter(item => item.meta?.runtimeTurnId === current!.turnId || item.localId?.startsWith(`${current!.turnId}:`)))
+                .toMatchObject([{ localId: `${current!.turnId}:turn_cancelled`, body: { type: 'turn_cancelled', sidechainId: 'sidechain-1', cause: 'user' } }]);
+        } finally { vi.mocked(axios.get).mockRestore(); await attachment.release(); await backend.dispose(); }
     });
 
     it('tells a usage limit once when the Agent already said it', async () => {

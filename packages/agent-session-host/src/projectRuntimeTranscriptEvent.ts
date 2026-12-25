@@ -201,6 +201,18 @@ function commitRuntimeTurnCancellation(
   event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>,
 ): Promise<TerminalSourceMessageReceipt> | undefined {
   if (!params.provider || !params.runtimeMessageDeltaBridge || params.questionWaitTurnId === event.turnId) return undefined;
+  return commitRuntimeTurnCancellationMarker({ session: params.session, provider: params.provider, event,
+    ...(params.admission === undefined ? {} : { admission: params.admission }) });
+}
+
+/** The one stopped-turn marker writer, for a Session's turn and a background Run's. */
+export function commitRuntimeTurnCancellationMarker(params: Readonly<{
+  session: RuntimeTranscriptProjectionSession;
+  provider: ACPProvider;
+  event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>, 'kind' | 'turnId' | 'agentTurnId' | 'cause' | 'emittedAtMs'>;
+  admission?: CommittedTranscriptAdmission;
+}>): Promise<TerminalSourceMessageReceipt> {
+  const { event } = params;
   const markerId = event.agentTurnId ?? event.turnId;
   const localId = `${markerId}:turn_cancelled`;
   return commitRequiredRuntimeTranscriptMessage({
