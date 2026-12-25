@@ -24,10 +24,10 @@ describe("machinesRoutes (revoke machine)", () => {
         } });
         const session = await db.session.create({ data: { tag: randomUUID(), accountId: owner.id, metadata: "{}" } });
         await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: "key" } });
-        const revoke = async (headers: Record<string, string>) => {
+        const revoke = async (headers: Record<string, string>, machineId = machine.id) => {
             let answer: { status: number; body: unknown } | undefined;
             await withAuthenticatedTestApp(machinesRoutes, async app => {
-                const response = await app.inject({ method: "POST", url: `/v1/machines/${machine.id}/revoke`,
+                const response = await app.inject({ method: "POST", url: `/v1/machines/${machineId}/revoke`,
                     headers: { "x-test-user-id": owner.id, ...headers } });
                 answer = { status: response.statusCode, body: response.json() };
             });
@@ -46,6 +46,15 @@ describe("machinesRoutes (revoke machine)", () => {
         expect(await f.revoke(currentAccountStoredContentCompatibilityHeaders)).toMatchObject({ status: 200,
             body: { machine: { id: f.machine.id, active: false, revokedAt: expect.any(Number) } } });
         expect(await f.state()).toEqual({ machine: { active: false, revokedAt: expect.any(Date) }, accessKeys: 0, published: 1 });
+    });
+
+    it("returns machine_not_found for an unknown machine", async () => {
+        const f = await fixture();
+        expect(await f.revoke(currentAccountStoredContentCompatibilityHeaders, randomUUID())).toEqual({
+            status: 404,
+            body: { error: "machine_not_found" },
+        });
+        expect(await f.state()).toEqual({ machine: { active: true, revokedAt: null }, accessKeys: 1, published: 0 });
     });
 
     it("does not revoke a marked Machine for a legacy caller", async () => {

@@ -57,7 +57,7 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
     }, async (request, reply) => {
         const { userId: accountId, authSignInId: signInId, authTokenEpoch: tokenEpoch } = request;
         const rule = request.body.rule;
-        const result = await inTx(async tx => {
+        const result = await inTx(async (tx): Promise<z.infer<(typeof machineResponses)[keyof typeof machineResponses]>> => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, 'exclusive');
             const credential = await auth.isSignedCredentialCurrent(tx, { accountId, signInId, tokenEpoch });
             if (credential?.signIn?.machineId !== null) return { error: 'present_user_required' } as const;

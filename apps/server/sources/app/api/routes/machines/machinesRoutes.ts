@@ -1266,7 +1266,11 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     });
 
     // POST /v1/machines/:id/revoke - revoke/forget a machine and invalidate its access.
-    app.post('/v1/machines/:id/revoke', {
+    app.post<{ Reply: {
+        200: { machine: Awaited<ReturnType<typeof serializeMachineRowForRequestInTx>> };
+        403: z.infer<typeof PresentUserRequiredResponseSchema>;
+        404: { error: 'machine_not_found' };
+    } }>('/v1/machines/:id/revoke', {
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: {
             response: { 403: PresentUserRequiredResponseSchema },
@@ -1461,7 +1465,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     // GET /v1/machines/:id - Get single machine by ID
     app.get('/v1/machines/:id', {
         preHandler: app.authenticate,
-        onSend: createScopedHttpEntityTagOnSend({
+        onSend: createScopedHttpEntityTagOnSend<Pick<FastifyRequest, 'headers'>>({
             varyHeaders: [
                 'Authorization',
                 'Accept',
