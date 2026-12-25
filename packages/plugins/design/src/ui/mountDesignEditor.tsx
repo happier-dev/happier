@@ -316,6 +316,13 @@ export function designEditorChrome(target: 'project' | 'session' | 'app'): Desig
   return target === 'session' ? 'details' : 'studio';
 }
 
+/** The same design to look at: saving, undoing and restoring only move the frame revisions and may leave a picture unused. */
+function sameDesignContent(left: DesignWorkV1, right: DesignWorkV1): boolean {
+  const content = ({ assets: _assets, frames, ...rest }: DesignWorkV1) => ({ ...rest,
+    frames: Object.fromEntries(Object.entries(frames).map(([id, { frameRevision: _frameRevision, ...frame }]) => [id, frame])) });
+  return pluginJsonValuesEqual(content(left), content(right));
+}
+
 export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const opened = input.opened;
   const artifact = 'artifactId' in opened ? {
@@ -381,7 +388,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let bgRemovalStop: (() => Promise<unknown>) | undefined;
   let bgRemovalTarget: PluginUiActionExecutionOptions['externalActionTarget'];
   type CheckoutRefresh = Readonly<{ checkoutRefresh: { work: DesignWorkV1; media: typeof media; previous: DesignWorkV1 } }>;
-  type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh;
+  /** A template put into the design: Undo goes back to the version before it, as long as the design still reads `work`. */
+  type TemplateStep = Readonly<{ restore: { bodyVersion: number; work: DesignWorkV1 } }>;
+  type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh | TemplateStep;
+  const historyLost = (entry: EditorHistoryEntry, previous: DesignWorkV1 | undefined, opened: DesignWorkV1, acceptedFrameId?: string) =>
+    'checkoutRefresh' in entry || !('restore' in entry) && designHistoryOverlaps(entry, previous, opened, acceptedFrameId);
   const layerHistory = createDesignLayerHistory<EditorHistoryEntry>();
   /** The agent's last mounted edit as the history entry that reverses it, offered as Undo in its Side Chat. */
   let agentEdit: Readonly<{ entry: DesignLayerHistoryEntry; mutationId: string;
@@ -1956,6 +1967,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertTemplate(template: Readonly<{ id: string; label: string; frameIds?: readonly string[] }>, pageId: string | null) {
     let frameId: string | undefined;
     let before: number | undefined;
+    let step: TemplateStep | undefined;
     await enqueue(async (snapshot, refuse) => {
       if (!repo) before = artifactBasis().revision.bodyVersion;
       const result = await input.executeAction(DESIGN_ACTION_IDS.frame, {
@@ -1967,19 +1979,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         await adoptMutation(result);
         if (isRecord(result) && Array.isArray(result.frameIds) && typeof result.frameIds[0] === 'string') frameId = result.frameIds[0];
       }
-      if (!repo) await reopen();
+      if (!repo) await reopen(undefined, undefined, true);
+      if (before !== undefined && frameId !== undefined && committed?.frames[frameId]) {
+        step = { restore: { bodyVersion: before, work: committed } };
+        layerHistory.record(step);
+      }
     });
     if (frameId === undefined || !work.frames[frameId]) return undefined;
-    if (before !== undefined) {
-      const { revision } = artifactBasis();
-      const previous = before;
+    if (step) {
+      const added = step;
       input.onStatus(say('plugins.design.ui.added3', 'Added {label}.', { label: template.label }), {
         label: say('plugins.design.ui.undo', 'Undo'),
-        run: async () => {
-          const outcome = await history.restore(revision, previous);
-          input.onStatus(outcome.kind === 'refused' || outcome.kind === 'conflict'
-            ? errorMessage(outcome.error, say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.')) : '');
-        },
+        run: async () => { await replay('undo', added); },
       });
     }
     return frameId;
@@ -2540,20 +2551,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
   }
 
-  async function reopen(accepted?: { frameId: string; frameRevision: number }, requested?: ArtifactRevisionV1) {
+  async function reopen(accepted?: { frameId: string; frameRevision: number }, requested?: ArtifactRevisionV1, ownWrite = false) {
     const active = artifactBasis();
     const previous = committed;
     committed = undefined;
-    function accept(snapshot: DesignWorkV1) {
+    function accept(snapshot: DesignWorkV1, revision: ArtifactRevisionV1) {
+      if (ownWrite && revision.bodyVersion === active.revision.bodyVersion) {
+        // This editor's own whole-design step, with nobody's change after it: the steps before it still fit.
+        committed = snapshot;
+        return;
+      }
       const confirmed = accepted && snapshot.frames[accepted.frameId]?.frameRevision === accepted.frameRevision;
-      layerHistory.invalidate(entry => 'checkoutRefresh' in entry || designHistoryOverlaps(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
+      layerHistory.invalidate(entry => historyLost(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
       committed = snapshot;
     }
     if (!root || input.signal.aborted) return;
     if (input.reopen) {
       const opened = await input.reopen(input.retainSavedRevision ? requested : undefined);
       if (!root || input.signal.aborted) return;
-      accept(opened.work);
+      accept(opened.work, opened.revision);
       active.revision = opened.revision;
       media = opened.media;
       breakpointProjection = opened.breakpointProjection;
@@ -2572,8 +2588,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     );
     if (!isRecord(result)) return;
     const snapshot = DesignWorkV1Schema.parse(result.work);
-    active.revision = readRevision(result);
-    accept(snapshot);
+    const revision = readRevision(result);
+    accept(snapshot, revision);
+    active.revision = revision;
     if (isRecord(result.header)) {
       if (typeof result.header.title === 'string') title = result.header.title;
       projectKey = typeof result.header.projectKey === 'string' ? result.header.projectKey : undefined;
@@ -2607,7 +2624,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string) {
     if (!repo) return;
-    layerHistory.invalidate(entry => 'checkoutRefresh' in entry || Boolean(repo.failure) || designHistoryOverlaps(entry, committed, current.work, acceptedFrameId));
+    layerHistory.invalidate(entry => Boolean(repo.failure) || historyLost(entry, committed, current.work, acceptedFrameId));
     committed = current.work;
     repo.basis = current.repoSaveBasis;
     repo.revision = undefined;
@@ -2655,7 +2672,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       const revision = readRevision(result);
       const next = setDesignWorkViewports(snapshot, viewports, revision.bodyVersion);
-      layerHistory.invalidate(entry => 'checkoutRefresh' in entry || designHistoryOverlaps(entry, snapshot, next));
+      layerHistory.invalidate(entry => historyLost(entry, snapshot, next));
       committed = next;
       artifactBasis().revision = revision;
       await input.onSavedRevision?.(revision);
@@ -3147,7 +3164,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  function replay(direction: DesignHistoryDirection, requested?: DesignLayerHistoryEntry) {
+  function replay(direction: DesignHistoryDirection, requested?: DesignLayerHistoryEntry | TemplateStep) {
     const entry = layerHistory.peek(direction);
     if (!editable() || !entry || (requested && requested !== entry)) return;
     if ('checkoutRefresh' in entry) {
@@ -3166,6 +3183,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       render();
       return;
     }
+    if ('restore' in entry) return enqueue(async (snapshot, refuse) => {
+      if (layerHistory.peek(direction) !== entry || !editable()) return;
+      if (!sameDesignContent(snapshot, entry.restore.work)) {
+        // Going back a version would also take out what somebody else, or a step outside this history, changed since.
+        layerHistory.invalidate(found => found === entry);
+        throw new Error(say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.'));
+      }
+      const { bodyVersion } = artifactBasis().revision;
+      const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ...mutationBasis(), bodyVersion: entry.restore.bodyVersion }, options);
+      if (awaitingApproval(result, 'restore', refuse)) return;
+      await adoptMutation(result);
+      await reopen(undefined, undefined, true);
+      if (!committed) return;
+      layerHistory.record({ restore: { bodyVersion, work: committed } }, { direction, entry });
+      input.onStatus('');
+    });
     if (repo?.failure) {
       if (entry.allowLocked) {
         input.onStatus(say('plugins.design.ui.refreshTheCheckoutBeforeChanging', 'Refresh the checkout before changing a lock.'));
@@ -3186,7 +3219,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     return enqueue(async (snapshot, refuse) => {
       const entry = layerHistory.peek(direction);
-      if (!entry || 'checkoutRefresh' in entry || !editable() || (requested && requested !== entry)) return;
+      if (!entry || 'checkoutRefresh' in entry || 'restore' in entry || !editable() || (requested && requested !== entry)) return;
       const steps = designHistorySteps(entry);
       if (steps.length === 1) {
         const step = steps[0]!;
@@ -3424,7 +3457,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     let inserted: readonly string[] | undefined;
     const replace = target?.replace;
-    const layers = [layerTree, ...additionalLayers];
+    const [placedId] = layerTree.roots;
+    const placedLayer = placedId === undefined ? undefined : layerTree.nodes[placedId];
+    const at = target?.at;
+    const layers = [at && placedLayer?.kind === 'element' ? { ...layerTree, nodes: { ...layerTree.nodes, [placedId!]: { ...placedLayer,
+      styles: { ...placedLayer.styles, position: 'absolute', left: `${Math.round(at.x)}px`, top: `${Math.round(at.y)}px` } } } } : layerTree, ...additionalLayers];
     const operations: DesignLayerEditV1[] = replace && asset
       ? [{ op: 'set_asset', nodeId: replace, assetId: asset.assetId }]
       : layers.map(layerTree => ({ op: 'insert_layers', parentId: target?.parentId ?? null, layerTree }));

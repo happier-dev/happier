@@ -1127,11 +1127,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     select(target.frameId, [layerId], viewport?.frameId === target.frameId ? viewport.id : undefined);
   };
   /** Places media where Insert would put a layer (the replaced image, the frame in view, or a first frame) and selects it. */
-  const placeMedia = async (write: (target: DesignLayerInsertTarget) => Promise<readonly string[] | undefined>, atFrameRoot = false) => {
-    const replace = insertPanel?.replace;
-    const seeded = replace || currentInsertionTarget() ? undefined : await props.onCreateFrame?.(framePage);
+  const placeMedia = async (write: (target: DesignLayerInsertTarget) => Promise<readonly string[] | undefined>, atFrameRoot = false,
+    dropped?: DesignLayerInsertTarget) => {
+    const replace = dropped ? undefined : insertPanel?.replace;
+    const seeded = replace || dropped || currentInsertionTarget() ? undefined : await props.onCreateFrame?.(framePage);
     const target: DesignLayerInsertTarget | undefined = replace ? { frameId: replace.frameId, replace: replace.layerId }
-      : currentInsertionTarget() ?? (seeded ? { frameId: seeded, parentId: null } : undefined);
+      : dropped ?? currentInsertionTarget() ?? (seeded ? { frameId: seeded, parentId: null } : undefined);
     if (!target) return false;
     const viewport = viewportRef.current;
     const ids = await write(atFrameRoot && !replace ? { frameId: target.frameId, parentId: null } : target);
@@ -1139,6 +1140,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     select(target.frameId, ids, viewport?.frameId === target.frameId ? viewport.id : undefined);
     return true;
   };
+  /** Pictures dropped on the canvas: the same upload as Insert, placed where they were dropped. */
+  const dropImages = props.onInsertImage ? async (files: readonly File[], hit: CanvasPress['hit']) => {
+    for (const [index, file] of files.entries()) {
+      const target = hit ? { frameId: hit.frameId, parentId: null, at: { x: hit.x + index * 16, y: hit.y + index * 16 } } : undefined;
+      if (!await placeMedia(where => props.onInsertImage!(file, where), false, target)) return;
+    }
+  } : undefined;
   const [importAssetsOpen, setImportAssetsOpen] = useState(false);
   const { onInsertMediaSource, insertSources, library } = props;
   const insertCommands: DesignInsertCommands = {
@@ -1753,7 +1761,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <DesignInsertPanel key={inserting.replace ? `replace:${inserting.replace.layerId}` : 'insert'}
       placement={chrome === 'touch' ? 'sheet' : 'dock'} category={insertCategory} onCategory={setInsertCategory}
       replace={inserting.replace} sources={insertSources ?? NO_INSERT_SOURCES} commands={insertCommands} library={props.library}
-      work={work} media={props.rasterMedia} resolveAsset={props.resolveAsset} onClose={() => setInsertPanel(null)} />
+      work={work} media={props.rasterMedia} resolveAsset={props.resolveAsset} undone={props.canRedo} onClose={() => setInsertPanel(null)} />
   ) : null;
   const insertSurface = insertBody && chrome === 'touch'
     ? <DesignSheet label={inserting?.replace ? say('plugins.design.ui.replaceImage', 'Replace image') : say('plugins.design.ui.insert', 'Insert')} detent="large" onClose={() => setInsertPanel(null)}>{insertBody}</DesignSheet>
@@ -1874,6 +1882,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           readOnly={!canEditWork || sheet === 'history'}
           readOnlyFrameIds={readOnlyFrameIds}
           onPress={onPress}
+          onDropFiles={dropImages}
           comments={comments}
           openThreadId={thread?.threadId ?? null}
           onOpenThread={openThread}
@@ -2200,6 +2209,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           readOnly={!canEditWork || playing || historyOpen}
           readOnlyFrameIds={readOnlyFrameIds}
           onPress={onPress}
+          onDropFiles={dropImages}
           comments={playing ? NO_COMMENTS : comments}
           threadToPosition={threadToPosition}
           openThreadId={thread?.threadId ?? null}
@@ -2628,6 +2638,9 @@ function ModeSwitch({
   );
 }
 
+const placementUnder = (placements: readonly DesignFramePlacement[], x: number, y: number) => placements.find(placement =>
+  x >= placement.x && x <= placement.x + placement.viewport.width && y >= placement.y && y <= placement.y + placement.viewport.height);
+
 type CanvasProps = {
   store: DesignCanvasStore;
   work: DesignWorkV1;
@@ -2649,6 +2662,8 @@ type CanvasProps = {
   onSelect: (frameId: string | null, layerIds: readonly string[], viewportId?: string, intent?: 'replace' | 'toggle' | 'add') => void;
   onEdit: (frameId: string, operations: DesignLayerEditV1[]) => void;
   onPress: (press: CanvasPress) => void;
+  /** Picture files dropped on the canvas, with the point of the frame under them. */
+  onDropFiles?: ((files: readonly File[], hit: CanvasPress['hit']) => void) | undefined;
   /** Set to the canvas's own commands while it runs (keyboard zoom, Fit, a Text press's inline edit). */
   commandsRef: React.MutableRefObject<CanvasCommands>;
   comments: readonly DesignCommentThread[];
@@ -3179,8 +3194,7 @@ function Canvas(props: CanvasProps) {
       },
       onToolPress: ({ tool, layerId, x, y }) => {
         placedText = tool === 'text';
-        const under = pressed?.placement ?? latest.current.placements.find(placement =>
-          x >= placement.x && x <= placement.x + placement.viewport.width && y >= placement.y && y <= placement.y + placement.viewport.height);
+        const under = pressed?.placement ?? placementUnder(latest.current.placements, x, y);
         if (tool === 'comment') {
           // Between the layers, a comment is about the frame as a whole: its outermost layer, as on a shared preview.
           const nodeId = layerId ?? (under ? latest.current.work.frames[under.frameId]?.layerTree.roots[0] : undefined);
@@ -3456,9 +3470,27 @@ function Canvas(props: CanvasProps) {
   const viewportTarget = placements.find((placement) => placement.frameId === props.activeFrameRef.current && !work.frames[placement.frameId]?.viewportId)
     ?? placements.find((placement) => !work.frames[placement.frameId]?.viewportId)
     ?? null;
+  const { onDropFiles } = props;
+  const dropsFiles = onDropFiles && !props.readOnly;
   return (
     <div
       ref={viewportRef}
+      onDragOver={dropsFiles ? event => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+      } : undefined}
+      onDrop={dropsFiles ? event => {
+        const files = [...event.dataTransfer.files];
+        if (!files.length) return;
+        event.preventDefault();
+        const box = event.currentTarget.getBoundingClientRect();
+        const camera = store.camera();
+        const x = (event.clientX - box.x - camera.x) / camera.zoom;
+        const y = (event.clientY - box.y - camera.y) / camera.zoom;
+        const under = placementUnder(placements, x, y);
+        onDropFiles(files, under ? { frameId: under.frameId, x: x - under.x, y: y - under.y } : null);
+      } : undefined}
       className={props.fit === 'play' ? 'dce-canvas play' : 'dce-canvas'}
       data-tool={props.tool}
       data-readonly={props.readOnly ? '' : undefined}

@@ -16,6 +16,7 @@ import {
   DesignCanvasEditor,
   type DesignCanvasEditorProps,
 } from './DesignCanvasEditor.js';
+import { duplicateDesignLayers } from './designLayerCommands.js';
 import { DESIGN_CODE_EXPORT_FORMATS, exportDesignCode } from '../../artifacts/designExport.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { addDesignProgressiveBlur, designMaskFadeOf, designProgressiveBlurOf } from './designEffects.js';
@@ -2328,6 +2329,20 @@ describe('Studio visible controls', () => {
       expect(roots()).not.toContain('a');
       expect(studio.onEdit).toHaveBeenCalledTimes(4);
     } finally { await studio.unmount(); }
+  });
+
+  it('Duplicate puts the copy of a placed layer beside it, and lets a layer in a flow follow', () => {
+    const box = (styles: Record<string, string>) => ({
+      kind: 'element' as const, namespace: 'html' as const, tag: 'div', styles, attributes: { 'data-name': 'Box' }, children: [] });
+    for (const [styles, copied] of [
+      [{ position: 'absolute', left: '40px', top: '12.5px' }, { position: 'absolute', left: '56px', top: '28.5px' }],
+      [{ position: 'relative', left: '4px' }, { position: 'relative', left: '4px' }],
+      [{ width: '10px' }, { width: '10px' }],
+    ] as const) {
+      const { operations: [insert], ids: [id] } = duplicateDesignLayers({ roots: ['a'], nodes: { a: box(styles) } }, ['a']);
+      if (insert?.op !== 'insert_layers') throw new Error('Expected an insert');
+      expect(insert.layerTree.nodes[id!]).toMatchObject({ styles: copied });
+    }
   });
 
   it('a Layers row menu leads with Use as mask / Release mask, each one layers/edit batch, and marks the mask row', async () => {

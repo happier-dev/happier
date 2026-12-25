@@ -20,8 +20,9 @@ import {
 import { designMaskGradientCss, designMaskGradientStyles } from '../../render/designGradients.js';
 import { say } from '../designText.js';
 
-/** Where an image goes: into `parentId` (the frame root when absent), or in place of image layer `replace` (`set_asset`). */
-export type DesignLayerInsertTarget = Readonly<{ frameId: string; parentId?: string | null; replace?: string }>;
+/** Where an image goes: into `parentId` (the frame root when absent), or in place of image layer `replace` (`set_asset`).
+ * `at` is the point of the frame it was dropped on, in design pixels. */
+export type DesignLayerInsertTarget = Readonly<{ frameId: string; parentId?: string | null; replace?: string; at?: Readonly<{ x: number; y: number }> }>;
 export type DesignLayerMove = Readonly<{
   frameId: string;
   nodeId: string;
@@ -49,6 +50,16 @@ export function selectedDesignSubtrees(tree: DesignLayerTreeV1, selected: readon
   return { roots, nodes };
 }
 
+const DUPLICATE_OFFSET_PX = 16;
+/** The copy of a freely placed layer goes a little right and down, so it can be seen; in a flow it simply follows. */
+function offsetPlacedCopy(layer: DesignLayerV1 | undefined) {
+  if (layer?.kind !== 'element' || !/^(?:absolute|fixed)$/u.test(layer.styles.position ?? '')) return;
+  for (const side of ['left', 'top']) {
+    const value = layer.styles[side] ?? '';
+    if (/^-?[\d.]+(?:px)?$/u.test(value)) layer.styles[side] = `${Number.parseFloat(value) + DUPLICATE_OFFSET_PX}px`;
+  }
+}
+
 export function duplicateDesignLayers(tree: DesignLayerTreeV1, selected: readonly string[]) {
   const operations: DesignLayerEditV1[] = [];
   const ids: string[] = [];
@@ -57,8 +68,10 @@ export function duplicateDesignLayers(tree: DesignLayerTreeV1, selected: readonl
   for (const id of selection.roots.reverse()) {
     const at = designLayerLocation(tree, id)!;
     const copy = remapDesignLayerCopy(collectDesignLayerCopy(tree, id), () => crypto.randomUUID());
+    const rootId = copy.layerTree.roots.at(-1)!;
+    offsetPlacedCopy(copy.layerTree.nodes[rootId]);
     operations.push({ op: 'insert_layers', parentId: at.parentId, index: at.index + 1, ...copy });
-    ids.unshift(copy.layerTree.roots.at(-1)!);
+    ids.unshift(rootId);
   }
   return { operations, ids };
 }

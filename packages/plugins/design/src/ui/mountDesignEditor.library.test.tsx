@@ -19,10 +19,11 @@ import { manifest } from '../manifest.js';
 import { placeDesignBlock, stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
-import { DesignLayerEditBatchV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DesignLayerEditBatchV1Schema, editDesignWorkLayers, restoreDesignWork, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { FILL_TEMPLATE_HERO } from '../testkit/fillTemplate.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
+import { designFramePlacements } from './editor/designWorkProjection.js';
 import { mountDesignEditor, type DesignOperationProgressV1 } from './mountDesignEditor.js';
 
 const emptyDiscussions = {
@@ -121,6 +122,99 @@ const button = (root: ParentNode, text: string) =>
   [...root.querySelectorAll<HTMLButtonElement>('button,[role=button]')].find(
     (element) => element.textContent?.trim() === text,
   );
+
+describe('A template put into the design', () => {
+  it('goes back and forth with Undo and Redo like the layers added around it', async () => {
+    const start = createPricingWork();
+    const versions: DesignWorkV1[] = [start];
+    const head = () => ({ headerVersion: 1, bodyVersion: versions.length });
+    const saved = (work: DesignWorkV1) => { versions.push(work); return { artifactId: 'work', revision: head() }; };
+    const { host, statuses } = await mount(start, async (id, value) => {
+      const request = value as { bodyVersion: number; frameId: string; operations: unknown };
+      const current = versions.at(-1)!;
+      const next = versions.length + 1;
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [{ artifactId: 'launch', access: 'owner',
+        header: { title: 'Launch kit', kind: DESIGN_WORK_ARTIFACT_KIND_V1 } }], nextCursor: null };
+      if (id === DESIGN_ACTION_IDS.restore) return saved(restoreDesignWork(current, versions[request.bodyVersion - 1]!, next));
+      if (id === DESIGN_ACTION_IDS.frame) {
+        const page = current.nodes[frameId]!;
+        return { ...saved({ ...current, roots: [...current.roots, 'launch-page'], nodes: { ...current.nodes, 'launch-page': { ...page, children: [] } },
+          frames: { ...current.frames, 'launch-page': { ...current.frames[frameId]!, frameId: 'launch-page', frameRevision: next } } }), frameIds: ['launch-page'] };
+      }
+      if (id === DESIGN_ACTION_IDS.edit) {
+        const edited = editDesignWorkLayers(current, request.frameId, DesignLayerEditBatchV1Schema.parse(request.operations), next);
+        return { ...saved(edited.work), rebased: false, frameRevision: edited.work.frames[request.frameId]!.frameRevision, result: { inverse: edited.inverse } };
+      }
+      throw new Error(id);
+    }, {
+      readTemplate: async () => ({ work: start }),
+      reopen: async () => ({ artifactId: 'work', revision: head(), title: 'Pricing', work: versions.at(-1)! }),
+    });
+    const layers = () => Object.keys(versions.at(-1)!.frames[frameId]!.layerTree.nodes).length;
+    const templateIn = () => 'launch-page' in versions.at(-1)!.frames;
+    const press = (name: 'Undo' | 'Redo') => act(async () => {
+      const control = host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+      expect(control.disabled).toBe(false);
+      control.click();
+    });
+    const before = layers();
+    await act(async () => insertChoice(await openInsertPanel(host, 'icons'), 'Rectangle').click());
+    expect(layers()).toBe(before + 1);
+    const panel = await openInsertPanel(host, 'templates');
+    const launch = await vi.waitFor(() => {
+      const tile = insertChoice(panel, 'Launch kit');
+      expect(tile.disabled).toBe(false);
+      return tile;
+    });
+    await act(async () => launch.click());
+    const every = button(panel, `Insert all ${Object.keys(start.frames).length}`);
+    if (every) await act(async () => every.click());
+    expect(templateIn()).toBe(true);
+    expect(panel.querySelector('[role=status]')?.textContent).toContain('Added Launch kit.');
+
+    await press('Undo');
+    expect(templateIn()).toBe(false);
+    expect(panel.querySelector('[role=status]')?.textContent).toBe('');
+    expect(statuses.at(-1)).toBe('');
+    await press('Undo');
+    expect(layers()).toBe(before);
+    await press('Redo');
+    expect(layers()).toBe(before + 1);
+    await press('Redo');
+    expect(templateIn()).toBe(true);
+  });
+});
+
+it('places a picture dropped on a frame where it was dropped', async () => {
+  const work = createPricingWork();
+  const edits: unknown[] = [];
+  const { host } = await mount(work, async (id, value) => {
+    if (id === 'discussion.list') return emptyDiscussions;
+    if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+    edits.push(value);
+    return new Promise(() => {});
+  });
+  const canvas = host.querySelector('.dce-canvas')!;
+  const [x, y, zoom] = /translate(?:3d)?\(([-\d.]+)px, ?([-\d.]+)px.*scale\(([-\d.]+)\)/u
+    .exec(host.querySelector<HTMLElement>('.dce-world')!.style.transform)!.slice(1).map(Number) as [number, number, number];
+  const at = designFramePlacements(work, work.roots.find(id => work.nodes[id]!.children.includes(frameId)) ?? null).find(placement => placement.frameId === frameId)!;
+  const drag = async (type: string, types: string[], files: File[]) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x + (at.x + 30) * zoom, clientY: y + (at.y + 50) * zoom });
+    Object.defineProperty(event, 'dataTransfer', { value: { types, files, dropEffect: 'none' } });
+    await act(async () => { canvas.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  // A layer dragged from the Layers list is not a file.
+  expect(await drag('dragover', ['text/plain'], [])).toBe(false);
+  expect(await drag('dragover', ['Files'], [])).toBe(true);
+  await drag('drop', ['Files'], [new File([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGO4MSXiSJ4TQ56T4pIYcwAqkQVBjz5ZkAAAAABJRU5ErkJggg==', 'base64')], 'poster.png', { type: 'image/png' })]);
+  await vi.waitFor(() => expect(edits).toHaveLength(1));
+  const [insert] = DesignLayerEditBatchV1Schema.parse((edits[0] as { operations: unknown }).operations);
+  if (insert?.op !== 'insert_layers') throw new Error('Expected an insert');
+  expect(insert.parentId).toBeNull();
+  expect(insert.layerTree.nodes[insert.layerTree.roots[0]!]).toMatchObject({ tag: 'img', styles: { position: 'absolute', left: '30px', top: '50px' } });
+});
 
 describe('Studio component library', () => {
   it('lazily creates and then finds the Personal library for a Project with no attached System', async () => {

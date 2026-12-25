@@ -724,9 +724,11 @@ export function DesignInsertPanel(props: {
   work: DesignWorkV1;
   media?: OwnMedia | undefined;
   resolveAsset?: ((assetId: string) => string | null) | undefined;
+  /** The last step was taken back, so what the panel said it added is gone. */
+  undone?: boolean | undefined;
   onClose: () => void;
 }): JSX.Element {
-  const { sources, commands, replace, work, onClose } = props;
+  const { sources, commands, replace, work, undone, onClose } = props;
   const { browse } = sources;
   const replacing = Boolean(replace);
   const categories = designInsertCategories(sources, commands, replacing);
@@ -738,6 +740,7 @@ export function DesignInsertPanel(props: {
   const [focusSearch, setFocusSearch] = useState(true);
   const [pending, setPending] = useState<string | null>(null);
   const [note, setNote] = useState<Readonly<{ tone: 'done' | 'failed'; text: string }> | null>(null);
+  useEffect(() => { if (undone) setNote(current => current?.tone === 'done' ? null : current); }, [undone]);
   const [policy, setPolicy] = useState<ReturnType<typeof sourcePolicy> | null>(null);
   const dock = props.placement === 'dock';
   const closeRef = useRef(onClose);
