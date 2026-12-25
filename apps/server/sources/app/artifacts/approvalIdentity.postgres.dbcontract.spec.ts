@@ -1,5 +1,6 @@
 import { afterAll, beforeAll } from 'vitest';
 import { db, initDbPostgres } from '@/storage/db';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { approvalIdentityContract } from './approvalIdentity.contract.testkit';
 
 let connected = false;
@@ -12,6 +13,8 @@ beforeAll(async () => {
     initDbPostgres();
     await db.$connect();
     connected = true;
+    // A Home decides an Account's Artifact key format under its own identity.
+    await getOrCreateServerIdentityId();
 });
 afterAll(async () => { if (connected) await db.$disconnect(); });
 approvalIdentityContract();

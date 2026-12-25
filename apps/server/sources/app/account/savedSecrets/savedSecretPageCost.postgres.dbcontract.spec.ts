@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { formatSharedSavedSecretRefV1, sealEncryptedDataKeyEnvelopeV1, sealSavedSecretResourceStoredContentV1,
-    verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSavedSecretWriteRecipient } from '@/testkit/savedSecretWriteRecipient';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createSavedSecretResourceInTx, listSavedSecretResourcePageForAccountInTx } from './savedSecretResourceService';
 
 const emailPassword = { kind: 'home_method' as const, methodId: 'email_password' };
@@ -26,24 +26,20 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         });
         initDbPostgres();
         await db.$connect();
+        await getOrCreateServerIdentityId();
     });
     afterAll(async () => { await db.$disconnect(); });
 
     it('preserves paged encrypted material status and corrupt-row isolation without disclosing material', async () => {
-        const keys = tweetnacl.box.keyPair();
-        const binding = createSignedAccountContentBinding(keys.publicKey);
-        const verified = verifyAccountContentKeyBindingV1({ accountSigningPublicKey: Buffer.from(binding.publicKey, 'hex'),
-            contentPublicKey: binding.contentPublicKey, signature: binding.contentPublicKeySig });
-        if (!verified) throw new Error('Fixture binding must verify');
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...binding } });
+        const owner = await createSavedSecretWriteRecipient(37);
         const resourceId = randomUUID();
         const dataKey = tweetnacl.randomBytes(32);
+        const envelope = await owner.seal(dataKey);
         expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
             accountId: owner.id, resourceId, displayName: 'Encrypted', kind: 'token', encryptionMode: 'e2ee',
             storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: dataKey,
                 content: { v: 1, name: 'Encrypted', kind: 'token', value: 'synthetic-secret' }, randomBytes: tweetnacl.randomBytes }),
-            keyEnvelopes: [{ recipientAccountId: owner.id, recipientContentPublicKeyFingerprint: verified.contentPublicKeyFingerprint,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }) }],
+            keyEnvelopes: [envelope],
         }))).toMatchObject({ ok: true });
         const check = async (materialStatus: string) => {
             const result = await inTx(tx => listSavedSecretResourcePageForAccountInTx(tx, { actorAccountId: owner.id, limit: 1 }));
@@ -128,7 +124,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             expect(value.nextCursor).toBe(refused ? null : ids[filtered ? 1 : 0]);
             expect(counts['savedSecretResource.findMany']).toBe(filtered || refused ? 2 : 1);
             expect(counts['team.findMany'] ?? 0).toBe(scenario === 'direct-only' ? 0 : 1);
-            expect(counts['teamMembership.findMany'] ?? 0).toBe(scenario === 'direct-only' ? 0 : 2);
+            expect(counts['teamMembership.findMany'] ?? 0).toBe(scenario === 'direct-only' ? 0 : 1);
             expect(counts.authenticationFacts ?? 0).toBe(qualified ? 1 : 0);
             if (filtered) {
                 const next = await read(false, value.nextCursor!);

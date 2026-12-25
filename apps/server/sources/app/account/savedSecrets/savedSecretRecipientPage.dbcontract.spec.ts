@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db, initDbPostgres, initDbMysql } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { createDbMaintenanceClient, getDbProviderFromEnv, onDbClientQuery } from '@/storage/prisma';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -26,9 +26,10 @@ describe('Saved Secret recipient SQL page contract', () => {
     }, 120_000);
     afterAll(async () => { if (sqlite) await sqlite.close(); else await db.$disconnect(); });
 
-    it('captures owed recipient metadata and matches fingerprints in two data statements', async () => {
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        const recipient = await db.account.create({ data: { name: 'Recipient', encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+    it('captures owed recipient metadata and matches fingerprints in two data statements and the Home identity', async () => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const recipient = await createEnrolledE2eeFixtureAccount();
+        await db.account.update({ where: { id: recipient.id }, data: { name: 'Recipient' } });
         const resource = await db.savedSecretResource.create({ data: { ownerAccountId: owner.id, displayName: 'Synthetic',
             kind: 'token', encryptionMode: 'e2ee', storedContent: '{}',
             accountGrants: { create: { accountId: recipient.id, createdByAccountId: owner.id } } } });
@@ -45,7 +46,7 @@ describe('Saved Secret recipient SQL page contract', () => {
                 expect.objectContaining({ account: expect.objectContaining({ accountId: recipient.id, name: 'Recipient' }),
                     readiness: expect.objectContaining({ status: 'available' }), envelopeStatus: 'missing' }),
             ]) });
-            expect(statements.filter(query => /^\s*(SELECT|WITH)\b/i.test(query))).toHaveLength(2);
+            expect(statements.filter(query => /^\s*(SELECT|WITH)\b/i.test(query))).toHaveLength(3);
             await db.account.update({ where: { id: recipient.id }, data: { status: 'suspended' } });
             expect((await read())[0]?.recipients.map(row => row.account.accountId)).toEqual([owner.id]);
         } finally { await client.$disconnect(); }

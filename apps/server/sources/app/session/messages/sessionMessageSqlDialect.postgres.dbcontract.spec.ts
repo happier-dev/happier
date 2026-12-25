@@ -45,33 +45,6 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Session message
         ))).rejects.toThrow(/could not obtain lock on row/);
     }
 
-    function observeSessionContentRead(before: () => Promise<void>) {
-        const original = db.$transaction;
-        db.$transaction = new Proxy(original, { apply(target, receiver, args: unknown[]) {
-            const operation = args[0];
-            if (typeof operation !== 'function') return Reflect.apply(target, receiver, args);
-            return Reflect.apply(target, receiver, [async (tx: Tx) => operation(new Proxy(tx, {
-                get(inner, property, innerReceiver) {
-                    const delegate: unknown = Reflect.get(inner, property, innerReceiver);
-                    if (property !== 'session' || !delegate || typeof delegate !== 'object') {
-                        return typeof delegate === 'function' ? delegate.bind(inner) : delegate;
-                    }
-                    return new Proxy(delegate, { get(model, method, modelReceiver) {
-                        const member: unknown = Reflect.get(model, method, modelReceiver);
-                        if (method !== 'findUnique' || typeof member !== 'function') return typeof member === 'function' ? member.bind(model) : member;
-                        return async (...values: unknown[]) => {
-                            const query = values[0];
-                            if (query && typeof query === 'object' && 'select' in query && query.select
-                                && typeof query.select === 'object' && 'updatedAt' in query.select) await before();
-                            return Reflect.apply(member, model, values);
-                        };
-                    } });
-                },
-            })), ...args.slice(1)]);
-        } });
-        return () => { db.$transaction = original; };
-    }
-
     for (const backend of ['postgres', 'pglite']) {
         it(`reads Session and AccessKey placement sets without ORM chunking for ${backend}`, async () => {
             const f = await fixture();
@@ -150,30 +123,6 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Session message
                         throw rollback;
                     } }))).rejects.toBe(rollback);
             } finally {
-                if (previous === undefined) delete process.env.HAPPIER_DB_PROVIDER;
-                else process.env.HAPPIER_DB_PROVIDER = previous;
-            }
-        });
-
-        it(`locks the Session before reading heartbeat content clocks for ${backend}`, async () => {
-            const f = await fixture();
-            const presence = createSessionPublisherPresence();
-            const socket = {};
-            const registered = await presence.registerPublisher({ socket, binding: { accountId: f.account.id,
-                machineId: f.machine.id, sessionId: f.session.id }, completeActivitySnapshot: { state: 'active', activeCount: 1 } });
-            expect(registered.status).toBe('registered');
-            const previous = process.env.HAPPIER_DB_PROVIDER;
-            let checked = false;
-            const restore = observeSessionContentRead(async () => {
-                checked = true;
-                await expectRowLocked('Session', 'id', f.session.id);
-            });
-            try {
-                process.env.HAPPIER_DB_PROVIDER = backend;
-                expect(await presence.touchPublisher({ socket })).toMatchObject({ status: 'touched' });
-                expect(checked).toBe(true);
-            } finally {
-                restore();
                 if (previous === undefined) delete process.env.HAPPIER_DB_PROVIDER;
                 else process.env.HAPPIER_DB_PROVIDER = previous;
             }

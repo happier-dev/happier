@@ -18,7 +18,7 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
-import { db } from '@/storage/db';
+import { db, getDbProviderFromEnv } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { holdSqliteWriteLock } from '@/testkit/sqliteWriteLock';
 
@@ -143,13 +143,14 @@ describe('admitted Pending requester bootstrap custody', () => {
             const retained = await list();
             expect(JSON.stringify(retained).includes(sealed.requesterBootstrap.ciphertext)).toBe(true);
             if (ending === 'consume') {
-                const lock = await holdSqliteWriteLock();
+                // A read must not wait for SQLite's one writer; other databases never make it wait.
+                const lock = getDbProviderFromEnv(process.env, 'sqlite') === 'sqlite' ? await holdSqliteWriteLock() : null;
                 let result: unknown;
                 const read = list().then(value => { result = value; });
                 try {
                     await vi.waitFor(() => expect(JSON.stringify(result) === JSON.stringify(retained)).toBe(true), { timeout: 2_000 });
                 } finally {
-                    await lock.release();
+                    await lock?.release();
                     await read;
                 }
             }

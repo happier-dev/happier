@@ -128,7 +128,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                     expect(stored.ownerMetadata).toBe(JSON.stringify(expectedOwnerMetadata));
                     expect(response.statusCode).toBe(503);
                     expect(readHomeDomainConfirmedRollbackV1(response.statusCode, response.json())?.code)
-                        .toBe('database_transaction_conflict_exhausted');
+                        .toBe('database_transaction_timeout');
                 } else {
                     expect(response.statusCode).toBe(200);
                     expect(SessionMetadataTuplePatchSuccessV1Schema.parse(response.json())).toMatchObject({ success: true });

@@ -34,7 +34,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('s
     afterAll(async () => { await db.$disconnect(); vi.unstubAllEnvs(); });
 
     it.each(['hot-cursor', 'source-replaced', 'target-replaced', 'source-grant-withdrawn', 'target-grant-withdrawn',
-        'foreign-target-replaced-pending'] as const)(
+        'foreign-target-replaced'] as const)(
         'rechecks the signed native proof with %s at Session insertion', async operation => {
             const custodian = operation.includes('grant') || operation.startsWith('foreign')
                 ? await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } }) : undefined;
@@ -48,27 +48,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('s
             let peer: Promise<unknown> | undefined;
             let peerInFlight = false;
             let advances = 0;
-            const held = deferred(), release = deferred();
-            const pendingReplacement = operation.endsWith('pending');
+            let peerWaited = false;
             db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
                 const callback = args[0];
                 if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
-                if (peerInFlight) {
-                    if (!pendingReplacement) return Reflect.apply(target, receiver, args);
-                    return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, { get(client, property, clientReceiver) {
-                        if (property !== '$queryRawUnsafe') return Reflect.get(client, property, clientReceiver);
-                        return async (query: string, ...values: unknown[]) => {
-                            const result = await client.$queryRawUnsafe(query, ...values);
-                            // Pause only after the canonical replacement publisher owns
-                            // its real terminal custodian Account lock. It has not committed.
-                            if (query.includes('FROM "Account"') && query.includes('FOR NO KEY UPDATE')) {
-                                held.resolve();
-                                await release.promise;
-                            }
-                            return result;
-                        };
-                    } })), ...args.slice(1)]);
-                }
+                if (peerInFlight) return Reflect.apply(target, receiver, args);
                 return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, { get(client, property, clientReceiver) {
                     const delegate = Reflect.get(client, property, clientReceiver);
                     if (property !== 'session') return delegate;
@@ -79,7 +63,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('s
                             if (!peer || operation === 'hot-cursor') {
                                 peerInFlight = true;
                                 try {
+                                    const peerStarted = deferred();
+                                    let peerPid = 0;
+                                    let peerSettled = false;
                                     peer = inTx(async writer => {
+                                        [{ pid: peerPid }] = await writer.$queryRawUnsafe<Array<{ pid: number }>>('SELECT pg_backend_pid() AS pid');
+                                        peerStarted.resolve();
                                         if (replacement) await applyMachineReplacement({ tx: writer, accountId: changedMachine.accountId,
                                             oldMachineId: changedMachine.id, replacementMachineId: replacement.id, reason: 'manual',
                                             source: 'manual', actorUserId: changedMachine.accountId, confirmActiveOldMachine: true });
@@ -88,9 +77,17 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('s
                                             principal: { kind: 'account', accountId: f.account.id },
                                         })).toMatchObject({ kind: 'removed' });
                                         else await markAccountChanged(writer, { accountId: f.account.id, kind: 'account', entityId: 'signed-peer' });
-                                    });
-                                    if (pendingReplacement) await held.promise;
-                                    else await peer;
+                                    }).finally(() => { peerSettled = true; });
+                                    if (replacement) {
+                                        // Replacing the person's own computer waits for the Session that is being created on it.
+                                        void peer.catch(() => {});
+                                        await Promise.race([peerStarted.promise, peer]);
+                                        while (!peerSettled && !peerWaited) {
+                                            const [{ waiting }] = await db.$queryRawUnsafe<Array<{ waiting: boolean }>>(
+                                                'SELECT cardinality(pg_blocking_pids($1::int)) > 0 AS waiting', peerPid);
+                                            peerWaited = waiting;
+                                        }
+                                    } else await peer;
                                     advances++;
                                 } finally { peerInFlight = false; }
                             }
@@ -100,24 +97,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('s
                 } })), ...args.slice(1)]);
             } });
             try {
-                let responded = false;
-                const responding = birth.send({ ...birth.body, creationAuthorizationProof: birth.proof }).then(response => {
-                    responded = true;
-                    return response;
-                });
-                if (pendingReplacement) {
-                    await held.promise;
-                    // There is no reciprocal Machine-binding write at Session birth:
-                    // a foreign replacement can serialize after this admitted birth.
-                    await expect.poll(() => responded).toBe(true);
-                }
-                const response = await responding;
+                const response = await birth.send({ ...birth.body, creationAuthorizationProof: birth.proof });
                 expect(advances).toBe(1);
-                if (operation === 'hot-cursor' || pendingReplacement) {
+                // Another Account's computer is locked under its own Account: its replacement can commit in between.
+                expect(peerWaited).toBe(Boolean(replacement) && !custodian);
+                if (operation === 'hot-cursor' || peerWaited) {
                     expect(response.statusCode, response.body).toBe(200);
                     expect(response.json()).toMatchObject({ created: true });
                     expect(await db.session.count({ where: { accountId: f.account.id } })).toBe(1);
-                    release.resolve();
                     await peer;
                 } else {
                     expect(response.statusCode, response.body).toBe(401);
@@ -128,7 +115,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('s
                         .toMatchObject({ sessionId: null, removedAt: null });
                 }
             } finally {
-                release.resolve();
                 db.$transaction = transaction;
                 await peer;
                 await f.app.close();

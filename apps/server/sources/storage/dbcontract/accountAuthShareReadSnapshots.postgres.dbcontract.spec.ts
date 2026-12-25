@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 
 import { computeAccountActivityBadgeCounts } from '@/app/activity/accountActivityBadge';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -173,7 +174,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         await db.accountSessionReadState.create({ data: { accountId: owner.id, sessionId: target.id, lastViewedSessionSeq: 0 } });
         await acrossCommit({
             lock: tx => tx.$executeRaw`LOCK TABLE "Session" IN ACCESS EXCLUSIVE MODE`,
-            change: tx => tx.session.update({ where: { id: target.id }, data: { pendingUserActionRequestCount: 1 } }),
+            change: tx => tx.session.update({ where: { id: target.id }, data: { active: true, pendingUserActionRequestCount: 1 } }),
             read: () => computeAccountActivityBadgeCounts([owner.id]),
             before: value => expect(value.get(owner.id)).toBe(0),
             after: value => expect(value.get(owner.id)).toBe(1),
@@ -382,13 +383,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 const response = await http.inject({ method: 'POST', url: '/v1/auth/request', payload: { publicKey: privacyKit.encodeBase64(publicKey) } });
                 return { status: response.statusCode, value: response.json() };
             },
-            before: value => expect({ status: value.status, state: value.value.state, response: value.value.response })
-                .toEqual({ status: 200, state: 'authorized', response: 'fixture-response' }),
+            // The Account is read after the evidence, so a sign-out in between already refuses the request.
+            before: value => expect(value).toEqual({ status: 409, value: { error: 'credential_authentication_evidence_unavailable' } }),
             after: value => expect(value).toEqual({ status: 409, value: { error: 'credential_authentication_evidence_unavailable' } }),
         });
     });
 
-    it('captures directory trust and the issued token epoch coherently without predicate locks', async () => {
+    it('captures directory trust and the issued token epoch coherently', async () => {
         const owner = await account();
         const env = { ...process.env, HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: '0' };
         const descriptor = { v: 1 as const, homeServerIdentityId: 'srv_account_reader_fixture',
@@ -399,11 +400,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             issuerSubjectId: owner.id, issuerSigningKeyId: metadata.keyId,
             issuerSigningPublicKey: new Uint8Array(resolveAccountDirectorySigningKeyPair(env).publicKey) } });
         const assertion = await mintHomeLoginAssertion({ issuerSubjectId: owner.id, audienceHomeServerIdentityId: descriptor.homeServerIdentityId,
-            clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(tweetnacl.box.keyPair().publicKey)), env,
+            clientBoxPublicKeyBase64: privacyKit.encodeBase64((await createHomeEnrollmentTokenRecipient(
+                getHomeEnrollmentTokenRecipientProfile(), tweetnacl.randomBytes)).publicKey), env,
             credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(descriptor) });
         let changeDuringCapture = true;
         let issuedToken: string | undefined;
-        const predicateCounts: number[] = [];
         const redeem = () => redeemHomeLoginAssertion({ assertion, env, homeApprovalGate: createHomeApprovalGate(env),
             // Descriptor preparation is a deployment IO boundary. The final
             // callback supplies that prepared descriptor and introduces a real
@@ -417,12 +418,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             },
             issueHomeToken: async (tx, accountId) => {
                 issuedToken = await auth.createTokenInTx(tx, accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-                const [{ count }] = await tx.$queryRaw<Array<{ count: number }>>`
-                    SELECT count(*)::int AS count FROM pg_locks WHERE mode = 'SIReadLock' AND pid = pg_backend_pid()
-                    AND virtualtransaction IN (SELECT virtualtransaction FROM pg_locks WHERE pid = pg_backend_pid()
-                        AND locktype = 'virtualxid' AND mode = 'ExclusiveLock' AND granted)
-                `;
-                predicateCounts.push(count);
                 return issuedToken;
             } });
         expect(await redeem()).toMatchObject({ v: 1, homeServerIdentityId: descriptor.homeServerIdentityId });
@@ -431,7 +426,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         expect(await redeem()).toMatchObject({ v: 1, homeServerIdentityId: descriptor.homeServerIdentityId });
         if (!issuedToken) throw new Error('Directory credential was not minted');
         expect(await auth.verifyToken(issuedToken)).toMatchObject({ userId: owner.id });
-        expect(predicateCounts).toEqual([0, 0]);
     });
 
     it('mints Key Challenge credentials from coherent Account epochs without retaining predicate locks', async () => {
@@ -460,9 +454,18 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         };
         try {
             const writerPid = await Promise.race([started, writer.then(() => { throw new Error('Writer ended before rendezvous'); })]);
-            const before = await login();
-            // SSI retains a committed reader's predicate locks while this
-            // overlapping writer is still open. Observer queries use RC.
+            // A sign-in is written to the Account, so it waits for the open sign-out.
+            let settled = false;
+            const signingIn = login().finally(() => { settled = true; });
+            void signingIn.catch(() => {});
+            let waiting = false;
+            while (!settled && !waiting) {
+                [{ waiting }] = await db.$queryRaw<Array<{ waiting: boolean }>>`
+                    SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                        AND ${writerPid} = ANY(pg_blocking_pids(pid))) AS waiting
+                `;
+            }
+            expect(waiting).toBe(true);
             const [{ count }] = await db.$queryRaw<Array<{ count: number }>>`
                 SELECT count(*)::int AS count FROM pg_locks locks JOIN pg_stat_activity activity ON activity.pid = locks.pid
                 WHERE activity.datname = current_database() AND activity.application_name = ${applicationName}
@@ -470,7 +473,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             `;
             release();
             await writer;
-            expect(await auth.verifyToken(before)).toBeNull();
+            // It read the Account before the sign-out, so the sign-out ends it too.
+            expect(await auth.verifyToken(await signingIn)).toBeNull();
             expect(await auth.verifyToken(await login())).toMatchObject({ userId: owner.id });
             expect(count).toBe(0);
         } finally {

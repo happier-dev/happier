@@ -61,11 +61,11 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow Run re
                     return async (query: string, ...values: unknown[]) => {
                         const result = await inner.$queryRawUnsafe(query, ...values);
                         if (query.includes("FOR ")) {
-                            const kind = query.includes('FROM "AutomationRun"') ? "run"
-                                : query.includes('FROM "Session"') ? "session"
-                                    : query.includes('FROM "Account"') ? "account" : null;
-                            if (kind === "run" && heldAtRun === undefined) heldAtRun = [...locks];
-                            if (kind) locks.push({ kind, ids: values.flat() });
+                            if (query.includes('FROM "AutomationRun"') && heldAtRun === undefined) heldAtRun = [...locks];
+                            // One statement can read a Session's audience and lock both, so its answer names the Accounts.
+                            const ids = [...values.flat(), JSON.stringify(result)];
+                            if (query.includes('FROM "Session"')) locks.push({ kind: "session", ids });
+                            if (query.includes('FROM "Account"')) locks.push({ kind: "account", ids });
                         }
                         return result;
                     };
@@ -78,8 +78,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow Run re
             console.info("Workflow retained target admission", JSON.stringify({ pid, maxRetries: 0, locks, heldAtRun }));
             console.info("Workflow retained target cancellation", cancelled);
             expect(cancelled).toMatchObject({ value: { id: run.id, state: "outcome_uncertain" } });
-            expect(heldAtRun?.filter(lock => lock.kind === "account").flatMap(lock => lock.ids)).toContain(viewer.id);
-            expect(heldAtRun?.filter(lock => lock.kind === "session").flatMap(lock => lock.ids)).toContain(session.id);
+            expect(heldAtRun?.filter(lock => lock.kind === "account").flatMap(lock => lock.ids).join()).toContain(viewer.id);
+            expect(heldAtRun?.filter(lock => lock.kind === "session").flatMap(lock => lock.ids).join()).toContain(session.id);
             expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
                 .toMatchObject({ status: "discarded", discardedReason: "session_input_cancelled" });
             expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).pendingCount).toBe(0);
@@ -131,12 +131,12 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow Run re
         const observed = async <T>(body: (tx: Tx) => Promise<T>, options?: Parameters<typeof original>[1]) => original(async tx => {
             const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
             if (firstPid === 0) firstPid = pid; else secondPid = pid;
-            // Only the real DB transport pauses; all workflow decisions and
-            // root-census results remain production-owned.
+            // Only the real DB transport pauses, after the first writer looked for a root
+            // and before it creates one; all workflow decisions remain production-owned.
             const invocations = new Proxy(tx.workflowRunInvocation, { get(target, key, receiver) {
-                if (key !== "count") return Reflect.get(target, key, receiver);
-                return async (...args: Parameters<typeof target.count>) => {
-                    const value = await target.count(...args);
+                if (key !== "findUnique") return Reflect.get(target, key, receiver);
+                return async (...args: Parameters<typeof target.findUnique>) => {
+                    const value = await target.findUnique(...args);
                     if (!paused && pid === firstPid) {
                         paused = true;
                         censusReady();
@@ -154,7 +154,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow Run re
         try {
             const first = initializeWorkflowRunExecution(input);
             void first.catch(() => undefined);
-            await Promise.race([firstCensus, first.then(() => { throw new Error("First initialization skipped root census"); })]);
+            await Promise.race([firstCensus, first.then(() => { throw new Error("First initialization never looked for a root"); })]);
             let secondSettled = false;
             const second = initializeWorkflowRunExecution(input).finally(() => { secondSettled = true; });
             outcomes = Promise.allSettled([first, second]);

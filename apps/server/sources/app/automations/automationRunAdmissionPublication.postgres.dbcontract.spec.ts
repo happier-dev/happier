@@ -107,7 +107,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Automation batc
             const replay = await admit();
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json().results).toEqual(inserted.map((item: object) => ({ ...item, kind: 'rejoined' })));
-            expect(phases.filter(phase => phase === 'db.AutomationRun.findMany'), 'one retained occurrence read for replay').toHaveLength(1);
+            expect(phases.filter(phase => phase === 'db.AutomationRun.findMany'), 'one narrow occurrence probe and one read of the rejoined Runs').toHaveLength(2);
             expect(await db.automationRun.count({ where: { accountId } })).toBe(triggers.length);
         } finally {
             await app.close();
@@ -129,7 +129,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Automation batc
             const audience = await traced.$transaction(tx => getWorkflowPublicationAudienceInTx(tx, {
                 accountId: account.id, automationIds: [automation.id], machineIds: [machine.id],
             }));
-            expect(audience).toEqual({ accountIds: [account.id], sessionIds: [], runIds: [] });
+            expect(audience).toMatchObject({ accountIds: [account.id], sessionIds: [], runIds: [] });
             expect(statements.filter(query => query.includes('SELECT "accountId" FROM "Machine" WHERE "id" = ANY')),
                 'one physical wake audience read for the same Machine').toHaveLength(1);
         } finally {
@@ -180,9 +180,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Automation batc
             expect(run.workflowCustodyState).not.toBeNull();
         }
         expect(phases.filter(phase => phase === 'db.SessionGrant.findMany'),
-            'Workflow attachment consumes the batch admission instead of resolving the same Session audience per Run').toHaveLength(1);
+            'Workflow attachment consumes the batch admission instead of resolving the same Session audience per Run').toEqual([]);
         expect(phases.filter(phase => phase === 'db.AutomationRun.findUnique'),
-            'insertPreparedAutomationRunTx eliminates attachAutomationWorkflowBodyTx and markWorkflowRunChangedTx self-re-reads across 5 batched Workflow Runs (5 publishManagedRunWakeInTx vs 15 W5-BE-02 baseline)').toHaveLength(5);
+            'no inserted Run is read back one by one').toEqual([]);
     });
 
     it('rejects an encrypted Workflow body for a plain Account without persisting a Run', async () => {

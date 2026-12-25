@@ -91,7 +91,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("U
             expect(await db.userKVStore.count({ where: { accountId: foreign.id, version: 3, value: Buffer.from("foreign") } })).toBe(keys.length);
             console.info("KV_PREFLIGHT_SQL", JSON.stringify({ keys: [1, 100, 1001], reads: [...costs, chunkedReads] }));
             expect(costs).toEqual([1, 1]);
-            expect(chunkedReads).toBe(2);
+            // Two pages of versions; values are read only for keys that conflict, here all of them.
+            expect(chunkedReads).toBe(4);
         } finally { db.$transaction = transaction; await client.$disconnect(); }
     });
 
@@ -138,7 +139,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("U
             if (property !== "userKVStore") return Reflect.get(inner, property, receiver);
             return new Proxy(inner.userKVStore, { get(delegate, method, delegateReceiver) {
                 const operation = Reflect.get(delegate, method, delegateReceiver);
-                if (method !== "update" && method !== "updateMany" && method !== "create") return operation;
+                if (method !== "update" && method !== "updateMany" && method !== "create" && method !== "createMany") return operation;
                 return async (...args: unknown[]) => {
                     if (first) { firstReady(); await released; }
                     else if (method === "create" && (args[0] as { data?: { key?: string } })?.data?.key === unrelatedKey) {

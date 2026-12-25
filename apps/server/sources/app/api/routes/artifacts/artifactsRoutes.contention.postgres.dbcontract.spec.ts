@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import * as privacyKit from 'privacy-kit';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { inTx, readPostgresTransactionSqlState, type Tx } from '@/storage/inTx';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
@@ -77,6 +80,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         }
         initDbPostgres();
         await db.$connect();
+        await getOrCreateServerIdentityId();
     });
     afterAll(async () => { await db.$disconnect(); });
 
@@ -85,7 +89,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             vi.stubEnv('HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES', quota);
             vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', '1');
             const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-            const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+            const recipient = await createEnrolledE2eeFixtureAccount();
             await makeShareEligibleForTest(owner.id, recipient.id);
             const key = tweetnacl.randomBytes(32);
             const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
@@ -102,8 +106,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             if (operation !== 'grant') await db.artifactGrant.create({ data: { principalKind: 'account',
                 artifactId: artifact.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id,
             } });
-            const recipientEnvelope = { recipientAccountId: recipient.id, encryptedDataKey: privacyKit.encodeBase64(wrap(recipient.contentPublicKey!)),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.contentPublicKey!) };
+            const current = await inTx(async tx => (await readCurrentAccountResourceRecipientsInTx(tx, [recipient.id])).get(recipient.id));
+            if (!current) throw new Error('The recipient must be enrolled');
+            const recipientEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: current.recipient },
+                purpose: 'artifact', dataKey: key, randomBytes: tweetnacl.randomBytes });
             if (operation === 'revoke') await db.artifactKeyEnvelope.create({ data: { artifactId: artifact.id,
                 recipientAccountId: recipient.id, encryptedDataKey: privacyKit.decodeBase64(recipientEnvelope.encryptedDataKey),
                 recipientContentPublicKeyFingerprint: recipientEnvelope.recipientContentPublicKeyFingerprint } });

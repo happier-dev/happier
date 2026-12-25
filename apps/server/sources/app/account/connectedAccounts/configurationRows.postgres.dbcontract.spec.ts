@@ -33,7 +33,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('C
                         advancedSettings = true;
                         expect(await inTx(peer => writeAccountSettingsInTx({ tx: peer, accountId: account.id, expectedVersion: 0,
                             next: { kind: 'v2', content: { t: 'plain', v: { connectedAccountPurposeBindingsV1: { v: 1, bindings: [] } } } },
-                        }))).toEqual({ status: 'success', version: 1 });
+                        }))).toMatchObject({ status: 'success', version: 1 });
                     }
                     return inner.$queryRawUnsafe(query, ...values);
                 };

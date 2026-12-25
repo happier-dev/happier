@@ -217,7 +217,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')(
         }),
       ).toMatchObject({ enabled: false });
       expect(lockedIds('Session')).toContain(sourceSession.id);
-      expect([...lockedIds('Account')]).toEqual([owner.id]);
+      // The Session's readers are locked in the statement that reads them, which names only the Session.
+      expect(lockedIds('Account')).toContain(owner.id);
       expect(lockedIds('Account')).not.toContain(outsider.id);
     });
   },

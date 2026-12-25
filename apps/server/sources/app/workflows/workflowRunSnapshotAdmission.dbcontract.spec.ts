@@ -106,10 +106,10 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Work
         if (choice === "private") await db.artifactGrant.delete({ where: { principalKind: 'team',
             artifactId_teamId: { artifactId: f.artifact.id, teamId: f.team.id },
         } });
-        // No Session share, wake or retained Run already admits this recipient.
+        // Before a snapshot, the Workflow's own Team grant already names who can see the Run (fec751e7e95).
         expect((await inTx(tx => getWorkflowPublicationAudienceInTx(tx, {
             accountId: f.owner.id, runIds: [f.request.runId],
-        }))).accountIds).toEqual([f.owner.id]);
+        }))).accountIds).toEqual(choice === "private" ? [f.owner.id] : [f.owner.id, f.viewer.id].sort());
         const request = { ...f.request, ...(choice === "omitted" ? {} : { visibleTeamId: choice === "private" ? null : f.team.id }) };
         const created = await resolveAutomationWorkflowAcceptedSnapshot(request);
         expect(created).toMatchObject({ disposition: "created", run: { visibleTeamId: choice === "private" ? null : f.team.id } });

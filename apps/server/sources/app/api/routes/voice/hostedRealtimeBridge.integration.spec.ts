@@ -1304,6 +1304,7 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
                 outputPerMillionTokens: 0, sttPerMinute: 0, ttsPerMillionCharacters: 0,
             }, storageUsdPerGiBMonth: 1 }),
         };
+        await db.operatorCostRateVersion.deleteMany();
         expect(await seedOperatorCostRateV1(operatorEnv)).toBe(true);
         const day = conversation!.createdAt.toISOString().slice(0, 10);
         const nextDay = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
@@ -1342,8 +1343,9 @@ it("requires a provider budget for a paid JSON catalog and enforces it across ac
     const app = createAuthenticatedTestApp();
     registerVoiceMintRoute(app, () => true);
     try {
-        // Other PostgreSQL contract files share the disposable database.
-        // Give this global census a UTC day of its own.
+        // Give this global census a UTC day of its own, without what the cases before it used.
+        await db.voiceSessionLease.deleteMany();
+        await db.voiceConversation.deleteMany();
         const now = new Date();
         now.setUTCDate(now.getUTCDate() + 2);
         now.setUTCHours(12, 0, 0, 0);

@@ -94,32 +94,17 @@ it('batches human reviewer admission and writes while reusing mutation round fac
                 { principal: { kind: 'group' as const, ...team }, required: false },
             ])];
         const queries: { model?: string; action: string }[] = [];
-        const costs: Array<{ operation: string; artifactAdmissionReads: number; audienceReads: number; audienceRows: number; statements: number }> = [];
+        const costs: Array<{ operation: string; artifactReads: number; statements: number }> = [];
         const mutate = async (label: string, tail: 'reviewers' | 'verdicts', payload: unknown) => {
             statements.length = 0;
             queries.length = 0;
             const metadataReads: string[] = [];
-            let artifactAdmissionReads = 0;
-            let audienceReads = 0;
-            let audienceRows = 0;
+            let artifactReads = 0;
             const restore = observePrismaRequests(db, {
                 before: query => {
                     queries.push({ model: query.model, action: query.action });
                     if (query.model === 'ReviewMetadata') metadataReads.push(query.action);
-                },
-                after: ({ model, action, args: rawArgs }, result) => {
-                    if (model !== 'Artifact' || action !== 'findMany') return;
-                    const args = rawArgs as Prisma.ArtifactFindManyArgs;
-                    const id = args.where?.id;
-                    if (!id || typeof id === 'string' || !Array.isArray(id.in) || !id.in.includes(reviewId)) return;
-                    const grants = args.select?.grants;
-                    if (!grants || typeof grants !== 'object') return;
-                    if (grants.where) {
-                        artifactAdmissionReads++;
-                    } else {
-                        audienceReads++;
-                        audienceRows += Array.isArray(result) ? result.length : 0;
-                    }
+                    if (query.model === 'Artifact') artifactReads++;
                 },
             });
             try {
@@ -130,9 +115,9 @@ it('batches human reviewer admission and writes while reusing mutation round fac
                 const result = ReviewHumanStateV1Schema.parse(body);
                 // Admission reads existence + currentRoundOrdinal once; mutations reuse that admitted round.
                 expect(metadataReads).toHaveLength(1);
-                const reads = { artifactAdmissionReads, audienceReads, audienceRows };
-                expect.soft(reads, label).toEqual({ artifactAdmissionReads: 1, audienceReads: 1, audienceRows: 1 });
-                costs.push({ operation: label, ...reads, statements: statements.length });
+                // One read admits the person, one names who hears about the change.
+                expect.soft(artifactReads, label).toBe(2);
+                costs.push({ operation: label, artifactReads, statements: statements.length });
                 return result;
             } finally { restore(); }
         };
