@@ -2210,6 +2210,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.access.editing": "在 Happier 中编辑",
   "plugins.database.access.editingOff": "此环境已关闭数据库编辑。",
   "plugins.database.access.level.ask": "读取和写入（先征求批准）",
+  "plugins.database.access.level.default": "读取和写入（按你的审批规则）",
   "plugins.database.access.level.none": "无权限",
   "plugins.database.access.level.read": "读取",
   "plugins.database.access.level.write": "读取和写入（无需批准）",

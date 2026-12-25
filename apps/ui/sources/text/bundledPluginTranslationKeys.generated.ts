@@ -2208,6 +2208,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.access.editing'
     | 'plugins.database.access.editingOff'
     | 'plugins.database.access.level.ask'
+    | 'plugins.database.access.level.default'
     | 'plugins.database.access.level.none'
     | 'plugins.database.access.level.read'
     | 'plugins.database.access.level.write'
@@ -13911,6 +13912,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.access.editing",
   "plugins.database.access.editingOff",
   "plugins.database.access.level.ask",
+  "plugins.database.access.level.default",
   "plugins.database.access.level.none",
   "plugins.database.access.level.read",
   "plugins.database.access.level.write",
