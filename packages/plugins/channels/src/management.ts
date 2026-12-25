@@ -3063,10 +3063,11 @@ async function forgetConnectionWebhookAtProvider(
     });
     const operation = provider.operations.webhookRemoval;
     if (operation === undefined) return true;
-    if (publicUrl === undefined) return false;
+    const credential = QualifiedConnectedAccountRefSchema.safeParse(own(current.payload, 'credentialRef'));
+    if (publicUrl === undefined || !credential.success) return false;
     // No execution routing: the computer that ran the connection may be asleep or gone.
     const execution = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
-      operation, { credentialRef: own(current.payload, 'credentialRef'), publicUrl }, { signal: context.signal },
+      operation, { credentialRef: credential.data, publicUrl }, { signal: context.signal },
     );
     return ConversationProvidersContributionProtocolV1.operations.webhookRemoval.declaration.resultSchema
       .parse(execution.result).kind === 'removed';
