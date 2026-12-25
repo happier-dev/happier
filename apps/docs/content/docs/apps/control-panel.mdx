@@ -205,6 +205,14 @@ A one-off machine can't tell your Home that it went to sleep. An open app of you
 
 An E2B plan can limit how long a sandbox runs at once, for example to one hour. A machine still in use then pauses for about 20 seconds shortly before that limit and goes on where it was; a connection open at that moment can break. A one-off machine can't resume itself, so E2B pauses it at the limit and it stays paused, with its work kept, until your next message, or **Restart** or **Resume** on its page, wakes it. Pause an E2B machine from its page in the app. If you pause it in E2B's dashboard while Happier keeps it on, Happier starts it again.
 
+#### When it gets a newer Happier
+
+In the 0.3 development build, a machine your Home runs gets your Home's version of Happier when it goes unused, just before it stops. Nobody waits for it, and it uses no hours beyond those already set aside. If something starts on the machine meanwhile, it stays on. If the update fails, the machine stops as usual and keeps the Happier it had.
+
+So after your Home is updated, a stopped machine starts once more with its old version. To update it sooner, press **Update** on its page or under **Updates** while it is on. Your Home never replaces a newer Happier with an older one.
+
+On an end-to-end encrypted Account your Home can't read which version a machine runs. There, and on machines your own computers manage, use **Update**.
+
 #### Reach it over SSH
 
 When a machine is on one of your saved [remote hosts](/apps/remote-hosts), its page shows **Reach it over SSH** with the command to copy. For other cloud machines, use Happier's terminal.
