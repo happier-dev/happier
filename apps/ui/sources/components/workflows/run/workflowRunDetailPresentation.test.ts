@@ -175,6 +175,21 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunFailureCauseLine(uncertain) ?? '').not.toContain(consequence);
     });
 
+    it('names the work that held a restart back in the failed Restart step', () => {
+        const code = 'machine_restart_blocked';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'restart', scope: [] }, reason: { code },
+            result: { kind: 'blocked', reasons: ['terminal'] },
+        });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null });
+        expect(failure && formatWorkflowRunFailureCauseLine(failure)).toContain(
+            t('machineDetailPage.security.restartBlockedReason', { reasons: t('machineDetailPage.security.blocked.terminal') }));
+    });
+
     it('names the refused Compose mount and the recovery in the failed Move step', () => {
         const code = 'deployment_move_has_local_data';
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });

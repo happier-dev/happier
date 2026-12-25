@@ -6,6 +6,7 @@ import { ActionOperationIdentifierV1Schema } from '../../operations/identifierV1
 import { MachineElevatedResultV1Schema } from '../../../machines/adminAccessV1.js';
 import { MachineVitalsHostFactsV1Schema } from '../../../machines/vitals/machineVitalsSampleV1.js';
 import { RPC_METHODS } from '../../../rpc/methods.js';
+import type { ActionExecuteFailure, ActionExecuteResult } from '../../actionExecutionResult.js';
 import type { PreNormalizedActionSpec } from '../../actionSpecs.js';
 import { actionInputServerId } from '../definition.js';
 export { MACHINE_REBOOT_ACTION_IDS } from '../../../machines/rebootActionIdsV1.js';
@@ -26,6 +27,24 @@ export const MachineRebootResultV1Schema = lazyZodSchema(() => z.union([
     'daemon_draining', 'daemon_shutting_down', 'needs_attendance']) }),
 ]));
 export type MachineRebootResultV1 = z.infer<typeof MachineRebootResultV1Schema>;
+
+export const MACHINE_RESTART_BLOCKED_ERROR_CODE_V1 = 'machine_restart_blocked';
+
+/** Only an accepted restart is a success. A refusal fails with its own reason and keeps the receipt in `details`. */
+export function projectMachineRebootResultV1(result: MachineRebootResultV1): Extract<ActionExecuteResult, { ok: true }> | ActionExecuteFailure {
+  if (result.kind === 'accepted') return { ok: true, result };
+  if (result.kind === 'blocked') return { ok: false, errorCode: MACHINE_RESTART_BLOCKED_ERROR_CODE_V1,
+    error: `${MACHINE_RESTART_BLOCKED_ERROR_CODE_V1}: ${result.reasons.join(', ')}`, details: result };
+  const errorCode = result.kind === 'failed' ? result.reasonCode : result.reason;
+  return { ok: false, errorCode, error: errorCode, details: result };
+}
+
+/** Why live work held a restart back, read from the failure's receipt. */
+export function readMachineRestartBlockedReasonsV1(errorCode: unknown, details: unknown): Extract<MachineRebootResultV1, { kind: 'blocked' }>['reasons'] | null {
+  if (errorCode !== MACHINE_RESTART_BLOCKED_ERROR_CODE_V1) return null;
+  const receipt = MachineRebootResultV1Schema.safeParse(details);
+  return receipt.success && receipt.data.kind === 'blocked' ? receipt.data.reasons : null;
+}
 function createMachineRebootActionSpecs() {
   return [{
   id: 'machines.reboot', title: 'Reboot Machine',

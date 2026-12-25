@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import sodium from 'libsodium-wrappers';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { MachineRebootResultV1 } from '@happier-dev/protocol';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionRequestEnvelopeV1Schema,
@@ -96,7 +97,7 @@ afterEach(async () => {
 });
 
 /** Original Machine Action HTTP boundary, including the caller's persistent installation pin. */
-async function serveReboot(reply: () => MachineRebootResultV1 | Promise<MachineRebootResultV1>) {
+async function serveReboot(reply: () => MachineRebootResultV1 | ActionExecuteFailure | Promise<MachineRebootResultV1>) {
   await sodium.ready;
   const actionPath = '/v1/actions/machines.reboot';
   const requests: Array<{ requestId: string; input: unknown }> = [];
@@ -126,8 +127,9 @@ async function serveReboot(reply: () => MachineRebootResultV1 | Promise<MachineR
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(authorized.success ? authorized.data.envelope : body);
       if (envelope.requestId === undefined) throw new Error('Expected a reboot request ID');
       requests.push({ requestId: envelope.requestId, input: envelope.input });
+      const answer = await reply();
       return { body: ExternalActionResponseEnvelopeV1Schema.parse({
-        v: 1, requestId: envelope.requestId, actionId: 'machines.reboot', execution: { ok: true, result: await reply() },
+        v: 1, requestId: envelope.requestId, actionId: 'machines.reboot', execution: 'ok' in answer ? answer : { ok: true, result: answer },
       }) };
     },
   });
@@ -173,12 +175,13 @@ async function reobserveRestart() {
   }));
 }
 
-it('asks the page to read again once when the Machine refuses the restart', async () => {
+it.each([
+  ['refusal', { ok: false, errorCode: 'machine_restart_blocked', error: 'machine_restart_blocked: session, terminal',
+    details: { kind: 'blocked', reasons: ['session', 'terminal'] } }],
+  ['receipt of an older Machine', { kind: 'blocked', reasons: ['session', 'terminal'] }],
+] satisfies ReadonlyArray<readonly [string, MachineRebootResultV1 | ActionExecuteFailure]>)('asks the page to read again once when the Machine refuses the restart (%s)', async (_answer, refusal) => {
   const onSettled = vi.fn();
-  const requests = await serveReboot(() => ({
-    kind: 'blocked',
-    reasons: ['session', 'terminal'],
-  }));
+  const requests = await serveReboot(() => refusal);
   const hook = await renderHook(() =>
     useMachineSecurityReboot({
       serverId,

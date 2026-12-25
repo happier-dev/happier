@@ -71,7 +71,7 @@ import { projectAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/proto
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
-import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
+import { createManagedActivityInventory, type LiveWorkItemV1 } from '@/daemon/lifecycle/managedActivity';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createMachineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -243,8 +243,9 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   let capabilitiesRevision = 0;
   recordFixturePhase('machine_client.begin');
   // The real restart owner; only the boot fact and the Services list are given.
+  const liveWork: LiveWorkItemV1[] = [];
   const restart = nativeConfirmed ? { managedActivity: { activity: createManagedActivityInventory({ producers: [
-    { read: () => ({ items: [], coverage: 'complete' }), subscribe: () => () => {} }] }),
+    { read: () => ({ items: liveWork, coverage: 'complete' }), subscribe: () => () => {} }] }),
     admissionDrain: createDaemonAdmissionDrain() }, machineReboot: { nativeAdmission: createMachineNativeEffectAdmission(),
     vitals: { host: () => ({ logicalCores: 2, memoryTotalBytes: 1, bootedAt: 1 }) },
     readServiceFacts: async () => ({ coverage: 'complete' as const, services: [] }) } } : undefined;
@@ -805,7 +806,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   // command boundary models its selected target independently of that host.
   if (!nativeConfirmed) activateNativePlatform();
   recordFixturePhase('fixture_ready');
-  return { machine, client, runtime, installation, pair, sources, context, apply, statePath, metadataWrites, rootLaunches, rootPlans, nativeCommands,
+  return { machine, client, liveWork, runtime, installation, pair, sources, context, apply, statePath, metadataWrites, rootLaunches, rootPlans, nativeCommands,
     machineSetupPlan: nativeDeps.machineSetupPlan, machineSetupApply: nativeDeps.machineSetupApply, machineSetupRemove: nativeDeps.machineSetupRemove,
     startInstalledRuntime, publicExecutor, createExecutor,
     sessionControlRuntime: () => startup?.runtime, connectedServiceRegistry,

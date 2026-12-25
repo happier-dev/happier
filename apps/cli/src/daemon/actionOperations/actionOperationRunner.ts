@@ -537,15 +537,6 @@ export function createActionOperationRunner(deps: Readonly<{
                 errorCode: 'action_outcome_unknown', error: 'Reboot dispatch could not be correlated with this operation' };
               return executionResult;
             }
-            if (receipt.success && receipt.data.kind !== 'accepted') {
-              // A typed refusal is not physical success simply because the
-              // transport/domain envelope was parsed successfully. Retain the
-              // exact receipt at the SAME operation owner for its consumers.
-              const errorCode = receipt.data.kind === 'blocked' ? 'action_operation_failed'
-                : receipt.data.kind === 'failed' ? receipt.data.reasonCode : receipt.data.reason;
-              deps.store.fail(operationId, { errorCode, error: errorCode }, receipt.data);
-              return executionResult;
-            }
           }
           let completedBirth: ReturnType<typeof sessionBirth.destinationRef>;
           if (action.actionId === 'session.spawn_new') {
@@ -623,7 +614,8 @@ export function createActionOperationRunner(deps: Readonly<{
           const failureResult = !executionResult.ok
             ? (executionResult.errorCode === 'cancelled' ? undefined : request.failureResult?.project(executionResult))
               ?? projectDeploymentTargetLinkFailureV1(action.actionId, executionResult.details)?.details
-              ?? projectDeploymentBackupFailureResultV1(action.actionId, executionResult.errorCode, executionResult.details) : undefined;
+              ?? projectDeploymentBackupFailureResultV1(action.actionId, executionResult.errorCode, executionResult.details)
+              ?? (action.actionId === 'machines.reboot' ? MachineRebootResultV1Schema.safeParse(executionResult.details).data : undefined) : undefined;
           if (!executionResult.ok && executionResult.errorCode === 'cancelled' && !isUnconfirmedMoveStop()) {
             deps.store.cancel(operationId, failureResult);
           } else if (executionResult.ok) {

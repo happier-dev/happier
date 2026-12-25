@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { MachineRebootResultV1Schema, type MachineRebootResultV1 } from '@happier-dev/protocol/actions/specs/machine/reboot';
+import { MachineRebootResultV1Schema, readMachineRestartBlockedReasonsV1, type MachineRebootResultV1 } from '@happier-dev/protocol/actions/specs/machine/reboot';
 
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { randomUUID } from '@/platform/randomUUID';
@@ -94,7 +94,9 @@ export function useMachineSecurityReboot(
     if (!result) return;
     if (!result.ok) {
       if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode)) setIssued(null);
-      setReboot(settleFailure(result));
+      const blocked = readMachineRestartBlockedReasonsV1(result.errorCode, result.details);
+      setReboot(blocked ? { kind: 'blocked', reasons: blocked } : settleFailure(result));
+      if (blocked) onSettled();
       return;
     }
     setIssued(null);

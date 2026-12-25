@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { CliUpdateFacts } from '@happier-dev/protocol/machines/cliUpdateFacts';
 import type { MachineMaintenancePolicyV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 
+import { projectMachineRebootResultV1 } from '@happier-dev/protocol/actions/specs/machine/reboot';
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
 import { createManagedActivityInventory, type LiveWorkItemV1 } from './managedActivity';
 import { createMachineMaintenance } from './machineMaintenance';
@@ -43,12 +44,14 @@ async function server(initial: MachineMaintenancePolicyV1) {
   let facts: CliUpdateFacts = { currentVersion: '0.3.0', latestVersion: '0.3.1', channel: 'stable', installSource: 'managed',
     updateCommand: 'happier self update', canUpdateRemotely: true, lastUpdate: null };
   const target = { serverId: 'home', machineId: fixture.machine.id, installationId: fixture.installation.installationId, custodianAccountId: 'alice' };
+  let startedMeanwhile = false;
   const start = () => createMachineMaintenance({
     getMachine: () => fixture.client, target: () => target, homeId: () => 'srv_home', installation: fixture.installation,
     inventory, bootedAt: () => bootedAt, now: () => now, signal: new AbortController().signal,
     reboot: async ({ input, context }) => {
       expect(input).toEqual({ serverId: 'srv_home', machineId: target.machineId, expectedInstallationId: target.installationId });
       expect(context.machineAdmission).toMatchObject({ actorAccountId: 'alice', custodianAccountId: 'alice', role: 'manage' });
+      if (startedMeanwhile) return projectMachineRebootResultV1({ kind: 'blocked', reasons: ['session'] });
       done.push('restart');
       return { kind: 'accepted', operation: { operationId: 'restart' }, bootedAt };
     },
@@ -60,6 +63,7 @@ async function server(initial: MachineMaintenancePolicyV1) {
     fixture, done, told, start, post,
     at: (value: number) => { now = value; },
     work: (items: readonly LiveWorkItemV1[]) => { working = items; },
+    startWorkBeforeRestart: (value: boolean) => { startedMeanwhile = value; },
     booted: (value: number) => { bootedAt = value; },
     happier: (value: Partial<CliUpdateFacts>) => { facts = { ...facts, ...value }; },
     needsRestart: async (needed: boolean) => needed ? writeFile(rebootFlag, '') : rm(rebootFlag, { force: true }),
@@ -97,6 +101,18 @@ describe.runIf(process.platform === 'linux')('automatic maintenance of a Machine
     expect(machine.told).toEqual([]);
     // One read of the choices serves every tick until the Machine's row changes.
     expect(machine.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('restarts at a later tick when work starts just before the restart', async () => {
+    const machine = await server(policy({ osUpdates: 'ask', happierUpdates: 'ask' }));
+    await machine.needsRestart(true);
+    const daemon = machine.start();
+    machine.startWorkBeforeRestart(true);
+    await daemon.tick();
+    expect(machine.done).toEqual([]);
+    machine.startWorkBeforeRestart(false);
+    await daemon.tick();
+    expect(machine.done).toEqual(['restart']);
   });
 
   it('does only what is set to Automatically', async () => {

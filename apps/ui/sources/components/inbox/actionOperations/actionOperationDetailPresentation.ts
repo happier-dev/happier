@@ -11,6 +11,7 @@ import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/
 import { resolveActionExecutionFailureMessage, resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
+import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { MachineAgentIsolationSetResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
@@ -262,7 +263,7 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     return {
         // Unscoped Actions can retain a richer result, such as a session launch failure.
         reason: isolationStatus ? describeAgentIsolationUnavailable(isolationStatus)
-            : scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason) ?? reason,
+            : describeMachineRestartBlockedFailure(errorCode, unwrapResult(snapshot)) ?? (scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason) ?? reason),
         technicalLines: own?.original
             ? [{ key: 'message', label: t('approvals.failureTechnicalLabels.reason'), value: own.original }, ...presented.technicalDetails]
             : presented.technicalDetails,

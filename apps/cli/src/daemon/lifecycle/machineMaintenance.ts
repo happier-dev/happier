@@ -1,3 +1,4 @@
+import { MACHINE_RESTART_BLOCKED_ERROR_CODE_V1 } from '@happier-dev/protocol/actions/specs/machine/reboot';
 import { randomUUID } from 'node:crypto';
 
 import { machineSetupPlansRequireAdministratorV1 } from '@happier-dev/cli-common/machineSetup';
@@ -129,8 +130,9 @@ export function createMachineMaintenance(input: MachineMaintenanceInput): Readon
           expectedInstallationId: target.installationId }, context: context(), signal: input.signal });
         const kind = result && typeof result === 'object' && 'kind' in result ? result.kind : null;
         // Work that started meanwhile only delays the restart to a later tick.
-        if (kind !== 'blocked') attempted.set('reboot', reboot);
-        logger.info('[machineMaintenance] Restart requested', { kind, code: readFailureCode(result) });
+        const code = readFailureCode(result);
+        if (code !== MACHINE_RESTART_BLOCKED_ERROR_CODE_V1) attempted.set('reboot', reboot);
+        logger.info('[machineMaintenance] Restart requested', { kind, code });
         if (kind === 'accepted') return;
       }
     }

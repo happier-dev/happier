@@ -549,7 +549,7 @@ describe('generic reviewed host children', () => {
       presentUserConfirmation: { actionId: 'machines.reboot', accountId: 'owner', serverId: 'home',
         requestId: 'native-parent', target: context.externalActionTarget,
         inputDigest: computeActionInputApprovalDigestV1('machines.reboot', input) },
-    })).toMatchObject({ ok: true });
+    })).toMatchObject({ ok: false, errorCode: 'needs_attendance' });
     expect(port).toMatchObject({ parent: { actionId: 'machines.reboot', input } });
   });
 
@@ -576,7 +576,7 @@ describe('generic reviewed host children', () => {
     expect(await executor.execute('machines.reboot', {
       serverId: 'home', machineId: 'machine', expectedInstallationId: 'installation',
     }, { ...context, bypassApprovals: true }))
-      .toMatchObject({ ok: true, result: { kind: 'unavailable', reason: 'needs_attendance' } });
+      .toMatchObject({ ok: false, errorCode: 'needs_attendance' });
     expect(observedMachine).toBe('worker');
   });
 
@@ -703,7 +703,7 @@ describe('generic reviewed host children', () => {
       },
     });
     expect(await executor.execute('machines.reboot', input, { ...context, bypassApprovals: true }))
-      .toMatchObject({ ok: true, result: { kind: 'unavailable', reason: 'needs_attendance' } });
+      .toMatchObject({ ok: false, errorCode: 'needs_attendance' });
     expect(reads).toBe(1);
   });
 
@@ -728,7 +728,7 @@ describe('generic reviewed host children', () => {
     });
     expect(await executor.execute('machines.reboot', {
       serverId: 'home', machineId: 'machine', expectedInstallationId: 'installation',
-    }, { ...context, bypassApprovals: true })).toMatchObject({ ok: true });
+    }, { ...context, bypassApprovals: true })).toMatchObject({ ok: false, errorCode: 'needs_attendance' });
     expect(reads).toBe(1);
   });
 

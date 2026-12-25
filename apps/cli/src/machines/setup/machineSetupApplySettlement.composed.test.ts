@@ -174,8 +174,9 @@ describe('Machine setup Apply settlement', () => {
     }, undefined, undefined, 'plain');
   });
 
-  it.skipIf(process.platform === 'win32').each(['update and reboot', 'Agent install'] as const)('runs the %s steps of a reviewed Run on the computer itself', async steps => {
+  it.skipIf(process.platform === 'win32').each(['update and reboot', 'update and refused reboot', 'Agent install'] as const)('settles the %s steps of a reviewed Run on the computer itself', async steps => {
     const installsAgent = steps === 'Agent install';
+    const refused = steps === 'update and refused reboot';
     await exercisePublicPackagePlanApply('native-confirm', false, async fixture => {
       const machineId = fixture.machine.id;
       const home = dirname(fixture.statePath);
@@ -193,6 +194,7 @@ chmod 755 "$HOME/.local/bin/claude"
 INSTALL
 `, { mode: 0o755 });
       } else {
+        if (refused) fixture.liveWork.push({ category: 'session', state: 'active', ownerRef: 'session-1' });
         await writeFile(fixture.statePath, JSON.stringify({ installed: false, version: null, effects: [], rebootRequired: true }));
         packageOs.runNative = async command => {
           if (basename(command.executable) !== 'systemctl' || !command.args.includes('reboot')) return null;
@@ -213,11 +215,14 @@ INSTALL
       const applied = await fixture.publicExecutor.execute(actionId, input, withNativeConfirmation(actionId, input, context));
       expect(applied).toMatchObject({ ok: true });
       await fixture.waitForWorkflowCoordinator();
-      expect(fixture.workflowDiagnostic()).toMatchObject({ coordinateState: 'succeeded', custodyState: 'settled' });
+      expect(fixture.workflowDiagnostic()).toMatchObject(refused
+        ? { coordinateState: 'interrupted', invocations: expect.arrayContaining([expect.objectContaining({ blockKind: 'action',
+          lifecycle: 'failed', reasonCode: 'machine_restart_blocked' })]) }
+        : { coordinateState: 'succeeded', custodyState: 'settled' });
       if (installsAgent) await access(join(home, '.local', 'bin', 'claude'));
       else {
         expect(await fixture.readInstalled()).toMatchObject({ version: '1.0', effects: ['apt-get'] });
-        expect(restarts).toEqual(['--no-block reboot']);
+        expect(restarts).toEqual(refused ? [] : ['--no-block reboot']);
       }
     }, installsAgent ? { pluginIds: ['happier.agent.claude'] } : undefined, undefined, 'plain');
   });

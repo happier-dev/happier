@@ -178,6 +178,13 @@ describe('action operation detail presentation', () => {
             machineReboot: { task: { id: 'reboot-task' } }, nextAction: null, resultSummary: [] });
         expect(dispatched).not.toMatchObject({ machineReboot: { task: { prompt: expect.anything() } } });
     });
+    it('says in Activity what held a restart back', () => {
+        const snapshot = ActionOperationSnapshotV1Schema.parse(operation({ actionId: 'machines.reboot', state: 'failed', settledAt: 2_000,
+            result: { kind: 'blocked', reasons: ['terminal'] },
+            error: { errorCode: 'machine_restart_blocked', error: 'machine_restart_blocked: terminal' } }));
+        expect(presentFailure(snapshot)?.reason).toBe(
+            t('machineDetailPage.security.restartBlockedReason', { reasons: t('machineDetailPage.security.blocked.terminal') }));
+    });
     it.each([
         ['projects.script.run', 'script', 'project_command_step_failed'],
         ['projects.setup.apply', 'setup', 'project_setup_step_failed'],

@@ -23,9 +23,9 @@ describe('reboot Action operation uncertainty', () => {
     expect(await runner.observe({ actionId: id.data, scope, input: {}, execute: async () => executor.execute(id.data,
       { serverId: 'home', machineId: 'machine', expectedInstallationId: 'installation' }, {
         surface: 'ui', authority: 'present_user', serverId: 'home', presentUserConfirmation: { actionId: id.data },
-      }) })).toMatchObject({ ok: true, result: receipt });
+      }) })).toMatchObject({ ok: false, errorCode: 'machine_restart_blocked', error: 'machine_restart_blocked: setup', details: receipt });
     expect(store.get(scope, 'blocked-operation')).toMatchObject({ state: 'failed', result: receipt,
-      error: { errorCode: 'action_operation_failed' } });
+      error: { errorCode: 'machine_restart_blocked' } });
   });
   it.each(['reboot-operation', 'unrelated-operation'])('keeps receipt %s uncertain and never dispatches the same retained request again', async receiptId => {
     const id = ActionIdSchema.safeParse('machines.reboot');

@@ -1,4 +1,5 @@
 import type { ActionExecuteResult, ActionOperationDomainRefV1, MachineRebootInputV1, MachineRebootResultV1 } from '@happier-dev/protocol';
+import { projectMachineRebootResultV1 } from '@happier-dev/protocol/actions/specs/machine/reboot';
 import type { MachineDeploymentReferencesPageV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -55,7 +56,7 @@ export function createMachineRebootAction(input: Readonly<{
         const target = routes.target();
         const lifetime = request.signal ?? request.context.signal;
         const failure = (errorCode: string): ActionExecuteResult => ({ ok: false, errorCode, error: errorCode });
-        const domain = (result: MachineRebootResultV1): ActionExecuteResult => ({ ok: true, result });
+        const domain = (result: MachineRebootResultV1): ActionExecuteResult => projectMachineRebootResultV1(result);
         const matches = () => {
             const current = routes.target();
             const admission = request.context.machineAdmission;

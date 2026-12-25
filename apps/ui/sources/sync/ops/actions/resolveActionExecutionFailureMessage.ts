@@ -1,6 +1,7 @@
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -117,6 +118,8 @@ export function describeSessionInputHeldCause(code: unknown): string | null {
 export function describeMachineNativeFailureCode(code: unknown, details?: unknown, failure?: unknown): string | null {
     const nativeDetails = MachineReachabilityNativeFailureDetailsV1Schema.safeParse(details);
     if (nativeDetails.success) return nativeDetails.data.remedy;
+    const restartBlocked = describeMachineRestartBlockedFailure(code, details);
+    if (restartBlocked) return restartBlocked;
     const wrapped = asRecord(details);
     const elevation = MachineElevationFailureV1Schema.safeParse(failure
         ?? (wrapped?.kind === 'machineSetup' ? wrapped.failure : undefined));

@@ -1,6 +1,6 @@
 import { MACHINE_SCHEDULED_ACTION_IDS } from '../../../machines/scheduled/actionIdsV1.js';
 import type { MachineScheduledInputV1 } from '../../../machines/scheduled/scheduledV1.js';
-import { MachineRebootResultV1Schema } from '../../specs/machine/reboot.js';
+import { MachineRebootResultV1Schema, projectMachineRebootResultV1 } from '../../specs/machine/reboot.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { isActionFamilyId } from '../actionFamilies.js';
 import { MachineServiceLogsReadInputV1Schema, MachineServiceControlInputV1Schema, MachineServiceControlResultV1Schema, MachineServiceActionIdSchema, MACHINE_SERVICE_ACTION_INPUT_SCHEMAS, MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS } from '../../specs/machine/services.js';
@@ -77,7 +77,7 @@ export async function dispatchMachineControls1(inv: Pick<CoreInvocation, 'action
           return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
         if (!deps.machineReboot) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
         const result = await deps.machineReboot({ input, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) });
-        return readActionFailureEnvelope(result) ?? { ok: true, result: MachineRebootResultV1Schema.parse(result) };
+        return readActionFailureEnvelope(result) ?? projectMachineRebootResultV1(MachineRebootResultV1Schema.parse(result));
       }
       if (actionId === 'machines.work.summary.get') {
         if (!deps.machineWorkSummaryGet) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

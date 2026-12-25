@@ -41,7 +41,7 @@ import type { UpdateItem } from '@/updates/items/updateItem';
 import { useMachineUpdatesRowFacts } from '@/updates/useMachineUpdatesRowFacts';
 import { StoreUpdateRow, type StoreUpdateRowHost } from '@/components/store/updates/StoreUpdateRow';
 import type { StoreUpdateEntry } from '@/components/store/updates/storeUpdatesModel';
-import { joinList } from '@/utils/text/joinList';
+import { describeMachineRestartBlocked } from '@/sync/domains/machines/restartBlockedCopy';
 
 import { MachineAdminPowerSection } from './MachineAdminPowerSection';
 import type { MachineUpdatesScope } from './machineUpdatesActions';
@@ -659,9 +659,7 @@ function RestartRow(
           testID="machine-security-restart"
           icon={restartIcon}
           title={t(`${s}.restartBlockedTitle`, { machine })}
-          subtitle={t(`${s}.restartBlockedReason`, {
-            reasons: joinList(reboot.reasons.map((reason) => t(BLOCKED_KEYS[reason]))),
-          })}
+          subtitle={describeMachineRestartBlocked(reboot.reasons)}
           showChevron={false}
           rightElement={restartButton}
           accessoryLayout="adaptive"
@@ -726,23 +724,6 @@ function RestartRow(
       );
   }
 }
-
-const BLOCKED_KEYS = {
-  session: 'machineDetailPage.security.blocked.session',
-  finite: 'machineDetailPage.security.blocked.finite',
-  terminal: 'machineDetailPage.security.blocked.terminal',
-  service: 'machineDetailPage.security.blocked.service',
-  transfer: 'machineDetailPage.security.blocked.transfer',
-  handoff: 'machineDetailPage.security.blocked.handoff',
-  sync: 'machineDetailPage.security.blocked.sync',
-  setup: 'machineDetailPage.security.blocked.setup',
-  input: 'machineDetailPage.security.blocked.input',
-  execution_run: 'machineDetailPage.security.blocked.executionRun',
-  workflow_run: 'machineDetailPage.security.blocked.workflowRun',
-  agents: 'machineDetailPage.security.blocked.agents',
-  attention: 'machineDetailPage.security.blocked.attention',
-  coverage_unknown: 'machineDetailPage.security.blocked.coverageUnknown',
-} as const;
 
 /**
  * Where the review opens: under Updates, which can be far below the control that opened it (the grade's Fix sits at the

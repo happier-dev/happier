@@ -5246,6 +5246,10 @@ dispatch boundary rechecks maintenance and the exact installation. Pre-dispatch
 refusal or cancellation releases only this operation's contribution; possible
 dispatch retains closure until OS handoff. It is never automatically retried.
 
+Only an accepted restart is a successful Action result. A refusal fails with its own reason as
+`errorCode` (`machine_restart_blocked` while work is running) and keeps the receipt in `details`, so a
+Workflow step, the CLI, an Agent, Activity and the restart control report the same outcome.
+
 Acceptance identifies the existing Action operation and the captured pre-boot
 `host.bootedAt`; it does not mean the Machine or its services have recovered.
 Before the irreversible dispatch frame, the existing encrypted/plain operation

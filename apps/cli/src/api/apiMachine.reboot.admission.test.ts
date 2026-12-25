@@ -366,7 +366,7 @@ describe('installed reboot public Action admission', () => {
         const invocation = f.invoke();
         try {
             if (caller === 'foreign' || caller === 'forged') {
-                expect(await invocation).toMatchObject({ kind: 'blocked', reasons: ['workflow_run'] });
+                expect(await invocation).toMatchObject({ ok: false, errorCode: 'machine_restart_blocked', details: { kind: 'blocked', reasons: ['workflow_run'] } });
                 expect(boundary.commands).toEqual([]);
                 return;
             }
@@ -536,8 +536,9 @@ describe('installed reboot public Action admission', () => {
                     .toMatchObject({ ok: true, result: { pendingPrompt: null } });
             }
             expect(await answerReboot(f, question)).toMatchObject({ ok: interleaving === 'pending-start' });
-            expect(await invocation).toEqual(interleaving === 'pending-start'
-                ? { kind: 'blocked', reasons: ['setup'] } : { kind: 'unavailable', reason: 'daemon_shutting_down' });
+            expect(await invocation).toMatchObject(interleaving === 'pending-start'
+                ? { ok: false, errorCode: 'machine_restart_blocked', details: { kind: 'blocked', reasons: ['setup'] } }
+                : { ok: false, errorCode: 'daemon_shutting_down', details: { kind: 'unavailable', reason: 'daemon_shutting_down' } });
             expect(boundary.commands).toEqual([]);
             expect(boundary.passwords).toEqual(interleaving === 'pending-start' ? ['one-use-password'] : []);
             expect(f.elevationProcesses()).toBe(1);
@@ -552,7 +553,7 @@ describe('installed reboot public Action admission', () => {
         const { startup, drain, nativeAdmission, control } = f;
         try {
             expect(startup.readInFlightRequests()).toHaveLength(1);
-            await expect(f.invoke()).resolves.toEqual({ kind: 'blocked', reasons: ['setup'] });
+            await expect(f.invoke()).resolves.toMatchObject({ ok: false, errorCode: 'machine_restart_blocked', details: { kind: 'blocked', reasons: ['setup'] } });
             expect(f.elevationProcesses()).toBe(0);
             expect(drain.isQuiescing()).toBe(false);
             // Positive pre-dispatch refusal releases ONLY this reboot's drain.

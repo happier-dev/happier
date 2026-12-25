@@ -70,6 +70,7 @@ import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifie
 import { DeploymentInvalidV1Schema } from '../deployments/deploymentInvalidV1.js';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, deploymentOperationForRootActionV1, isDeploymentActionIdV1, isDeploymentBackupActionIdV1, isDeploymentDomainChildActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentDomainFailureDetailsV1Schema } from '../deployments/deploymentDomainV1.js';
+import { MachineRebootResultV1Schema } from '../actions/specs/machine/reboot.js';
 import { DeploymentFailureRecoveryV1Schema, projectDeploymentDomainFailureStorageDetailsV1, readDeploymentMoveStorageFailureDetailsV1 } from '../deployments/deploymentFailureRecoveryV1.js';
 import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReviewConflictFailureDetailsV1Schema, DeploymentSourceAdmissionFailureV1Schema } from '../deployments/deploymentReceiptEventsV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -280,6 +281,10 @@ function parseStrictApprovalFailure(input: Readonly<{
       return (admittedReceipt || args.success && details.data.environmentId === args.data.environmentId)
         && expectedCode === input.failure.errorCode ? { ...input.failure, details: details.data } : null;
     }
+  }
+  if (input.request.actionId === 'machines.reboot') {
+    const details = (storedRead ? createStoredReadSchema(MachineRebootResultV1Schema) : MachineRebootResultV1Schema).safeParse(input.failure.details);
+    if (details.success) return { ...input.failure, details: details.data };
   }
   if (input.request.actionId === 'projects.open') {
     const args = (storedRead ? createStoredReadSchema(OpenProjectInputV1Schema) : OpenProjectInputV1Schema).safeParse(input.request.actionArgs);

@@ -1,5 +1,6 @@
 import * as z from 'zod/mini';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MachineRebootResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/reboot';
 import { MACHINE_SERVICE_CONTROL_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
@@ -186,6 +187,7 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
     if (actionId === MACHINE_SERVICE_CONTROL_ACTION_ID) {
         details = result.details;
     }
+    if (actionId === 'machines.reboot') details = MachineRebootResultV1Schema.safeParse(result.details).data ?? details;
     const reachability = MACHINE_REACHABILITY_ACTION_IDS_V1.some(id => id === actionId);
     if (reachability) {
         const schema = actionId === 'machines.reachability.configure'

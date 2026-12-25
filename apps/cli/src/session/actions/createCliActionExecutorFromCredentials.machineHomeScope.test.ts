@@ -17,7 +17,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it.each([
     { actionId: 'machines.capabilities.detect', extra: {}, result: { ok: true, result: { status: 'completed' } } },
-    { actionId: 'machines.reboot', extra: { expectedInstallationId: 'reviewed-installation' }, result: { ok: true, result: { kind: 'unavailable', reason: 'needs_attendance' } } },
+    { actionId: 'machines.reboot', extra: { expectedInstallationId: 'reviewed-installation' }, result: { ok: false, errorCode: 'needs_attendance', error: 'needs_attendance', details: { kind: 'unavailable', reason: 'needs_attendance' } } },
 ] as const)('delivers the Home alias offered by machines.list as a portable $actionId operand to another daemon profile', async ({ actionId, extra, result }) => {
     const serverId = 'stack_agent-qa-servers-deploy__id_qa-fixtures-1103-a';
     const serverIdentityId = 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN';
@@ -106,7 +106,7 @@ it.each([
             });
             for (const selectedHome of [configuration.activeServerId, serverIdentityId]) {
                 const execution = await executor.execute(actionId, { serverId: selectedHome, machineId, ...extra }, { surface: 'cli' });
-                expect(execution, JSON.stringify(homeRequests)).toEqual(result);
+                expect(execution, JSON.stringify(homeRequests)).toMatchObject(result);
             }
             await expect(executor.execute(actionId, { serverId: 'srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', machineId, ...extra }, { surface: 'cli' }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
