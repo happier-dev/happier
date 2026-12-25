@@ -245,8 +245,14 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const showGit = model.git !== null;
     const showQuota = props.quota != null;
     const allBadges = props.statusBadges ?? EMPTY_STATUS_BADGES;
-    const badges = allBadges.filter((badge) => badge.placement !== 'withStatus');
-    const workBadges = allBadges.filter((badge) => badge.placement === 'withStatus');
+    // On a phone's row a quiet note stands beside the status like a work item, so it shortens to its mark before
+    // the sentence or its action loses a letter. A strip narrow enough for the "•••" chip keeps it there.
+    const notesYieldToStatus = props.connectionStatus != null && availableWidth !== null
+        && shouldCompactStatusRowActions(availableWidth) && !isCollapsed;
+    const standsWithStatus = (badge: AgentInputStatusBadgeDescriptor) =>
+        badge.placement === 'withStatus' || (notesYieldToStatus && badge.emphasis === 'quiet');
+    const badges = allBadges.filter((badge) => !standsWithStatus(badge));
+    const workBadges = allBadges.filter(standsWithStatus);
 
     const entranceEnabled = motion.entrance.kind === 'travel' && !motion.reduceMotion;
 

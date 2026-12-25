@@ -12,7 +12,8 @@ import {
   measureWebLayout,
   type WebLayoutMeasurement,
 } from '@/dev/testkit/render/measureWebLayout';
-import { t } from '@/text';
+import { buildSessionDraftSyncStatusBadge } from '@/components/sessions/drafts/sessionDraftStatusPresentation';
+import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
 /** The composer's status row as a browser lays it out: a phone recomposes it rather than overflowing. */
 
@@ -294,6 +295,52 @@ describe('a long host status beside a readiness badge at 390 (owner 2026-11-11)'
     expect(layout.textRects('Base branch needed to start')).toHaveLength(1);
     expect(layout.textRects('Base branch needed to start')[0]!.bottom - layout.textRects('Base branch needed to start')[0]!.top)
       .toBeLessThanOrEqual(20);
+  });
+});
+
+describe('an unreachable Home beside the note that the draft is kept', () => {
+  afterEach(async () => { await setPreferredLanguageFromSettings('en'); });
+
+  it.each([['en', 328], ['en', 358], ['de', 328], ['de', 358], ['de', 850]] as const)('says what is wrong and offers Retry before the note takes room (%s, %i px)', async (language, width) => {
+    await preloadTranslations(language);
+    await setPreferredLanguageFromSettings(language);
+    const sentence = t('sidebarFooter.homeUnreachableLine', { home: 'Werkstatt' });
+    const note = buildSessionDraftSyncStatusBadge('offline')!;
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width }}>
+          <SessionInstrumentStrip
+            contentInsetX={12}
+            connectionStatus={{ text: sentence, color: '#b60', dotColor: '#b60', action: { label: t('common.retry'), onPress: () => {} } }}
+            statusBadges={[{ ...note, icon: () => <View testID="mark" style={{ width: 14, height: 14 }} /> }]}
+            statusTrailingActions={<View testID="gauge" style={{ width: 24, height: 24 }} />}
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: Math.max(width, 400), height: 300 },
+      texts: [sentence, t('common.retry'), note.label],
+      settle: (replay) => act(replay),
+    });
+    const words = layout.rect('agent-input-connection-status-text');
+    const retry = layout.rect('agent-input-connection-recovery');
+    const badge = layout.rect('session-draft-sync-status-badge');
+    const mark = layout.rect('mark');
+    // The longest pair on the narrowest phone ends its sentence with an ellipsis; everywhere else it stands whole.
+    expect(words.clipped).toBe(language === 'de' && width === 328);
+    expect(words.width).toBeGreaterThan(100);
+    expect(words.right).toBeLessThanOrEqual(retry.left + 0.5);
+    expect(retry.right).toBeLessThanOrEqual(badge.left + 0.5);
+    // The note keeps its mark, inside its own place, and its words for whoever listens.
+    expect(mark.left).toBeGreaterThanOrEqual(badge.left - 0.5);
+    expect(mark.right).toBeLessThanOrEqual(layout.rect('gauge').left + 0.5);
+    expect(host.querySelector('[data-testid="session-draft-sync-status-badge"]')?.getAttribute('aria-label')).toBe(note.label);
+    expect(layout.rect('session-draft-sync-status-badge:label').clipped).toBe(width < 560);
+    expect(layout.rect('frame').height).toBeLessThanOrEqual(40);
   });
 });
 
