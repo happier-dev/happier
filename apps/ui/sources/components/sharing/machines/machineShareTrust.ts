@@ -29,9 +29,8 @@ export function describeMachineShareTrust(
     return placement === 'daemon' ? {
         lead: recipient ? t('machines.sharing.recipientTrustLead', { machine })
             : [t('machines.sharing.fallback.ownerLead', { machine }), ...(hostsHome ? [t('machines.sharing.fallback.ownerHome')] : [])].join(' '),
-        detail: recipient
-            ? `${t('machines.sharing.fallback.lead', { machine })} ${t('machines.sharing.fallback.detail', { machine })}`
-            : t('machines.sharing.fallback.detail', { machine }),
+        // Only the owner chooses whom to share it with, so only they read that advice.
+        detail: t(recipient ? 'machines.sharing.fallback.lead' : 'machines.sharing.fallback.detail', { machine }),
     } : {
         lead: t(recipient ? 'machines.sharing.recipientTrustLead' : 'machines.sharing.trustedOsLead', { machine }),
         detail: t('machines.sharing.trustedOsDetail', { machine }),

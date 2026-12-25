@@ -64,6 +64,8 @@ describe('describeMachineShareTrust', () => {
       // The person it is shared with is never addressed as the one who adds people.
       const recipient = describeMachineShareTrust(presented.separateUsers.placement, true, 'Lima', presented.isolation);
       expect.soft(`${recipient.lead} ${recipient.detail}`).not.toContain(ownerLead);
+      // Nor do they read the owner's advice on whom to share it with.
+      expect.soft(`${recipient.lead} ${recipient.detail}`).not.toContain(t('machines.sharing.fallback.detail', { machine: 'Lima' }));
     }
   });
 });
