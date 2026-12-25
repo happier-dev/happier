@@ -980,7 +980,7 @@
   "plansCopy.PLANS_COPY.iSelfHostCanI": "セルフホストしていますが、Supporter Packを購入できますか？",
   "plansCopy.PLANS_COPY.inYourListUnderExternal": "一覧の「外部」に表示",
   "plansCopy.PLANS_COPY.included": "{count}台込み",
-  "plansCopy.PLANS_COPY.includedVoice": "プランには毎月の音声分数が含まれます。音声入力は半分の消費率でカウントされます。",
+  "plansCopy.PLANS_COPY.includedVoice": "Happierに話しかけ、画面を見せ、アプリの操作も任せられます。プランには毎月の音声分数が含まれます。音声入力は半分の消費率でカウントされます。",
   "plansCopy.PLANS_COPY.installHappier": "Happierをインストール",
   "plansCopy.PLANS_COPY.longerHistory": "より長い履歴保存",
   "plansCopy.PLANS_COPY.managedOnProvider": "ご自身のプロバイダーアカウント上で管理",

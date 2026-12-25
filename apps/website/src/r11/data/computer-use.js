@@ -795,6 +795,7 @@ export default {
             '<span><strong>Reads controls by name.</strong> Buttons, menus, and fields, not pixel guesses.</span>',
             '<span><strong>Two native drivers.</strong> Pick screen-first or control-first per machine.</span>',
           ],
+          link: { href: '/features/voice-control', label: 'Or just say it: voice control →' },
           pic: {
             ...COMPUTER_HC,
             crop: [960,  160,  1440,  860],

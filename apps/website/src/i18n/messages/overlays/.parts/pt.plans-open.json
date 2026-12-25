@@ -129,7 +129,7 @@
   "plansCopy.PLANS_COPY.companyPassNote": "Para uma empresa ou um servidor auto-hospedado para uma equipe: o Company / Self-Hosted Server Supporter Pass, {price} em pagamento único.",
   "plansCopy.PLANS_COPY.proAnalytics": "{events} eventos por mês ({retention} de retenção) no {plan}.",
   "plansCopy.PLANS_COPY.teamAnalytics": "{events} eventos por mês ({retention} de retenção) no {plan}, ou {pooled} eventos compartilhados no Team.",
-  "plansCopy.PLANS_COPY.includedVoice": "Seu plano inclui minutos de voz todo mês. O ditado conta pela metade.",
+  "plansCopy.PLANS_COPY.includedVoice": "Fale com o Happier, mostre sua tela ou deixe que ele trabalhe nos seus apps. Seu plano inclui minutos de voz todo mês. O ditado conta pela metade.",
   "plansCopy.PLANS_COPY.extraServerDescription": "Gerenciamento e monitoramento para um servidor adicional na sua conta de provedor, além dos {servers} incluídos no {plan}. Suas máquinas conectadas nunca contam.",
   "plansCopy.PLANS_COPY.backupVaultDescription": "Faça backup dos dados elegíveis em um cofre externo criptografado com material de recuperação sob seu controle. O Happier não consegue lê-lo.",
   "plansCopy.PLANS_COPY.recoveryKeys": "Recuperação e chaves",

@@ -1644,7 +1644,7 @@ export default {
       id: 'capture',
       eyebrow: 'Show, don’t describe',
       title: 'Show your agent the screen, not a paragraph about it.',
-      lede: 'Capture a window with secrets blurred, or record the bug with the frames that explain it, and send it straight into a session.',
+      lede: 'Capture a window with secrets blurred, or record the bug with the frames that explain it, and send it straight into a session. Rather talk? <a href="/features/voice-control">Hold a key and let Voice look at it with you</a>.',
       html: showcaseHTML(),
       mount: mountShowcase,
     },

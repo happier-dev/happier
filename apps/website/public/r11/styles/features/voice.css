@@ -284,52 +284,17 @@
 .ed .vag__more { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; margin: 18px 0 0; }
 .ed .vpipe__plans span { font-size: 14px; color: var(--fg-3); }
 
-/* ── Screen context (#screen-aware): the Workflow editor, its selected step, and the Voice Island ──────────────────── */
-.vsa__stage { display: grid; gap: 16px; padding: clamp(18px, 3vw, 44px); }
-.vsa__top { position: relative; z-index: 1; display: flex; justify-content: center; }
-.vsa__win { position: relative; z-index: 1; min-height: 420px; }
-.vsa__main { position: relative; }
-.vsa__main .aui-head__mark { background: none; }
-.vsa__flow { display: grid; gap: 22px; justify-items: center; padding: 18px 20px 104px; }
-.vsa__node { position: relative; display: flex; align-items: center; gap: 12px; width: min(100%, 320px); padding: 12px 14px; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--aui-hair); }
-.vsa__node + .vsa__node::before { content: ""; position: absolute; left: 50%; top: -22px; height: 22px; width: 1px; background: var(--aui-hair); }
-.vsa__node[data-on] { box-shadow: inset 0 0 0 1.5px var(--fg); }
-.vsa__node span { display: grid; min-width: 0; }
-.vsa__node b { font-size: 14px; font-weight: 600; }
-.vsa__node small { overflow: hidden; font-size: 12px; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
-.vsa__side { gap: 10px; padding: 14px 16px 18px; width: clamp(280px, 40%, 380px); }
-.vsa__tabs { display: flex; gap: 4px; font-size: 13px; color: var(--fg-3); }
-.vsa__tabs span { padding: 4px 10px; border-radius: 8px; }
-.vsa__tabs span[data-on] { color: var(--fg); background: var(--aui-fill); font-weight: 500; }
-.aui .vsa__h { margin-top: 6px; font-size: 15px; font-weight: 600; }
-.aui .vsa__lbl { margin-top: 4px; font-size: 12px; font-weight: 500; color: var(--fg-3); }
-.vsa__prompt p { padding: 11px 13px; border-radius: 12px; font-size: 13.5px; line-height: 1.5; text-wrap: pretty; box-shadow: inset 0 0 0 1px var(--aui-hair); }
-.vsa__edit { font-size: 12.5px; color: var(--fg-3); }
-.vsa__edit > span { display: flex; align-items: center; gap: 6px; min-height: 28px; }
-.vsa__edit .aui-btn { margin-left: auto; }
-.vsa__ret li { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 10px; font-size: 13px; box-shadow: inset 0 0 0 1px var(--aui-hair); }
-.vsa__ret small { font-size: 12px; color: var(--fg-3); }
-/* Before / After: both states share each slot (.ed-reserve), the other one hidden, so the window never changes size. */
-.vsa [data-vsa-only] { transition: opacity .2s var(--ease-out); }
-.vsa[data-state="before"] [data-vsa-only="after"], .vsa[data-state="after"] [data-vsa-only="before"] { visibility: hidden; opacity: 0; }
-.vsa[data-state="after"] .vsa__prompt p[data-vsa-only="after"] { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--live) 55%, transparent); }
-.vsa__island { position: absolute; z-index: 2; left: 16px; bottom: 16px; width: min(400px, calc(60% - 32px)); }
-.vsa__is { display: flex; align-items: center; gap: 10px; padding: 10px 14px 10px 12px; border-radius: 20px; background: var(--aui-menu); box-shadow: var(--aui-menu-sh); }
-.vsa__is .vtw__is-t > span { white-space: normal; text-wrap: pretty; line-height: 1.4; }
-.vsa__pts { margin-top: clamp(28px, 3vw, 44px); }
-.ed .vsa__pts + .vag__more { margin-top: clamp(20px, 2.4vw, 28px); }
 @media (prefers-reduced-motion: reduce) {
-  .vag__scene, .vsa [data-vsa-only] { transition: none; }
+  .vag__scene { transition: none; }
 }
 
 @media (max-width: 900px) {
   .vag__stage { grid-template-columns: minmax(0, 1fr); }
 }
 /* Phones: one column. #voice-agent's steps become one row of three short tabs over the window, and the chosen step's
-   words sit under it in a slot that reserves the longest. #screen-aware keeps the selected step's pane and the Island
-   (the step column steps aside) with Before / After below it. */
+   words sit under it in a slot that reserves the longest. */
 @media (max-width: 720px) {
-  .vag__stage, .vsa__stage { padding: 12px; gap: 12px; }
+  .vag__stage { padding: 12px; gap: 12px; }
   .ed--voice .vag__pick { padding: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; border: 0; }
   .vag__rail { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .vag__rail > li + li::before { display: none; }
@@ -341,13 +306,6 @@
   .vag__feed .aui-feed__in { gap: 10px; }
   .vag__why { position: relative; z-index: 1; display: grid; margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
   .vag__why b { font-weight: 500; color: var(--fg); }
-  .vsa__top { order: 2; }
-  .vsa__win { min-height: 0; flex-direction: column; }
-  .vsa__main .aui-head { padding-bottom: 4px; }
-  .vsa__flow { display: none; }
-  .vsa__side { width: auto; border-left: 0; background: none; padding: 4px 14px 12px; }
-  .vsa__tabs { display: none; }
-  .vsa__island { position: relative; left: auto; bottom: auto; width: auto; margin: 0 10px 10px; }
 }
 /* Phones: the window keeps one height for all three scenes and older turns slide under its top edge, as in the app. */
 @media (max-width: 720px) {

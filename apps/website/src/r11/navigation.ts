@@ -140,6 +140,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
             { slug: 'desktop', href: '/features/desktop', icon: 'apps', label: 'Desktop notch & tray', hint: 'Notch HUD, menu bar & capture' },
             { slug: 'mobile', href: '/features/mobile', icon: 'phone', label: 'Mobile & tablet', hint: 'iPhone, iPad & Android apps' },
             { slug: 'voice', href: '/features/voice', icon: 'voice', label: 'Voice', hint: 'Talk it through, hands free' },
+            { slug: 'voice-control', href: '/features/voice-control', icon: 'target', label: 'Voice control', hint: 'It sees, shows you how & does it' },
             { slug: 'browser', href: '/features/browser', icon: 'browser', label: 'Browser preview', hint: 'Watch it test the page it built' },
             { slug: 'terminal', href: '/features/terminal', icon: 'terminal', label: 'Terminal', hint: 'Tabs, splits and phone D-pad' },
             { slug: 'files', href: '/features/files', icon: 'file', label: 'Files and editor', hint: 'Read, edit, diff and commit' },

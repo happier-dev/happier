@@ -129,7 +129,7 @@
   "plansCopy.PLANS_COPY.companyPassNote": "Dla firmy lub serwera self-hosted utrzymywanego dla zespołu: jednorazowy Company / Self-Hosted Server Supporter Pass za {price}.",
   "plansCopy.PLANS_COPY.proAnalytics": "{events} zdarzeń miesięcznie ({retention} przechowywania) w planie {plan}.",
   "plansCopy.PLANS_COPY.teamAnalytics": "{events} zdarzeń miesięcznie ({retention} przechowywania) w planie {plan} lub {pooled} wspólnych zdarzeń w Team.",
-  "plansCopy.PLANS_COPY.includedVoice": "Twój plan zawiera co miesiąc minuty głosowe. Dyktowanie liczy się w połowie stawki.",
+  "plansCopy.PLANS_COPY.includedVoice": "Rozmawiaj z Happier, pokaż mu ekran albo pozwól mu pracować w Twoich aplikacjach. Twój plan zawiera co miesiąc minuty głosowe. Dyktowanie liczy się w połowie stawki.",
   "plansCopy.PLANS_COPY.extraServerDescription": "Zarządzanie i monitoring dodatkowego serwera na Twoim koncie dostawcy, ponad {servers} zawarte w {plan}. Twoje podłączone maszyny nigdy się nie wliczają.",
   "plansCopy.PLANS_COPY.backupVaultDescription": "Twórz kopie zapasowe kwalifikujących się danych w szyfrowanym zewnętrznym skarbcu z materiałem odzyskiwania w Twoich rękach. Happier nie może go odczytać.",
   "plansCopy.PLANS_COPY.recoveryKeys": "Odzyskiwanie i klucze",

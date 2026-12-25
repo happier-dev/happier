@@ -1,12 +1,9 @@
 // Round 11 · Voice. Copy: locked Neon Copy Sheet r11/copy/voice.md VERBATIM.
-// Composition: centered hero with desktop + phone Voice Island → 12-mark 48px dotted ecosystem wall (#ecosystem)
-// → the voice agent as a colleague across sessions (#voice-agent) → Dictation vs a Voice conversation (#two-ways)
-// → 21-row full feature index (#capabilities) → three ways to run the voice engine (#pipeline: Happier Voice, your own pipeline, realtime providers)
-// → across your sessions (#across-sessions) → screen context and acting in place (#screen-aware)
-// → 4 alternating 50/50 unclipped spotlights (#steering, #brief-me, #transcripts, #setup-recovery)
-// → interactive 6-stop spoken-turn loop (#hands-free-loop) → 6-tab daily Voice controls & privacy showcase (#voice-tools)
-// → 12-tile Everything else grid (#everything-else) → 4-row Under the hood ledger (#under-the-hood)
-// → 12-question FAQ (#faq) → close (#waitlist).
+// Composition: hero (desktop with the Voice Island) → talk, show, let it do it (#talk-show-do) → the voice agent across
+// sessions (#voice-agent) → Dictation vs a Voice conversation (#two-ways) → the engines wall and the three ways to run them
+// (#ecosystem, #pipeline) → #across-sessions → 4 spotlights (#steering, #brief-me, #transcripts, #setup-recovery) → daily
+// controls (#voice-tools) → #everything-else → #under-the-hood → FAQ → close.
+// Seeing and using the screen belongs to /features/voice-control: this page opens the door and links.
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme, reduced } from '../engines/runtime.ts';
 import { head as auiHead, icon as auiIcon, mark as auiMark, you as auiYou, say as auiSay, spin as auiSpin } from '../engines/aui.js';
@@ -29,8 +26,9 @@ const SETTINGS_PRIVACY = { r11: 'voice/settings-privacy', size: [2880, 4360] };
 
 // Clean crops keeping zero left-rail PII ("leero...") and zero purple "new" pills in frame
 const CROP_HERO_ISLAND = [680, 96, 2172, 1744];
-const CROP_HERO_ISLAND_NARROW = [680, 96, 2172, 1546];
+const CROP_HERO_ISLAND_NARROW = [2130, 180, 710, 690];
 const CROP_SPOT_ISLAND = [2160, 210, 600, 620];
+const CROP_RANGE_TALK = [1010, 130, 1240, 930];
 const CROP_BRIEF_ME = [990, 110, 1560, 1340];
 const CROP_TRANSCRIPT = [990, 180, 1460, 1110];
 const CROP_NEEDS_YOU = [2110, 155, 690, 660];
@@ -639,87 +637,6 @@ function mountVoiceAgent(sec) {
   new MutationObserver(() => paintAll(root)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 }
 
-/* ── Screen context (#screen-aware): Voice reads what the open Happier screen publishes and runs that screen's command ──
-   Facts (atlas §3.3): with Current UI context On demand or Automatic, Voice reads the route, record and selection the
-   screen publishes (never pixels, never other apps); the Workflow editor exposes draft Actions, which follow the normal
-   approval rules and the editor's Undo. Drawn from the Flow editor capture (r11/media/workflows/flow-F2-edit): the step
-   column, the selected step's Step pane with its Prompt, and the floating Voice Island. Before / After edit only. */
-const SA_BEFORE = 'Review the changes and leave comments.';
-const SA_AFTER = 'Review only the files this branch changed. Flag security issues, data loss and missing tests, then return Approve or Request changes with one line per finding.';
-const SA_STATES = {
-  before: { state: 'Listening', time: '0:06', line: '“Tighten the instruction on this step.”' },
-  after: { state: 'Speaking', time: '0:14', line: '“Done. The Review step now checks changed files for security, data loss and missing tests.”' },
-};
-const saNode = (g, title, sub, on) =>
-  `<li class="vsa__node"${on ? ' data-on' : ''}>${auiMark(g, 16)}<span><b>${title}</b><small>${sub}</small></span></li>`;
-
-const screenAwareHTML = () => `<div class="vsa" data-vsa data-state="before">
-  <div class="ed-plate vsa__stage" data-palette="lagoon" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
-    <div class="vsa__top">
-      <div class="seg" role="radiogroup" aria-label="Show the step before or after Voice edits it">
-        <button type="button" role="radio" aria-checked="true" tabindex="0" data-vsa-s="before">Before</button>
-        <button type="button" role="radio" aria-checked="false" tabindex="-1" data-vsa-s="after">After edit</button>
-      </div>
-    </div>
-    <figure class="aui aui--split vsa__win" aria-label="The Workflow editor with a step selected and Voice open">
-      <div class="aui__main vsa__main">
-        ${auiHead({ mark: 'workflow', title: 'Prepare a release', sub: 'Checks the branch, fixes what fails, reviews, then drafts the notes' })}
-        <ol class="vsa__flow">
-          ${saNode('claude', 'Check the build', 'Claude · returns Passed, Failures')}
-          ${saNode('claude', 'Fix the failures', 'Claude')}
-          ${saNode('codex', 'Review the changes', 'Codex · returns Verdict', true)}
-        </ol>
-      </div>
-      <div class="aui__side vsa__side">
-        <p class="vsa__tabs"><span data-on>Step</span><span>Settings</span><span>Result</span></p>
-        <p class="vsa__h">Review the changes</p>
-        <p class="vsa__lbl">Prompt</p>
-        <div class="vsa__prompt ed-reserve"><p data-vsa-only="before">${SA_BEFORE}</p><p data-vsa-only="after">${SA_AFTER}</p></div>
-        <p class="vsa__edit ed-reserve"><span data-vsa-only="before">${auiIcon('eye', 14)}<span>Selected step shared with Voice</span></span><span data-vsa-only="after">${auiIcon('pencil', 14)}<span>Edited by Voice</span><span class="aui-btn aui-btn--text">Undo</span></span></p>
-        <p class="vsa__lbl">Returns</p>
-        <ul class="vsa__ret"><li><span>Verdict</span><small>Approve or Request changes</small></li></ul>
-      </div>
-      <div class="vsa__island ed-reserve" aria-live="polite">${Object.entries(SA_STATES).map(([k, s]) => `
-        <div class="vsa__is" data-vsa-only="${k}">${vmark(24)}<span class="vtw__is-t"><b>${s.state}<small>${s.time}</small></b><span>${s.line}</span></span></div>`).join('')}
-      </div>
-    </figure>
-  </div>
-</div>`;
-
-function mountScreenAware(sec) {
-  const root = sec.querySelector('[data-vsa]');
-  if (!root) return;
-  const btns = [...root.querySelectorAll('[data-vsa-s]')];
-  const set = (s, focus) => {
-    root.dataset.state = s;
-    btns.forEach((b) => {
-      const on = b.dataset.vsaS === s;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-      if (on && focus) b.focus({ preventScroll: true });
-    });
-  };
-  btns.forEach((b) => b.addEventListener('click', () => set(b.dataset.vsaS)));
-  root.querySelector('.seg').addEventListener('keydown', (e) => {
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
-    e.preventDefault();
-    set(root.dataset.state === 'before' ? 'after' : 'before', true);
-  });
-  paintAll(root);
-  new MutationObserver(() => paintAll(root)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-}
-
-const SCREEN_POINTS = [
-  { icon: 'capture', title: 'Knows the Happier screen in front of you', text: 'Turn Current UI context to On demand or Automatic in Voice settings. Voice then reads the page, record and selection you have open in Happier, as text. Other apps stay out of it until you share one.' },
-  { icon: 'workflow', title: 'Act where you are working', text: 'Supported screens—Design Studio, the Workflow editor, text Artifacts, and scheduled Social posts—expose their own commands, such as revising a selected layer or workflow step. Every command follows your normal Action approval rules and editor Undo.' },
-  { icon: 'target', title: 'Stay pinned when you browse', text: 'Start Voice from a specific session and it stays bound to that task even while you open another page, until you ask it to switch.' },
-  { icon: 'browser', title: 'Show it a tab or a window', text: 'Share one browser tab, window or display and ask about it. Point, draw and blur on the picture before Voice sees it, and stop sharing whenever you like.' },
-  { icon: 'pointer', title: 'Let it do the clicking', text: 'With See and use, Voice fills in forms and works in what you shared. It reads the details back and asks before it sends anything. Say “stop” or take over at any moment.' },
-  { icon: 'clock', title: 'Record it, or have it keep watch', text: 'Record the shared window and send the clip to a session with your question. Or say “tell me when this changes”, about part of the picture, a Run or a session.' },
-];
-const screenPointsHTML = () => `<ul class="ed-bn vsa__pts" style="--n:3" data-quiet>${SCREEN_POINTS.map((p) => `<li class="ed-bn__item"><div class="ed-bn__head">${dotIcon(p.icon, 22)}<h3>${p.title}</h3></div><p>${p.text}</p></li>`).join('')}</ul>
-  <p class="vag__more">${moreLink('/features/sessions', 'See Side Chat across screens')}${moreLink('/features/design', 'Edit a canvas in Design')}</p>`;
-
 /* ── Under the Hood code proof panels ─────────────────────────────────────────────────────────────────────────────────── */
 const ACTIONS_CODE = {
   title: 'Start voice from the command line',
@@ -778,34 +695,24 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Talk through the work with an agent that knows your sessions',
-    lede: 'Dictate a prompt or start a voice conversation using your configured setup. Voice tells you when a session you follow needs you, reads the context available from the active Happier screen, and acts under your normal approvals.',
+    title: 'Talk to it. Show&nbsp;it. Let&nbsp;it&nbsp;do&nbsp;it.',
+    lede: 'Voice knows your sessions and the page you have open. It tells you what needs you, answers out loud, shows you where to click, and does it for you when you say so.',
     desk: { ...ISLAND, crop: CROP_HERO_ISLAND, alt: 'Happier desktop session with the floating Voice Island active in the top right, showing live spoken status and the Daybreak dot mark.' },
-    // Phones: the same desktop moment, cut just below the floating Island, so the Companion and the Island both stay in view.
-    narrow: { ...ISLAND, crop: CROP_HERO_ISLAND_NARROW, alt: 'Happier desktop session: the Companion speaking in the side panel and the floating Voice Island in the bottom right.' },
+    // Phones: the same moment, cut to the Companion's Voice section, so the call can be read.
+    narrow: { ...ISLAND, crop: CROP_HERO_ISLAND_NARROW, alt: 'The Voice section of the Companion: Speaking, your question, the spoken answer, and Mute, Interrupt and End.' },
     cap: 'A live Voice conversation in the Companion and floating Island while coding sessions keep running.',
     disc: '0.5,0.12,1.15',
   },
 
   sections: [
     {
-      type: 'ecosystem',
-      style: 'wall',
-      id: 'ecosystem',
-      label: 'Mix cloud realtime voice, local neural speech packs, or your own speech server',
+      type: 'extras',
+      id: 'talk-show-do',
+      title: 'Three ways it helps, one conversation',
       items: [
-        { icon: 'voice', label: 'ElevenLabs' },
-        { mark: 'openai', label: 'OpenAI' },
-        { mark: 'grok', label: 'xAI Grok' },
-        { icon: 'pulse', label: 'Kokoro TTS' },
-        { icon: 'cube', label: 'Sherpa ONNX' },
-        { icon: 'cloud', label: 'Google Speech' },
-        { mark: 'claude', label: 'Claude Code' },
-        { mark: 'codex', label: 'Codex' },
-        { mark: 'antigravity', label: 'Antigravity' },
-        { mark: 'opencode', label: 'OpenCode' },
-        { icon: 'server', label: 'Local Server' },
-        { icon: 'phone', label: 'Device Speech' },
+        { href: '#voice-agent', title: 'Talk to it', text: '“What needs me?” Hear what’s waiting, think out loud, and answer or steer any session without opening it.', pic: { ...BRIEF_ME, crop: CROP_RANGE_TALK, alt: '' } },
+        { href: '/features/voice-control#show-me', title: 'Show it something', text: '“Why is this red?” Share a tab, a window or your screen. It explains, and rings the button you need.', pic: { r11: 'voice/see-answer', size: [2880, 1800], crop: [1780, 640, 1060, 795], alt: '' } },
+        { href: '/features/voice-control', title: 'Let it do it', text: '“Write to Nora about the payout.” It clicks and types in your app while you watch, and asks before it sends.', pic: { r11: 'voice-control/steps', size: [2880, 1800], crop: [1230, 240, 1090, 817], alt: '' } },
       ],
     },
 
@@ -830,33 +737,23 @@ export default {
     },
 
     {
-      type: 'gets',
-      id: 'capabilities',
-      eyebrow: 'Everything in Voice',
-      title: 'Dictate, listen, and steer your agents by voice',
-      lede: 'Click any capability to jump straight to how it works.',
+      type: 'ecosystem',
+      style: 'wall',
+      id: 'ecosystem',
+      label: 'Mix cloud realtime voice, local neural speech packs, or your own speech server',
       items: [
-        { icon: 'voice', title: 'Dictation in every composer', text: 'Dictate editable text into any prompt, even with Voice conversations off. It never sends on its own.', href: '#two-ways' },
-        { icon: 'pulse', title: 'Live preview &amp; failed-recording Retry', text: 'See words stream in as you speak, or retry a failed recording without repeating yourself.', href: '#voice-tools' },
-        { icon: 'bell', title: 'Read aloud &amp; Say this now', text: 'Listen to any reply with zero microphone permission, or speak notifications aloud via Say this now.', href: '#voice-tools' },
-        { icon: 'cloud', title: 'Happier Voice', text: 'Let Happier run the voice engine for you: nothing to install, no keys, included with Pro and paid Team plans.', href: '#pipeline' },
-        { icon: 'rocket', title: 'OpenAI Realtime, ElevenLabs, xAI &amp; Codex Live', text: 'Bring a realtime provider that runs the whole speech-to-speech loop with your own key.', href: '#pipeline' },
-        { icon: 'cube', title: 'Local neural speech packs', text: 'On-device &amp; daemon Kokoro TTS, streaming Zipformer STT, and 25-language batch Parakeet v3.', href: '#pipeline' },
-        { icon: 'server', title: 'Self-hosted &amp; Google speech', text: 'Connect Whisper.cpp, Faster-Whisper, or Piper via OpenAI-compatible endpoints, plus Google Gemini STT and Cloud TTS.', href: '#pipeline' },
-        { icon: 'apps', title: 'Top bar, Island, Orb &amp; Companion', text: 'Switch presence views or drag the floating Island without dropping your live audio call.', href: '#steering' },
-        { icon: 'target', title: 'Mute, Interrupt, End &amp; Hold to talk', text: 'Separate controls with ⌥⌘V toggle, interrupt mid-sentence, and Hold to talk in Manual WebRTC mode.', href: '#steering' },
-        { icon: 'chat', title: 'Decoupled languages &amp; Greetings', text: 'Pick I speak, Reply in, and Voice separately, plus Off, Right away, or After I speak greetings.', href: '#steering' },
-        { icon: 'plan', title: 'Home Brief me', text: 'Ask "Brief me" for a prioritized spoken summary: Needs you first, then Failed, then Ready.', href: '#brief-me' },
-        { icon: 'check', title: 'Spoken approvals + tap fallback', text: 'Say "Yes, allow it" or "No, deny it", tap the request instead, or turn spoken approvals off mid-call.', href: '#across-sessions' },
-        { icon: 'sessions', title: 'Talk to all sessions or one', text: 'Start Voice for all your sessions, or from one session to talk about it. Switch the target by asking.', href: '#across-sessions' },
-        { icon: 'clock', title: 'Continue vs New conversation &amp; History', text: 'Continue your last Voice thread all week or start fresh; open any past Voice call as a normal Session.', href: '#transcripts' },
-        { icon: 'machines', title: 'Voice agent on your machine &amp; Teleport', text: 'Run the Voice agent on a machine you choose, Teleport it into a project, and pick whether transcripts are kept.', href: '#voice-tools' },
-        { icon: 'devices', title: 'Desktop-to-phone handoff', text: 'Pick up an active Voice conversation on your phone with best-effort sync retiring your desktop mic.', href: '#voice-tools' },
-        { icon: 'gauge', title: 'Guided setup &amp; Try it', text: 'Check Hear, Think, and Speak step by step and run an in-place Try it call before relying on it.', href: '#setup-recovery' },
-        { icon: 'capture', title: 'Include in Voice', text: 'Turn it on for any session you follow so Voice keeps it in context while you talk.', href: '#brief-me' },
-        { icon: 'pointer', title: 'Show it a tab or a window', text: 'Share a browser tab, window or display, mark what you mean, and let Voice look or work there with your yes.', href: '#screen-aware' },
-        { icon: 'lock', title: 'Paths and tool arguments stay private', text: 'File paths and tool arguments are never sent to a voice provider, and each provider shows where your voice goes.', href: '#voice-tools' },
-        { icon: 'terminal', title: 'Command Palette &amp; Voice Plugin SDK', text: 'Every Voice control is an Action you can trigger from the Command Palette, CLI, or plugins.', href: '#under-the-hood' },
+        { icon: 'voice', label: 'ElevenLabs' },
+        { mark: 'openai', label: 'OpenAI' },
+        { mark: 'grok', label: 'xAI Grok' },
+        { icon: 'pulse', label: 'Kokoro TTS' },
+        { icon: 'cube', label: 'Sherpa ONNX' },
+        { icon: 'cloud', label: 'Google Speech' },
+        { mark: 'claude', label: 'Claude Code' },
+        { mark: 'codex', label: 'Codex' },
+        { mark: 'antigravity', label: 'Antigravity' },
+        { mark: 'opencode', label: 'OpenCode' },
+        { icon: 'server', label: 'Local Server' },
+        { icon: 'phone', label: 'Device Speech' },
       ],
     },
 
@@ -881,16 +778,6 @@ export default {
     },
 
     {
-      type: 'custom',
-      id: 'screen-aware',
-      eyebrow: 'Screen context',
-      title: 'Sees what you show it, and can act there',
-      lede: 'Voice knows the Happier screen you have open, so you can ask about it or have it changed. Share a browser tab, window or display, and it can look at that too. Sharing depends on the build and on device permissions.',
-      html: `${screenAwareHTML()}${screenPointsHTML()}`,
-      mount: mountScreenAware,
-    },
-
-    {
       type: 'spotlights',
       id: 'spotlights',
       label: 'Voice highlights',
@@ -899,7 +786,7 @@ export default {
           id: 'steering',
           eyebrow: 'Presence & live controls',
           title: 'Keep talking while you work, from the top bar, an Island or the Companion',
-          text: 'Show live Voice in the Top bar, a floating Island or the Orb, and open its section in the Companion, without dropping the call. The Voice mark moves only when your microphone hears you and stays still in silence. Mute, Interrupt and End are separate buttons, and ⌥⌘V starts or ends Voice.',
+          text: 'Show live Voice in the Top bar, a floating Island or the Orb, and open its section in the Companion, without dropping the call. The Voice mark moves only when your microphone hears you and stays still in silence. It notices when you stop talking and filters out background noise. Mute, Interrupt and End are separate buttons, and ⌥⌘V starts or ends Voice.',
           points: [
             '<strong>Decoupled language controls.</strong> Set I speak, Reply in, and output Voice independently, and choose Off, Right away, or After I speak greetings.',
             '<strong>Clean turn boundaries.</strong> Tap Send while muted to submit deliberately, or End to discard unsubmitted speech. Turn on Hold to talk to speak one turn while you hold the Voice mark (with OpenAI Realtime in Manual mode).',
@@ -953,71 +840,6 @@ export default {
     },
 
     {
-      type: 'loop',
-      id: 'hands-free-loop',
-      eyebrow: 'Hands-free steering',
-      title: 'From a spoken sentence to a verified approval and reply',
-      lede: 'Every spoken decision follows the exact same permission boundaries as tapping the app.',
-      gateLabel: 'Spoken approval (opt-out anytime)',
-      stops: [
-        {
-          id: 'speak',
-          label: 'Speak',
-          pic: { ...ISLAND, crop: CROP_SPOT_ISLAND, alt: 'The Voice companion speaking: you asked where the relay retry is, and it answers that Codex finished the backoff and two of five relay tests pass, with Mute, Interrupt and End.' },
-          icon: 'voice',
-          title: 'Speak',
-          text: 'Press ⌥⌘V or tap the Voice mark, then just talk. Voice notices when you stop and filters background noise.',
-        },
-        {
-          id: 'hear',
-          label: 'Hear',
-          pic: { ...SETTINGS_PIPELINE, crop: [900, 130, 1740, 820], alt: 'Voice conversations settings, Local voice: Hear with a Whisper endpoint on devbox, Think with Claude Code as the Voice agent, Speak with Kokoro, which asks to install its voice model first.' },
-          icon: 'pulse',
-          title: 'Hear',
-          text: 'Local speech models, a realtime cloud service, or your own speech server turns speech into text.',
-        },
-        {
-          id: 'think',
-          label: 'Think',
-          pic: { ...BRIEF_ME, crop: CROP_BRIEF_ME, alt: 'Welcome back: since 09:12, one session needs you (Review #2481 wants to run yarn test:e2e, read aloud, say yes or no or tap), one Run failed and two are ready.' },
-          icon: 'agent',
-          marks: [
-            { mark: 'claude', label: 'Claude Code' },
-            { mark: 'codex', label: 'Codex' },
-            { mark: 'antigravity', label: 'Antigravity' },
-          ],
-          title: 'Think',
-          text: 'Your Voice agent checks your sessions, and the ones you included in Voice, on the machine it runs on.',
-        },
-        {
-          id: 'decide',
-          label: 'Decide',
-          icon: 'lock',
-          gateDefault: true,
-          title: 'Decide (Spoken approval or tap)',
-          text: 'Say "Yes, allow it" or "No, deny it", or tap the approval card directly. (Codex Live reads requests aloud and stays tap-only.)',
-          pic: { ...NEEDS_YOU, crop: CROP_NEEDS_YOU, alt: 'Needs you spoken approval prompt with tap fallback.' },
-        },
-        {
-          id: 'act',
-          label: 'Act',
-          pic: { ...TRANSCRIPT, crop: CROP_TRANSCRIPT, alt: 'A Voice transcript: Voice asked Codex in Relay retry with backoff to run the relay tests again, then told you Claude needs a tap to run yarn test:e2e for Review #2481.' },
-          icon: 'terminal',
-          title: 'Act',
-          text: 'Runs the session, review, workflow, or discussion Action under your permission profile.',
-        },
-        {
-          id: 'reply',
-          label: 'Speak back & hand off',
-          icon: 'devices',
-          title: 'Speak back & hand off',
-          text: 'Streams Kokoro or cloud TTS with instant interruption, and lets you continue the conversation on your phone.',
-          pic: { ...CONTINUE_PHONE, crop: CROP_CONTINUE_PHONE, alt: 'Voice conversation continued on iPhone with live spoken replies.' },
-        },
-      ],
-    },
-
-    {
       type: 'tabs',
       id: 'voice-tools',
       eyebrow: 'Built for real workflows',
@@ -1066,7 +888,7 @@ export default {
           label: 'UI context',
           icon: 'capture',
           title: 'Current UI context',
-          text: 'Set Current UI context to Off, On demand, or Automatic. Voice reads the structured context and scoped commands published by the active Happier screen, such as Design, Workflows, Artifacts, or Social. It never includes other apps; those you share one at a time.',
+          text: 'Set Current UI context to Off, On demand, or Automatic. Voice reads the page you have open in Happier as text, such as a Workflow, a Design or an Artifact, <a href="/features/voice-control#in-happier">and can change it for you</a>. It never includes other apps; those you share one at a time.',
           pic: { ...SETTINGS_PIPELINE, crop: CROP_PIPELINE, alt: 'Voice conversations settings showing Hear, Think, and Speak pipeline and provider selection.' },
           cap: 'Choose whether voice can see the Happier window: off, on demand, or automatic.',
         },
@@ -1197,7 +1019,7 @@ export default {
         ],
         [
           'Does Happier support Whisper or my own self-hosted speech server?',
-          'Yes. Point Local voice\'s OpenAI-compatible speech-to-text and text-to-speech endpoints at Whisper.cpp, Faster-Whisper, Piper, Speaches, or any compatible server. Built-in neural packs are Kokoro TTS, streaming Sherpa Zipformer STT, and 25-language batch Parakeet v3.',
+          'Yes. Point Local voice\'s OpenAI-compatible speech-to-text and text-to-speech endpoints at Whisper.cpp, Faster-Whisper, Piper, Speaches, or any compatible server. Google Gemini transcription and Google Cloud voices work with your own key. Built-in neural packs are Kokoro TTS, streaming Sherpa Zipformer STT, and 25-language batch Parakeet v3.',
         ],
         [
           'Can I summon Voice without opening a coding Session?',
@@ -1205,7 +1027,7 @@ export default {
         ],
         [
           'Can Voice see what is on my screen?',
-          'Choose a browser tab, window or display for Voice to see, mark it together, and ask Voice to guide you or watch for a condition—or attach and record an explicitly selected capture. Separate permission lets Voice operate the chosen surface, where you inspect the intended action, approve, pause, take over or hand back. Core Voice ships in the MIT build; screen guidance and computer control are included in builds with the separate source-available visual feature.',
+          'Yes, when you share it. Pick a browser tab, a window or the whole display, and Voice can explain it, show you where to click, or do it for you while you watch. Nothing is shared by itself. <a href="/features/voice-control">More on voice control</a>.',
         ],
         [
           'How does Voice decide which machine runs my Voice agent?',

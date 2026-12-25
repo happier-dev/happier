@@ -1089,7 +1089,7 @@
   "plansCopy.PLANS_COPY.companyPassNote": "For a company, or a self-hosted server run for a team: the Company / Self-Hosted Server Supporter Pass, {price} once.",
   "plansCopy.PLANS_COPY.proAnalytics": "{events} events a month ({retention} retention) on {plan}.",
   "plansCopy.PLANS_COPY.teamAnalytics": "{events} events a month ({retention} retention) on {plan}, or {pooled} pooled events on Team.",
-  "plansCopy.PLANS_COPY.includedVoice": "Your plan includes voice minutes each month. Dictation counts at half rate.",
+  "plansCopy.PLANS_COPY.includedVoice": "Talk to it, show it your screen, or let it work in your apps. Your plan includes voice minutes each month. Dictation counts at half rate.",
   "plansCopy.PLANS_COPY.extraServerDescription": "Management and monitoring for an extra server on your provider account, beyond the {servers} in {plan}. Your connected machines never count.",
   "plansCopy.PLANS_COPY.backupVaultDescription": "Back up eligible data to an encrypted off-site vault with customer-held recovery material. Happier can’t read it.",
   "plansCopy.PLANS_COPY.recoveryKeys": "Recovery and keys",

@@ -1,0 +1,114 @@
+/* Voice control only. The hero: the Voice bar (your sentence and its steps) over your mail window. Every state
+   shares one grid cell and the unwritten words keep their place, so nothing resizes while it plays. */
+.ed--voice-control { --vc-me: #7fa2ff; --vc-on: #10141f; }
+:root[data-theme="light"] .ed--voice-control { --vc-me: #2f6bff; --vc-on: #fff; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .ed--voice-control { --vc-me: #2f6bff; --vc-on: #fff; } }
+.ed--voice-control .ed-hero__stage { display: grid; justify-items: center; width: 100%; }
+.vc { display: grid; justify-items: center; gap: 14px; width: min(100%, 720px); }
+.vc .aui { overflow: visible; }
+.vc-bar { z-index: 3; width: min(100%, 580px); border-radius: 20px !important; }
+.vc-ask { display: flex; align-items: center; gap: 11px; padding: 13px 18px 11px 15px !important; }
+.vc-ask canvas { flex: none; width: 24px; height: 24px; }
+.vc-ask b { font-size: 16px; font-weight: 500; line-height: 1.35; letter-spacing: -.01em; text-wrap: balance; }
+.vc-win { width: 100%; }
+.vc-top { display: flex; align-items: center; gap: 14px; padding: 12px 14px 12px 18px !important; }
+.vc-top b { flex: 1; font-size: 14px; font-weight: 600; }
+.vc-dots { display: flex; gap: 7px; }
+.vc-dots i { width: 11px; height: 11px; border-radius: 50%; background: var(--aui-fill-2); }
+.vc-send { padding: 8px 16px; border-radius: 9px; font-size: 13.5px; font-weight: 500; line-height: 1.2; color: var(--bg); background: var(--fg); transition: box-shadow .2s var(--ease-out); }
+.vc[data-state="ask"] .vc-send { box-shadow: 0 0 0 2px var(--aui-bg), 0 0 0 4px var(--vc-me); }
+.vc-f { display: flex; align-items: center; min-height: 42px; margin: 0 18px !important; border-top: 1px solid var(--aui-hair); font-size: 14.5px; }
+.vc-f small { flex: none; width: 74px; font-size: 13px; color: var(--fg-3); }
+.vc-f > span { flex: 1; min-width: 0; }
+.vc-chip { display: inline-block; padding: 3px 10px; border-radius: 8px; font-size: 14px; font-weight: 500; background: var(--aui-fill); transition: opacity .18s var(--ease-out); }
+.vc[data-blank~="to"] .vc-chip { opacity: 0; }
+.vc-body { margin: 0 18px !important; padding: 14px 0 26px !important; border-top: 1px solid var(--aui-hair); font-size: 14.5px; line-height: 1.55; white-space: pre-line; }
+.vc-rest { visibility: hidden; }
+.vc-caret { display: inline-block; width: 1.5px; height: 1.15em; margin-right: -1.5px; vertical-align: -.2em; background: var(--vc-me); }
+.vc:not([data-state="work"]) .vc-caret, .vc:is([data-blank~="subject"]) .vc-caret { opacity: 0; }
+/* The pointer rests beside the caret until the script measures its stops. */
+.vc-me { position: absolute; left: 356px; top: 201px; z-index: 2; display: flex; align-items: flex-start; pointer-events: none; transition: transform .56s cubic-bezier(.3, .8, .3, 1), opacity .2s; }
+.vc-me em { margin: 13px 0 0 -3px; padding: 3px 8px; border-radius: 7px; font-size: 12px; font-style: normal; font-weight: 500; line-height: 1.3; color: var(--vc-on); background: var(--vc-me); }
+.vc-me em span + span { display: none; }
+/* On Send the label turns inwards, so it stays inside the window. */
+.vc[data-state="ask"] .vc-me em { position: absolute; right: 100%; top: 0; margin: 13px 0 0; white-space: nowrap; }
+.vc[data-state="ask"] .vc-me em span { display: none; }
+.vc[data-state="ask"] .vc-me em span + span { display: inline; }
+.vc[data-state="end"] .vc-me { opacity: 0; }
+.vc-now { display: grid; border-top: 1px solid var(--aui-hair); }
+.vc-pane { grid-area: 1 / 1; display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 58px; padding: 9px 10px 9px 18px; transition: opacity .18s var(--ease-out); }
+.vc[data-state="work"] .vc-pane:not([data-vc-pane="work"]), .vc[data-state="ask"] .vc-pane:not([data-vc-pane="ask"]), .vc[data-state="end"] .vc-pane:not([data-vc-pane="end"]) { visibility: hidden; opacity: 0; }
+.vc-pane p { display: grid; gap: 2px; min-width: 0; }
+.vc-pane p:focus { outline: none; }
+.vc-pane p b { font-size: 14.5px; font-weight: 600; line-height: 1.35; }
+.vc-pane p small { font-size: 13px; line-height: 1.35; color: var(--fg-2); }
+.vc-steps { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13.5px; color: var(--fg-3); }
+.vc-steps li { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.vc-steps li small { font-size: inherit; }
+.vc-steps li i { display: grid; place-items: center; width: 13px; height: 13px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--line-2); }
+.vc-steps li svg { opacity: 0; }
+.vc-steps li[data-s="done"] { color: var(--fg-2); }
+.vc-steps li[data-s="done"] i { box-shadow: none; }
+.vc-steps li[data-s="done"] svg { opacity: 1; stroke-width: 2.4; }
+.vc-steps li[data-s="on"] { font-weight: 500; color: var(--fg); }
+.vc-steps li[data-s="on"] i { box-shadow: inset 0 0 0 4px var(--vc-me); }
+.vc-acts { display: flex; flex: none; gap: 8px; }
+.vc-b { position: relative; flex: none; min-height: 38px; padding: 0 15px; border: 0; border-radius: 11px; font: 500 13.5px/1 var(--sans); color: var(--fg); white-space: nowrap; background: var(--aui-fill-2); cursor: pointer; transition: transform .12s var(--ease-out); }
+.vc-b::after { content: ""; position: absolute; inset: -4px 0; }
+.vc-b--on { color: var(--bg); background: var(--fg); }
+.vc-b:active { transform: scale(.97); }
+.vc-b:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+
+/* The workflow step Voice changed (#changes-it). */
+.vsa__win { min-height: 400px; margin: 0; }
+.vsa__main { position: relative; }
+.vsa__main .aui-head__mark { background: none; }
+.vsa__flow { display: grid; gap: 18px; padding: 10px 16px 90px !important; }
+.vsa__node { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--aui-hair); }
+.vsa__node + .vsa__node::before { content: ""; position: absolute; left: 50%; top: -18px; height: 18px; width: 1px; background: var(--aui-hair); }
+.vsa__node[data-on] { box-shadow: inset 0 0 0 1.5px var(--fg); }
+.vsa__node span { display: grid; min-width: 0; }
+.vsa__node b { font-size: 13.5px; font-weight: 600; }
+.vsa__node small { font-size: 12px; color: var(--fg-3); }
+.vsa__side { gap: 8px; width: 48%; padding: 16px 16px 90px; }
+.aui .vsa__h { font-size: 15px; font-weight: 600; }
+.aui .vsa__lbl { font-size: 12px; font-weight: 500; color: var(--fg-3); }
+.vsa__prompt p { padding: 11px 13px; border-radius: 12px; font-size: 13.5px; line-height: 1.5; text-wrap: pretty; box-shadow: inset 0 0 0 1px var(--aui-hair); }
+.vsa__prompt del { color: var(--fg-3); }
+.vsa__edit { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--fg-2); }
+.vsa__edit b { margin-left: auto; font-weight: 500; color: var(--fg); }
+.vsa__said { position: absolute; left: 16px; right: 16px; bottom: 16px; display: flex; align-items: center; gap: 10px; padding: 12px 16px 12px 13px !important; border-radius: 16px; font-size: 14px; line-height: 1.4; background: var(--aui-menu); box-shadow: var(--aui-menu-sh); }
+.vsa__said canvas { flex: none; width: 22px; height: 22px; }
+
+@media (max-width: 720px) {
+  .ed--voice-control { --hero-band: 372px; }
+  .vc { gap: 10px; }
+  .vc-bar { border-radius: 16px !important; }
+  .vc-ask { gap: 9px; padding: 9px 12px 8px 10px !important; }
+  .vc-ask canvas { width: 22px !important; height: 22px !important; }
+  .vc-ask b { font-size: 14px; }
+  .vc-pane { gap: 8px; min-height: 52px; padding: 7px 7px 7px 12px; }
+  .vc-pane p b { font-size: 14px; }
+  .vc-pane p small { font-size: 12.5px; }
+  .vc-steps { flex-wrap: nowrap; gap: 7px; font-size: 12px; letter-spacing: -.01em; }
+  .vc-steps li { gap: 3px; }
+  .vc-steps li i { width: 12px; height: 12px; }
+  .vc-steps li small { display: none; }
+  .vc-b { min-height: 36px; padding: 0 11px; }
+  .vc-top { padding: 7px 8px 7px 12px !important; }
+  .vc-dots { display: none; }
+  .vc-send { padding: 7px 13px; }
+  .vc-f { min-height: 33px; margin: 0 12px !important; font-size: 13.5px; }
+  .vc-f small { width: 58px; font-size: 12.5px; }
+  .vc-chip { padding: 2px 8px; font-size: 13px; }
+  .vc-body { margin: 0 12px !important; padding: 8px 0 14px !important; font-size: 13px; line-height: 1.42; }
+  .vc-me { left: 252px; top: 162px; }
+  .vsa__win { min-height: 0; flex-direction: column; }
+  .vsa__main { display: none; }
+  .vsa__side { width: auto; padding: 14px 14px 84px; border-left: 0; background: none; }
+}
+/* The narrowest phones: Send already shows in the window below. */
+@media (max-width: 374px) { .vc-steps li:last-child { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .vc-me, .vc-pane, .vc-chip { transition: none; }
+}

@@ -924,7 +924,7 @@ export default {
         {
           id: 'mobile-voice',
           title: 'Talk the agent through a change while you walk.',
-          text: 'Start Voice in any session and steer it out loud. The Voice Island sits above the tab bar, so you can read along and hang up with one tap.',
+          text: 'Start Voice in any session and steer it out loud. The Voice Island sits above the tab bar, so you can read along and hang up with one tap. It can also <a href="/features/voice-control#phone">work on your computer at home</a> while you watch.',
           fact: '<a class="ed-quiet" href="/features/voice">More on voice <svg class="arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>',
           pic: { html: `<div role="img" aria-label="Happier Voice on a phone: the Voice Island shows Speaking 2:14 above the tab bar while Claude edits SettingsModal.tsx">${voicePhoneHTML()}</div>`, ar: deviceAr(PHONE_SC), w: 300 },
           cap: 'Voice on a phone.',

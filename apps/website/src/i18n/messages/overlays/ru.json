@@ -980,7 +980,7 @@
   "plansCopy.PLANS_COPY.iSelfHostCanI": "Я использую свой сервер. Могу ли я всё равно взять Supporter Pack?",
   "plansCopy.PLANS_COPY.inYourListUnderExternal": "В списке в разделе «Внешние»",
   "plansCopy.PLANS_COPY.included": "включено {count}",
-  "plansCopy.PLANS_COPY.includedVoice": "Ваш тариф включает голосовые минуты каждый месяц. Диктовка расходуется в половинном объёме.",
+  "plansCopy.PLANS_COPY.includedVoice": "Говорите с Happier, покажите ему экран или дайте поработать в ваших приложениях. Ваш тариф включает голосовые минуты каждый месяц. Диктовка расходуется в половинном объёме.",
   "plansCopy.PLANS_COPY.installHappier": "Установить Happier",
   "plansCopy.PLANS_COPY.longerHistory": "Более длинная история",
   "plansCopy.PLANS_COPY.managedOnProvider": "Управляются в вашем аккаунте провайдера",

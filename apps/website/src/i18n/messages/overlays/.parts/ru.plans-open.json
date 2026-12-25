@@ -129,7 +129,7 @@
   "plansCopy.PLANS_COPY.companyPassNote": "Для компании или собственного сервера для команды: разовый Company / Self-Hosted Server Supporter Pass за {price}.",
   "plansCopy.PLANS_COPY.proAnalytics": "{events} событий в месяц (хранение {retention}) на {plan}.",
   "plansCopy.PLANS_COPY.teamAnalytics": "{events} событий в месяц (хранение {retention}) на {plan} или {pooled} общих событий на Team.",
-  "plansCopy.PLANS_COPY.includedVoice": "Ваш тариф включает голосовые минуты каждый месяц. Диктовка расходуется в половинном объёме.",
+  "plansCopy.PLANS_COPY.includedVoice": "Говорите с Happier, покажите ему экран или дайте поработать в ваших приложениях. Ваш тариф включает голосовые минуты каждый месяц. Диктовка расходуется в половинном объёме.",
   "plansCopy.PLANS_COPY.extraServerDescription": "Управление и мониторинг дополнительного сервера в вашем аккаунте провайдера сверх {servers}, включённых в {plan}. Подключённые вами машины никогда не учитываются.",
   "plansCopy.PLANS_COPY.backupVaultDescription": "Резервное копирование подходящих данных в зашифрованное внешнее хранилище с ключами восстановления у вас. Happier не может их прочитать.",
   "plansCopy.PLANS_COPY.recoveryKeys": "Восстановление и ключи",

@@ -60,6 +60,7 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
         { page: 'design', name: 'Design studio', lead: true, line: 'Draw pages with your brand kit at every width, then hand one to a coding session.' },
         { page: 'browser', name: 'Browser', lead: true, line: 'Watch the agent open the page it built, and mark what to change.' },
         { page: 'computer-use', line: 'See and drive a real desktop, from your phone too.' },
+        { page: 'voice-control', line: 'Say it and watch it happen in your own apps, or have it show you how.' },
         { page: 'artifacts', line: 'Plans, reports and docs with versions, comments and a link you control.' },
         { page: 'search', name: 'Search', line: 'Find any session, file, command or old agent history.' },
     ] },

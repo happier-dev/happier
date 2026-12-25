@@ -1591,7 +1591,7 @@ const sideChatHTML = () => `<div class="ssc" data-ssc data-page="sessions">
     </aside>
   </div>
   <ul class="ssc__facts">${SSC_FACTS.map(([t, d]) => `<li><b>${t}</b><span>${d}</span></li>`).join('')}</ul>
-  <p class="ssc__more"><a class="ed-quiet" href="/features/voice#screen-aware">See how Voice uses screen context <span class="arrow" aria-hidden="true">→</span></a></p>
+  <p class="ssc__more"><a class="ed-quiet" href="/features/voice-control#in-happier">Ask about the page out loud <span class="arrow" aria-hidden="true">→</span></a></p>
 </div>`;
 
 function mountSideChat(sec) {

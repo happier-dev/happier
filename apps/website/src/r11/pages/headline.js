@@ -11,7 +11,7 @@ import { AGENT_ROSTER } from '../agentRoster';
   var AGENTS = AGENT_ROSTER.filter(function (a) { return a.headline; }).map(function (a) { return [a.headline, a.mark]; });
   var FEATURES = {
     agents: ['Let', 'agents team up.'], 'agent-swarms': ['Lead', 'a swarm.'], bots: ['Put', 'Bots to work.'], workflows: ['Run', 'your workflows.'], reviews: ['Review', 'every diff.'], issues: ['Pick up', 'every issue.'],
-    discussions: ['Bring', 'everyone in.'], channels: ['Answer', 'from Slack.'], teams: ['Share', 'a session.'], voice: ['Talk', 'it through.'],
+    discussions: ['Bring', 'everyone in.'], channels: ['Answer', 'from Slack.'], teams: ['Share', 'a session.'], voice: ['Talk', 'it through.'], 'voice-control': ['Control', 'apps by voice.'],
     'computer-use': ['Drive', 'a real desktop.'], browser: ['Preview', 'your app.'], terminal: ['Open', 'a terminal.'], files: ['Edit', 'any file.'],
     machines: ['Start', 'a sandbox.'], 'remote-workspaces': ['Open', 'any folder.'], providers: ['Pool', 'your accounts.'], usage: ['Track', 'your usage.'], secrets: ['Hand over', 'a secret.'],
     deployments: ['Ship to', 'production.'], servers: ['Run', 'your servers.'], databases: ['Query', 'your data.'], monitoring: ['Know', 'what broke.'],

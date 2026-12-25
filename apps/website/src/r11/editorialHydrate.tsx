@@ -57,6 +57,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     terminal: () => import('./data/terminal.js'),
     usage: () => import('./data/usage.js'),
     voice: () => import('./data/voice.js'),
+    'voice-control': () => import('./data/voice-control.js'),
     workflows: () => import('./data/workflows.js'),
 };
 

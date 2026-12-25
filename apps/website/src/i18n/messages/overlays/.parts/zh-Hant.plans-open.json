@@ -129,7 +129,7 @@
   "plansCopy.PLANS_COPY.companyPassNote": "面向企業或團隊自架伺服器：一次性 {price} 的 Company / Self-Hosted Server Supporter Pass。",
   "plansCopy.PLANS_COPY.proAnalytics": "{plan} 每月 {events} 筆事件（保留 {retention}）。",
   "plansCopy.PLANS_COPY.teamAnalytics": "{plan} 每月 {events} 筆事件（保留 {retention}），或 Team 共用每月 {pooled} 筆事件。",
-  "plansCopy.PLANS_COPY.includedVoice": "你的方案每月包含語音分鐘數。聽寫以半速計入。",
+  "plansCopy.PLANS_COPY.includedVoice": "和 Happier 對話、讓它看你的螢幕，或讓它在你的應用程式裡操作。你的方案每月包含語音分鐘數。聽寫以半速計入。",
   "plansCopy.PLANS_COPY.extraServerDescription": "管理並監控你服務商帳號上超出 {plan} 所含 {servers} 台之外的額外伺服器。你已連結的機器永遠不計入數量。",
   "plansCopy.PLANS_COPY.backupVaultDescription": "將符合條件的資料備份至加密異地保險庫，復原金鑰由你自己掌握。Happier 無法讀取。",
   "plansCopy.PLANS_COPY.recoveryKeys": "復原與金鑰",

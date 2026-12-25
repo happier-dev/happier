@@ -129,7 +129,7 @@ export const PLANS_COPY = {
     "companyPassNote": "For a company, or a self-hosted server run for a team: the Company / Self-Hosted Server Supporter Pass, {price} once.",
     "proAnalytics": "{events} events a month ({retention} retention) on {plan}.",
     "teamAnalytics": "{events} events a month ({retention} retention) on {plan}, or {pooled} pooled events on Team.",
-    "includedVoice": "Your plan includes voice minutes each month. Dictation counts at half rate.",
+    "includedVoice": "Talk to it, show it your screen, or let it work in your apps. Your plan includes voice minutes each month. Dictation counts at half rate.",
     "extraServerDescription": "Management and monitoring for an extra server on your provider account, beyond the {servers} in {plan}. Your connected machines never count.",
     "backupVaultDescription": "Back up eligible data to an encrypted off-site vault with customer-held recovery material. Happier can’t read it.",
     "recoveryKeys": "Recovery and keys",

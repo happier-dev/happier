@@ -129,7 +129,7 @@
   "plansCopy.PLANS_COPY.companyPassNote": "企業またはチーム向けセルフホストサーバー向け：Company / Self-Hosted Server Supporter Pass（{price}買い切り）。",
   "plansCopy.PLANS_COPY.proAnalytics": "{plan}で月あたり{events}イベント（保持期間{retention}）。",
   "plansCopy.PLANS_COPY.teamAnalytics": "{plan}で月あたり{events}イベント（保持期間{retention}）、またはTeamで月あたり{pooled}プールイベント。",
-  "plansCopy.PLANS_COPY.includedVoice": "プランには毎月の音声分数が含まれます。音声入力は半分の消費率でカウントされます。",
+  "plansCopy.PLANS_COPY.includedVoice": "Happierに話しかけ、画面を見せ、アプリの操作も任せられます。プランには毎月の音声分数が含まれます。音声入力は半分の消費率でカウントされます。",
   "plansCopy.PLANS_COPY.extraServerDescription": "{plan}に含まれる{servers}台を超えて、ご自身のプロバイダーアカウント上の追加サーバー1台を管理・監視します。接続済みマシンは一切カウントされません。",
   "plansCopy.PLANS_COPY.backupVaultDescription": "対象データを暗号化された外部保管庫へバックアップし、復旧用キーはお客様側で保持します。Happierが内容を読むことはできません。",
   "plansCopy.PLANS_COPY.recoveryKeys": "復旧とキー",
