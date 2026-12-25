@@ -59,6 +59,7 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import type { SessionHandoffPrepareTargetResultGetSuccessResponse } from '@happier-dev/protocol';
+import { readKeptWorkflowRefusal } from '@/daemon/workflows/keptWorkflowSession';
 import { createWorkflowRequesterCustody, retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
 import { sessionControlUnavailable, sessionControlThrownFailure } from '@/session/shared/sessionControlFailure';
 import { isScopedHandoffSessionContinuationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -524,6 +525,7 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
         }
         let requesterBootstrap = parsed.data.requesterBootstrap;
         let armedWorkflow: string | undefined;
+        let openedBy: CurrentMachineInstallation['identity'] | undefined;
         if ('kind' in requesterBootstrap) {
             if (!context.verifyMachineAdmissionCurrent || !await context.verifyMachineAdmissionCurrent()) {
                 return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -537,6 +539,7 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
             if (!opened) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
             requesterBootstrap = opened.requesterBootstrap;
             armedWorkflow = opened.scope === 'workflow_trigger' ? opened.armedWorkflow : undefined;
+            openedBy = installation?.identity;
         }
         let custody: Awaited<ReturnType<typeof admitRequesterSessionBootstrap>>;
         try { custody = await admitRequesterSessionBootstrap({ bootstrap: requesterBootstrap, boundary, context,
@@ -560,6 +563,12 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
                     return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
                 }
                 if (parsed.data.input.operation === 'retain') {
+                    const { scopeId: triggerId, automationId } = parsed.data.input;
+                    const { accountId, machineId, installationId } = admitted.attribution;
+                    const refusal = !armedWorkflow ? null : !automationId || !homeServerIdentityId || !openedBy ? 'target_unavailable'
+                        : await readKeptWorkflowRefusal({ sealedStart: armedWorkflow, installation: openedBy,
+                            holder: { homeId: homeServerIdentityId, accountId, automationId, triggerId, machineId, installationId } });
+                    if (refusal) return { ok: false, errorCode: refusal, error: refusal };
                     await retainWorkflowRequesterCredentials({ scopeId: parsed.data.input.scopeId,
                         automationId: parsed.data.input.automationId, ...(armedWorkflow ? { armedWorkflow } : {}),
                         happyHomeDir: boundary.happyHomeDir, credentials: admitted.credentials,

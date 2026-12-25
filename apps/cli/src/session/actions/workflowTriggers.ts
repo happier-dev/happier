@@ -25,6 +25,8 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
+import { isOwnServedSession } from '@/api/session/refreshOwnSessionDataKey';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -97,7 +99,16 @@ function createCliTriggerRequesterCustody(params: Readonly<{
           import('@/settings/accountSettings/bootstrapAccountSettingsContext').then(({ bootstrapAccountSettingsContext }) =>
             bootstrapAccountSettingsContext({ credentials, mode: 'blocking', publication: 'invocation', signal })),
         ]);
-        return await sealKeptWorkflowStartV1({ start, settings, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+        const readSessionKey = async (sessionId: string): Promise<Uint8Array> => {
+          const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
+          const session = await resolveSessionTransportContext({ credentials, idOrPrefix: sessionId, exact: true, reason: 'session-control', signal });
+          // A Session from 0.2 without a key of its own opens with the sign-in's key, which is never the Session's to name.
+          const metadata = session.ok && session.mode === 'e2ee' && isOwnServedSession(session.rawSession) && session.rawSession.dataEncryptionKey
+            && session.ctx.encryptionVariant === 'dataKey'
+            ? tryDecryptSessionOwnerMetadataView({ credentials, rawSession: session.rawSession, accountEncryptionMode: 'e2ee', ctx: session.ctx }) : null;
+          return session.ok && session.ctx && metadata?.machineId === machineId ? Uint8Array.from(session.ctx.encryptionKey) : unavailable('workflow_conversation_unavailable');
+        };
+        return await sealKeptWorkflowStartV1({ start, settings, readSessionKey, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
           computer: { homeId: serverId, accountId, machineId, installationId, installationXWingPublicKey },
           armingGrantId: randomUUID(), randomBytes: getRandomBytes });
       }) : undefined;

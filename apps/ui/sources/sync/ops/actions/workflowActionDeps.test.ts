@@ -92,6 +92,8 @@ import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@h
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
+import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ManagedMachinePresetGetResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -3165,6 +3167,67 @@ describe('UI Workflow Action front door', () => {
             expect(kept).toMatchObject({ definition: { inlineDefinition: { blocks: definition.blocks.map(({ id }) => ({ id })) }, workspace: { directory: '/repo' } } });
             expect(Object.keys(kept!.launchFacts).sort()).toEqual(['allowLists', 'policy', 'workDepthLimit']);
         } finally { h.account.dispose(); }
+    });
+
+    it('names an encrypted person’s own Session on another person’s computer for its schedule, and says why that computer refuses one', async () => {
+        const previousState = storage.getState();
+        const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
+        const secret = new Uint8Array(32).fill(24);
+        const sessionId = 'own-session';
+        const sessionKey = new Uint8Array(32).fill(21);
+        const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+        const { AES256Encryption } = await import('@/sync/encryption/encryptor');
+        const [sharedMetadata] = await new AES256Encryption(sessionKey).encrypt([{ v: 1, summary: { text: 'Notes', updatedAt: 1 } }]);
+        const served = (machineId: string) => {
+            const metadata = { path: '/repo', host: 'host', homeDir: '/home', machineId };
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('Expected owner metadata');
+            return { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata }), encryptionMode: 'e2ee' as const, metadata: encodeBase64(sharedMetadata!),
+                dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret),
+                    dataKey: sessionKey, randomBytes })),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    ownerMetadata: { ...owner.ownerMetadata, sessionId }, randomBytes }) };
+        };
+        let session = served('machine-a');
+        let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+        const home = runtimeFetch.getMockImplementation()!;
+        const sessions = createSessionReadBatchHttpBoundary(component => component.path === `/v2/sessions/${sessionId}` ? json({ session }) : undefined);
+        const request = async (url: unknown, init?: RequestInit) => {
+            const target = new URL(String(url));
+            return await sessions.handle({ home: h.account.serverId, accountId, url: target, path: target.pathname, method: init?.method ?? 'GET',
+                headers: new Headers(init?.headers), signal: init?.signal, body: init?.body ? JSON.parse(String(init.body)) : undefined }) ?? home(url, init);
+        };
+        machineRpc.mockResolvedValue({ ok: true });
+        try {
+            await loadSyncSingletonForTests();
+            connection = await h.restoreAccount(request);
+            runtimeFetch.mockImplementation(request);
+            storage.setState({ profileScope: { serverId: h.account.serverId, accountId }, sessions: { [sessionId]: createSessionFixture({ id: sessionId, active: false,
+                metadataLayoutVersion: 1, encryptionMode: 'e2ee', ownerMetadataView: { path: '/repo', host: 'host', homeDir: '/home', machineId: 'machine-a' } }) } });
+            const save = () => h.execute('workflow.trigger.add', { lifetimeSession: { sessionId }, target: { kind: 'inline', definition }, trigger: scheduleTrigger }, h.context);
+            const added = await save();
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            const opened = openSessionRequesterBootstrapRpcRequestV1({ request: machineRpc.mock.calls[0]![0].payload, machineId: 'machine-a',
+                installationId: 'test-installation', installationPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey });
+            if (!opened || !('armedWorkflow' in opened) || !opened.armedWorkflow || !triggerId) throw new Error('Expected the kept Workflow');
+            const kept = await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
+                holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a', installationId: 'test-installation' } });
+            expect(kept?.session).toEqual({ id: sessionId, keyDigest: digestScopedSessionKey(sessionId, sessionKey) });
+            expect(JSON.stringify([opened, kept])).not.toContain(encodeBase64(sessionKey));
+
+            const saved = h.automationRows.size;
+            // That computer doesn't have this Session any more, and says so.
+            machineRpc.mockResolvedValue({ ok: false, errorCode: 'workflow_conversation_unavailable', error: 'workflow_conversation_unavailable' });
+            const refused = { ok: false, errorCode: 'workflow_conversation_unavailable' };
+            expect(await save()).toMatchObject(refused);
+            // The person's device itself says that the Session is on another computer: nothing is sent.
+            machineRpc.mockClear();
+            session = served('machine-b');
+            expect(await save()).toMatchObject(refused);
+            expect(machineRpc).not.toHaveBeenCalled();
+            expect(h.automationRows.size).toBe(saved);
+        } finally { h.account.dispose(); await connection?.dispose(); storage.setState(previousState); }
     });
 
     it('gives another person’s computer the AI account again once it changed, and takes a disconnected one out at once', async () => {

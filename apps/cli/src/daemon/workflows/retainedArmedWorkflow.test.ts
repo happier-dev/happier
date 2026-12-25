@@ -61,7 +61,7 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
       definitionEnvelope: 'sealed-for-the-guest', automationCause: cause };
     const { armedWorkflow: kept } = acquired;
     const start = async (change: Partial<WorkflowClaimForCoordination> = {}, from: Partial<typeof attribution> = {}) =>
-      await runRetainedArmedWorkflow({ claim: { ...claim, ...change }, homeId, happyHomeDir, installationXWingSeed,
+      await runRetainedArmedWorkflow({ claim: { ...claim, ...change }, homeId, home: { token: 'computer', serverId: 'home-profile', serverHttpBaseUrl: origin }, happyHomeDir, installationXWingSeed,
         requester: { credentials: acquired.credentials, attribution: { ...attribution, ...from }, armedWorkflow: kept },
         run: async (opened, held) => ({ runKey: encodeBase64(opened.restrictedFirstStart?.runDataKey ?? new Uint8Array()), opened, held }) });
 

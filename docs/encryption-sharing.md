@@ -1293,12 +1293,24 @@ sealed to. When a Workflow or an account changed, or an account was disconnected
 person's App saves the trigger again as it is (`observeAccountsKeptElsewhere`). Without
 the person, that goes only to exactly the recorded Machine, installation and key, and
 only with Workflow versions they or their own Agent saved. Otherwise nothing is sent,
-and the trigger says that it needs their save. Only schedules work this way. A trigger visible to a Team, one that
-belongs to a Session, and every other kind of start stay refused there.
+and the trigger says that it needs their save. Only schedules work this way. A trigger visible to a Team
+and every other kind of start stay refused there.
+
+A schedule can belong to a Session of the person that runs on that Machine. Then the
+box also names the Session and a digest of its key (`digestScopedSessionKey`), which
+the person's device computes from the Session it opened itself. The key is not in the
+box. The Machine compares Session, Home, Account, Machine, installation and digest with
+its own kept record of that Session, when it takes the box and again at each start
+(`keptWorkflowSession.ts`), before it opens or writes anything. It then opens the key as
+it does to run the Session again; the key stays in that Run's requester custody until
+the Run ends. If the Session is gone from there, or has another key, nothing is written
+and the Run ends with `workflow_conversation_unavailable`. A Session that isn't running
+is started for the waiting message like any other.
 
 Accepted limits: whoever controls that Machine can read the Workflow from the save
 on, and can work out the keys of the Runs it started for this schedule. The Home
-decides when a start is due, and names the installation key it is sealed to, as it
+decides when a start is due, and so also when and how often the Workflow of a Session's
+schedule writes into that Session. It names the installation key it is sealed to, as it
 does for a Run the person starts there themselves. Whoever controls that Machine can
 use the AI accounts in the copy until their token ends, and an API key until the person
 replaces it at the provider. The Home can show the person's App an older copy of the

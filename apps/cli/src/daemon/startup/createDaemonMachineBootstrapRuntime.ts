@@ -1029,6 +1029,7 @@ export function createDaemonMachineBootstrapRuntime(
         const homeId = await params.resolveCurrentServerIdentityId?.();
         if (!installation || !homeId) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
         return await runRetainedArmedWorkflow({ claim, requester: { ...requester, armedWorkflow }, homeId,
+          home: { token: params.credentials.token, serverId: automationHomeId, serverHttpBaseUrl: readMachineSkillHomeUrl() },
           happyHomeDir: configuration.happyHomeDir, installationXWingSeed: await readOrCreateInstallationXWingSeed(installation),
           run: async (opened, credentials) => await coordinateHeldRun(opened, { ...requester, credentials }) });
       });

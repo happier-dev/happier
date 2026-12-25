@@ -18,11 +18,18 @@ import tweetnacl from 'tweetnacl';
 import { randomBytes } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
+import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionDataKeyCipher } from '@/api/encryption';
 import { configuration } from '@/configuration';
+import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -432,12 +439,14 @@ describe('CLI workflow trigger Account codec', () => {
     const ownerKey = Buffer.from((await createXWingDraft11Recipient(new Uint8Array(32).fill(5))).publicKey).toString('base64');
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
     const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
-    const actions = createCliWorkflowTriggerActions({ credentials: { token, encryption: { type: 'legacy', secret }, credentialProvenance: 'stored_session' },
+    const signedInWith = (encryption: NonNullable<Parameters<typeof createCliWorkflowTriggerActions>[0]['credentials']['encryption']>) => createCliWorkflowTriggerActions({
+      credentials: { token, encryption, credentialProvenance: 'stored_session' }, resolveSession: async () => ({ project: { machineId: row.id, directory: '/work' }, nativeGoalOwner: false }),
       serverHttpBaseUrl: origin, resolveWorkflow: async () => ({ definition }), requesterCustody: { serverId: 'home', serverIdentityId: 'srv_home',
         readRunKeyCensus: async () => ({ runId: '11111111-1111-4111-8111-111111111111', ownerAccountId: 'requester', access: 'owner',
           encryptionMode: 'e2ee', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
           ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint },
           ownerWriteRecipient: { kind: 'other', publicKey: ownerKey, bindingFingerprint: `content-public-key-sha256:${'a'.repeat(64)}` } }) } });
+    const actions = signedInWith({ type: 'legacy', secret });
     const written = await actions.add({ target: { kind: 'inline', definition }, project: { machineId: row.id, directory: '/work' }, trigger },
       { surface: 'cli', authority: 'present_user' });
     const opened = openSessionRequesterBootstrapRpcRequestV1({ request: network.machineRpc.mock.calls[0]![0].request, machineId: row.id,
@@ -461,12 +470,70 @@ describe('CLI workflow trigger Account codec', () => {
       const bytes = await readFile(join(file.parentPath, file.name), 'utf8');
       for (const encoding of ['base64', 'base64url'] as const) expect(bytes).not.toContain(Buffer.from(secret).toString(encoding));
     }
+    // A schedule of their own Session there names that Session and which key it has. The key itself stays with the Session.
+    const sessionKey = new Uint8Array(32).fill(21);
+    const served = async (id: string, machineId: string, key: Uint8Array) => {
+      const owner = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'fixture', machineId } });
+      if (!owner.ok) throw new Error('Expected owner metadata');
+      return createSessionRecordFixture({ id, encryptionMode: 'e2ee', metadataLayoutVersion: 1, share: null, agentState: null,
+        metadata: await createSessionDataKeyCipher(key).seal({ v: 1, summary: { text: id, updatedAt: 1 } }),
+        dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret),
+          dataKey: key, randomBytes: length => new Uint8Array(randomBytes(length)) })).toString('base64'),
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { ...owner.ownerMetadata, sessionId: id },
+          randomBytes: length => new Uint8Array(randomBytes(length)) }) });
+    };
+    await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: process.pid, happySessionId: 'own-session', startedBy: 'daemon',
+      respawn: { version: 1, directory: '/work' }, scopedSessionRequester: { homeServerIdentityId: 'srv_home',
+        attribution: { serverId: 'srv_home', accountId: 'requester', machineId: row.id, installationId: 'installation' },
+        sessionKeyDigest: digestScopedSessionKey('own-session', sessionKey),
+        start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+          accountEncryptionMode: 'e2ee', accountId: 'requester', custodianAccountId: 'machine-owner', serverIdentityId: 'srv_home', machineId: row.id,
+          installationId: 'installation', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true,
+          target: { kind: 'machine', machineId: row.id } } } } });
+    const schedule = (from = actions) => from.add({ target: { kind: 'inline', definition }, lifetimeSession: { sessionId: 'own-session' }, trigger },
+      { surface: 'cli', authority: 'present_user' });
+    network.machineRpc.mockClear();
+    network.session.mockResolvedValue(await served('own-session', row.id, sessionKey));
+    const forSession = await schedule();
+    const sent = openSessionRequesterBootstrapRpcRequestV1({ request: network.machineRpc.mock.calls[0]![0].request, machineId: row.id,
+      installationId: 'installation', installationPrivateKey: installation.secretKey });
+    if (!sent || !('armedWorkflow' in sent) || !sent.armedWorkflow || !forSession.triggerId) throw new Error('Expected the kept Workflow of the Session');
+    const keptForSession = await openRetainedArmedWorkflowV1({ sealedStart: sent.armedWorkflow, installationXWingSeed: computerSeed,
+      holder: { homeId: 'srv_home', accountId: 'requester', automationId: forSession.set.automationId, triggerId: forSession.triggerId,
+        machineId: row.id, installationId: 'installation' } });
+    expect(keptForSession?.session).toEqual({ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', sessionKey) });
+    expect(JSON.stringify([sent, keptForSession])).not.toContain(Buffer.from(sessionKey).toString('base64'));
+    // Refused before anything is saved: a Session on their own laptop, somebody else's Session, and one whose key isn't the one that computer has.
+    for (const other of [await served('own-session', 'own-laptop', sessionKey),
+      { ...await served('own-session', row.id, sessionKey), share: { accessLevel: 'edit', canApprovePermissions: false } },
+      await served('own-session', row.id, new Uint8Array(32).fill(22))]) {
+      network.create.mockClear();
+      network.session.mockResolvedValue(other);
+      await expect(schedule()).rejects.toMatchObject({ code: 'requester_custody_unavailable',
+        failureCause: { errorCode: 'workflow_conversation_unavailable' } });
+      expect(network.create).not.toHaveBeenCalled();
+    }
+    // A Session from 0.2 has no key of its own: it opens with the paired computer's key, which stays as it is and isn't named to anyone.
+    const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+    network.create.mockClear();
+    network.machineRpc.mockClear();
+    network.session.mockResolvedValue(createSessionRecordFixture({ id: 'own-session', encryptionMode: 'e2ee', metadataLayoutVersion: 0, share: null,
+      agentState: null, dataEncryptionKey: null, metadata: await createSessionDataKeyCipher(machineKey).seal({ path: '/work', host: 'fixture', machineId: row.id }) }));
+    const pairedKey = Uint8Array.from(machineKey);
+    await expect(schedule(signedInWith({ type: 'dataKey', machineKey: pairedKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+      contentRoot: deriveAccountContentRootV2(secret) }))).rejects.toMatchObject({ code: 'requester_custody_unavailable',
+      failureCause: { errorCode: 'workflow_conversation_unavailable' } });
+    expect(pairedKey).toEqual(machineKey);
+    expect(network.create).not.toHaveBeenCalled();
+    expect(network.machineRpc).not.toHaveBeenCalled();
+
     const custody = await acquireWorkflowRequesterCredentials({ scopeId: written.triggerId, happyHomeDir, serverId: 'owner-profile',
       machineId: row.id, installationId: 'installation', serverHttpBaseUrl: origin });
     if (!custody?.armedWorkflow) throw new Error('The computer did not keep the Workflow');
     await custody.release();
     const runId = '22222222-2222-4222-8222-222222222222';
-    const started = await runRetainedArmedWorkflow({ homeId: 'srv_home', happyHomeDir, installationXWingSeed: computerSeed,
+    const started = await runRetainedArmedWorkflow({ homeId: 'srv_home', home: { token: 'computer', serverId: 'owner-profile', serverHttpBaseUrl: origin }, happyHomeDir, installationXWingSeed: computerSeed,
       requester: { ...custody, armedWorkflow: custody.armedWorkflow },
       claim: { runId, automationId: written.set.automationId, attempt: 1, expectedRevision: 1, definitionEnvelope: 'sealed-for-the-guest',
         accountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint },

@@ -155,7 +155,7 @@ import {
   WorkflowSessionCompositionError,
   workflowConversationUnavailable,
 } from './sessionStepExecutor';
-import { isAcceptedWorkflowStep } from './heldWorkflowStepSession';
+import { isAcceptedWorkflowStep, isSessionNamedByHeldWorkflowStart } from './heldWorkflowStepSession';
 import { createWorkflowRunSessionStartupScope } from './workflowSessionStartup';
 import {
   createWorkflowDetachedExecutionRunStepExecutor,
@@ -2278,7 +2278,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     if (restricted && (restricted.runId !== claim.runId
       || restricted.automationRunId !== claim.runId || restricted.automationId !== claim.automationId
       || restricted.accountId !== params.accountId || !sameAutomationAccountContentIdentityV1(restricted.accountCurrentness, claim.accountCurrentness)
-      || claim.scopeSessionId != null
+      || (claim.scopeSessionId != null && !isSessionNamedByHeldWorkflowStart(params.execution.credentials, claim.scopeSessionId))
       || claim.definitionEnvelope === undefined || claim.workflowResumeRequestedRevision !== undefined
       || claim.acceptedEnvelope !== undefined || claim.workflowSnapshot !== undefined)) {
       return refuseWorkflowTriggerAdmission('content_unavailable');
@@ -3952,7 +3952,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(accepted.origin ? { origin: accepted.origin } : {}),
           ...(initial.run.origin.kind === 'automation' && initial.run.origin.cause
             ? { automationCause: initial.run.origin.cause } : {}),
-          ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
+          ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId,
+            ...(isSessionNamedByHeldWorkflowStart(params.execution.credentials, accepted.origin.originSessionId)
+              ? { heldOrigin: { sessionId: accepted.origin.originSessionId, machineId: params.machineId } } : {}) } : {}),
           ...(previousObservationFingerprint ? { previousObservationFingerprint } : {}),
           ...(reserveObservation ? { reserveObservation } : {}),
           ...(workflowRevision !== undefined ? { workflowRevision } : {}),

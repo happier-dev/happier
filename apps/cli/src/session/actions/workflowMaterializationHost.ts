@@ -83,15 +83,18 @@ export type WorkflowMaterializationHostDeps = Omit<WorkflowMaterializationHostDe
   externalActionMachineRequestPrivateKey?: Parameters<typeof import('@/session/creation/cliManagedSessionDefaultsContext').createCliManagedSessionDefaultsContextLoader>[0]['externalActionMachineRequestPrivateKey'];
 }>;
 
+/** Reads a Session as these credentials may read it, or null. */
+async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>, sessionId: string, signal?: AbortSignal) {
+  const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/invocationRecoveryObserver');
+  const read = () => resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId, ...(signal ? { signal } : {}) });
+  const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+  return deps.serverHttpBaseUrl ? runWithServerHttpBaseUrl(deps.serverHttpBaseUrl, read) : read();
+}
+
 /** CLI boundary adapter for the shared exact-Machine materialization owner. */
 export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializationHostDeps) {
   return createPortableWorkflowMaterializationHostV1({ ...deps,
-    readAuthorizedSession: async (sessionId, signal) => {
-      const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/invocationRecoveryObserver');
-      const read = () => resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId, ...(signal ? { signal } : {}) });
-      const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
-      return deps.serverHttpBaseUrl ? runWithServerHttpBaseUrl(deps.serverHttpBaseUrl, read) : read();
-    },
+    readAuthorizedSession: (sessionId, signal) => readWorkflowSession(deps, sessionId, signal),
     isHomeEquivalent: async serverId => {
       const { isServerProfileHomeIdentity } = await import('@/server/serverProfiles');
       return deps.serverId ? isServerProfileHomeIdentity(deps.serverId, serverId) : false;
@@ -101,12 +104,15 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
 
 /** The first Restricted Run can derive host facts locally and use the controller's sealed policy. */
 export function createRestrictedWorkflowMaterializationHostV1(input: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl?: string;
   serverId: string;
   serverIdentityId?: string;
   machineTransport: import('./cliActionDeps/types').MachineActionDirectTargetTransport;
 }>) {
   const { machineTransport } = input;
-  return createLocalFactsMaterializationHost({ serverId: input.serverId, serverIdentityId: input.serverIdentityId,
+  return createLocalFactsMaterializationHost({ credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl,
+    serverId: input.serverId, serverIdentityId: input.serverIdentityId,
     readWorkflowDefinition: async () => null,
     callMachineAction: callThisMachine(machineTransport) });
 }
@@ -155,13 +161,17 @@ export function createRunMachineCheck(
   };
 }
 
-/** Host facts only: this computer can't open the requester's Settings or launch profiles, and of their Roles only what their start brought. */
+/** Host facts only: this computer can't open the requester's Settings or launch profiles, and of their Roles and Sessions only what their start brought. */
 function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterializationHostDepsV1,
   'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
+  & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>
   & Readonly<{ readRoleSelection?: WorkflowMaterializationHostDepsV1['readRoleSelection'] }>) {
   return createPortableWorkflowMaterializationHostV1({ ...input,
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
-    readAuthorizedSession: async () => null,
+    readAuthorizedSession: async (sessionId, signal) => {
+      const { isSessionNamedByHeldWorkflowStart } = await import('@/daemon/workflows/heldWorkflowStepSession');
+      return isSessionNamedByHeldWorkflowStart(input.credentials, sessionId) ? await readWorkflowSession(input, sessionId, signal) : null;
+    },
     readRoleSelection: input.readRoleSelection ?? (async () => { throw workflowMaterializationSourceUnavailable(); }),
     readLaunchProfile: async () => null,
   });

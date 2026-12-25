@@ -563,12 +563,19 @@ function childFrame(parent: Frame, overrides: Partial<Pick<Frame, 'item' | 'iter
   };
 }
 
+/**
+ * The Session the Run belongs to, when its own process can't fetch a step's message: an encrypted guest's Session holds
+ * no sign-in of theirs. This computer then puts the message into that Session as into any other existing one.
+ */
+type HeldOriginSession = Readonly<{ sessionId: string; machineId: string }>;
+
 /** Frozen sidecars own runtime selection/placement; authored fields retain lexical intent. */
 function effectiveLeaf(input: Readonly<{
   definition: WorkflowDefinitionV1;
   authoredDefinition: WorkflowDefinitionV1;
   executionTarget: WorkflowRunExecutionTargetV1;
   materializedLeaves: readonly WorkflowMaterializedLeafV1[];
+  heldOrigin?: HeldOriginSession;
   sourceKey?: string;
   itemValue?: WorkflowJsonValue;
   inputs?: Readonly<Record<string, WorkflowJsonValue>>;
@@ -580,7 +587,8 @@ function effectiveLeaf(input: Readonly<{
     && candidate.blockId === step.id && candidate.kind === 'step');
   if (!leaf) return undefined;
   const selected = resolveWorkflowAcceptedStepSelectionV1(leaf, input.itemValue, input.inputs);
-  const selection = selected.selection;
+  const selection = input.heldOrigin && selected.selection.conversation?.kind === 'origin_session'
+    ? { ...selected.selection, conversation: { kind: 'existing_session' as const, ...input.heldOrigin } } : selected.selection;
   // Flattened defaults cannot establish explicit workspace intent. Keep every
   // frozen runtime field, while explicit inheritance stays lazy scope inheritance.
   const workspace = leaf.authoredWorkspace;
@@ -1137,6 +1145,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     workDepth: number;
     authorization: WorkflowAcceptedAuthorizationV1;
     originSessionId?: string;
+    heldOrigin?: HeldOriginSession;
     origin?: WorkflowAcceptedOriginV1;
     automationCause?: AutomationRunCause;
     hasApprovedOperation?: boolean;
@@ -1169,7 +1178,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, automationCause, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
       const rootOwnerKey = deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       const holds = new WorkflowReviewHolds(runId, publishActivity);
       activeHolds = holds;
@@ -1200,7 +1209,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         const context = withAbortSignal({
           runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
           seed,
-          workDepth, sourceKey: '$root', authorization, originSessionId, origin, automationCause,
+          workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, automationCause,
           ...(hasApprovedOperation === undefined ? {} : { hasApprovedOperation }),
           rootOwnerKey: root.conversationOwnerKey,
           deps: { ...deps, store: trackedStore,
@@ -1391,6 +1400,7 @@ type ExecutionContext = Readonly<{
   projectWorkspace?: WorkflowWorkspaceSource;
   rootOwnerKey: string;
   originSessionId?: string;
+  heldOrigin?: HeldOriginSession;
   origin?: WorkflowAcceptedOriginV1;
   automationCause?: AutomationRunCause;
   hasApprovedOperation?: boolean;

@@ -3,7 +3,8 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { listSessionMarkers } from '@/daemon/sessionRegistry';
+import { listSessionMarkers, readKeptScopedSession } from '@/daemon/sessionRegistry';
+import { resolveConcreteCompatBackendTargetRefs } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import type { StoredCredentials } from '@/persistence';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -50,6 +51,23 @@ export function readHeldWorkflowStepAccounts(credentials: StoredCredentials | un
   return readWorkflowStepAccountsV1(selection, credentials?.heldWorkflowRun?.birth.signIns);
 }
 
+/** Whether this Run's start named the Session itself. No step started it. */
+export function isSessionNamedByHeldWorkflowStart(credentials: StoredCredentials | undefined, sessionId: string | undefined): boolean {
+  return sessionId !== undefined && credentials?.heldWorkflowRun?.birth.namedSessions?.some(named => named.sessionId === sessionId) === true;
+}
+
+/** Where a Session works that the Run's start named and that has no process now: what this computer keeps to run it again. */
+async function readStoppedNamedSessionMetadata(sessionId: string, accountId: string | null): Promise<Record<string, unknown> | null> {
+  const kept = await readKeptScopedSession(sessionId);
+  if (kept?.scopedSessionRequester.attribution.accountId !== accountId) return null;
+  const { respawn: { directory, permissionMode, permissionModeUpdatedAt, backendTarget, backendTargetV2 }, scopedSessionRequester } = kept;
+  const target = backendTargetV2 ?? backendTarget;
+  const agent = target && resolveConcreteCompatBackendTargetRefs(target)?.backendTargetV2;
+  return { machineId: scopedSessionRequester.attribution.machineId, path: directory,
+    ...(agent?.kind === 'backend' ? { flavor: agent.backendId } : {}),
+    ...(permissionMode === undefined ? {} : { permissionMode, permissionModeUpdatedAt }) };
+}
+
 /**
  * Where a running step Session of an encrypted guest's Run works. Once the guest's App has taken over the Session's
  * private facts only the guest can open them, so this computer reads what it recorded itself when it started the Session.
@@ -66,6 +84,7 @@ async function readHeldWorkflowStepSessionMetadata(input: Readonly<{
   const accountId = readAccountIdFromToken(token);
   const marker = (await listSessionMarkers()).find(({ happySessionId, scopedSessionRequester }) => happySessionId === sessionId
     && scopedSessionRequester !== undefined && scopedSessionRequester.attribution.accountId === accountId);
+  if (!marker && isSessionNamedByHeldWorkflowStart(input.credentials, sessionId)) return await readStoppedNamedSessionMetadata(sessionId, accountId);
   const metadata: unknown = marker?.metadata;
   return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata as Record<string, unknown> : null;
 }

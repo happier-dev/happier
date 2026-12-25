@@ -1,4 +1,4 @@
-import { readWorkflowOperationProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, type WorkflowSessionContentPlacementRefusalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowOperationProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
@@ -16,7 +16,7 @@ import { startAutomationLeaseHeartbeat } from './automationLeaseHeartbeat';
 import type { AutomationClaimClient, AutomationLeaseRenewalProgress } from './automationClaimClient';
 import { logAutomationWarn } from './automationTelemetry';
 import type { AutomationClaimedRunPayload, AutomationV3ClaimedAutomation } from './automationTypes';
-import type { createProductionWorkflowRunCoordinator, WorkflowClaimCoordinationResult, WorkflowTriggerAdmissionRefusal } from '@/daemon/workflows/production';
+import type { createProductionWorkflowRunCoordinator, WorkflowClaimCoordinationResult } from '@/daemon/workflows/production';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
 import { readWorkflowPaidWorkAction } from '@/daemon/workflows/paidWorkAction';
@@ -145,16 +145,6 @@ function createV3RunFailureSettlement(params: Readonly<{
     errorCode: params.errorCode,
     errorDetailEnvelope,
   };
-}
-
-const FINAL_START_REFUSALS: ReadonlySet<string> = new Set([
-  'placement_requires_session_machine', 'placement_cannot_read_private_session_preset', 'placement_cannot_run_step', 'invalid_input',
-] satisfies (WorkflowSessionContentPlacementRefusalV1['code'] | 'invalid_input')[]);
-
-/** Waiting can't change these. Any other reason may only mean that the Home, a key or the Machine is away for a moment. */
-function isFinalStartRefusal(refusal: WorkflowTriggerAdmissionRefusal): boolean {
-  return refusal.state === 'skipped' || FINAL_START_REFUSALS.has(refusal.reason)
-    || refusal.targetUnavailableReason === 'agent_not_installed' || refusal.targetUnavailableReason === 'platform_unsupported';
 }
 
 async function failV3ClaimedRunBeforeStart(params: Readonly<{
@@ -423,7 +413,7 @@ export async function executeClaimedRun(params: {
           await failV3ClaimedRunBeforeStart({
             machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
             resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
-            endsWithoutKey: params.requesterRun && isFinalStartRefusal(result),
+            endsWithoutKey: params.requesterRun,
             errorCode: result.reason,
             ...(failureCause === undefined ? {} : { failureCause }),
             ...(result.state === 'skipped' ? { terminalState: 'skipped' as const } : {}),

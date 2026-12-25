@@ -444,7 +444,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         },
       });
       const resolveRestrictedMaterializer = createRestrictedWorkflowMaterializationHostV1({
-        serverId, serverIdentityId: input.serverIdentityId,
+        credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(), serverId, serverIdentityId: input.serverIdentityId,
         machineTransport: input.machineActionDirectTargetTransport,
       });
       const resolveMaterializationHost: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveMaterializationHost']> = async (claim) => {

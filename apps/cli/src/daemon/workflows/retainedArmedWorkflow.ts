@@ -8,6 +8,7 @@ import type { StoredCredentials } from '@/persistence';
 import { readKeptSignInsForStart } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { WorkflowClaimCoordinationResult } from './production';
+import { openKeptWorkflowSession } from './keptWorkflowSession';
 import { readHeldWorkflowRun } from './requesterCustody';
 import { bindHeldRunKey, bindRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
 import type { WorkflowClaimForCoordination } from './worker';
@@ -24,6 +25,8 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
   claim: C;
   requester: Readonly<{ credentials: StoredCredentials; attribution: RequesterWorkAttributionV1; armedWorkflow: RetainedArmedWorkflowCustody }>;
   homeId: string;
+  /** The Home connection of this computer itself, for a schedule of the person's own Session here. */
+  home: Parameters<typeof openKeptWorkflowSession>[0]['home'];
   happyHomeDir: string;
   installationXWingSeed: Uint8Array;
   run: (claim: C, credentials: StoredCredentials) => Promise<T>;
@@ -43,17 +46,21 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
   const saved = await openRetainedArmedWorkflowV1({ sealedStart, installationXWingSeed,
     holder: { homeId, accountId, automationId, triggerId, machineId, installationId } });
   const material = saved?.signIns ? { ...saved, signIns: readKeptSignInsForStart(saved.signIns, Date.now()) } : saved;
-  if (!material) return saveRequired;
+  // The Session comes from the person's device; one that only the Home names is not theirs to write into.
+  if (!material || (material.session?.id ?? null) !== (claim.scopeSessionId ?? null)) return saveRequired;
   const runDataKey = deriveKey(installationXWingSeed, 'Happier retained Workflow schedule occurrence',
     [homeId, accountId, automationId, triggerId, runId, startedFor]);
   // `null` when the person's Account key changed since they saved it: their device seals the next copy.
   return await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness: claim.accountCurrentness, runDataKey,
     randomBytes: length => new Uint8Array(nodeRandomBytes(length)),
-    use: async opened => {
+    use: async (opened): Promise<T | WorkflowClaimCoordinationResult> => {
+      const session = material.session && await openKeptWorkflowSession({ session: material.session, home: input.home,
+        place: { homeId, accountId, machineId, installationId } });
+      if (typeof session === 'string') return { state: 'failed', reason: session, admission: 'refused' };
       const start = kept ? { ...opened, recipientKeyEnvelopes: opened.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
         encryptedDataKey: kept.birth.dataEncryptionKey })) } : opened;
       return await input.run(claim.acceptedEnvelope === undefined
         ? { ...claim, restrictedFirstStart: { ...start, retainedTriggerId: triggerId } } : claim,
-      bindRestrictedStartToCredentials(credentials, runId, start));
+      bindRestrictedStartToCredentials(credentials, runId, start, session && [session]));
     } }) ?? saveRequired;
 }

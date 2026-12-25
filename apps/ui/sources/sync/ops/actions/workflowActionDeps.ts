@@ -90,6 +90,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import { sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { readOwnSessionKeysOnMachine } from '@/sync/api/session/sessionDataKeyEnvelopesApi';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
@@ -299,7 +300,14 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 { signal: account.invocationSignal }),
         ]);
         account.assertCurrent();
-        return await sealKeptWorkflowStartV1({ start, settings, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+        const readSessionKey = async (sessionId: string): Promise<Uint8Array> => {
+            const [named] = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope, activeRequest: account.request },
+                authority => readOwnSessionKeysOnMachine({ authority, sessionIds: [sessionId], machineId,
+                    signal: account.invocationSignal, assertCurrent: account.assertCurrent }));
+            if (!named) throw Object.assign(new Error('workflow_conversation_unavailable'), { code: 'workflow_conversation_unavailable' });
+            return named.dataKey;
+        };
+        return await sealKeptWorkflowStartV1({ start, settings, readSessionKey, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
             computer: { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey },
             armingGrantId: randomUUID(), randomBytes: getRandomBytes });
     };
@@ -337,6 +345,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             signal: account.invocationSignal, operationTimeoutMs: null,
         });
         account.assertCurrent();
+        const refusal = ActionExecuteFailureSchema.safeParse(response);
+        if (refusal.success) throw createActionExecuteFailureError(refusal.data);
         if (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== true) targetUnavailable();
     };
     const workflowRequesterCustody: NonNullable<WorkflowAccountRunActionDeps['workflowRequesterCustody']> = {

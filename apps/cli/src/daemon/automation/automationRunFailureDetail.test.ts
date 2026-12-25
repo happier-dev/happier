@@ -229,17 +229,18 @@ describe('Automation Run failure detail sealing', () => {
     ['guest', { reason: 'placement_requires_session_machine', blockId: 'answer' }, true],
     ['guest', { reason: 'placement_cannot_read_private_session_preset', blockId: 'answer' }, true],
     ['guest', { reason: 'invalid_input' }, true],
+    ['guest', { reason: 'workflow_conversation_unavailable' }, true],
     ['guest', { reason: 'target_unavailable', targetUnavailableReason: 'agent_not_installed' }, true],
     ['guest', { reason: 'target_unavailable', targetUnavailableReason: 'platform_unsupported' }, true],
     ['guest', { reason: 'diff_unchanged', state: 'skipped' }, true],
-    // The Home, the key or the Machine may only be away for a moment: the Run stays to be claimed again.
-    ['guest', { reason: 'content_unavailable' }, false],
-    ['guest', { reason: 'source_unavailable' }, false],
-    ['guest', { reason: 'admission_unavailable' }, false],
-    ['guest', { reason: 'target_unavailable' }, false],
-    ['guest', { reason: 'target_unavailable', targetUnavailableReason: 'machine_check_failed' }, false],
+    ['guest', { reason: 'content_unavailable' }, true],
+    ['guest', { reason: 'source_unavailable' }, true],
+    ['guest', { reason: 'admission_unavailable' }, true],
+    ['guest', { reason: 'target_unavailable' }, true],
+    ['guest', { reason: 'target_unavailable', targetUnavailableReason: 'session_unavailable' }, true],
+    // Their own key comes back to this computer, so the Run stays to be claimed again.
     ["computer's own person", { reason: 'placement_cannot_run_step', blockId: 'answer' }, false],
-  ] as const)('without the Account key, ends a refused start of the %s only for a final reason (%o)', async (who, refusal, ends) => {
+  ] as const)('without the Account key, ends a refused start of the %s with its reason (%o)', async (who, refusal, ends) => {
     const witness = { mode: 'e2ee' as const, version: 41, contentKeyFingerprint: 'content-key-41' };
     const failRun = vi.fn(async (_failure: Parameters<Parameters<typeof executeClaimedRun>[0]['claimClient']['failRun']>[0]) => {});
     await executeClaimedRun({ machineId: 'machine-1', heartbeatMs: 60_000, leaseDurationMs: 120_000, requesterRun: who === 'guest',

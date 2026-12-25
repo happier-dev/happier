@@ -32,7 +32,7 @@ import {
   type WorkflowRunSessionStartupScope,
   type WorkflowStepAccountSettingsScope,
 } from './workflowSessionStartup';
-import { readHeldWorkflowStepAccounts } from './heldWorkflowStepSession';
+import { isSessionNamedByHeldWorkflowStart, readHeldWorkflowStepAccounts } from './heldWorkflowStepSession';
 import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
@@ -1568,6 +1568,8 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
           if (prepared.inputPath === 'origin_session' && authorized.target.rawSession.active === true) {
             return prepared.existing;
           }
+          // Nobody's sign-in starts this Session here: the Home asks this computer to once the message waits in it.
+          if (params.step.inputMode !== 'none' && isSessionNamedByHeldWorkflowStart(credentials, requestedSessionId)) return prepared.existing;
           const resumed = await requestInactiveSessionResume({ credentials,
             sessionId: prepared.existing.sessionId, requestId: `workflow:${params.runId}:${params.invocationRecordId ?? params.invocation.logicalInvocationRecordId}:session-ready`,
             rawSession: authorized.target.rawSession, metadata: authorized.metadata,

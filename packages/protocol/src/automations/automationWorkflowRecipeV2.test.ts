@@ -6,6 +6,7 @@ import { createAccountRecoveryRotationPossessionSigningInputV1 } from '../auth/a
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
 import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { digestScopedSessionKey } from '../crypto/scopedSessionKeyDigestV1.js';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '../deployments/machineSecretGrantV1.js';
@@ -205,6 +206,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     const withAccounts = await armMaterial.sealKeptWorkflowStartV1({ randomBytes, armingGrantId: scope.armingGrantId,
       start: { automationId: holder.automationId, triggerId: holder.triggerId, templateVersion: scope.templateVersion,
         content: material.definition, workflowCopy: { children: {} }, signIns: lent },
+      readSessionKey: async () => { throw new Error('This schedule belongs to no Session'); },
       computer: { homeId: holder.homeId, accountId: holder.accountId, machineId: holder.machineId, installationId: holder.installationId,
         installationXWingPublicKey: encodeBase64((await createXWingDraft11Recipient(computerSeed)).publicKey, 'base64url') },
       settings: AccountSettingsSchema.parse({}), runKeyCensus: material.runKeyCensus });
@@ -212,6 +214,21 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     if (!openedWithAccounts) throw new Error('Expected the kept Workflow with its accounts');
     await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, material: openedWithAccounts, use: async claim => claim.signIns }))
       .resolves.toEqual(lent);
+    // A schedule of the person's own Session says which Session and which key it has, and never brings that key along.
+    const sessionKey = new Uint8Array(32).fill(43);
+    const keyText = encodeBase64(sessionKey);
+    const { homeId, accountId, automationId, triggerId, machineId, installationId } = holder;
+    const forSession = await armMaterial.sealKeptWorkflowStartV1({ randomBytes, armingGrantId: scope.armingGrantId,
+      start: { automationId, triggerId, templateVersion: scope.templateVersion, content: material.definition, workflowCopy: { children: {} }, sessionId: 'own-session' },
+      readSessionKey: async sessionId => { expect(sessionId).toBe('own-session'); return sessionKey; },
+      computer: { homeId, accountId, machineId, installationId,
+        installationXWingPublicKey: encodeBase64((await createXWingDraft11Recipient(computerSeed)).publicKey, 'base64url') },
+      settings: AccountSettingsSchema.parse({}), runKeyCensus: material.runKeyCensus });
+    const openedForSession = await armMaterial.openRetainedArmedWorkflowV1({ sealedStart: forSession, holder, installationXWingSeed: computerSeed });
+    expect(openedForSession?.session).toEqual({ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', new Uint8Array(32).fill(43)) });
+    expect(JSON.stringify(openedForSession)).not.toContain(keyText);
+    expect([...sessionKey]).toEqual(new Array(32).fill(0));
+
     const controllerSecret = new Uint8Array(32).fill(22);
     const controllerAccountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(controllerSecret)), 'base64url');
     const installationSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(23));

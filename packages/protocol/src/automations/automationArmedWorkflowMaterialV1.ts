@@ -12,6 +12,7 @@ import { SessionAgentStartAllowListsV1StrictSchema } from '../account/settings/s
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { digestScopedSessionKey } from '../crypto/scopedSessionKeyDigestV1.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
 import { deriveEd25519KeyPair, ED25519_SECRET_KEY_BYTES } from '../crypto/ed25519.js';
 import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
@@ -129,6 +130,8 @@ export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => {
     workflowCopy: ArmedWorkflowCopyV1Schema,
     /** The accounts themselves, as the person's device read them when it saved this: nobody can hand them over when a start is due. */
     signIns: z.optional(WorkflowRunSignInsV1Schema),
+    /** The person's own Session the schedule belongs to, and which key it has. That computer keeps the Session; the key itself doesn't travel. */
+    session: z.optional(z.strictObject({ id: z.string().check(z.minLength(1)), keyDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)) })),
   }).check(z.refine(({ scope, runKeyCensus: { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } }) =>
     ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee' && ownerWriteRecipient?.kind === 'other'));
 });
@@ -172,6 +175,8 @@ export type KeptWorkflowStartV1 = Readonly<{
   workflowCopy: z.input<typeof RetainedArmedWorkflowV1Schema>['workflowCopy'];
   /** The accounts its steps sign in with, as they are now. */
   signIns?: WorkflowRunSignInsV1;
+  /** Set when the schedule belongs to this Session. */
+  sessionId?: string;
 }>;
 
 /** Reads, as the person, the accounts a start's steps sign in with, and which version of each that is. */
@@ -179,21 +184,28 @@ export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkf
   Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']> }>>;
 
 /** Adds what only the person's own sign-in can read, and seals it for that one computer. */
-export function sealKeptWorkflowStartV1(input: Readonly<{
+export async function sealKeptWorkflowStartV1(input: Readonly<{
   start: KeptWorkflowStartV1;
   computer: Pick<RetainedArmedWorkflowHolderV1, 'homeId' | 'accountId' | 'machineId' | 'installationId'>
     & Readonly<{ installationXWingPublicKey: string }>;
   settings: LaunchSettings;
   runKeyCensus: ProjectArmedWorkflowRunMaterialV1Input['runKeyCensus'];
+  /** Reads the key of a Session that is the person's own and runs on that computer, and fails for every other. It is cleared here. */
+  readSessionKey: (sessionId: string) => Promise<Uint8Array>;
   armingGrantId: string;
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<string> {
-  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, signIns }, runKeyCensus } = input;
+  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, signIns, sessionId }, runKeyCensus } = input;
   const { installationXWingPublicKey, ...computer } = input.computer;
-  return sealRetainedArmedWorkflowV1({ holder: { ...computer, automationId, triggerId },
+  let session: RetainedArmedWorkflowV1['session'];
+  if (sessionId !== undefined) {
+    const key = await input.readSessionKey(sessionId);
+    try { session = { id: sessionId, keyDigest: digestScopedSessionKey(sessionId, key) }; } finally { key.fill(0); }
+  }
+  return await sealRetainedArmedWorkflowV1({ holder: { ...computer, automationId, triggerId },
     installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url'), randomBytes: input.randomBytes,
     material: { v: 1, scope: { homeId: computer.homeId, accountId: computer.accountId, automationId, templateVersion,
-      armingGrantId: input.armingGrantId }, definition: content, workflowCopy,
+      armingGrantId: input.armingGrantId }, definition: content, workflowCopy, ...(session ? { session } : {}),
     ...(signIns ? { signIns } : {}),
     launchFacts: projectWorkflowMaterializationLaunchFacts(input.settings),
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId, ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness,

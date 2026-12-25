@@ -1142,6 +1142,18 @@ describe('workflow coordinator', () => {
     expect(outcome.state).toBe(answer === 'withdrawn' ? 'paused' : 'interrupted');
   });
 
+  it('sends a step for the Run\'s own Session there from this computer when that Session cannot fetch it itself', async () => {
+    const conversations: unknown[] = [];
+    const run = async (heldOrigin?: Readonly<{ sessionId: string; machineId: string }>) => await createWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+      executeStep: async ({ execution }) => { conversations.push(execution.conversation); return { kind: 'succeeded', result: { version: 1, type: 'text', value: 'done' } }; },
+    }).run({ runId: 'held-origin', definition: definition([{ ...step('work'), execution: { conversation: { kind: 'origin_session' } } }]),
+      inputs: {}, executionTarget, authorization, originSessionId: 'origin', ...(heldOrigin ? { heldOrigin } : {}) });
+    await run();
+    await run({ sessionId: 'origin', machineId: 'shared-computer' });
+    expect(conversations).toEqual([{ kind: 'origin_session' }, { kind: 'existing_session', sessionId: 'origin', machineId: 'shared-computer' }]);
+  });
+
   it('reoffers a withdrawn origin row with the same attempt', async () => {
     let control: 'running' | 'pause_requested' = 'running';
     const store = { ...createInMemoryWorkflowCoordinatorStore(), readControl: async () => control };

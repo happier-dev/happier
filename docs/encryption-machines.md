@@ -172,7 +172,9 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   installation's X-Wing key together with the guest's sign-in, start limits and
   the saved Workflows this start uses (`WorkflowRunBirthV1Schema`,
   `workflowRunSourcesV1.ts`). When the start names a Session the guest owns on
-  that same Machine, that Session's key goes along too (`namedSessions`). The
+  that same Machine, that Session's key goes along too (`namedSessions`); a
+  schedule's kept start names the Session without its key, see
+  [sharing](encryption-sharing.md). The
   guest's device decides this from its own opened Session record. A Session on
   another computer, or one only found while the Run goes on, gets no key: the
   step then says that the key is missing. The conditions of the guest's own Automations for

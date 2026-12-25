@@ -1037,6 +1037,7 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
   const createHost = (automaticRenewal?: { accountId: string }) => createAccountWorkflowTriggerActions({
     ...(automaticRenewal ? { automaticRenewal } : {}),
     automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
+    resolveSession: async () => ({ project, nativeGoalOwner: false }),
     newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
     resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
       material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
@@ -1107,6 +1108,11 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
     .catch(error => normalizeWorkflowActionThrownError(error, undefined, true, 'workflow.trigger.add'));
   expect(cannotRun).toMatchObject({ ok: false, errorCode: 'placement_cannot_run_step', details: { blockId: 'list' } });
   expect(f.rows.size).toBe(written);
+
+  // A schedule of the person's own Session names that Session, so their device can say which key it has.
+  const ofSession = await host.add({ target: { kind: 'workflow', ref: workflow }, project, trigger, lifetimeSession: { sessionId: 'session-one' } }, caller);
+  expect(kept.at(-1)).toMatchObject({ automationId: ofSession.set.automationId, sessionId: 'session-one' });
+  expect(kept[0]).not.toHaveProperty('sessionId');
 
   offered.length = 0;
   await host.add({ target: { kind: 'inline', definition }, project, trigger: { kind: 'action', enabled: true, phase: 'before', mode: 'notify',

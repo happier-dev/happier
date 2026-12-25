@@ -1128,7 +1128,7 @@ if (trigger.kind === 'sessionLifecycle') {
   /** Another person's computer can't open this Account's Library, so a schedule there gets the Workflow as this save reads it. */
   const keptWorkflowReader = (kept: KeptDefinition | undefined, scope: WorkflowRequesterScopeTarget, left: (versions: ArmedWorkflowVersionsV1) => void) => {
     const recipe = kept?.recipe;
-    if (!kept || recipe?.v !== 2 || recipe.visibleTeamId || recipe.placement || recipe.presetTarget || recipe.poolTarget || kept.scopeSessionId
+    if (!kept || recipe?.v !== 2 || recipe.visibleTeamId || recipe.placement || recipe.presetTarget || recipe.poolTarget
       || kept.triggers.find(({ id }) => id === scope.scopeId)?.definition.kind !== 'schedule') return undefined;
     return async (computer: Parameters<NonNullable<ReadKeptWorkflow>>[0], readSignIns: ReadKeptWorkflowSignInsV1): Promise<KeptWorkflowStartV1> => {
       const { context } = sealedWorkflowRecipes.get(recipe) ?? await openWorkflowDefinition(recipe);
@@ -1151,7 +1151,7 @@ if (trigger.kind === 'sessionLifecycle') {
       const { signIns, accounts } = await readSignIns({ definition: content, workflowCopy });
       left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
-        ...(signIns ? { signIns } : {}) };
+        ...(signIns ? { signIns } : {}), ...(kept.scopeSessionId ? { sessionId: kept.scopeSessionId } : {}) };
     };
   };
   const commitRequesterScopes = async (
