@@ -244,15 +244,13 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 const row = loaded.row;
                 if (lacksTelemetryCollector(row)) return { ok: false, placement: projectDeploymentTelemetryNotSetUpFailure() };
                 if (row.telemetryMachineId !== binding.machineId) return { ok: false, code: 'source_access_denied' };
-                const policy = await readDeploymentDatabasePolicyInTx(tx, row);
-                const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
-                if (!policy || !agentLevel.success || (row.purpose !== 'preview' && row.purpose !== 'standard')) {
+                if (row.purpose !== 'preview' && row.purpose !== 'standard') {
                     return { ok: false, code: 'source_access_denied' };
                 }
                 const previewTemplateEnvironmentId = readDeploymentPreviewTemplateEnvironmentId(row);
                 return { ok: true, artifactIds: [], deploymentTelemetryRead: [{
                     environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
-                    clearApproval: { purpose: row.purpose, dataAgentAccess: agentLevel.data,
+                    clearApproval: { purpose: row.purpose,
                         ...(previewTemplateEnvironmentId ? { previewTemplateEnvironmentId } : {}),
                         ...(row.previewCompanionOfEnvironmentId ? { previewCompanionOfEnvironmentId: row.previewCompanionOfEnvironmentId } : {}) },
                 }] };

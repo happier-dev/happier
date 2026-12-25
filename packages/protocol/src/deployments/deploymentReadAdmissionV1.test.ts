@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DeploymentReadAdmissionV1Schema, isEnvironmentIssuesReadAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1,
+import { DeploymentReadAdmissionV1Schema, DeploymentTelemetryReadFactsV1Schema, isEnvironmentIssuesReadAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1,
     isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1, readDeploymentReadAdmissionHomeIdV1 } from './deploymentReadAdmissionV1';
 import { DeploymentLogsReadInputV1Schema, DeploymentLogsReadSuccessV1Schema, DeploymentHealthReadInputV1Schema } from './deploymentReadsV1';
 import { PluginUiDeploymentStageLogsReadReferenceV1Schema } from '../daemon/machineServiceLogsResource';
@@ -181,6 +181,17 @@ describe('deployment current-health read admission', () => {
         expect(DeploymentReadAdmissionV1Schema.safeParse({ actionId: 'action.invoke', action,
             environmentId: native.environmentId, targetLinkId: input.targetLinkId, expectedRevision: 4,
             expectedTargetLinkRevision: 3 }).success).toBe(false);
+    });
+});
+
+describe('Collector Clear admission facts', () => {
+    it('accepts preview approval inheritance without carrying database access', () => {
+        const facts = [{
+            environmentId: 'preview', revision: 1,
+            capabilities: { events: true, metrics: false, exceptions: false, appLlmCost: false },
+            clearApproval: { purpose: 'preview', previewTemplateEnvironmentId: 'template' },
+        }];
+        expect(DeploymentTelemetryReadFactsV1Schema.parse(facts)).toEqual(facts);
     });
 });
 

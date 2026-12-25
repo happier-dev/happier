@@ -23,7 +23,6 @@ import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTAC
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
 import { databaseActionMetadata, databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
-import { DatabaseAgentLevelV1Schema } from './deploymentEnvironmentDeployerV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentTelemetryCapabilitiesV1Schema } from './deploymentTelemetryV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
@@ -58,7 +57,7 @@ export const DeploymentTelemetryReadFactsV1Schema = lazyZodSchema(() => z.array(
   assignmentStamped: z.optional(z.boolean()),
   clearApproval: z.optional(z.strictObject({
     purpose: z.enum(['standard', 'preview']), previewTemplateEnvironmentId: z.optional(id),
-    previewCompanionOfEnvironmentId: z.optional(id), dataAgentAccess: DatabaseAgentLevelV1Schema,
+    previewCompanionOfEnvironmentId: z.optional(id),
   })),
 })).check(z.minLength(1)));
 

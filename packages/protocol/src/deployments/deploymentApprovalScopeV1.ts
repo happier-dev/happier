@@ -197,11 +197,11 @@ async function resolveCollectorClearApprovalScope(read: NonNullable<ActionExecut
     const fact = relay.telemetryCollector.serverId === serverId
       ? binding?.deploymentTelemetryRead?.find(row => row.environmentId === environmentId)?.clearApproval : undefined;
     if (!fact) return failure('source_access_denied');
-    return resolveAdmittedDatabaseApprovalScope(actionId, input, { id: environmentId, ...fact });
+    return readDeploymentEnvironmentApprovalScopeV1({ id: environmentId, ...fact });
   }
   const current = await readApprovalEnvironment({ read, serverId, environmentId, context });
   if (!current.ok) return current;
-  return resolveAdmittedDatabaseApprovalScope(actionId, input, current.environment);
+  return readDeploymentEnvironmentApprovalScopeV1(current.environment);
 }
 
 /** A database Action names its Environment inside its target; Machine-local databases have no Environment scope. */

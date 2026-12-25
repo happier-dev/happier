@@ -322,7 +322,7 @@ describe('current Source deployment authority', () => {
             expect(clear.binding).toMatchObject({
                 deploymentReadAdmission: { action: parseQualifiedPluginActionId(DATABASE_CAPTURE_CLEAR_ACTION_ID_V1),
                     telemetryCollector: { serverId, environmentIds: [environment.id] } },
-                deploymentTelemetryRead: [{ environmentId: environment.id, clearApproval: { dataAgentAccess: environment.dataAgentAccess } }],
+                deploymentTelemetryRead: [{ environmentId: environment.id, clearApproval: { purpose: 'standard' } }],
             });
             const clearAuthorization = sealManagedControllerActionCodecV1({ authorization: clear, material: clearRequest.material,
                 installationPublicKey: collectorKey, randomBytes: nacl.randomBytes, ...(mode === 'e2ee' ? { collectorKeyPins } : {}) });
@@ -332,7 +332,6 @@ describe('current Source deployment authority', () => {
             expect(readerClear.statusCode).toBe(403);
             expect(readerClear.json()).toMatchObject({ error: 'invalid_request', code: 'source_access_denied' });
 
-            await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { dataAgentAccess: 'readWriteAsk' } });
             const previewTarget = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
                 createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
                 targetKind: 'ownServer', state: 'deployed', contentArtifactId: artifact.artifact.id,
@@ -345,9 +344,8 @@ describe('current Source deployment authority', () => {
                 contentHeaderVersion: 1, contentBodyVersion: 1 } });
             const previewClear = await admit(ownerToken, makeRead(owner.id, collector.id, 'clear', preview.id).body);
             expect(previewClear.statusCode).toBe(200);
-            expect(ExternalActionExecutionAuthorizationV1Schema.parse(previewClear.json()).binding.deploymentTelemetryRead)
-                .toMatchObject([{ environmentId: preview.id, clearApproval: { purpose: 'preview',
-                    previewTemplateEnvironmentId: environment.id, dataAgentAccess: 'readWriteAsk' } }]);
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(previewClear.json()).binding.deploymentTelemetryRead?.[0]?.clearApproval)
+                .toEqual({ purpose: 'preview', previewTemplateEnvironmentId: environment.id });
 
             const admitRegression = async () => {
                 const response = await admit(readerToken, makeRead(teammate.id, collector.id, 'regression').body);
@@ -2352,7 +2350,7 @@ describe('current Source deployment authority', () => {
         if (!artifact.ok) throw new Error(artifact.error);
         const environment = await db.deploymentEnvironment.create({ data: {
             projectSourceId: source.source.id, createdByAccountId: owner.id, controllerMachineId: collector.id,
-            telemetryMachineId: collector.id, protection: 'nonProduction', purpose: 'standard', dataAgentAccess: 'readWriteAsk',
+            telemetryMachineId: collector.id, protection: 'nonProduction', purpose: 'standard', dataAgentAccess: 'none',
             deployerMode: 'managers', referencedSavedSecretRevisions: [], contentArtifactId: artifact.artifact.id,
             contentHeaderVersion: 1, contentBodyVersion: 1,
         } });
@@ -2371,10 +2369,12 @@ describe('current Source deployment authority', () => {
         const ownerResult = await inTx(tx => readDeploymentReadAuthorizationInTx(tx, makeBinding(owner.id), admission));
         expect(ownerResult).toMatchObject({
             ok: true,
-            deploymentTelemetryRead: [{ environmentId: environment.id, clearApproval: { purpose: 'standard', dataAgentAccess: 'readWriteAsk' } }],
+            deploymentTelemetryRead: [{ environmentId: environment.id }],
         });
         const viewerResult = await inTx(tx => readDeploymentReadAuthorizationInTx(tx, makeBinding(viewer.id), admission));
         expect(viewerResult).toEqual({ ok: false, code: 'source_access_denied' });
+        expect(ownerResult && 'deploymentTelemetryRead' in ownerResult && ownerResult.deploymentTelemetryRead?.[0]?.clearApproval)
+            .toEqual({ purpose: 'standard' });
     });
 
     it('answers that telemetry is not set up only to someone who may read the Environment', async () => {

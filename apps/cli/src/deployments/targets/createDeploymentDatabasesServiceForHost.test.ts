@@ -1228,9 +1228,9 @@ describe('managed database attachment at the deployment owner', () => {
         }
     });
 
-    it('admits delete-actor erasure from a bound destructive telemetry admission and refuses when clearApproval is absent', async () => {
+    it('admits an Agent's delete-actor erasure with the signed collector fact and refuses without it', async () => {
         const action = parseQualifiedPluginActionId(TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)!;
-        const makeService = (clearApproval: { purpose: 'standard'; dataAgentAccess: 'readWriteAsk' } | undefined) => {
+        const makeService = (clearApproval: { purpose: 'standard' } | undefined) => {
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
                 v: 1,
                 token: 'signed-delete-actor',
@@ -1265,9 +1265,8 @@ describe('managed database attachment at the deployment owner', () => {
                     surface: 'cli',
                     signal: new AbortController().signal,
                     approvalContext: {
-                        surface: 'cli',
-                        authority: 'present_user',
-                        actionCaller: { kind: 'host' },
+                        surface: 'agent',
+                        authority: 'account_automation',
                         externalActionExecutionAuthorization: authorization,
                     },
                     isOccurrenceCurrent: () => true,
@@ -1280,7 +1279,7 @@ describe('managed database attachment at the deployment owner', () => {
             } as never);
         };
 
-        await expect(makeService({ purpose: 'standard', dataAgentAccess: 'readWriteAsk' })
+        await expect(makeService({ purpose: 'standard' })
             .admitTelemetryClear!({ serverId: 'home', environmentId: 'env-1' })).resolves.toBeUndefined();
         await expect(makeService(undefined)
             .admitTelemetryClear!({ serverId: 'home', environmentId: 'env-1' })).rejects.toMatchObject({ code: 'source_access_denied' });

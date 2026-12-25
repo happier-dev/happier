@@ -129,20 +129,25 @@ describe('preview template approval scope', () => {
 });
 
 describe('database Action approval scope (P3 U3)', () => {
-  it('routes Environment capture Clear through the agent level and leaves Worktree Clear local', async () => {
+  it('asks an Agent before Environment capture Clear by default and leaves Worktree Clear local', async () => {
     const actionId = DATABASE_CAPTURE_CLEAR_ACTION_ID_V1;
     const input = { source: { kind: 'environment', serverId: 'home', environmentId: 'staging' } };
     const context = { surface: 'agent', authority: 'account_automation' } as const;
     const resolve = createDeploymentApprovalScopeResolverV1(async () => ({ ok: true,
-      environment: { ...environment('staging'), dataAgentAccess: 'readWriteAsk' }, targetLinks: [] }));
+      environment: { ...environment('staging'), dataAgentAccess: 'readWriteNoApproval' }, targetLinks: [] }));
     const admitted = await resolve({ actionId, input, context, phase: 'prepare' });
-    expect(admitted).toEqual({ scope: { kind: 'environment', environmentId: 'staging' },
-      targetApproval: { databaseAgentLevel: 'readWriteAsk' } });
     if ('ok' in admitted) throw new Error(admitted.errorCode);
-    const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'action.invoke': ['agent'] } });
-    expect(resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: actionId,
-      spec: getActionSpec('action.invoke'), input, settings, context,
-      approvalScope: admitted.scope ?? undefined, targetApproval: admitted.targetApproval }).required).toBe(true);
+    const settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const route = (preferences: typeof settings) => resolveActionApprovalRouting({
+      actionId: ACTION_INVOKE_ACTION_ID_V1, profileActionId: actionId, spec: getActionSpec(ACTION_INVOKE_ACTION_ID_V1),
+      input, settings: preferences, context, defaultConfirmation: true,
+      approvalScope: admitted.scope ?? undefined, targetApproval: admitted.targetApproval,
+    });
+    expect(route(settings).required).toBe(true);
+    const scope = { kind: 'environment', environmentId: 'staging' } as const;
+    expect(admitted.scope).toEqual(scope);
+    const allow = setScopedActionApprovalPreference({ settings, actionId, scope, surface: 'agent', mode: 'waived' });
+    expect(route(allow).required).toBe(false);
     expect(await resolve({ actionId, input: { source: { kind: 'worktree', serverId: 'home',
       machineId: 'machine', projectId: 'project', workspaceId: 'workspace' } }, context, phase: 'prepare' }))
       .toEqual({ scope: null });

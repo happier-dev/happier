@@ -18,8 +18,7 @@ import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automat
 import type { AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { DATABASE_PROVIDER_READ_RECOVERY_REASON_V1 } from '@happier-dev/database-protocol';
 import { builtinDatabaseCapabilities } from '@happier-dev/databases/capabilities';
-import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { databaseActionOperationClass } from '@happier-dev/protocol/actions/databaseActionMetadata';
+import { DATABASE_TARGETS_LIST_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseAccessRefusalMessageV1, type DatabaseAccessRefusalV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -30,7 +29,7 @@ import { enableOwnServerPostgresqlStatisticsForHost } from './ownServer/dataRole
 import { withOwnServerDataQueryNativeForHost } from './ownServer/dataQueryNative';
 import { openOwnServerDatabaseConnectionForHost } from './ownServer/databaseConnection';
 import { acquireOwnServerMountedDataServiceForHost, readOwnServerDataServiceDeploymentForHost, resolveOwnServerDataQueryDefinitionForHost } from './ownServer/dataQueryScope';
-import { decideDatabaseAccessV1, resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases/access';
+import { resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases/access';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
@@ -605,28 +604,18 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             await publishDeploymentComparisonNoticeForHost(host, detail, comparison, input.seed.signal);
         },
         async admitTelemetryClear(request) {
-            if (!context) return refuse('deployment_target_role_unavailable');
-            const requester = resolveDatabaseRequesterKindV1({ agentCaller: isAgentCaller(context), authority: context.authority });
-            if (!requester) return refuse('deployment_target_role_unavailable');
-            let agentAccess;
             if (binding) {
                 const accepted = read && 'telemetryCollector' in read
                     && isTelemetryCollectorDestructiveActionV1(formatQualifiedPluginActionId(read.action))
                     && telemetryCollector?.serverId === request.serverId
                     ? telemetryFacts?.get(request.environmentId)?.clearApproval : undefined;
                 if (!accepted) return refuse('source_access_denied');
-                agentAccess = accepted.dataAgentAccess;
-            } else {
-                const { detail: { environment }, host } = await readEnvironment(
-                    { kind: 'environment', environment: request }, undefined, { nativeMember: true });
-                if (environment.telemetryMachineId !== host.machineId) return refuse('machine_unavailable');
-                if (!environment.capabilities.manage) return refuse('source_access_denied');
-                agentAccess = environment.dataAgentAccess;
+                return;
             }
-            const operation = databaseActionOperationClass(DATABASE_CAPTURE_CLEAR_ACTION_ID_V1,
-                { source: { kind: 'environment', ...request } });
-            const decision = decideDatabaseAccessV1({ requester, person: { mayWrite: true, editingOff: false }, agentAccess, operation });
-            if (!decision.ok) return refuseAccess(decision.refusal);
+            const { detail: { environment }, host } = await readEnvironment(
+                { kind: 'environment', environment: request }, undefined, { nativeMember: true });
+            if (environment.telemetryMachineId !== host.machineId) return refuse('machine_unavailable');
+            if (!environment.capabilities.manage) return refuse('source_access_denied');
         },
         async admit(request, operation) {
             const { target } = request;
