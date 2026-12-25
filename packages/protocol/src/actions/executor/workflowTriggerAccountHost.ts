@@ -1192,7 +1192,7 @@ if (trigger.kind === 'sessionLifecycle') {
       throw error;
     }
     await retireRequesterScopes(previous, requesterScopes(committed), signal);
-    return committed;
+    return armedWorkflow ? { ...committed, savedArmedWorkflow: armedWorkflow } : committed;
   };
   return createWorkflowTriggerActions({
     automations: {

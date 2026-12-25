@@ -1242,10 +1242,12 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
       { kind: 'action', id: 'digest', name: 'Send the board', actionId: 'reports.board.digest', input: { boardId: { kind: 'literal', value: 'revenue' } } }] }) },
   project, inputs: { chat: 'session-two', other: 'on-my-laptop' }, trigger }, caller);
   expect(kept.at(-1)).toMatchObject({ namedSessions: [named('session-one'), named('session-two')] });
-  expect((await host.list({ automationId: writes.set.automationId })).sets[0]?.context?.armedWorkflow?.failingSteps).toEqual([
+  const failingSteps = [
     { kind: 'action', actionId: 'session.message.send' }, { kind: 'action', actionId: 'session.message.send', name: 'Tell my laptop' },
     { kind: 'step', name: 'Go on' }, { kind: 'action', actionId: 'acme.chat/post' }, { kind: 'action', actionId: 'notifications.notify_me' },
-    { kind: 'action', actionId: 'reports.board.digest', name: 'Send the board' }]);
+    { kind: 'action', actionId: 'reports.board.digest', name: 'Send the board' }];
+  expect(writes.set.context?.armedWorkflow?.failingSteps).toEqual(failingSteps);
+  expect((await host.list({ automationId: writes.set.automationId })).sets[0]?.context?.armedWorkflow?.failingSteps).toEqual(failingSteps);
 
   offered.length = 0;
   await host.add({ target: { kind: 'inline', definition }, project, trigger: { kind: 'action', enabled: true, phase: 'before', mode: 'notify',

@@ -154,15 +154,20 @@ function actorConsentMatching(selection: Pick<WorkflowActorConsentSelection, 'ma
   return { ...selection.matching, actionIds: [...new Set(selection.matching.actionIds)].sort() };
 }
 
+type WorkflowTriggerWrittenRow = AutomationDefinitionDetail & Readonly<{
+  /** Custody saved by the Account host during this write. */
+  savedArmedWorkflow?: ArmedWorkflowVersionsV1;
+}>;
+
 export type WorkflowTriggerAutomationOperations = Readonly<{
   list: (input: Readonly<Partial<AutomationDefinitionListRequest>>) => Promise<AutomationDefinitionListResponse>;
   listDetails: (input: Readonly<Partial<AutomationDefinitionListRequest>>) => Promise<AutomationDefinitionDetailsResponse>;
   readTriggerEventDeclarations?: (input: AutomationTriggerEventDeclarationsRequest) => Promise<AutomationTriggerEventDeclarationsResponse>;
   get: (automationId: string, options?: Readonly<{ dataViewReview: true }>) => Promise<AutomationDefinitionDetail | null>;
   /** Awaited encoding adapters re-run this owner-supplied check immediately before transport. */
-  create: (input: AutomationDefinitionCreateRequest, beforeWrite?: () => Promise<void>, signal?: AbortSignal) => Promise<AutomationDefinitionDetail>;
+  create: (input: AutomationDefinitionCreateRequest, beforeWrite?: () => Promise<void>, signal?: AbortSignal) => Promise<WorkflowTriggerWrittenRow>;
   reconcile: (automationId: string, input: AutomationDefinitionReconcileRequest,
-    current?: AutomationDefinitionDetail, beforeWrite?: () => Promise<void>, signal?: AbortSignal) => Promise<AutomationDefinitionDetail>;
+    current?: AutomationDefinitionDetail, beforeWrite?: () => Promise<void>, signal?: AbortSignal) => Promise<WorkflowTriggerWrittenRow>;
   delete: (automationId: string, current?: AutomationDefinitionListResponse['automations'][number], signal?: AbortSignal) => Promise<AutomationDeleteResponse>;
   runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'scheduledSocialPostId'>>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
 }>;
@@ -1436,7 +1441,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   /** Whoever reads a set may learn that it is not turned off yet, never the secret that turns it off. */
   const disclosedContext = ({ privateProvisionArm, startedByBroker: _starter, ...context }: WorkflowTriggerContextV1) => ({ context,
     ...(privateProvisionArm?.withdrawalPending ? { turnOffPending: true as const } : {}) });
-  const projectedDefinition = async (row: AutomationDefinitionDetail, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
+  const projectedDefinition = async (row: WorkflowTriggerWrittenRow, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
     project?: WorkflowProjectTargetV1 }>, prepared?: PreparedTriggerProjection, options?: Readonly<{
       sourceUnavailable?: boolean;
       missedSchedules?: WorkflowTriggerSetV1['missedSchedules'];
@@ -1491,7 +1496,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (row.observationOnly) return { set: { ...base, observationOnly: row.observationOnly, health: 'available',
       ...(row.hostedDataViewDeliveryReview === undefined ? {} : { hostedDataViewDeliveryReview: row.hostedDataViewDeliveryReview }) } };
     if (prepared) {
-      const context = prepared.fields.context;
+      const preparedContext = prepared.fields.context;
+      const context = preparedContext && row.savedArmedWorkflow
+        ? { ...preparedContext, armedWorkflow: row.savedArmedWorkflow }
+        : preparedContext;
       const workspace = context?.workspace;
       const placed = context && savedProject(row, context);
       return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields,
@@ -1604,14 +1612,14 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     return { environments: [...environments.values()], captures };
   };
-  const projection = async (row: AutomationDefinitionDetail, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
+  const projection = async (row: WorkflowTriggerWrittenRow, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
     project?: WorkflowProjectTargetV1 }>, prepared?: PreparedTriggerProjection, options?: Parameters<typeof projectedDefinition>[3]) => (await projectedDefinition(row, reviewed, prepared, options)).set;
   const eventDefinition = async (row: AutomationDefinitionDetail, triggerId: string) => {
     const trigger = row.triggers.find(item => item.id === triggerId);
     if (!trigger || trigger.kind !== 'pluginEvent' || !deps.openPluginEventTrigger) refuse('source_unavailable');
     return { triggerId: trigger.id, definition: await deps.openPluginEventTrigger(row, trigger) };
   };
-  const writeResult = async (row: AutomationDefinitionDetail, triggerId?: ReturnType<typeof AutomationTriggerIdSchema.parse>, includeEventDefinition = false, prepared?: PreparedTriggerProjection): Promise<WorkflowTriggerWriteResult> => {
+  const writeResult = async (row: WorkflowTriggerWrittenRow, triggerId?: ReturnType<typeof AutomationTriggerIdSchema.parse>, includeEventDefinition = false, prepared?: PreparedTriggerProjection): Promise<WorkflowTriggerWriteResult> => {
     const trigger = triggerId ? row.triggers.find((item) => item.id === triggerId) : undefined;
     const managedGithubRepositoryHook = row.managedGithubRepositoryHooks?.find(item => item.triggerId === triggerId)?.result;
     const managedSep3415Webhook = row.managedSep3415Webhooks?.find(item => item.triggerId === triggerId)?.result;
