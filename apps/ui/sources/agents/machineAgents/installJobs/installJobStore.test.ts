@@ -446,7 +446,7 @@ describe('agent install job owner', () => {
     it('reads successor Account facts through the inventory after the old detect retires', async () => {
         const { refreshMachineAgents } = await import('../useMachineAgents');
         const server = await addJobHome({ serverUrl: 'https://inventory-switch.example.test', accountId: 'account-a' });
-        const machine = createMachineFixture({ id: 'inventory-switch', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
+        const machine = createMachineFixture({ id: 'inventory-switch', active: true, activeAt: Date.now(), presenceProtocolVersion: 1, daemonStateVersion: 1 });
         publishMachineActivityForTest([machine]);
         storage.setState({ machineListByServerId: { [server.id]: [machine] } });
         const projection: PluginProjectionV2 = { v: 2, generation: 1, installedPackagesById: {}, agentsById: {
