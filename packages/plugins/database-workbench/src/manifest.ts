@@ -7,10 +7,11 @@ import {
     DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
     DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
 } from './actionIdsDatabaseConnections.js';
-import { databaseAccountStorageAccess, DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
+import { DATABASE_ACCOUNT_DEFINITION } from './accountDefinition.js';
+import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import {
     admitConnection, connectionActionContext, connectDatabasePrivately, databaseConnections,
-    listDatabaseConnectionDescriptors, projectConnectionDescriptor,
+    projectConnectionDescriptor,
     readConnectionSavedSecretAction, removeOwnedDatabaseConnection,
     resolveConnection, saveDatabaseConnectionForTeamAction, shareDatabaseConnectionReadOnlyAction,
     unshareDatabaseConnectionAction, updateConnectionAccess,
@@ -21,9 +22,10 @@ import {
     SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
 import {
-    createVerifySavedDatabaseQueryAction, deleteSavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, listSavedDatabaseQueriesAction, listSavedDatabaseQueryPage, readSavedDatabaseQueryAction,
+    deleteSavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, listSavedDatabaseQueriesAction, readSavedDatabaseQueryAction,
     resolveSavedDatabaseQueryStatementForRequester, saveSavedDatabaseQueryAction, savedDatabaseQueries, shareSavedDatabaseQueryAction,
 } from './savedQueries.js';
+import { listSavedCatalogue, verifySavedDatabaseQueryAction } from './savedCatalogue.js';
 import { createWorktreeDatabaseTargets, readSessionWorktreeScope } from './worktreeTargets.js';
 import { createDatabaseConnectionResourceRuntime, DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseWorktreeAccessChange } from './resources.js';
 import { createDatabaseRuntime, type DatabaseOperationAdmission } from './runtime.js';
@@ -103,20 +105,8 @@ const runtime = createDatabaseRuntime({
         if (input.scope.kind === 'catalog') {
             const requester = context.requesterAccount;
             if (!requester) throw new PluginError({ code: 'database_target_unavailable' });
-            const { teamId, projectKey, cursor } = input.scope;
-            if (input.scope.content === 'savedQueries') {
-                const { queries, nextCursor } = await listSavedDatabaseQueryPage({ teamId, cursor }, context);
-                return { targets: [], savedQueries: queries,
-                    completeness: nextCursor ? { complete: false, reason: 'page' } : { complete: true },
-                    ...(nextCursor ? { nextCursor } : {}),
-                };
-            }
-            const saved = listDatabaseConnectionDescriptors({ accountId: requester.accountId, teamId, projectKey, cursor }, context);
-            // Linked Environments belong to the personal catalogue. Its saved-connection cursor pages only saved rows.
-            if (teamId || projectKey || cursor || !context.services.deploymentDatabases) return saved;
-            const [connections, linked] = await Promise.all([saved, context.services.deploymentDatabases.listTargets(input)]);
-            return { ...connections, targets: [...connections.targets, ...linked.targets],
-                completeness: linked.completeness.complete ? connections.completeness : linked.completeness };
+            const linked = context.services.deploymentDatabases;
+            return listSavedCatalogue(input.scope, requester.accountId, context, linked && (async () => linked.listTargets(input)));
         }
         const scope = input.scope.kind === 'session' ? await readSessionWorktreeScope(context) : input.scope;
         return worktreeTargets.list({ input: { ...input, scope }, ...worktreeRequest(context) });
@@ -135,12 +125,9 @@ function isDeploymentTarget(target: DatabaseTargetV1) {
 }
 
 export const plugin = definePlugin({
-    id: 'happier.database',
-    version: '0.0.0',
-    displayName: { key: 'plugins.database.connect.defaultName', fallback: 'Database' },
+    ...DATABASE_ACCOUNT_DEFINITION,
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [] },
-    hostAccess: databaseAccountStorageAccess,
     accountCollections: { [databaseConnections.id]: databaseConnections, [savedDatabaseQueries.id]: savedDatabaseQueries },
     contributionPoints: {
         [DATABASE_INSIGHT_SOURCES_POINT_REF_V1.pointId]: DatabaseInsightSourceContributionProtocolV1.point(),
@@ -229,7 +216,7 @@ export const plugin = definePlugin({
             },
         },
     },
-    actions: { ...createDatabaseActions({
+    actions: { ...DATABASE_ACCOUNT_DEFINITION.actions, ...createDatabaseActions({
         useAccountStorage: true,
         ...runtime,
         ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit: admitDatabaseOperation }),
@@ -292,9 +279,7 @@ export const plugin = definePlugin({
         [SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1]: shareSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1]: deprecateSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1]: deleteSavedDatabaseQueryAction,
-        [SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1]: createVerifySavedDatabaseQueryAction(async (ref, context) => {
-            await admitConnection({ kind: 'connection', ...ref }, 'write', connectionActionContext(context));
-        }),
+        [SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1]: verifySavedDatabaseQueryAction,
     },
     resources: {
         ...Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {

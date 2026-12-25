@@ -5854,6 +5854,35 @@ describe('Database workbench surfaces', () => {
     }
   });
 
+  it.each([
+    ['e2ee', 'theirs', true], ['e2ee', 'own', false], ['plain', 'theirs', false],
+  ] as const)('says who can read the address before connecting (%s Account, %s computer)', async (accountEncryptionMode, computer, said) => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'connect-computer', mountNonce: 'connect-computer' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+        renderSavedSecretChoiceList: () => null,
+        databaseWorkbench: {
+          activityResource: () => { throw new Error('Unexpected Activity demand'); },
+          lastLook: () => { throw new Error('Unexpected Activity counters'); },
+          useSomebodyElsesComputer: machineId => computer === 'theirs' && machineId === descriptor.placement.machineId,
+        },
+      }}>{renderRail(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({ accountEncryptionMode, mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: 'database-session-rail' }, container: 'rightSidebarTab' },
+      target: { kind: 'session', sessionId: 'session' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([]) },
+    });
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: 'Connect a database' }));
+      expect(document.body.textContent).toContain('The address stays in your Saved Secrets.');
+      expect(document.body.textContent?.includes('This computer’s owner can read it')).toBe(said);
+    } finally { await fixture.dispose(); }
+  });
+
   it.each(['servicesPanel', 'rightSidebarTab'] as const)('opens an existing SQLite file from %s', async container => {
     const path = 'data/selected file.sqlite';
     const target = { ...scope, source: { kind: 'sqlite_file' as const, path } };

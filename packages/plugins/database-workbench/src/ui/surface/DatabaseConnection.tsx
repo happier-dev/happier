@@ -9,7 +9,7 @@ import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { Action, Button, ErrorState, FlowSheet, Form, ModalCardFooterActions, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { Checkbox, SavedSecretChoiceList } from '@happier-dev/plugin-ui/components';
+import { Checkbox, SavedSecretChoiceList, useSurfaceContext } from '@happier-dev/plugin-ui/components';
 import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
   usePluginUiEphemeralSharedScope,
@@ -22,6 +22,7 @@ import {
   DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsDatabaseConnections.js';
 import { databaseActionSettlement } from '../actionSettlement.js';
+import { useSomebodyElsesComputer } from '../hooks.js';
 import { WorkbenchOperationError } from '../operationError.js';
 import type { WorkbenchLaunchInput } from './mount.js';
 import { openWorkbenchPage } from './openWorkbenchPage.js';
@@ -108,6 +109,9 @@ function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
   const awaitingApproval = execution.status === 'success' && isPluginActionApprovalRequestCreated(execution.result);
   const failed = execution.status === 'error' || execution.status === 'outcomeUnknown';
   const connectionName = t('plugins.database.connect.name', 'Connection name');
+  const encrypted = useSurfaceContext().accountEncryptionMode === 'e2ee';
+  const theirs = useSomebodyElsesComputer(scope.kind === 'machine' ? 'page'
+    : scope.workspace.kind === 'managed' ? scope.workspace.controller.machineId : scope.workspace.machineId);
 
   return <Stack gap="medium">
     <SavedSecretChoiceList testIDPrefix="database-connect-secret" selectedRef={ref}
@@ -119,7 +123,9 @@ function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
     </Form.Field> : null}
     <Action.Failure execution={execution} />
     {awaitingApproval ? <Text tone="secondary" value={t('plugins.database.connect.pending', 'Waiting for approval.')} /> : null}
-    <ConnectActions onCancel={onCancel} footnote={t('plugins.database.connect.footnote', 'The address stays in your Saved Secrets.')}>
+    <ConnectActions onCancel={onCancel} footnote={encrypted && theirs
+      ? t('plugins.database.connect.footnoteTheirComputer', 'The address stays in your Saved Secrets. This computer’s owner can read it while you use it here, also for a connection shared with you.')
+      : t('plugins.database.connect.footnote', 'The address stays in your Saved Secrets.')}>
     <Action.Control action={connectAction}
       variant="primary"
       title={failed ? t('plugins.database.retry', 'Try again') : t('plugins.database.connect.test', 'Connect')}

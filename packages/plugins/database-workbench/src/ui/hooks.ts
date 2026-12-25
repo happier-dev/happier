@@ -573,6 +573,11 @@ export function useDatabaseMachineOffline(serverId: string | undefined, machineI
     const useMachineOffline = useHostDatabaseWorkbench()?.useActivityMachineOffline ?? useUnknownMachine;
     return useMachineOffline(serverId, machineId);
 }
+/** Whether the computer that opens this connection belongs to another person, so its owner can read the sign-in it gets. */
+export function useSomebodyElsesComputer(machineId: string | 'page'): boolean {
+    const useTheirs = useHostDatabaseWorkbench()?.useSomebodyElsesComputer ?? useUnknownMachine;
+    return useTheirs(machineId);
+}
 type ActivityRead = Extract<DatabaseStatsReadV1, { group: 'activity' }>;
 
 /** Live activity: the host's presented-demand owner refreshes it only while this view is shown. */

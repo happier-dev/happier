@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
     bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1,
     SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1,
@@ -6,8 +5,8 @@ import {
     type DatabaseStatementReadSavedQueryInputV1, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
     type SavedDatabaseQueryTrustStatusV1, type SavedDatabaseQueryV1,
 } from '@happier-dev/database-protocol/v1';
-import { resolveDatabaseRequesterKindV1 } from '@happier-dev/databases';
-import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { resolveDatabaseRequesterKindV1 } from '@happier-dev/databases/access';
+import { computeSha256HexDigest, createCanonicalJsonSigningInput, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import {
@@ -17,6 +16,7 @@ import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import type { AccountDataContext } from './accountDataContext.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import { collectionMigrations, projectSavedDatabaseQueryConnection, SAVED_DATABASE_QUERY_MIGRATION_ARTIFACT_ID } from './savedQueryMigrationArtifact.js';
 
@@ -82,7 +82,7 @@ type AssembledRevision = Readonly<{
     access: QueryAccess;
 }>;
 
-function queryAccount(context: PluginInvocationContext) {
+function queryAccount(context: AccountDataContext) {
     const owner = context.requesterAccount;
     if (!owner) throw new PluginError({ code: 'database_saved_queries_unavailable' });
     const collection = requireAccountStorage(context, {
@@ -145,7 +145,7 @@ async function grantQueryView(
     }, { signal });
 }
 
-async function readRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: PluginInvocationContext) {
+async function readRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: AccountDataContext) {
     const { collection, accountId } = queryAccount(context);
     if (accountId === ref.ownerAccountId) {
         return { collection, accountId, ...await ownedRevision(collection, accountId, ref, context.signal) };
@@ -155,7 +155,7 @@ async function readRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: P
     return { collection, accountId, row, revision: { ...revision, value: { ...revision.value, visibility: 'shared' as const } } };
 }
 
-async function editableRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: PluginInvocationContext) {
+async function editableRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: AccountDataContext) {
     const admitted = await readRevisionForRequester(ref, context);
     if (admitted.revision.access === 'view') throw new PluginError({ code: 'collection_unavailable' });
     return admitted;
@@ -163,7 +163,7 @@ async function editableRevisionForRequester(ref: SavedDatabaseQueryRefV1, contex
 
 async function appendEvent(
     { collection, row, revision, accountId }: Awaited<ReturnType<typeof editableRevisionForRequester>>,
-    kind: QueryEvent['kind'], context: PluginInvocationContext,
+    kind: QueryEvent['kind'], context: AccountDataContext,
 ): Promise<AssembledRevision> {
     const event = { kind, contentDigest: revision.contentDigest, byAccountId: accountId, at: context.invokedAtMs };
     const value = { ...row.value, events: [...row.value.events, event] };
@@ -176,7 +176,7 @@ async function appendEvent(
     return { ...revision, status: kind };
 }
 
-export async function resolveSavedDatabaseQueryStatementForRequester(input: DatabaseStatementReadSavedQueryInputV1, context: PluginInvocationContext) {
+export async function resolveSavedDatabaseQueryStatementForRequester(input: DatabaseStatementReadSavedQueryInputV1, context: AccountDataContext) {
     const { range } = input;
     if (range && (range.from >= range.to || !Number.isFinite(new Date(range.to).getTime()))) {
         throw new PluginError({ code: 'range_out_of_bounds' });
@@ -201,11 +201,11 @@ export const readSavedDatabaseQueryAction = {
     returnsContent: 'none',
     inputSchema: SavedDatabaseQueryRefV1Schema,
     resultSchema: SavedDatabaseQueryReadResultV1Schema,
-    async run(input: JsonValue, context: PluginInvocationContext): Promise<SavedDatabaseQueryReadResultV1> {
+    async run(input: JsonValue, context: AccountDataContext): Promise<SavedDatabaseQueryReadResultV1> {
         const { revision } = await readRevisionForRequester(input as SavedDatabaseQueryRefV1, context);
         return projectSavedDatabaseQuery(revision, true);
     },
-    async observeRead(input: JsonValue, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
+    async observeRead(input: JsonValue, invalidate: PluginActionReadInvalidation, context: AccountDataContext) {
         const { collection, row } = await readRevisionForRequester(input as SavedDatabaseQueryRefV1, context);
         return collection.watch({ kind: 'row', rowId: row.rowId }, () => invalidate());
     },
@@ -242,7 +242,7 @@ export const saveSavedDatabaseQueryAction = {
     inputSchema: saveQueryInput,
     resultSchema: SavedDatabaseQueryReadResultV1Schema,
     secretInputPaths: ['sql', 'parameters.[].defaultValue.value'],
-    async run(input: JsonValue, context: PluginInvocationContext): Promise<SavedDatabaseQueryReadResultV1> {
+    async run(input: JsonValue, context: AccountDataContext): Promise<SavedDatabaseQueryReadResultV1> {
         const { previous, audience, ...editable } = input as ReturnType<typeof saveQueryInput.parse>;
         // Approval is chosen per Action: an agent that may save a private draft has not been given sharing. It uses Share.
         if (audience && resolveDatabaseRequesterKindV1(context) !== 'person') {
@@ -251,7 +251,9 @@ export const saveSavedDatabaseQueryAction = {
         }
         const { collection, accountId: ownerAccountId } = queryAccount(context);
         const earlier = previous ? await ownedRevision(collection, ownerAccountId, previous, context.signal) : undefined;
-        const queryId = earlier?.revision.value.queryId ?? randomUUID();
+        // An App has no Node crypto; this save, at this moment, is what makes the id its own.
+        const queryId = earlier?.revision.value.queryId
+            ?? computeSha256HexDigest(createCanonicalJsonSigningInput({ ownerAccountId, invokedAtMs: context.invokedAtMs, ...editable }));
         const revision = (earlier?.revision.value.revision ?? 0) + 1;
         const rowId = `${queryId}:${revision}`;
         const value: AssembledRevision['value'] = { ...editable, parameters: [...editable.parameters], rowId, ownerAccountId, queryId, revision, visibility: 'private' };
@@ -282,7 +284,7 @@ export const saveSavedDatabaseQueryAction = {
 } satisfies PluginActionDefinition;
 
 export function createVerifySavedDatabaseQueryAction(
-    admitEditor: (ref: SavedDatabaseQueryV1['connectionRef'], context: PluginInvocationContext) => Promise<void>,
+    admitEditor: (ref: SavedDatabaseQueryV1['connectionRef'], context: AccountDataContext) => Promise<void>,
 ) {
     return {
         ...queryAction,
@@ -292,7 +294,7 @@ export function createVerifySavedDatabaseQueryAction(
         confirmationWhen: { presentUserUi: false },
         inputSchema: SavedDatabaseQueryRefV1Schema,
         resultSchema: SavedDatabaseQueryReadResultV1Schema,
-        async run(input: JsonValue, context: PluginInvocationContext): Promise<SavedDatabaseQueryReadResultV1> {
+        async run(input: JsonValue, context: AccountDataContext): Promise<SavedDatabaseQueryReadResultV1> {
             const admitted = await editableRevisionForRequester(input as SavedDatabaseQueryRefV1, context);
             await admitEditor(admitted.revision.value.connectionRef, context);
             if (admitted.revision.status !== 'draft') return projectSavedDatabaseQuery(admitted.revision);
@@ -309,7 +311,7 @@ export const deprecateSavedDatabaseQueryAction = {
     confirmationWhen: { presentUserUi: false },
     inputSchema: SavedDatabaseQueryRefV1Schema,
     resultSchema: SavedDatabaseQueryReadResultV1Schema,
-    async run(input: JsonValue, context: PluginInvocationContext): Promise<SavedDatabaseQueryReadResultV1> {
+    async run(input: JsonValue, context: AccountDataContext): Promise<SavedDatabaseQueryReadResultV1> {
         const admitted = await editableRevisionForRequester(input as SavedDatabaseQueryRefV1, context);
         if (admitted.revision.status === 'deprecated') return projectSavedDatabaseQuery(admitted.revision);
         return projectSavedDatabaseQuery(await appendEvent(admitted, 'deprecated', context));
@@ -327,7 +329,7 @@ export const deleteSavedDatabaseQueryAction = {
         inputFields: [] },
     inputSchema: SavedDatabaseQueryRefV1Schema,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
-    async run(input: JsonValue, context: PluginInvocationContext) {
+    async run(input: JsonValue, context: AccountDataContext) {
         const { collection, accountId } = queryAccount(context);
         const { signal } = context;
         const { revision: { value: { queryId } } } = await ownedRevision(collection, accountId, input as SavedDatabaseQueryRefV1, signal);
@@ -355,7 +357,7 @@ export const shareSavedDatabaseQueryAction = {
     confirmationWhen: { presentUserUi: false },
     inputSchema: shareQueryInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
-    async run(input: JsonValue, context: PluginInvocationContext) {
+    async run(input: JsonValue, context: AccountDataContext) {
         const { query, audience } = input as ReturnType<typeof shareQueryInput.parse>;
         const { collection, accountId } = queryAccount(context);
         await grantQueryView(collection, accountId, query, audience, context.signal);
@@ -371,13 +373,13 @@ export const listSavedDatabaseQueriesAction = {
     returnsContent: 'none',
     inputSchema: listQueriesInput,
     resultSchema: listQueriesResult,
-    async run(input: JsonValue, context: PluginInvocationContext): Promise<ReturnType<typeof listQueriesResult.parse>> {
+    async run(input: JsonValue, context: AccountDataContext): Promise<ReturnType<typeof listQueriesResult.parse>> {
         return listSavedDatabaseQueryPage(input as ReturnType<typeof listQueriesInput.parse>, context);
     },
 } satisfies PluginActionDefinition;
 
 
-export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQueriesInput.parse>, context: PluginInvocationContext) {
+export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQueriesInput.parse>, context: AccountDataContext) {
     const { teamId, cursor, connectionRef } = input;
     const { collection, accountId } = queryAccount(context);
     // The Team index must exist on each owner’s retained writer.
@@ -398,7 +400,7 @@ export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQu
         const ownerAccountId = shared ? row.ownerAccountId : accountId;
         const revision = assembleRevision(row, ownerAccountId, shared ? sharedQueryAccess(row) : 'owner');
         if (!revision) {
-            context.services.logger.diagnostic({
+            context.services.logger?.diagnostic({
                 severity: 'warning', code: 'database_saved_query_revision_unavailable',
                 details: { ownerAccountId, rowId: row.rowId },
             });

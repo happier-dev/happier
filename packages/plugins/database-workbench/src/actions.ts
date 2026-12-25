@@ -6,7 +6,7 @@ import * as databaseAbi from '@happier-dev/plugin-sdk/database';
 import { databaseOperationActions, type DatabaseActionOperationInputV1 } from './operationActions.js';
 import { exportSelectedRows } from './selectedExport.js';
 import { FileDownloadResultV1ProtocolSchema, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { projectDatabaseDescriptor } from './descriptor.js';
+import { projectDatabaseDescriptor, projectDatabaseTargetsList } from './descriptor.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 
 export type DatabaseActionProducers = Readonly<{
@@ -73,10 +73,8 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
             inputSchema: databaseAbi.DatabaseTargetsListInputV1Schema,
             resultSchema: databaseAbi.DatabaseTargetsListResultV1Schema,
             // definePlugin supplies the value admitted by this exact input schema.
-            run: async (input: JsonValue, context: PluginInvocationContext) => {
-                const result = await listTargets(input as databaseAbi.DatabaseTargetsListInputV1, context);
-                return projectNativeJsonValueForTransport({ ...result, targets: result.targets.map(projectDatabaseDescriptor) });
-            },
+            run: async (input: JsonValue, context: PluginInvocationContext) => projectDatabaseTargetsList(
+                await listTargets(input as databaseAbi.DatabaseTargetsListInputV1, context)),
         };
     }
     const connectTarget = producers.connectTarget;

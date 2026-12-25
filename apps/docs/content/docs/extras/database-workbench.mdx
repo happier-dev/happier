@@ -52,7 +52,8 @@ results show their Project and Environment and open that exact database.
 Choose **Connect a database**, select or create a Saved Secret with the database's
 address, and choose **Connect**. Without a connection name, the database's own
 name is used. The connection is private to your Account, and its credential stays in Saved Secrets until you
-remove it. **Remove connection** keeps the Saved Secret by default. You can also
+remove it. On somebody else's computer, its owner can read that credential while
+you use the connection there. The same is true for a connection shared with you. **Remove connection** keeps the Saved Secret by default. You can also
 choose to delete a private Saved Secret through its own confirmation.
 
 For MariaDB, paste a `mysql://` or `mariadb://` connection string for an existing

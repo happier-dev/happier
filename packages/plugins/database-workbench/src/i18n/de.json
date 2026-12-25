@@ -113,6 +113,7 @@
   "plugins.database.connect.sourceFileDetail": "Eine Datei in diesem Checkout",
   "plugins.database.connect.description": "Wähle das gespeicherte Secret eines Datenbankservers oder eine SQLite-Datei in diesem Checkout. Happier testet sie und öffnet sie dann.",
   "plugins.database.connect.footnote": "Die Adresse bleibt in deinen gespeicherten Secrets.",
+  "plugins.database.connect.footnoteTheirComputer": "Die Adresse bleibt in deinen gespeicherten Secrets. Wem dieser Computer gehört, kann sie lesen, während du sie hier verwendest, auch bei einer Verbindung, die jemand mit dir teilt.",
   "plugins.database.insights.activity": "Aktivität",
   "plugins.database.insights.automateStatement": "Automatisieren…",
   "plugins.database.insights.createWorkflow": "Workflow aus dem Befund erstellen",

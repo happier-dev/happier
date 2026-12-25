@@ -1,0 +1,175 @@
+import { databaseActionOperationClass, databaseActionLocalIdV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import {
+    DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_CONNECTION_RESOURCE_ID_V1,
+    DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
+    DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1,
+    DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
+    DatabaseTargetsConnectInputV1Schema, type DatabaseActionIdV1,
+} from '@happier-dev/database-protocol';
+import { DatabaseStatementReadSavedQueryInputV1Schema } from '@happier-dev/database-protocol/v1';
+import {
+    DatabaseTargetsListInputV1Schema, DatabaseTargetV1Schema, type DatabaseOperationClassV1, type DatabaseOperationInputV1, type DatabaseTargetV1,
+} from '@happier-dev/plugin-sdk/database';
+import {
+    defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion,
+    projectNativeJsonValueForTransport,
+} from '@happier-dev/plugin-sdk/protocol';
+import type { AccountDataContext } from './accountDataContext.js';
+import {
+    SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
+} from './actionIdsSavedQueries.js';
+import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
+import {
+    admitConnection, connectionActionContext, connectionOriginMachine, connectionPlacement, databaseConnectionId, databaseConnections,
+    originPlacement, readConnectionSavedSecretAction,
+} from './connectionRecords.js';
+import { projectDatabaseTargetsList } from './descriptor.js';
+import { databaseOperationActions } from './operationActions.js';
+import { listSavedCatalogue, verifySavedDatabaseQueryAction } from './savedCatalogue.js';
+import {
+    deleteSavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, listSavedDatabaseQueriesAction, readSavedDatabaseQueryAction,
+    resolveSavedDatabaseQueryStatementForRequester, savedDatabaseQueries, saveSavedDatabaseQueryAction, shareSavedDatabaseQueryAction,
+} from './savedQueries.js';
+import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
+import { isOneTimeConnectionTarget } from './targetIdentity.js';
+
+/** Work that reads or changes only what the person saved: the App does it itself. */
+const answeredInApp = {
+    [DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1]: readConnectionSavedSecretAction,
+    [SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1]: readSavedDatabaseQueryAction,
+    [SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1]: listSavedDatabaseQueriesAction,
+    [SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1]: saveSavedDatabaseQueryAction,
+    [SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1]: shareSavedDatabaseQueryAction,
+    [SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1]: verifySavedDatabaseQueryAction,
+    [SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1]: deprecateSavedDatabaseQueryAction,
+    [SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1]: deleteSavedDatabaseQueryAction,
+};
+const targetsList = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+const targetsConnect = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
+const targetsForget = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
+const rowOnly: readonly string[] = [DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1,
+    DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1].map(databaseActionLocalIdV1);
+const operations = new Map<string, DatabaseActionIdV1>(Object.values(databaseOperationActions).map(({ id }) => [databaseActionLocalIdV1(id), id]));
+const insightActions = [DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1,
+    DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1].map(databaseActionLocalIdV1);
+
+const text = defineProtocolString({ minLength: 1 });
+const drop = { policy: 'additive-open/drop' } as const;
+const closed = { policy: 'closed' } as const;
+const flag = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
+const inputSchema = defineProtocolObject({
+    actionId: text.optional(),
+    resourceId: text.optional(),
+    /** The request's own input; the Action it belongs to parses it. */
+    input: defineProtocolJsonValue(),
+    computer: defineProtocolObject({ machineId: text, installationId: text }, drop),
+    agentCaller: flag.optional(),
+    authority: defineProtocolUnion([defineProtocolLiteral('present_user'), defineProtocolLiteral('account_automation')]).optional(),
+}, drop);
+const resultSchema = defineProtocolUnion([
+    defineProtocolObject({
+        rows: defineProtocolArray(defineProtocolObject({ collectionId: text, rowId: text, ownerAccountId: text.optional() }, closed)).optional(),
+        secrets: defineProtocolArray(text).optional(),
+    }, closed),
+    defineProtocolObject({ result: defineProtocolJsonValue() }, closed),
+]);
+type Named = ReturnType<typeof resultSchema.parse>;
+const nothing: Named = {};
+type Computer = ReturnType<typeof inputSchema.parse>['computer'];
+type RequestContext = AccountDataContext & Readonly<{ chosenMachine: Computer }>;
+
+/** An own row goes by its id, a row somebody shared by its owner too. */
+const address = (collectionId: string, rowId: string, ownerAccountId: string, accountId: string) => (
+    { collectionId, rowId, ...(ownerAccountId === accountId ? {} : { ownerAccountId }) });
+
+/** A connection that runs on another computer is refused by the asked one, which then needs no login. */
+const runsOn = (placement: Partial<Computer> | undefined, computer: Computer) => (
+    placement?.machineId === computer.machineId && placement.installationId === computer.installationId);
+
+async function nameConnection(target: DatabaseTargetV1, accountId: string, context: RequestContext, login: DatabaseOperationClassV1 | undefined) {
+    if (target.kind !== 'connection' || isOneTimeConnectionTarget(target)) return undefined;
+    const connection = connectionActionContext(context);
+    // What the connection's rules refuse ends here, so its login never leaves the App.
+    const { value, savedSecretRef } = await admitConnection(target, login ?? 'read', connection);
+    return { rows: [address(databaseConnections.id, target.connectionId, target.ownerAccountId, accountId)],
+        ...(login && value && runsOn(connectionPlacement(value, connection), context.chosenMachine) ? { secrets: [savedSecretRef] } : {}) };
+}
+
+async function nameRequestData({ actionId, resourceId, input, computer, agentCaller, authority }: ReturnType<typeof inputSchema.parse>,
+    { accountScope, services: { storage }, signal, invokedAtMs }: PluginAccountActionContext): Promise<Named> {
+    const accountId = accountScope?.accountId;
+    if (!accountId) return nothing;
+    const context: RequestContext = { requesterAccount: { accountId }, chosenMachine: computer, signal, invokedAtMs, services: { storage },
+        ...(agentCaller === undefined ? {} : { agentCaller }), ...(authority ? { authority } : {}) };
+    // What an input schema refuses, the computer refuses in its own words.
+    const answered = actionId === undefined ? undefined : answeredInApp[actionId as keyof typeof answeredInApp];
+    if (answered) {
+        const admitted = answered.inputSchema.safeParse(input);
+        return admitted.success ? { result: projectNativeJsonValueForTransport(
+            await answered.run(projectNativeJsonValueForTransport(admitted.data), context)) } : nothing;
+    }
+    if (actionId === targetsList) {
+        const listed = DatabaseTargetsListInputV1Schema.safeParse(input);
+        if (!listed.success) return nothing;
+        const { scope } = listed.data;
+        if (scope.kind === 'connection') return await nameConnection(scope, accountId, context, undefined) ?? nothing;
+        // Another person's computer never lists the asker's linked Environments; the page says so as before.
+        return scope.kind === 'catalog' ? { result: projectDatabaseTargetsList(await listSavedCatalogue(scope, accountId, context,
+            async () => ({ targets: [], completeness: { complete: false, reason: 'transport_unproven' } }))) } : nothing;
+    }
+    if (actionId === targetsConnect) {
+        const connect = DatabaseTargetsConnectInputV1Schema.safeParse(input);
+        if (!connect.success) return nothing;
+        const { scope, savedSecretRef, target } = connect.data;
+        const originMachine = connectionOriginMachine(scope, computer);
+        const rowId = databaseConnectionId(scope, savedSecretRef, target, originMachine);
+        return { rows: [{ collectionId: databaseConnections.id, rowId }],
+            ...(runsOn(originPlacement(scope, originMachine), computer) ? { secrets: [savedSecretRef] } : {}) };
+    }
+    const saved = DatabaseStatementReadSavedQueryInputV1Schema.safeParse(input);
+    if (saved.success) {
+        const { savedQuery } = saved.data;
+        const { connectionRef } = await resolveSavedDatabaseQueryStatementForRequester(saved.data, context);
+        const named = await nameConnection({ kind: 'connection', ...connectionRef }, accountId, context,
+            saved.data.subscriptionId ? undefined : 'read');
+        return { ...named, rows: [address(savedDatabaseQueries.id, savedQuery.rowId, savedQuery.ownerAccountId, accountId), ...named?.rows ?? []] };
+    }
+    const fields = typeof input === 'object' && input !== null && !Array.isArray(input) ? input as Readonly<Record<string, unknown>> : {};
+    const target = DatabaseTargetV1Schema.safeParse(fields.target);
+    if (!target.success || target.data.kind !== 'connection') return nothing;
+    const operation = actionId === undefined ? undefined : operations.get(actionId);
+    const access = operation ? databaseActionOperationClass(operation, input as DatabaseOperationInputV1) : 'read';
+    // An open page holds its connection there; only a new one needs the login again.
+    if (operation && fields.subscriptionId !== undefined && access === 'read') {
+        return target.data.ownerAccountId === accountId ? nothing : await nameConnection(target.data, accountId, context, undefined) ?? nothing;
+    }
+    if (actionId !== targetsForget) {
+        return await nameConnection(target.data, accountId, context, resourceId === undefined && rowOnly.includes(actionId!) ? undefined : access) ?? nothing;
+    }
+    // Forgetting deletes the row. Only turning off a Team's own login opens the database, with both logins.
+    const named = await nameConnection(target.data, accountId, context, 'read');
+    const row = named && await storage.account.collection(databaseConnections).get(target.data.connectionId, { signal });
+    return !row ? nothing : row.value.teamReadSecretRef && named.secrets
+        ? { ...named, secrets: [...named.secrets, row.value.teamReadSecretRef] } : { rows: named.rows };
+}
+
+/** For a computer that can't open the person's Account: what a request needs of their connections and saved queries. */
+export const databaseRequestDataActions = {
+    'request-data': {
+        title: 'Name the saved connections and queries a request needs',
+        description: 'The App runs this itself before a request to another computer.',
+        surfaces: ['plugin'],
+        scopes: ['global'],
+        dangerLevel: 'safe',
+        hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
+        execution: { target: 'account', account: { artifactId: 'database-account-runtime', exportName: 'activate' }, invokingUi: true, requestDataFor: {
+            actions: [...Object.keys(answeredInApp), targetsList, targetsConnect, targetsForget, ...rowOnly, ...operations.keys(), ...insightActions],
+            resources: [DATABASE_CONNECTION_RESOURCE_ID_V1],
+        } },
+        inputSchema,
+        resultSchema,
+        run: nameRequestData,
+    },
+} as const;

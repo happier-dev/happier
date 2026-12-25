@@ -37,6 +37,8 @@ export type HostDatabaseWorkbench = Readonly<{
   useActivityRefreshIntervalMs?(presented: boolean): number | null;
   /** The selected Machine's published reachability, only while a surface that states it is presented. */
   useActivityMachineOffline?(serverId: string | undefined, machineId: string | undefined): boolean;
+  /** Whether the computer (or the one this page runs on) belongs to another person. An unknown computer is not called theirs. */
+  useSomebodyElsesComputer?(machineId: string | 'page'): boolean;
   activityResource<T>(source: Readonly<{
     read(options: Readonly<{ signal: AbortSignal }>): Promise<T>;
   }>): HostDatabaseActivityResource<T>;

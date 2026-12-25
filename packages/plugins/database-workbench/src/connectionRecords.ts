@@ -1,0 +1,239 @@
+import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
+import { computeSha256HexDigest, createCanonicalJsonSigningInput, DeploymentDatabaseEndpointV1Schema, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { decideDatabaseAccessV1, resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases/access';
+import { DatabaseConnectionSavedSecretReadResultV1Schema } from '@happier-dev/database-protocol';
+import type { PluginDynamicResourceInvocationOptionsV1 } from '@happier-dev/plugin-sdk/resources';
+import { defineAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
+import {
+    databaseAccessRefusalMessageV1, DatabaseAgentAccessV1Schema, DatabaseConnectionRefV1Schema, DatabaseEngineIdV1Schema, DatabaseTargetsConnectScopeV1Schema,
+    type DatabaseAgentAccessV1, type DatabaseDescriptorV1, type DatabaseManagedDeploymentTargetV1, type DatabaseOperationClassV1, type DatabaseRequesterKindV1,
+    type DatabaseTargetV1,
+} from '@happier-dev/plugin-sdk/database';
+import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
+import { requireAccountStorage, type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import type { AccountDataContext } from './accountDataContext.js';
+import { databaseEngineCapabilities } from './capabilities.js';
+import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
+import { isOneTimeConnectionTarget } from './targetIdentity.js';
+
+const text = defineProtocolString({ minLength: 1 });
+const closed = { policy: 'closed' } as const;
+const connectionReference = { ownerAccountId: text, connectionId: text } as const;
+
+export { DatabaseConnectionRefV1Schema };
+export const DatabaseConnectionV1Schema = defineProtocolObject({
+    ...connectionReference,
+    label: defineProtocolString(),
+    engine: DatabaseEngineIdV1Schema,
+    savedSecretRef: text,
+    providerEndpoint: DeploymentDatabaseEndpointV1Schema.optional(),
+    /** The read-only login shared with the Team; the owner keeps reading and writing through savedSecretRef. */
+    teamReadSecretRef: text.optional(),
+    placement: defineProtocolUnion([
+        defineProtocolLiteral('machine'), defineProtocolLiteral('homeWorker'), defineProtocolLiteral('cloud'),
+    ]),
+    projectKey: text.optional(),
+    agentAccess: DatabaseAgentAccessV1Schema,
+    // Keep the original Machine and worktree locator when moving existing associations.
+    originScope: DatabaseTargetsConnectScopeV1Schema.optional(),
+    /** A connection made without a checkout names the Machine that reaches the database. */
+    originMachine: defineProtocolObject({ machineId: text, installationId: text }, closed).optional(),
+}, closed);
+export type DatabaseConnectionRefV1 = ReturnType<typeof DatabaseConnectionRefV1Schema.parse>;
+export type DatabaseConnectionV1 = ReturnType<typeof DatabaseConnectionV1Schema.parse>;
+
+const projectOwnerIndex = 'by-project-owner';
+
+export const databaseConnections = defineAccountCollection({
+    id: DATABASE_CONNECTION_COLLECTION_ID_V1,
+    schemaVersion: 1,
+    schema: DatabaseConnectionV1Schema,
+    rowIdField: 'connectionId',
+    identityFields: ['connectionId'],
+    serverReadable: ['connectionId', 'projectKey', 'ownerAccountId'],
+    indexes: [{ id: projectOwnerIndex, fields: [
+        { field: 'projectKey', direction: 'asc' }, { field: 'ownerAccountId', direction: 'asc' },
+    ] }],
+});
+
+export type ConnectionCollection = PluginAccountCollectionForDefinition<typeof databaseConnections>;
+type ConnectionAudience = { kind: 'account'; ownerAccountId: string } | { kind: 'team'; teamId: string };
+
+/** The Collection owner applies its Account or Team grant constraint in the same indexed page. */
+export function listDatabaseConnectionPage(
+    collection: Pick<ConnectionCollection, 'query' | 'sharing'>,
+    input: Readonly<{ audience: ConnectionAudience; projectKey?: string; cursor?: string }>,
+    signal: AbortSignal,
+) {
+    const { audience, projectKey, cursor } = input;
+    const query = { index: projectOwnerIndex, prefix: projectKey === undefined ? [] : [projectKey], order: 'asc', cursor } as const;
+    if (audience.kind === 'team') return collection.sharing.sharedWithMe({ sharedWithTeamId: audience.teamId, query }, { signal });
+    return collection.query({ ...query, prefix: projectKey === undefined ? [] : [projectKey, audience.ownerAccountId] }, { signal });
+}
+
+export type ConnectionOrigin = NonNullable<DatabaseConnectionV1['originScope']>;
+
+type OriginMachine = NonNullable<DatabaseConnectionV1['originMachine']>;
+
+/** Where a connection runs: its checkout's Machine, or the Machine it was made on. */
+export function originPlacement(scope: ConnectionOrigin | undefined, originMachine: OriginMachine | undefined): Omit<DatabaseDescriptorV1['placement'], 'accountId'> | undefined {
+    if (scope?.kind === 'machine') return originMachine && { serverId: scope.serverId, ...originMachine };
+    if (scope?.kind !== 'worktree') return undefined;
+    const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;
+    return { serverId: scope.workspace.serverId, machineId: machine.machineId, installationId: scope.installationId };
+}
+
+/** A connection made without a checkout belongs to the computer that reaches the database. */
+export function connectionOriginMachine(scope: ConnectionOrigin, host: OriginMachine | undefined): OriginMachine | undefined {
+    return scope.kind === 'machine' && host ? { machineId: host.machineId, installationId: host.installationId } : undefined;
+}
+
+export function databaseConnectionId(scope: ConnectionOrigin, savedSecretRef: string, target?: DatabaseManagedDeploymentTargetV1, originMachine?: OriginMachine): string {
+    return computeSha256HexDigest(createCanonicalJsonSigningInput({ scope, savedSecretRef, ...(target ? { target } : {}), ...(originMachine ? { originMachine } : {}) }));
+}
+
+export function requireDatabaseConnectionCollection(context: AccountDataContext): ConnectionCollection {
+    return requireAccountStorage(context, { code: 'database_target_unavailable', message: 'Database connection storage is unavailable.' }).collection(databaseConnections);
+}
+
+export function sharedTeamIds({ grants }: Awaited<ReturnType<ConnectionCollection['sharing']['listGrants']>>): string[] {
+    return grants.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : []);
+}
+
+export async function ownedConnection(ref: DatabaseConnectionRefV1, context: AccountDataContext) {
+    const collection = requireDatabaseConnectionCollection(context);
+    const row = await collection.get(ref.connectionId, { signal: context.signal });
+    if (!row || row.value.ownerAccountId !== ref.ownerAccountId) throw new PluginError({ code: 'database_target_unavailable' });
+    return { collection, row };
+}
+
+export const connectionAdministration = {
+    hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
+    execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['ui', 'cli', 'plugin'],
+} as const;
+
+export const readConnectionSavedSecretAction = {
+    ...connectionAdministration,
+    title: { key: 'plugins.database.actions.connections.read-personal-secret', fallback: 'Read the connection’s Saved Secret reference' }, dangerLevel: 'safe', readOnly: true, personOnly: true,
+    inputSchema: DatabaseConnectionRefV1Schema,
+    resultSchema: DatabaseConnectionSavedSecretReadResultV1Schema,
+    async run(input: JsonValue, context: AccountDataContext) {
+        const { collection, row } = await ownedConnection(input as DatabaseConnectionRefV1, context);
+        const { engine, savedSecretRef, teamReadSecretRef } = row.value;
+        const teamIds = sharedTeamIds(await collection.sharing.listGrants(row.rowId, { signal: context.signal }));
+        const ref = parseSavedSecretRefV1(savedSecretRef);
+        return { engine, ...(ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: savedSecretRef }),
+            ...(teamReadSecretRef ? { teamReadSecretRef } : {}),
+            teamIds };
+    },
+} satisfies PluginActionDefinition;
+
+export type ConnectionResolution = Pick<PluginDynamicResourceInvocationOptionsV1,
+    'requesterAccount' | 'chosenMachine' | 'authority' | 'agentCaller' | 'databaseEngines' | 'signal'> & {
+    accountStorage?: PluginAccountStorageScope;
+};
+
+export function connectionActionContext(context: AccountDataContext): ConnectionResolution {
+    return { ...context, accountStorage: context.services.storage.account, databaseEngines: context.services.databaseEngines };
+}
+
+function connectionCollection(storage?: PluginAccountStorageScope): ConnectionCollection {
+    if (!storage) throw new PluginError({ code: 'database_target_unavailable' });
+    return storage.collection(databaseConnections);
+}
+
+function connectionAccess(record: DatabaseConnectionV1, requester: DatabaseRequesterKindV1, mayWrite: boolean) {
+    return { person: { mayWrite, editingOff: false }, agentAccess: record.agentAccess, requester };
+}
+
+export function projectConnectionDescriptor(record: DatabaseConnectionV1, context: ConnectionResolution, mayWrite: boolean): DatabaseDescriptorV1 {
+    const descriptor = readConnectionDescriptor(record, context, mayWrite);
+    if (!descriptor) throw new PluginError({ code: 'database_target_unavailable' });
+    return descriptor;
+}
+
+/** The owner's connection runs where it was made. A teammate holds the shared login, so it runs on the Machine they use. */
+export function connectionPlacement(record: DatabaseConnectionV1, { requesterAccount, chosenMachine }: ConnectionResolution) {
+    const origin = originPlacement(record.originScope, record.originMachine);
+    if (!origin || requesterAccount?.accountId === record.ownerAccountId) return origin;
+    return chosenMachine && { serverId: origin.serverId, machineId: chosenMachine.machineId, installationId: chosenMachine.installationId };
+}
+
+function readConnectionDescriptor(record: DatabaseConnectionV1, context: ConnectionResolution, mayWrite: boolean): DatabaseDescriptorV1 | undefined {
+    const requester = resolveDatabaseRequesterKindV1(context);
+    const placement = connectionPlacement(record, context);
+    if (!requester || !placement) return undefined;
+    return {
+        target: { kind: 'connection', ownerAccountId: record.ownerAccountId, connectionId: record.connectionId },
+        label: record.label, engine: record.engine, origin: { label: 'Saved connection' },
+        ...(record.providerEndpoint?.trust === 'encrypted_unverified' ? { endpointTrust: record.providerEndpoint.trust } : {}),
+        capabilities: [...databaseEngineCapabilities(record.engine, context.databaseEngines)],
+        placement: { accountId: record.ownerAccountId, ...placement },
+        access: summarizeDatabaseAccessV1(connectionAccess(record, requester, mayWrite)),
+    };
+}
+
+export async function listDatabaseConnectionDescriptors(
+    { accountId, teamId, projectKey, cursor }: Readonly<{ accountId: string; teamId?: string; projectKey?: string; cursor?: string }>,
+    context: AccountDataContext,
+) {
+    const audience: ConnectionAudience = teamId ? { kind: 'team', teamId } : { kind: 'account', ownerAccountId: accountId };
+    const page = await listDatabaseConnectionPage(requireDatabaseConnectionCollection(context), { audience, projectKey, cursor }, context.signal);
+    const connectionContext = connectionActionContext(context);
+    const targets = page.rows.flatMap(row => {
+        const ownerAccountId = 'ownerAccountId' in row ? row.ownerAccountId : accountId;
+        const value = row.value;
+        const descriptor = value.ownerAccountId === ownerAccountId && value.connectionId === row.rowId
+            ? readConnectionDescriptor({ ...value, ownerAccountId, connectionId: row.rowId }, connectionContext, !teamId)
+            : undefined;
+        if (descriptor) return [descriptor];
+        context.services.logger?.diagnostic({
+            severity: 'warning', code: 'database_target_unavailable',
+            details: { ownerAccountId, rowId: row.rowId },
+        });
+        return [];
+    });
+    return {
+        targets,
+        completeness: page.nextCursor ? { complete: false as const, reason: 'page' as const } : { complete: true as const },
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+    };
+}
+
+/** A one-time connection is the person's own: no row, no grant, no agent. Agents use saved connections. */
+export const ONE_TIME_CONNECTION_AGENT_ACCESS: DatabaseAgentAccessV1 = 'none';
+
+export async function admitConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1, context: ConnectionResolution) {
+    const accountId = context.requesterAccount?.accountId;
+    const requester = resolveDatabaseRequesterKindV1(context);
+    if (target.kind !== 'connection' || !accountId || !requester) throw new PluginError({ code: 'database_target_unavailable' });
+    if (isOneTimeConnectionTarget(target)) {
+        if (requester !== 'person' || target.ownerAccountId !== accountId) throw new PluginError({ code: 'database_target_unavailable' });
+        const facts = { person: { mayWrite: true, editingOff: false }, agentAccess: ONE_TIME_CONNECTION_AGENT_ACCESS, requester: 'person' as const };
+        const decision = decideDatabaseAccessV1({ ...facts, operation: access });
+        if (!decision.ok) throw new PluginError({ code: decision.refusal, message: databaseAccessRefusalMessageV1(decision.refusal) });
+        return { facts, agentAccess: facts.agentAccess, canSetAgentAccess: false } as const;
+    }
+    const collection = connectionCollection(context.accountStorage);
+    const owned = target.ownerAccountId === accountId;
+    const row = owned ? await collection.get(target.connectionId, { signal: context.signal })
+        : await collection.sharing.get({ ownerAccountId: target.ownerAccountId, rowId: target.connectionId }, { signal: context.signal });
+    if (!row || row.value.ownerAccountId !== target.ownerAccountId) throw new PluginError({ code: 'database_target_unavailable' });
+    const level = 'access' in row ? row.access : 'owner';
+    const mayWrite = level === 'owner' || level === 'edit' || level === 'admin';
+    const facts = connectionAccess(row.value, requester, mayWrite);
+    const decision = decideDatabaseAccessV1({ ...facts, operation: access });
+    if (!decision.ok) throw new PluginError({ code: decision.refusal, message: databaseAccessRefusalMessageV1(decision.refusal) });
+    // Team members read through the shared read-only login whenever the owner shared one.
+    const savedSecretRef = owned ? row.value.savedSecretRef : row.value.teamReadSecretRef ?? row.value.savedSecretRef;
+    return { value: row.value, facts, agentAccess: row.value.agentAccess, savedSecretRef, canSetAgentAccess: owned };
+}
+
+export async function updateConnectionAccess(ref: DatabaseConnectionRefV1, agentAccess: DatabaseAgentAccessV1, context: AccountDataContext) {
+    const { collection, row } = await ownedConnection(ref, context);
+    if (row.value.agentAccess !== agentAccess) {
+        await collection.put({ ...row.value, agentAccess }, { expectedRevision: row.revision, signal: context.signal });
+    }
+    return agentAccess;
+}

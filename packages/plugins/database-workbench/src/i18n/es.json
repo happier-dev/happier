@@ -113,6 +113,7 @@
   "plugins.database.connect.sourceFileDetail": "Un archivo de este checkout",
   "plugins.database.connect.description": "Elige el secreto guardado de un servidor de bases de datos o un archivo SQLite de este checkout. Happier lo prueba y luego lo abre.",
   "plugins.database.connect.footnote": "La dirección se queda en tus secretos guardados.",
+  "plugins.database.connect.footnoteTheirComputer": "La dirección se queda en tus secretos guardados. Quien es dueño de este ordenador puede leerla mientras la usas aquí, también la de una conexión compartida contigo.",
   "plugins.database.insights.activity": "Actividad",
   "plugins.database.insights.automateStatement": "Automatizar…",
   "plugins.database.insights.createWorkflow": "Crear un flujo de trabajo a partir del hallazgo",

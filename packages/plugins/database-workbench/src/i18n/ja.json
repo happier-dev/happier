@@ -113,6 +113,7 @@
   "plugins.database.connect.sourceFileDetail": "このチェックアウト内のファイル",
   "plugins.database.connect.description": "データベースサーバーの保存済みシークレットか、このチェックアウト内の SQLite ファイルを選びます。Happier がテストしてから開きます。",
   "plugins.database.connect.footnote": "アドレスは保存済みシークレットに保管されます。",
+  "plugins.database.connect.footnoteTheirComputer": "アドレスは保存済みシークレットに保管されます。ここで使用している間は、このコンピューターの所有者が読み取れます。共有された接続のアドレスも同様です。",
   "plugins.database.insights.activity": "アクティビティ",
   "plugins.database.insights.automateStatement": "自動化…",
   "plugins.database.insights.createWorkflow": "検出結果からワークフローを作成",

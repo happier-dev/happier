@@ -113,6 +113,7 @@
   "plugins.database.connect.sourceFileDetail": "Plik w tym checkoucie",
   "plugins.database.connect.description": "Wybierz zapisany sekret serwera bazy danych albo plik SQLite w tym checkoucie. Happier go przetestuje, a potem otworzy.",
   "plugins.database.connect.footnote": "Adres zostaje w Twoich zapisanych sekretach.",
+  "plugins.database.connect.footnoteTheirComputer": "Adres zostaje w Twoich zapisanych sekretach. Właściciel tego komputera może go odczytać, gdy używasz go tutaj, także w przypadku połączenia udostępnionego Tobie.",
   "plugins.database.insights.activity": "Aktywność",
   "plugins.database.insights.automateStatement": "Automatyzuj…",
   "plugins.database.insights.createWorkflow": "Utwórz przepływ pracy na podstawie ustalenia",

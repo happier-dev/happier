@@ -113,6 +113,7 @@
   "plugins.database.connect.sourceFileDetail": "Un fitxer d’aquest checkout",
   "plugins.database.connect.description": "Tria el secret desat d’un servidor de bases de dades o un fitxer SQLite d’aquest checkout. Happier el prova i després l’obre.",
   "plugins.database.connect.footnote": "L’adreça es queda als teus secrets desats.",
+  "plugins.database.connect.footnoteTheirComputer": "L’adreça es queda als teus secrets desats. La persona propietària d’aquest ordinador la pot llegir mentre la fas servir aquí, també la d’una connexió compartida amb tu.",
   "plugins.database.insights.activity": "Activitat",
   "plugins.database.insights.automateStatement": "Automatitza…",
   "plugins.database.insights.createWorkflow": "Crea un flux de treball a partir de la troballa",

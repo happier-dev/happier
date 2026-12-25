@@ -163,6 +163,35 @@ describe('mounted database workbench host owners', () => {
         } finally { await mount.unmount(); await surface.dispose(); }
     });
 
+    it('tells the page whether the computer it runs on belongs to somebody else', async () => {
+        const bridge = await loadSyncSingletonForTests();
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://workbench-computers.test', serverIdentityId: 'srv_workbench_computers', accountId: 'viewer',
+            request: async url => createPlainAccountEncryptionCurrentnessHttpResponse(new URL(String(url)).pathname),
+        });
+        onTestFinished(async () => { await connection.dispose(); bridge.dispose(); });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected an active Account');
+        const belongsTo = (accountId: string) => ({ role: 'manage' as const, custodian: { accountId, displayName: null } });
+        storage.getState().applyMachines([
+            createMachineFixture({ id: 'own', active: true, access: belongsTo('viewer') }),
+            createMachineFixture({ id: 'theirs', active: true, access: belongsTo('owner') }),
+        ], false, { sourceServerId: lifetime.scope.serverId });
+        const host = createPluginUiPrivatePresentationHost(undefined, { pluginId: DATABASE_PLUGIN_ID_V1,
+            automations: { accountLifetime: lifetime, target: { kind: 'app' }, isCurrent: () => lifetime.isCurrent(),
+                context: { surface: 'plugin', externalActionTarget: { kind: 'machine', machineId: 'theirs' } } } });
+        const useTheirs = host.databaseWorkbench.useSomebodyElsesComputer!;
+        const hook = await renderHook((machine: string) => useTheirs(machine), { initialProps: 'own' });
+        try {
+            expect(hook.getCurrent()).toBe(false);
+            for (const [machine, expected] of [['theirs', true], ['page', true], ['not-loaded', false]] as const) {
+                await hook.rerender(machine);
+                expect(hook.getCurrent(), machine).toBe(expected);
+            }
+        } finally { await hook.unmount(); }
+    });
+
     it('uses the declared Account cadence and resumes after reconnect and reopen', async () => {
         const bridge = await loadSyncSingletonForTests();
         let revision = 1;

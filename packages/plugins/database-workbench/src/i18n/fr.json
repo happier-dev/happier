@@ -113,6 +113,7 @@
   "plugins.database.connect.sourceFileDetail": "Un fichier de ce checkout",
   "plugins.database.connect.description": "Choisissez le secret enregistré d’un serveur de base de données ou un fichier SQLite de ce checkout. Happier le teste, puis l’ouvre.",
   "plugins.database.connect.footnote": "L’adresse reste dans vos secrets enregistrés.",
+  "plugins.database.connect.footnoteTheirComputer": "L’adresse reste dans vos secrets enregistrés. Le propriétaire de cet ordinateur peut la lire pendant que vous l’utilisez ici, y compris celle d’une connexion partagée avec vous.",
   "plugins.database.insights.activity": "Activité",
   "plugins.database.insights.automateStatement": "Automatiser…",
   "plugins.database.insights.createWorkflow": "Créer un flux de travail à partir du constat",

@@ -32,6 +32,8 @@ import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanCh
 import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
+import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
+import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { useMachineRoleOff } from '@/components/machines/security/useMachineRoleOff';
 import { useHomeChannelApps } from '@/components/plugins/homeChannelApps/useHomeChannelApps';
 import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
@@ -1020,6 +1022,12 @@ export function createPluginUiPrivatePresentationHost(
                         return useWorkbenchActivityRefreshInterval(pluginId, automations.accountLifetime, presented);
                     },
                 } : {}),
+                useSomebodyElsesComputer: function useSomebodyElsesComputer(machine) {
+                    const page = automations.context?.externalActionTarget;
+                    const machineId = machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : '';
+                    const { scope } = automations.accountLifetime;
+                    return useServerScopedMachine(scope.serverId, machineId, () => isUiAccountActionForeignMachine(scope, machineId));
+                },
                 renderProductionBackup: target => <React.Suspense fallback={null}>
                     <LazyDeploymentWorkbenchProductionBackup target={target} scope={automations} />
                 </React.Suspense>,
