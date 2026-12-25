@@ -54,6 +54,7 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   agent_startup_model_reconciliation_failed: 'The selected model could not be applied during startup. Review the model selection, then retry the session.',
   agent_startup_failed: 'Agent startup failed',
   agent_own_model_unavailable: 'The Agent has no model it can use without a sign-in or a Provider. Sign in to the Agent on its computer, or choose a model from a Provider.',
+  agent_conversation_stays_with_provider: 'This Agent can’t take the conversation from a Provider to its own sign-in. Choose a model from a Provider, or start a new Session.',
   agent_cli_update_required: 'The Agent CLI is too old for this Session. Update the Agent CLI, then try again.',
   agent_session_fork_unavailable: 'The requested native session fork is unavailable.',
   plugin_exec_system_tool_resolution_unavailable: 'Agent system-tool executable resolution is unavailable',
@@ -76,6 +77,14 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   session_holder_unavailable: 'This Happier installation is missing its Session holder. Reinstall Happier on this machine, then retry the session.',
 } as const;
 export type AgentStartupFailureCode = keyof typeof AGENT_STARTUP_FAILURE_PREVIEWS;
+
+/** The one refusal of a model change that would leave the conversation behind, for a running and a stopped Session. */
+export const AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL = {
+  status: 'unsupported',
+  reason: AGENT_STARTUP_FAILURE_PREVIEWS.agent_conversation_stays_with_provider,
+  failureCause: { code: 'agent_conversation_stays_with_provider', phase: 'thread_open',
+    failureReason: 'session_configuration_invalid', retryable: false },
+} as const;
 
 export function readAgentStartupFailureCode(value: unknown): AgentStartupFailureCode | null {
   return typeof value === 'string' && Object.hasOwn(AGENT_STARTUP_FAILURE_PREVIEWS, value)

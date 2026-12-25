@@ -384,16 +384,19 @@ describe('closed startup-failure recovery copy', () => {
         expect(presentSessionRuntimeIssue(issue({ code: 'session_model_transition_owner_unproven' })).summary)
             .not.toBe(t('session.modelTransitionFailure.title'));
     });
-    it('says that the Agent has no model of its own, for a refused switch, a Run and a start', async () => {
+    it.each([
+        ['agent_own_model_unavailable', 'apply_failed'],
+        ['agent_conversation_stays_with_provider', 'unsupported'],
+    ] as const)('says %s in its own words, for a refused switch, a Run and a start', async (causeCode, status) => {
         for (const language of SUPPORTED_LANGUAGE_CODES) {
             await useLanguage(language);
-            const cause = t('session.startFailure.cause.agent_own_model_unavailable');
-            const refused = issue({ code: formatSessionModelTransitionFailureCode('apply_failed'), source: 'agent_session_error',
-                failureCause: { phase: 'turn_start', failureReason: 'unknown', code: 'agent_own_model_unavailable' } });
+            const cause = t(`session.startFailure.cause.${causeCode}`);
+            const refused = issue({ code: formatSessionModelTransitionFailureCode(status), source: 'agent_session_error',
+                failureCause: { phase: 'turn_start', failureReason: 'unknown', code: causeCode } });
             expect(presentSessionRuntimeIssue(refused).message, language).toContain(cause);
-            expect(presentSessionRuntimeIssue(refused).message, language).not.toContain(t('session.modelTransitionFailure.cause.apply_failed'));
+            expect(presentSessionRuntimeIssue(refused).message, language).not.toContain(t(`session.modelTransitionFailure.cause.${status}`));
             expect(presentSessionRuntimeIssue(refused, { sessionRestart: 'unavailable' }).message, language).toBe(cause);
-            expect(presentSessionStartupFailureCause('agent_own_model_unavailable'), language).toBe(cause);
+            expect(presentSessionStartupFailureCause(causeCode), language).toBe(cause);
         }
     });
     it('keeps the reason of a refused switch beside the way on when the Team model cannot come back', async () => {

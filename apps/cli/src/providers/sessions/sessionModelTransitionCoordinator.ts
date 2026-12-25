@@ -18,7 +18,8 @@ import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/erro
 import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
-import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import { leavesConversationWithProvider, type AgentId, type RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import { AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 export type AuthorizedSessionModelTransitionTarget = Readonly<{
   selection: ProviderBoundModelRef;
@@ -383,6 +384,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   ownerScope?: SessionModelMutationScopeV1;
   initialActiveTarget: AuthorizedSessionModelTransitionTarget;
   initialActiveTargetConfirmed: boolean;
+  /** The Agent whose conversation this is, and whether it already had messages when this run began. */
+  conversation?: Readonly<{ agentId: AgentId; hasMessages: boolean }>;
   /** Current durable source, distinct from the route still opened until restart. */
   readModelSelectionIntent: () => SessionModelSelection | null;
   /** Whether this start left out an account of the Session because its Provider replaces it. */
@@ -482,6 +485,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   dispose: () => Promise<void>;
 }> {
   let activeTarget = params.initialActiveTarget;
+  let conversationHasMessages = params.conversation?.hasMessages === true;
   const isActivePromptModelSelection = (selection: SessionModelRef): boolean => {
     if (!sameSelection(activeTarget.selection, projectSessionModelTransitionRequestedSelectionV1(selection))) return false;
     if ('source' in selection && selection.source === 'connected_account') {
@@ -1014,6 +1018,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           const transfer = await runWithCurrentPublisherPermit(async () => {
             transferInvoked = true;
             promptHandedOver = true;
+            conversationHasMessages = true;
             return await params.transferPromptAdmission(
               fenceEpochId,
               dispatchOpts,
@@ -1323,6 +1328,17 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       && connectedAccountSelection === null && desiredModel?.source !== 'team_resource'
       && proposal.selection.providerConnectionId === null
       && !sameSelection(activeTarget.selection, proposal.selection);
+    if (leavesConversationWithProvider(params.conversation?.agentId, {
+      ranOnProvider: activeTarget.selection.providerConnectionId !== null || activeTarget.providerBinding !== null
+        || activeTarget.connectedAccountSelection !== undefined,
+      hasMessages: conversationHasMessages,
+      toOwnSignIn: connectedAccountSelection === null && desiredModel?.source !== 'team_resource'
+        && proposal.selection.providerConnectionId === null,
+    })) {
+      const { status, reason, failureCause } = AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL;
+      await settleBeforeRuntimeEffect(proposal, failure(status, activeTarget.selection, proposal.selection, reason, failureCause));
+      return;
+    }
     if ((requiresConnectedAccountRestart || leavesConnectedAccountForNative) && proposal.source === 'prompt') {
       await settleBeforeRuntimeEffect(proposal, failure('restart_required', activeTarget.selection,
         proposal.selection, 'provider_binding_changed'));

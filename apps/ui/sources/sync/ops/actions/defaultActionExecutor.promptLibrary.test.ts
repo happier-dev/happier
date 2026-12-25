@@ -61,6 +61,8 @@ import {
     SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SessionMetadataOwnerPatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { MetadataSchema } from '@happier-dev/session-core/state';
+import { t } from '@/text';
+import { resolveActionExecutionFailureMessage } from './resolveActionExecutionFailureMessage';
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -164,7 +166,7 @@ const binding = {
     compatibilityFingerprint: 'compatibility:v1:active', bindingSecurityFingerprint: 'binding-security:v1:active',
     displaySnapshot: { providerName: 'Provider', connectionName: 'Active', connectionRole: 'named', connectionDisplayNameMode: 'custom' },
 } as const;
-function seedSession(active: boolean, overrides: Partial<NonNullable<Session['metadata']>> = {}) {
+function seedSession(active: boolean, overrides: Partial<NonNullable<Session['metadata']>> = {}, seq?: number) {
     const ownerMetadataView = MetadataSchema.parse({ path: '/repo', host: 'host', homeDir: '/home', machineId: 'machine_1', flavor: 'claude', ...overrides });
     const session = createSessionFixture({ id: 'session_1', serverId, active,
         metadataLayoutVersion: 1, ownerMetadataView,
@@ -1513,6 +1515,24 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(remote.writes.map((input) => SessionMetadataInactiveModelIntentOwnerPatchV1Schema.parse(input).sessionExpectation))
             .toEqual([{ kind: 'inactive_model_intent' }, { kind: 'inactive_model_intent' }]);
         expect(rpc.session).not.toHaveBeenCalled();
+    });
+
+    it("says at once that a stopped Session's conversation stays with its Provider, and saves nothing", async () => {
+        const agentTargetKey = 'agent:happier.agent.fx/fx';
+        const ran = { flavor: 'fx', providerBindingV1: binding, modelSelectionIntentV1: { v: 1 as const, updatedAt: 10,
+            selection: ProviderBoundModelRefSchema.parse({ agentTargetKey, providerConnectionId: 'pc_active', modelId: 'active-model' }) } };
+        // Without a message there is no conversation to lose.
+        const session = seedSession(false, ran, 0);
+        expect(await executeModel(modelInput('default', null))).toMatchObject({ ok: true });
+        const talked = { ...session, seq: 4 };
+        storage.getState().applySessions([talked]);
+        const remote = serveSession(talked);
+        const result = await executeModel(modelInput('default', null));
+        expect(result).toMatchObject({ ok: false, errorCode: 'unsupported',
+            details: { status: 'unsupported', failureCause: { code: 'agent_conversation_stays_with_provider' } } });
+        expect(resolveActionExecutionFailureMessage(result, 'fallback')).toBe(t('session.startFailure.cause.agent_conversation_stays_with_provider'));
+        expect(remote.writes).toEqual([]);
+        expect(await executeModel(modelInput('other', 'pc_other'))).toMatchObject({ ok: true });
     });
 
     it.each(['brokered', 'direct'] as const)('commits an inactive %s Team model with its binding and explicit visibility consent', async deliveryMode => {

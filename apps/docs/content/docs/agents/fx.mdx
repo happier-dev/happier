@@ -92,6 +92,9 @@ In 0.3 development, FX can also use OpenAI Chat Completions, OpenAI Responses an
 Anthropic Messages [Provider connections](/agents/provider-integrations), with a
 key or without one. Happier writes the connection to a private FX home for the
 Session. Connections that need their own public headers aren't supported.
+A running or stopped Session can change to another Provider connection. After the
+first message, it can't go from a Provider connection back to FX's own sign-in, so
+Happier refuses that choice. Start a new Session for it.
 
 ## Interactive terminal
 

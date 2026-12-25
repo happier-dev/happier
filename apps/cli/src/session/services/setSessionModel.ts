@@ -5,7 +5,9 @@ import { ProviderBoundModelRefSchema, SessionActiveModelSelectionV1Schema, Sessi
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationReversalV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
-import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { leavesConversationWithProvider, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -475,6 +477,14 @@ export async function setSessionModel(params: Readonly<{
       if (params.expected?.owner === 'active') return { ok: false as const, status: 'superseded' as const,
         sessionId: sessionTarget.sessionId, activeSelection: request.currentSelection,
         requestedSelection, reason: 'model_mutation_owner_changed' };
+      if (leavesConversationWithProvider(resolveAgentIdFromSessionMetadata(metadata), {
+        ranOnProvider: readSessionProviderBindingMetadataStateV1(metadata).kind !== 'absent',
+        hasMessages: (sessionTarget.rawSession.seq ?? 0) > 0,
+        toOwnSignIn: !('source' in request.selection) && request.selection.providerConnectionId === null,
+      })) {
+        return { ok: false as const, ...AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL, sessionId: sessionTarget.sessionId,
+          activeSelection: request.currentSelection, requestedSelection };
+      }
       const qualifiedSelection = 'source' in request.selection
         ? { v: 2 as const, ref: request.selection, updatedAt: 0 } : null;
       const candidate: ReturnType<typeof createModelIntentMetadataCasCandidate> = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({ selection: qualifiedSelection })

@@ -85,6 +85,8 @@ export type AgentModelConfig = Readonly<{
       )[];
     }>;
   }>;
+  /** A conversation held on a Provider can't be opened by the Agent's own sign-in. */
+  conversationStaysWithProvider?: true;
   defaultMode: string | null;
   allowedModes: readonly string[];
   staticModels?: readonly AgentModelDescriptor[];
@@ -106,6 +108,16 @@ export const AGENT_MODEL_CONFIG: Readonly<Record<CanonicalAgentId, AgentModelCon
 
 export function getAgentModelConfig(agentId: AgentId): AgentModelConfig | null {
   return readBundledAgentFact(AGENT_MODEL_CONFIG, agentId);
+}
+
+/** Whether going to the Agent's own sign-in would leave the conversation behind with the Provider it ran on. */
+export function leavesConversationWithProvider(agentId: AgentId | null | undefined, change: Readonly<{
+  ranOnProvider: boolean;
+  hasMessages: boolean;
+  toOwnSignIn: boolean;
+}>): boolean {
+  return change.ranOnProvider && change.hasMessages && change.toOwnSignIn
+    && agentId != null && getAgentModelConfig(agentId)?.conversationStaysWithProvider === true;
 }
 
 /** Catalog-only callers must not treat compatibility selection modes as offered descriptors. */

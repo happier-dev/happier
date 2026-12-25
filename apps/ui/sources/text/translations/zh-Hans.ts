@@ -9804,6 +9804,7 @@ export const zhHans: TranslationStructure = {
         home_refused_session_request: "你的 Home 未接受创建此会话的请求。Home 和这台机器上的 Happier 版本可能不同。请更新两者，然后重试。",
         SOURCE_RUNTIME_RELOAD_REQUIRED: "需要在这台机器上重新加载 Happier，才能开始此步骤",
         agent_own_model_unavailable: "此 Agent 没有无需登录或提供商即可使用的模型。请在其所在的电脑上登录该 Agent，或选择提供商的模型。",
+        agent_conversation_stays_with_provider: "此 Agent 无法将此对话从提供商转到其自身的登录。请选择提供商的模型，或开始新会话。",
         agent_session_fork_unavailable: '无法从此处创建原生会话分支。请选择其他位置或开始新会话。',
         agent_cli_update_required: '此会话需要更新版本的智能体 CLI。请更新智能体 CLI 后重试。',
         AGENT_RESUME_PROVIDER_STATE_MISSING: "缺少恢复所需的智能体原生状态。请开始新的会话以继续。",

@@ -34,6 +34,8 @@ export const AGENT_DEFINITION = Object.freeze({
     // Model selection uses session/set_config_option for this advertised id.
     acpModelConfigOptionId: 'model',
     dynamicProbe: 'auto',
+    // FX keeps the conversation in the folder it was started with and refuses linked ones.
+    conversationStaysWithProvider: true,
     defaultMode: 'default',
     allowedModes: ['default'],
   },

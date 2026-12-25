@@ -2184,7 +2184,11 @@ setting or `default` when the last answer came from a model without a Claude
 name. A Claude model name offered by a Provider is kept. An Agent without any own
 model refuses with `agent_own_model_unavailable`, which keeps the Session on its
 Provider. Codex continues in a fork; Pi and Grok select their own model
-themselves. While the own default is selected, any model the Agent reports is the
+themselves. An Agent that declares `conversationStaysWithProvider` (FX) can't open such
+a conversation from its own sign-in. Choosing the own sign-in is then refused with
+`agent_conversation_stays_with_provider` before anything closes, once the Session has a
+message. Another Provider can be chosen, and so can a Provider after the own sign-in.
+While the own default is selected, any model the Agent reports is the
 chosen one and never counts as model drift.
 
 A Provider start by the person themselves uses the Agent's ordinary native home,

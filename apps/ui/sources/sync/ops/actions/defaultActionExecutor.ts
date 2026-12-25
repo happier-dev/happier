@@ -205,6 +205,8 @@ import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions
 import { readReviewedWorkflowFilesV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { openWorkflowFileConsent } from '@/sync/api/projects/projectRequestDevice';
 import { resolveActionBackendTargetSelection } from '@happier-dev/protocol/actions/resolveActionBackendTargetSelection';
+import { AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { refreshMachineAgentsAfterLaunchRefusal } from '@/agents/machineAgents/useMachineAgents';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -278,6 +280,8 @@ import {
   type SessionBoardOutcomeUnknownDetailsV1,
 } from '@happier-dev/protocol/sessions/board';
 import {
+    leavesConversationWithProvider,
+    resolveAgentIdFromSessionMetadata,
     resolveAmbientProviderConnectionForModelIntent,
     resolveModelSelectionIntentFromSessionMetadata,
 } from '@happier-dev/agents';
@@ -6015,7 +6019,16 @@ function deferActionPort<T>(create: () => T): () => T {
           if (args.expected?.owner === 'active') {
             return { ok: false, errorCode: 'superseded', error: 'superseded' };
           }
+          const ownerMetadata = readSessionOwnerMetadataView(session);
           const initialSelection = initialRequest.request.selection;
+          if (leavesConversationWithProvider(resolveAgentIdFromSessionMetadata(ownerMetadata), {
+            ranOnProvider: readSessionProviderBindingMetadataStateV1(ownerMetadata).kind !== 'absent',
+            hasMessages: session.seq > 0,
+            toOwnSignIn: !('source' in initialSelection) && initialSelection.providerConnectionId === null,
+          })) {
+            return projectSessionModelTransitionFailure({ ok: false, ...AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL,
+              activeSelection: initialRequest.currentIntent?.selection ?? requestedSelection, requestedSelection });
+          }
           const qualifiedSelection = 'source' in initialSelection ? { v: 2 as const, ref: initialSelection, updatedAt: 0 } : null;
           const candidate = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({ selection: qualifiedSelection })
             : createModelIntentMetadataCasCandidate({

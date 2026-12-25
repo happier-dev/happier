@@ -204,6 +204,7 @@ export {
   getAgentStaticModels,
   hasConstrainedFreeformModelIds,
   isFreeformModelIdAllowed,
+  leavesConversationWithProvider,
   type AgentFreeformModelIdConfig,
   type AgentModelConfig,
   type AgentModelDescriptor,

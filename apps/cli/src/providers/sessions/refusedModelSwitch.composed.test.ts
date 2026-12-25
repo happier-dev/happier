@@ -50,7 +50,8 @@ const startOn = (metadata: SessionMetadata) => {
 };
 
 /** A Session that runs on `working`, whose Agent closes for good when it reopens on another model. */
-function runOn(working: SessionModelRef, policy: 'live' | 'restart_session' = 'restart_session') {
+function runOn(working: SessionModelRef, policy: 'live' | 'restart_session' = 'restart_session',
+  conversation?: Readonly<{ agentId: 'fx' | 'claude'; hasMessages: boolean }>) {
   let metadata = save({}, working, 10);
   let closed = false;
   const lifetime = new AbortController();
@@ -65,6 +66,7 @@ function runOn(working: SessionModelRef, policy: 'live' | 'restart_session' = 'r
     initialActiveTarget: { ...target(projectSessionModelTransitionRequestedSelectionV1(working)),
       ...('source' in working && working.source === 'connected_account' ? { connectedAccountSelection: working } : {}) },
     initialActiveTargetConfirmed: true,
+    ...(conversation ? { conversation } : {}),
     readModelSelectionIntent: () => readSaved(metadata),
     isCurrentRun: () => true, checkCurrentPublisherAuthority: async () => true,
     authorize: async selection => target(selection),
@@ -79,7 +81,7 @@ function runOn(working: SessionModelRef, policy: 'live' | 'restart_session' = 'r
       const state = candidate.readState();
       return { accepted: state.accepted, updatedAt: state.updatedAt ?? 0 };
     },
-    applyRuntime: async () => ({ status: 'failed', reason: 'model_not_available' }),
+    applyRuntime: async next => next.selection.modelId === working.modelId ? { status: 'applied' } : { status: 'failed', reason: 'model_not_available' },
     publishActive: async () => undefined, revokeActiveSelectionProof: async () => undefined,
     fencePromptAdmission: async () => undefined, clearPromptAdmission: async () => undefined,
     transferPromptAdmission: async (_epoch, input) => { await input.dispatch(); return { status: 'dispatched', value: undefined }; },
@@ -93,6 +95,8 @@ function runOn(working: SessionModelRef, policy: 'live' | 'restart_session' = 'r
         sessionBindingMetadata: { opened: 'again' } as never });
     },
     readMetadata: () => metadata,
+    send: async (ref: SessionModelRef) => await coordinator.submit(ref, { source: 'prompt', runWithActiveSelection: async transfer => {
+      await transfer({ abortSignal: new AbortController().signal, dispatch: async () => undefined }); } }),
     pickElsewhere: (ref: SessionModelRef) => { metadata = save(metadata, ref, Date.now() + 60_000); },
     refuse: async (ref: SessionModelRef, whileReopening?: () => void, outcome: 'refused' | 'unknown' | Error = 'refused') => await coordinator.submit(ref, { source: 'prompt',
       restartRuntime: { getRuntimeLifetimeSignal: () => lifetime.signal, run: async () => {
@@ -157,6 +161,57 @@ describe('a refused model switch', () => {
       expect(session.coordinator.readReplacementPersonalModelSelection()?.ref).toEqual(own('pc_work', 'working'));
       expect(startOn(session.readMetadata()).ref).toEqual(own('pc_work', 'working'));
     } finally { await session.coordinator.dispose(); }
+  });
+
+  describe('when the Agent keeps its conversation with the Provider', () => {
+    const stays = { ok: false, status: 'unsupported', failureCause: { code: 'agent_conversation_stays_with_provider' } };
+    const ran = { agentId: 'fx', hasMessages: true } as const;
+
+    it.each([['a Provider', own('pc_work', 'working')], ['a connected account', account('personal')]])(
+      "refuses the own sign-in when it is chosen on %s, before anything closes", async (_name, working) => {
+        const session = runOn(working, 'restart_session', ran);
+        try {
+          const before = startOn(session.readMetadata());
+          for (const applyTiming of ['next_prompt', 'immediate'] as const) {
+            expect(await session.coordinator.submit(native('default'), { source: 'command', applyTiming })).toMatchObject(stays);
+          }
+          // A message on a connected account names only the model; the saved account stays its source.
+          if (!('source' in working)) {
+            expect(await session.refuse(native('default'), () => { throw new Error('The Agent was closed'); })).toMatchObject(stays);
+          }
+          expect(session.coordinator.readArmedSelection()).toBeNull();
+          expect(startOn(session.readMetadata())).toEqual(before);
+        } finally { await session.coordinator.dispose(); }
+      });
+
+    it('changes between Providers and from the own sign-in to a Provider', async () => {
+      for (const [working, next] of [[own('pc_work', 'working'), own('pc_other', 'other')], [native('working'), own('pc_work', 'other')]] as const) {
+        const session = runOn(working, 'restart_session', ran);
+        try {
+          expect(await session.coordinator.submit(next, { source: 'command' })).toMatchObject({ status: 'restart_required' });
+          expect(session.coordinator.readArmedSelection()).toEqual(next);
+        } finally { await session.coordinator.dispose(); }
+      }
+    });
+
+    it('changes freely before the first message, and no longer after it', async () => {
+      const fresh = { agentId: 'fx', hasMessages: false } as const;
+      for (const talked of [false, true]) {
+        const session = runOn(own('pc_work', 'working'), 'live', fresh);
+        try {
+          if (talked) expect(await session.send(own('pc_work', 'working'))).toMatchObject({ ok: true });
+          expect(await session.coordinator.submit(native('default'), { source: 'command', applyTiming: 'next_prompt' }))
+            .toMatchObject(talked ? stays : { ok: true, status: 'armed' });
+        } finally { await session.coordinator.dispose(); }
+      }
+    });
+
+    it('leaves every other Agent alone', async () => {
+      const session = runOn(own('pc_work', 'working'), 'restart_session', { agentId: 'claude', hasMessages: true });
+      try {
+        expect(await session.coordinator.submit(native('default'), { source: 'command' })).toMatchObject({ status: 'restart_required' });
+      } finally { await session.coordinator.dispose(); }
+    });
   });
 
   it.each([['another model of the Provider', own('pc_work', 'third')], ["another Provider's model", own('pc_other', 'other')]])(

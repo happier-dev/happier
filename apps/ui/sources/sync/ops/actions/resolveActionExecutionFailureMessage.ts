@@ -41,7 +41,7 @@ import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/conne
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
-import { presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentModelChangeRefusedByAgent, presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
@@ -374,6 +374,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === VENDOR_HANDOFF_UNSUPPORTED) return t('session.actionMenu.handoffUnavailable.agentUnsupported');
     if (code === 'handoff_guest_unsupported') return t('sessionHandoff.failure.guestAgent');
     const transition = SessionModelTransitionResultV1Schema.safeParse(record.details);
+    const refusedByAgent = transition.success && !transition.data.ok && transition.data.status === code
+        ? presentModelChangeRefusedByAgent(transition.data.status, transition.data.failureCause) : null;
+    if (refusedByAgent) return refusedByAgent;
     if (transition.success && !transition.data.ok && transition.data.status === code
         // An unsupported change with its own reason is a refusal of another kind; its reason is read below.
         && (code !== 'unsupported' || (!transition.data.reason && !transition.data.failureCause))) {

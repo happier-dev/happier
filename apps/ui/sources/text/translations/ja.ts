@@ -10423,6 +10423,7 @@ localTailscale: {
         home_refused_session_request: "Home がこのセッションの作成リクエストを受け付けませんでした。Home とこのマシンの Happier のバージョンが異なる可能性があります。両方を更新してから、もう一度お試しください。",
         SOURCE_RUNTIME_RELOAD_REQUIRED: "このステップを開始するには、このマシンで Happier を再読み込みする必要があります",
         agent_own_model_unavailable: "このエージェントには、サインインまたはプロバイダーなしで使えるモデルがありません。エージェントのあるコンピューターでサインインするか、プロバイダーのモデルを選んでください。",
+        agent_conversation_stays_with_provider: "このエージェントは、この会話をプロバイダーから自身のサインインに引き継げません。プロバイダーのモデルを選ぶか、新しいセッションを開始してください。",
         agent_session_fork_unavailable: 'この位置からネイティブセッションを分岐できませんでした。別の位置を選ぶか、新しいセッションを開始してください。',
         agent_cli_update_required: 'このセッションにはエージェントの CLI が古すぎます。CLI を更新して、もう一度お試しください。',
         AGENT_RESUME_PROVIDER_STATE_MISSING: "再開に必要なエージェントのネイティブ状態が見つかりません。続けるには新しいセッションを開始してください。",

@@ -600,8 +600,10 @@ export function presentModelChangeRefusedByAgent(
     status: SessionModelTransitionFailureStatusV1 | null,
     failureCause: SessionRuntimeIssueV1['failureCause'],
 ): string | null {
-    return status === 'apply_failed' && failureCause?.code === 'agent_own_model_unavailable'
-        ? t('session.startFailure.cause.agent_own_model_unavailable') : null;
+    const code = failureCause?.code;
+    return (status === 'apply_failed' && code === 'agent_own_model_unavailable')
+        || (status === 'unsupported' && code === 'agent_conversation_stays_with_provider')
+        ? t(`session.startFailure.cause.${code}`) : null;
 }
 
 // The daemon retains its diagnostic preview for the CLI and Technical details. Session history

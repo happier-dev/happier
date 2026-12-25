@@ -3960,6 +3960,8 @@ async function runHostedSessionRuntime(
     get ownerScope() { return modelMutationScope; },
     initialActiveTarget,
     initialActiveTargetConfirmed: false,
+    conversation: { agentId: policyAgentId, hasMessages: sessionIsNew === false
+      && (currentLifecycleSession.getLastObservedMessageSeq?.() ?? 0) > 0 },
     readModelSelectionIntent: () => {
       const metadata = heldModelIntent ?? currentLifecycleSession.getMetadataSnapshot();
       const typedIntent = readSessionModelSelectionV2FromMetadata(metadata);

@@ -551,6 +551,39 @@ describe('setSessionModel', () => {
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
 
+  describe('a stopped Session of an Agent that keeps its conversation with the Provider', () => {
+    const agentTargetKey = 'agent:happier.agent.fx/fx';
+    const providerBindingV1 = { v: 1, connectionId: 'pc_work', contributionKey: null, connectionRevision: 1, protocol: 'openai-chat',
+      materialization: 'spawnEnv', compatibilityFingerprint: 'compatibility:v1:a', bindingSecurityFingerprint: 'binding-security:v1:a',
+      displaySnapshot: { providerName: 'Provider', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' } };
+    const stopped = (seq: number, ran: Record<string, unknown> = { providerBindingV1 }) => {
+      const saved = { flavor: 'fx', modelSelectionIntentV1: { v: 1, updatedAt: 10,
+        selection: { agentTargetKey, providerConnectionId: 'pc_work', modelId: 'old-model' } }, ...ran };
+      const target = transport(false, { metadata: JSON.stringify(saved), metadataLayoutVersion: 0, encryptionMode: 'plain' });
+      resolveSessionTransportContext.mockResolvedValue({ ...target, rawSession: { ...target.rawSession, seq } });
+      updateSessionMetadataWithRetry.mockImplementation(async (input) => ({ metadata: input.updater(saved), version: 2 }));
+    };
+    const choose = (modelId: string, providerConnectionId: string | null) =>
+      setSessionModel({ credentials, idOrPrefix: 'sess-1', modelId, providerConnectionId });
+
+    it('refuses the own sign-in when it is chosen and saves nothing', async () => {
+      stopped(3);
+      await expect(choose('default', null)).resolves.toMatchObject({ ok: false, status: 'unsupported',
+        activeSelection: { providerConnectionId: 'pc_work', modelId: 'old-model' },
+        failureCause: { code: 'agent_conversation_stays_with_provider' } });
+      expect(updateSessionMetadataWithRetry).not.toHaveBeenCalled();
+    });
+
+    it('saves another Provider, a choice without messages, and one that never ran on a Provider', async () => {
+      stopped(3);
+      await expect(choose('other', 'pc_other')).resolves.toMatchObject({ ok: true, status: 'intent_updated' });
+      stopped(0);
+      await expect(choose('default', null)).resolves.toMatchObject({ ok: true, status: 'intent_updated' });
+      stopped(3, {});
+      await expect(choose('default', null)).resolves.toMatchObject({ ok: true, status: 'intent_updated' });
+    });
+  });
+
   it('commits an exact Team resource V2 model intent and revision witness in one inactive CAS', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(100);
