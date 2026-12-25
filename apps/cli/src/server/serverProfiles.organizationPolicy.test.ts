@@ -27,14 +27,14 @@ describe('organization Home profile selection writes', () => {
       await expect(addServerProfile({ name: 'other', serverUrl: 'https://outside.example', webappUrl: 'https://outside.example', use: true })).rejects.toMatchObject({ code: 'organization_policy_locked' });
       await expect(upsertServerProfileByUrl({ name: 'mine', serverUrl: previous.serverUrl, webappUrl: previous.webappUrl, use: true })).rejects.toMatchObject({ code: 'organization_policy_locked' });
       await expect(setServerProfileEndpointsById({ id: previous.id, serverUrl: 'https://outside.example', webappUrl: 'https://outside.example', use: true })).rejects.toMatchObject({ code: 'organization_policy_locked' });
-      await expect(removeServerProfile(previous.id, { force: true })).rejects.toMatchObject({ code: 'organization_policy_locked' });
+      await expect(removeServerProfile(previous.id)).rejects.toMatchObject({ code: 'organization_policy_locked' });
       expect((await readSettings()).activeServerId).toBe(previous.id);
       Object.defineProperty(configuration, 'organizationPolicy', { value: { status: 'absent' } });
       expect((await useServerProfile(previous.id)).id).toBe(previous.id);
       Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1('{"schemaVersion":1,"organization":"Example","home":{"url":"https://company.example","locked":true}}') });
       expect((await addServerProfile({ name: 'company', serverUrl: 'https://company.example/', webappUrl: 'https://company.example', use: true })).serverUrl).toBe('https://company.example/');
       // Replacing the mandated Home removes its entry and saves the same address again.
-      expect(await removeServerProfile('company', { force: true })).toMatchObject({ active: null });
+      expect(await removeServerProfile('company')).toMatchObject({ active: null });
       expect((await setServerProfileEndpointsById({ id: 'custom', serverUrl: 'https://company.example', webappUrl: 'https://company.example', use: true })).id).toBe('custom');
     });
   });

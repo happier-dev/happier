@@ -53,7 +53,7 @@ function resolvePositiveIntValue(
   return Math.min(bounds.max, Math.max(bounds.min, Math.trunc(parsed)));
 }
 
-function resolveDaemonStopWaitForDeathTimeoutMs(): number | null {
+export function resolveDaemonStopWaitForDeathTimeoutMs(): number | null {
   const rawExplicit = process.env[DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_ENV_KEY];
   if (rawExplicit !== undefined && String(rawExplicit).trim().length > 0) {
     return resolvePositiveIntValue(rawExplicit, DEFAULT_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS, {

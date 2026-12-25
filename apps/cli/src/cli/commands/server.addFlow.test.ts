@@ -132,6 +132,40 @@ describe('happier server add guided flow', () => {
     }
   });
 
+  it('saves a Home that does not answer in a terminal and says so', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-server-add-no-answer-'));
+    const prevHome = process.env.HAPPIER_HOME_DIR;
+    const restoreTty = setTtyMode(true, true);
+    promptAnswers = [];
+    promptQuestions = [];
+    probeServerVersionMock.mockResolvedValue({
+      ok: false, url: 'https://off.example.test/v1/version', status: null, error: 'connect ECONNREFUSED',
+    });
+
+    try {
+      process.env.HAPPIER_HOME_DIR = home;
+      reloadConfiguration();
+
+      const output = captureConsoleLogAndMuteStdout();
+      try {
+        await handleServerCommand(['add', '--name', 'Off', '--server-url', 'https://off.example.test', '--no-use']);
+      } finally {
+        output.restore();
+      }
+
+      expect(promptQuestions).toEqual([]);
+      expect(output.logs.join('\n')).toContain('No Happier relay answered at https://off.example.test');
+      expect((await readSettings()).servers?.Off?.serverUrl).toBe('https://off.example.test');
+    } finally {
+      restoreTty();
+      if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
+      else process.env.HAPPIER_HOME_DIR = prevHome;
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+      promptQuestions = [];
+    }
+  });
+
   it('guides for missing required values in interactive mode', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-server-add-guided-'));
     const prevHome = process.env.HAPPIER_HOME_DIR;
@@ -179,16 +213,17 @@ describe('happier server add guided flow', () => {
     }
   });
 
-  it('prompts for a canonical share URL when the interactive --server-url looks local-only', async () => {
+  it.each([
+    ['http://127.0.0.1:53545', 'Only this computer can reach http://127.0.0.1:53545'],
+    ['http://192.168.1.20:53545', 'Only devices on this network can reach http://192.168.1.20:53545'],
+  ])('saves %s and says who can reach it', async (serverUrl, sentence) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-server-add-guided-local-'));
     const prevHome = process.env.HAPPIER_HOME_DIR;
     const prevServerUrl = process.env.HAPPIER_SERVER_URL;
     const prevWebappUrl = process.env.HAPPIER_WEBAPP_URL;
     const restoreTty = setTtyMode(true, true);
     promptAnswers = [
-      'http://127.0.0.1:53545', // local server URL
-      'y', // local-only confirmation
-      'https://company.example.test', // canonical share URL
+      serverUrl,
       'Local', // profile name
       'y', // use as active
     ];
@@ -209,9 +244,9 @@ describe('happier server add guided flow', () => {
 
       const settings = await readSettings();
       expect(settings.activeServerId).toBe('Local');
-      expect(settings.servers?.Local?.serverUrl).toBe('https://company.example.test');
-      expect((settings.servers as any)?.Local?.localServerUrl).toBe('http://127.0.0.1:53545');
-      expect(settings.servers?.Local?.webappUrl).toBe('https://company.example.test');
+      expect(settings.servers?.Local?.serverUrl).toBe(serverUrl);
+      expect(promptQuestions).toHaveLength(3);
+      expect(output.logs.join('\n')).toContain(sentence);
     } finally {
       restoreTty();
       if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
@@ -339,36 +374,6 @@ describe('happier server add guided flow', () => {
         'https://company.example.test',
         '--bogus-flag',
       ])).rejects.toThrow('--bogus-flag');
-    } finally {
-      restoreTty();
-      if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
-      else process.env.HAPPIER_HOME_DIR = prevHome;
-      reloadConfiguration();
-      await rm(home, { recursive: true, force: true });
-      spawnHappyCLIMock.mockReset();
-    }
-  });
-
-  it('defaults webapp URL to Happier Cloud webapp when --server-url points at the cloud API', async () => {
-    const home = await mkdtemp(join(tmpdir(), 'happier-server-add-cloud-webapp-'));
-    const prevHome = process.env.HAPPIER_HOME_DIR;
-    const restoreTty = setTtyMode(false, false);
-
-    try {
-      process.env.HAPPIER_HOME_DIR = home;
-      reloadConfiguration();
-
-      await handleServerCommand([
-        'add',
-        '--name',
-        'CloudCopy',
-        '--server-url',
-        'https://api.happier.dev',
-      ]);
-
-      const settings = await readSettings();
-      expect(settings.servers?.CloudCopy?.serverUrl).toBe('https://api.happier.dev');
-      expect(settings.servers?.CloudCopy?.webappUrl).toBe('https://cloud.happier.dev');
     } finally {
       restoreTty();
       if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;

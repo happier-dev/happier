@@ -53,7 +53,7 @@ describe('happier server add reachable URL flow', () => {
     vi.restoreAllMocks();
   });
 
-  it('offers detected reachable relay addresses when the interactive server URL is local-only', async () => {
+  it('takes the detected reachable address of a local-only server URL without a question', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-server-add-guided-reachable-'));
     const prevHome = process.env.HAPPIER_HOME_DIR;
     const prevServerUrl = process.env.HAPPIER_SERVER_URL;
@@ -77,7 +77,7 @@ describe('happier server add reachable URL flow', () => {
       const address = relay.address();
       if (!address || typeof address === 'string') throw new Error('Missing relay fixture address');
       const localRelayUrl = `http://127.0.0.1:${address.port}`;
-      promptAnswers = [localRelayUrl, 'y', '1', 'Local', 'n'];
+      promptAnswers = [localRelayUrl, 'Local', 'n'];
       runTailscaleServeStatusMock.mockResolvedValueOnce([
         'https://my-machine.tailnet.ts.net',
         `|-- / proxy ${localRelayUrl}`,
@@ -98,7 +98,7 @@ describe('happier server add reachable URL flow', () => {
       const raw = JSON.parse(await readFile(join(home, 'settings.json'), 'utf8'));
       expect(raw?.servers?.Local?.serverUrl).toBe('https://my-machine.tailnet.ts.net');
       expect(raw?.servers?.Local?.localServerUrl).toBe(localRelayUrl);
-      expect(promptQuestions.join('\n')).toContain('reach this computer');
+      expect(promptQuestions).toHaveLength(3);
     } finally {
       restoreTty();
       if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;

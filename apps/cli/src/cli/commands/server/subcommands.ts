@@ -32,7 +32,6 @@ import {
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { tailscaleServeHttpsUrlForInternalServerUrl } from '@/integrations/tailscale/tailscaleServe';
 import { fetchServerAdvertisedUrls } from '@/server/serverCapabilities';
-import { promptForCurrentMachineReachableServerUrl } from '@/server/reachability/promptCurrentMachineReachableServerUrl';
 import {
   isInsecureRemoteHttpServerUrl,
   isLocalishServerUrl,
@@ -204,9 +203,6 @@ async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
 
   console.log(chalk.yellow(headline));
   for (const line of detailLines) console.log(chalk.gray(line));
-  const answer = await promptInput('Save this relay profile anyway? [y/N]: ');
-  if (parseYesNoWithDefault(answer, false)) return;
-  throw relayUnreachableError(`Relay not saved: ${params.probeUrl} did not answer a version check.`);
 }
 
 /** On stderr, so a JSON result on stdout stays one document. */
@@ -328,27 +324,6 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
       serverUrlRaw = (await promptInput('Relay URL (https://...): ')).trim();
     }
 
-    if (!localServerUrlRaw && !publicServerUrlRaw) {
-      const normalized = normalizeUrlOrThrow(serverUrlRaw, '--server-url');
-      if (isLocalishServerUrl(normalized)) {
-        const answer = await promptInput('Is this URL only reachable from this machine/LAN? [Y/n]: ');
-        const localOnly = parseYesNoWithDefault(answer, true);
-        if (localOnly) {
-          localServerUrlRaw = normalized;
-          const canonical = (await promptForCurrentMachineReachableServerUrl({
-            localServerUrl: normalized,
-            remoteDescription: 'other machines',
-          })).trim();
-          if (!canonical) {
-            throw new Error(
-              'Missing canonical relay URL. Provide a public HTTPS URL, or run `happier server add --local-server-url <url> --server-url <canonical>`.',
-            );
-          }
-          serverUrlRaw = canonical;
-        }
-      }
-    }
-
     const serverUrlForDefaults = normalizeUrlOrThrow(serverUrlRaw, '--server-url');
     if (!name) {
       const defaultName = defaultNameFromUrl(serverUrlForDefaults);
@@ -455,6 +430,10 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
 
   if (shouldUse) reloadConfiguration();
   console.log(ok(`Saved relay profile: ${created.name} (${created.id})`));
+  if (isLocalishServerUrl(created.serverUrl)) {
+    const reach = isLoopbackHttpServerUrl(created.serverUrl) ? 'Only this computer' : 'Only devices on this network';
+    console.log(chalk.gray(`  ${reach} can reach ${created.serverUrl}, so other devices can't open this Home there.`));
+  }
   const prefix = `happier --server ${created.id}`;
   if (shouldUse) {
     console.log(chalk.gray(`  Active relay is now: ${created.serverUrl}`));
@@ -525,8 +504,8 @@ async function cmdRemove(args: string[]): Promise<void> {
   const json = wantsJson(args);
   const identifier = String(args[0] ?? '').trim();
   if (!identifier) throw new Error('Missing relay profile id/name');
-  const force = args.includes('--force');
-  const out = await removeServerProfile(identifier, { force });
+  const wasActive = await getActiveServerProfile({ required: false });
+  const out = await removeServerProfile(identifier);
   reloadConfiguration();
   if (json) {
     await printJsonEnvelope({
@@ -537,9 +516,16 @@ async function cmdRemove(args: string[]): Promise<void> {
     return;
   }
   console.log(ok(`Removed relay profile: ${out.removed.name} (${out.removed.id})`));
+  if (out.daemonStopped) {
+    console.log(chalk.gray(`  Stopped the background service for ${out.removed.name}. Running Sessions keep running.`));
+  }
   console.log(chalk.gray(out.active ? `  Active relay: ${out.active.name} (${out.active.id})` : '  No relay is active now.'));
   if (out.signInRemoved) {
     console.log(chalk.gray('  The sign-in on this computer was removed too. To end it at the Home as well, run happier auth logout before removing.'));
+  }
+  // A service that follows the active Home stays stopped until it is started for the next one.
+  if (out.daemonStopped && out.active && wasActive?.id === out.removed.id) {
+    await completeServerSelectionMutation({ mode: 'standalone', interactive: false, targetServerUrl: out.active.serverUrl });
   }
 }
 

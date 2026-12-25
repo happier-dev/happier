@@ -106,6 +106,8 @@ export type RemoveServerProfileResult = Readonly<{
   active: ServerProfile | null;
   /** This computer held a sign-in for the entry; it was deleted here and not ended at the Home. */
   signInRemoved: boolean;
+  /** The background service ran for the entry and was stopped first. */
+  daemonStopped: boolean;
 }>;
 
 export type ServerProfileIdentityConflict = Readonly<{
@@ -146,7 +148,7 @@ export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | '
   // `server set` also takes a plain http address on the local network, which --server-url refuses.
   const address = `--server-url ${profile.serverUrl}${profile.localServerUrl ? ` --local-server-url ${profile.localServerUrl}` : ''}`;
   // Removing the entry also deletes its sign-in, so nothing of it reaches the new Home.
-  return `${refusal} If you replaced it, run "happier server remove ${profile.id} --force", `
+  return `${refusal} If you replaced it, run "happier server remove ${profile.id}", `
     + `then "happier server set ${address}", and sign in again.`;
 }
 
@@ -1151,13 +1153,10 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
 
 export async function removeServerProfile(
   identifierRaw: string,
-  opts: Readonly<{ force?: boolean }> = {},
 ): Promise<RemoveServerProfileResult> {
   const identifier = asStringId(identifierRaw);
-  const force = opts.force === true;
 
   const before = await readSettings();
-  const activeServerId = sanitizeServerIdForFilesystem((before as any)?.activeServerId ?? 'cloud', 'cloud');
   const servers = (before as any)?.servers && typeof (before as any).servers === 'object' ? (before as any).servers : {};
   const resolvedId = findProfileIdByIdentifier(servers, identifier);
   if (!resolvedId) {
@@ -1167,27 +1166,14 @@ export async function removeServerProfile(
     throw new Error('Cannot remove the Happier Cloud server profile');
   }
 
-  if (resolvedId === activeServerId && !force) {
-    throw new Error(`Cannot remove the active server profile (${resolvedId}). Use --force to remove it.`);
-  }
-
-  const { readDaemonPresenceForServerId } = await import('@/daemon/multiDaemon');
-  if (await readDaemonPresenceForServerId(resolvedId) === 'running') {
-    throw new Error(`The daemon on this computer is still running for ${resolvedId}, so nothing was removed. `
-      + `Run "happier server use ${resolvedId}", then "happier daemon stop", and try again.`);
-  }
-  const signInRemoved = await readStoredCredentialCustodyForServerId(resolvedId) !== null;
-
-  let removedProfile!: ServerProfile;
-  let activeProfileAfterRemoval!: ServerProfile | null;
-  await updateSettings(async (current: any) => {
+  const planRemoval = (current: any) => {
     const servers = current?.servers && typeof current.servers === 'object' ? current.servers : {};
     assertValidStoredHomeDescriptors(servers);
     const existing = (servers as any)[resolvedId];
     if (!existing) {
       throw new Error(`Server profile not found: ${resolvedId}`);
     }
-    removedProfile = requireProfileProjection(existing, resolvedId);
+    const removed = requireProfileProjection(existing, resolvedId);
 
     const { [resolvedId]: _removed, ...rest } = servers as any;
     // Without a saved Cloud entry no Home stays active, as on a fresh install.
@@ -1195,16 +1181,31 @@ export async function removeServerProfile(
     if (resolvedId === current?.activeServerId) {
       // A locked policy chooses the next active Home. With none left, only its own Home's entry may go, to be saved again.
       assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home',
-        nextActive ? requireProfileProjection((rest as any)[nextActive], nextActive).serverUrl : removedProfile.serverUrl);
+        nextActive ? requireProfileProjection((rest as any)[nextActive], nextActive).serverUrl : removed.serverUrl);
     }
-    activeProfileAfterRemoval = nextActive ? requireProfileProjection((rest as any)[nextActive], nextActive) : null;
+    const active = nextActive ? requireProfileProjection((rest as any)[nextActive], nextActive) : null;
+    return { removed, active, settings: { ...current, activeServerId: nextActive, servers: rest } };
+  };
+
+  // Everything that refuses the removal comes before the background service is stopped.
+  planRemoval(before);
+  const { stopDaemonForServerId } = await import('@/daemon/multiDaemon');
+  const daemonStopped = await stopDaemonForServerId(resolvedId).catch((error: unknown) => {
+    throw new Error(`The background service for ${resolvedId} could not be stopped, so nothing was removed. `
+      + `${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  });
+  const signInRemoved = await readStoredCredentialCustodyForServerId(resolvedId) !== null;
+
+  let removal!: ReturnType<typeof planRemoval>;
+  await updateSettings(async (current: any) => {
+    removal = planRemoval(current);
     // A later entry can get the same id, so the sign-in goes with its entry, once nothing can refuse the removal anymore.
     await clearCredentials({ serverId: resolvedId, deliberateSignOut: true });
-    return { ...current, activeServerId: nextActive, servers: rest };
+    return removal.settings;
   });
 
-  const removed = await withProfileUsage(removedProfile);
+  const removed = await withProfileUsage(removal.removed);
   await clearServerProfileObservations(removed.id);
   if (await hasDeliberateHomeSignOut(removed.id)) await clearDeliberateHomeSignOut(removed.id);
-  return { removed, active: activeProfileAfterRemoval && await withProfileUsage(activeProfileAfterRemoval), signInRemoved };
+  return { removed, active: removal.active && await withProfileUsage(removal.active), signInRemoved, daemonStopped };
 }

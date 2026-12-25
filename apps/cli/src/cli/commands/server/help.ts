@@ -13,7 +13,7 @@ ${chalk.bold('Usage:')}
   happier server current (or status)
   happier server add [--name <name>] [--server-url <url>] [--local-server-url <url>] [--webapp-url <url>] [--client-certificate <pem> --client-key <pem>] [--use] [--no-use] [--yes] [--start-daemon] [--install-service]
   happier server use <name-or-id>
-  happier server remove <name-or-id> [--force]
+  happier server remove <name-or-id>
   happier server test [<name-or-id>]
   happier server set [--server-id <id>] --server-url <url> [--local-server-url <url>] [--webapp-url <url>] [--no-use]
   happier server set --server-id <id> (--client-certificate <pem> --client-key <pem> | --remove-client-certificate)

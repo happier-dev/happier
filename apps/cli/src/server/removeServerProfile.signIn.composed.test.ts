@@ -24,7 +24,7 @@ const token = ['header', Buffer.from(JSON.stringify({ sub: 'made-up', tokenEpoch
   provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url'), 'signature'].join('.');
 
 /** Answers as one Home, or as a daemon's control endpoint, and keeps what it was sent. */
-async function listen(identity: string) {
+async function listen(identity: string, onStop?: () => void) {
   const requests: Array<Readonly<{ path: string; signed: boolean }>> = [];
   const http = createServer((request, response) => {
     let body = '';
@@ -34,6 +34,7 @@ async function listen(identity: string) {
       if (request.url?.startsWith('/v1/features')) response.end(JSON.stringify({ features: {},
         capabilities: { serverIdentity: { serverIdentityId: identity } } }));
       else if (request.url === '/ping') response.end('{"status":"ok"}');
+      else if (request.url === '/stop' && onStop) { onStop(); response.end('{"status":"stopping"}'); }
       else response.writeHead(404).end('{}');
     });
   });
@@ -72,7 +73,7 @@ it('sends no old sign-in to another machine after the entry was removed and adde
     const other = await listen('srv_other');
     const persistence = await saveTwoEntries(homeDir, other.serverUrl);
 
-    const output = await server('remove', 'custom', '--force');
+    const output = await server('remove', 'custom');
     expect(other.requests).toEqual([]);
     expect(output).toMatch(/sign-in/iu);
     expect(output).toContain('happier auth logout');
@@ -112,7 +113,7 @@ it('compares the Home of a sign-in made with an ad hoc address after a new entry
   });
 }, 60_000);
 
-it('keeps the entry and its sign-in while the daemon still runs for it', async () => {
+it('keeps the entry and its sign-in when the daemon that runs for it cannot be stopped', async () => {
   await withTempDir('happier-remove-running-', async homeDir => {
     const daemon = await listen(saved);
     const persistence = await saveTwoEntries(homeDir, 'http://127.0.0.1:9');
@@ -123,17 +124,32 @@ it('keeps the entry and its sign-in while the daemon still runs for it', async (
     await writeFile(path!, JSON.stringify({ pid: process.pid, httpPort: daemon.port, startedAt: Date.now(),
       startedWithCliVersion: '1.0.0', controlToken: 'made-up-control-token' }));
 
-    await expect(server('remove', 'custom', '--force')).rejects.toThrow(/happier daemon stop/u);
+    await expect(server('remove', 'custom', '--force')).rejects.toThrow(/nothing was removed/u);
 
     expect(await persistence.readStoredCredentialsForServerId('custom')).toMatchObject({ token });
     expect((await (await import('./serverProfiles')).listServerProfiles()).map(profile => profile.id)).toContain('custom');
   });
 }, 60_000);
 
-it('keeps the sign-in when the removal is refused', async () => {
-  await withTempDir('happier-remove-refused-', async homeDir => {
+it.each(['custom', 'second'])('stops only the daemon that runs for the removed Home %s', async (id) => {
+  await withTempDir('happier-remove-stops-', async homeDir => {
     const persistence = await saveTwoEntries(homeDir, 'http://127.0.0.1:9');
-    await expect(server('remove', 'custom')).rejects.toThrow(/active/iu);
-    expect(await persistence.readStoredCredentialsForServerId('custom')).toMatchObject({ token });
+    const { writeDaemonStateFixture, spawnSleepyDetachedProcess } = await import('@/daemon/testkit/fakeDaemonLifecycle.testkit');
+    const daemons = new Map<string, Awaited<ReturnType<typeof listen>>>();
+    for (const serverId of ['custom', 'second']) {
+      const child = spawnSleepyDetachedProcess(['/opt/happier/package-dist/index.mjs', 'daemon', 'start-sync']);
+      stops.push(() => child.kill());
+      const daemon = await listen(saved, () => { process.kill(child.pid, 'SIGTERM'); });
+      daemons.set(serverId, daemon);
+      await writeDaemonStateFixture(homeDir, serverId, { pid: child.pid, httpPort: daemon.port, controlToken: 'made-up-control-token' });
+    }
+
+    const output = await server('remove', id);
+
+    const stopped = [...daemons].filter(([, daemon]) => daemon.requests.some(request => request.path === '/stop')).map(([serverId]) => serverId);
+    expect(stopped).toEqual([id]);
+    expect(output).toContain(`Stopped the background service for ${id}`);
+    expect(await persistence.readStoredCredentialsForServerId(id)).toBeNull();
+    expect((await (await import('./serverProfiles')).listServerProfiles()).map(profile => profile.id)).not.toContain(id);
   });
 }, 60_000);

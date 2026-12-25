@@ -558,6 +558,60 @@ async function assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths: Re
   if (firstFailure) throw firstFailure;
 }
 
+/** Asks the daemon published at `statePath` to stop and waits until its process is gone. */
+async function stopPublishedDaemonAtPath(
+  state: NormalizedDaemonState,
+  statePath: string,
+  opts: StopDaemonOptions,
+  waitForDeathMs: number,
+): Promise<Readonly<{ incomplete: DaemonStopIncompleteError | null; stopped: boolean; hidden: boolean }>> {
+  const { DaemonStopIncompleteError, observePublishedDaemonOwner } = await import('@/daemon/controlClient');
+  const observation = observePublishedDaemonOwner(state, `${statePath}.lock`);
+  if (!await observation.isPresent()) {
+    await observation.reclaimIfDead();
+    return { incomplete: null, stopped: false, hidden: false };
+  }
+
+  if (!await stopDaemonViaHttpBestEffort(state, opts)) {
+    return {
+      incomplete: new DaemonStopIncompleteError({ reason: 'control_client_failure', pid: state.pid }),
+      stopped: false,
+      hidden: false,
+    };
+  }
+
+  observation.acknowledgeStop();
+  if (!await waitForProcessDeath(observation, waitForDeathMs)) {
+    return {
+      incomplete: new DaemonStopIncompleteError({ reason: 'graceful_stop_unconfirmed', pid: state.pid }),
+      stopped: false,
+      hidden: false,
+    };
+  }
+  await observation.reclaimIfDead();
+  return { incomplete: null, stopped: true, hidden: observation.hasHiddenPid() };
+}
+
+/**
+ * Stops the daemons that run for one Home, whichever Home this command uses. Running Sessions keep running.
+ * Returns whether one was stopped; throws when one that runs can't be stopped.
+ */
+export async function stopDaemonForServerId(serverId: string): Promise<boolean> {
+  const { resolveDaemonStopWaitForDeathTimeoutMs } = await import('@/daemon/controlClientCore');
+  let stopped = false;
+  for (const statePath of resolveDaemonStateCandidatePaths({
+    serverDir: join(configuration.serversDir, serverId),
+    preferredRing: configuration.publicReleaseRing,
+  })) {
+    const state = await readDaemonStateFromPath(statePath);
+    if (!state || (await inspectPublishedDaemonPresence(state)).status !== 'running') continue;
+    const outcome = await stopPublishedDaemonAtPath(state, statePath, {}, resolveDaemonStopWaitForDeathTimeoutMs() ?? Infinity);
+    if (outcome.incomplete) throw outcome.incomplete;
+    stopped ||= outcome.stopped;
+  }
+  return stopped;
+}
+
 export type DaemonsStopResult = Readonly<
   | { status: 'not_running' }
   | { status: 'stopped'; stoppedCount: number }
@@ -570,7 +624,7 @@ export type DaemonsStopResult = Readonly<
  * daemon-owned. Exact-owner checks preserve successor publications.
  */
 export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Promise<DaemonsStopResult> {
-  const { DaemonStopIncompleteError, observePublishedDaemonOwner } = await import('@/daemon/controlClient');
+  const { DaemonStopIncompleteError } = await import('@/daemon/controlClient');
   let statePaths: readonly string[];
   try {
     statePaths = await listPublishedDaemonStatePaths({ includeStartupLocks: true });
@@ -591,39 +645,7 @@ export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Pr
       await reclaimDeadDaemonPublication({ stateFile: statePath });
       return { incomplete: null, stopped: false, hidden: false };
     }
-    const { state } = entry;
-
-    const observation = observePublishedDaemonOwner(state, `${statePath}.lock`);
-    if (!await observation.isPresent()) {
-      await observation.reclaimIfDead();
-      return { incomplete: null, stopped: false, hidden: false };
-    }
-
-    const stopped = await stopDaemonViaHttpBestEffort(state, opts);
-    if (!stopped) {
-      return {
-        incomplete: new DaemonStopIncompleteError({
-          reason: 'control_client_failure',
-          pid: state.pid,
-        }),
-        stopped: false,
-        hidden: false,
-      };
-    }
-
-    observation.acknowledgeStop();
-    if (!await waitForProcessDeath(observation, 2500)) {
-      return {
-        incomplete: new DaemonStopIncompleteError({
-          reason: 'graceful_stop_unconfirmed',
-          pid: state.pid,
-        }),
-        stopped: false,
-        hidden: false,
-      };
-    }
-    await observation.reclaimIfDead();
-    return { incomplete: null, stopped: true, hidden: observation.hasHiddenPid() };
+    return await stopPublishedDaemonAtPath(entry.state, statePath, opts, 2500);
   }));
   let incomplete: DaemonStopIncompleteError | null = null;
   let stoppedCount = 0;

@@ -727,9 +727,7 @@ describe('server profiles', () => {
 
       expect((await getActiveServerProfile()).id).toBe('selfhost');
 
-      await expect(removeServerProfile('selfhost')).rejects.toThrow(/active/i);
-
-      const out = await removeServerProfile('selfhost', { force: true });
+      const out = await removeServerProfile('selfhost');
       expect(out.removed.id).toBe('selfhost');
       expect(out.active!.id).toBe('cloud');
     });
@@ -744,7 +742,7 @@ describe('server profiles', () => {
       const added = await addServerProfile({ name: 'selfhost', serverUrl: 'https://stack.example.test',
         webappUrl: 'https://app.example.test', use: true });
 
-      expect(await removeServerProfile(added.id, { force: true })).toMatchObject({ removed: { id: added.id }, active: null });
+      expect(await removeServerProfile(added.id)).toMatchObject({ removed: { id: added.id }, active: null });
       expect(await getActiveServerProfile({ required: false })).toBeNull();
       expect(await listServerProfiles()).toEqual([]);
     });
