@@ -1073,6 +1073,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         inboxTitle: "Anmeldung des Rechners bestätigen",
         confirm: "Anmeldung bestätigen",
         consequence: "Sobald er erstellt ist, meldet er sich bei deinem Konto an.",
+        consequenceFull: "Sobald er erstellt ist, meldet er sich mit vollständigem Zugriff bei deinem Konto an, obwohl du „Eingeschränkt“ gewählt hast.",
         consequenceTitle: "Kontoanmeldung",
         expired: "Die Anmeldefreigabe ist abgelaufen. Wiederhole die Einrichtung, um erneut zu fragen.",
         notWaiting: "Sie wurde schon beantwortet oder ist abgelaufen.",

@@ -1073,6 +1073,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         inboxTitle: "Confirma l’inici de sessió de la màquina",
         confirm: "Confirma l’inici de sessió",
         consequence: "Un cop creada, inicia sessió al teu compte.",
+        consequenceFull: "Un cop creada, inicia sessió al teu compte amb accés Complet, encara que hagis triat Restringit.",
         consequenceTitle: "Inici de sessió al compte",
         expired: "L’aprovació de l’inici de sessió ha caducat. Torna a provar la configuració per demanar-la de nou.",
         notWaiting: "Ja s’ha respost o ha caducat.",

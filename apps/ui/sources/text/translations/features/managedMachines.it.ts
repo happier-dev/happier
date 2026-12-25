@@ -1073,6 +1073,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         inboxTitle: "Conferma l’accesso della macchina",
         confirm: "Conferma accesso",
         consequence: "Una volta creata, accede al tuo account.",
+        consequenceFull: "Una volta creata, accede al tuo account con accesso Completo, anche se hai scelto Limitato.",
         consequenceTitle: "Accesso all’account",
         expired: "L’approvazione dell’accesso è scaduta. Riprova la configurazione per richiederla di nuovo.",
         notWaiting: "Ha già ricevuto risposta o è scaduto.",

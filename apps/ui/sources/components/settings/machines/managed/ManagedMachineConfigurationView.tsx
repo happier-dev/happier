@@ -61,6 +61,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { getPreferredLanguage, t } from '@/text';
 import { useManagedConfigurationProvisioners } from './useManagedProvisioners';
 import { useManagedMachineAccountSettings } from './useManagedMachineAccountSettings';
+import { useChoseRestrictedCloudMachines } from './cloudMachineDefaultAccess';
 import { describeManagedProvisionerFailure, ManagedPresetMark, MANAGED_PROVISIONER_MARK_SIZE, ManagedProvisionerRepairFailureNotice, useManagedProvisionerPresentation, projectManagedPresetProvisioner, type ManagedProvisionerRepairFailure } from './useManagedProvisionerPresentation';
 import { createPluginSurfaceActionFailure } from '@/components/plugins/surfaces/actionFailure';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -326,6 +327,15 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         controllerCandidate, controllerIsNamed: scope.controllerIsNamed });
     const { accountAcquire, accountHost, hostAvailability, presetReads, requestedController, catalogController, catalogPlacementAvailable,
         provisioner: catalogProvisioner } = catalog;
+    // Home reads the managing person's choice for a computer's access, so a member who chose Restricted still gets Full there.
+    const managingController = props.presetOnly ? undefined : creationPreset?.controller ?? catalogController;
+    const managingComputerShared = useMachineListForServerSelection(managingController ? props.serverId : null,
+        React.useCallback((machines: readonly Machine[]) => machines.find(row => row.id === managingController?.machineId
+            && row.installationId === managingController?.installationId)?.isShared, [managingController?.machineId, managingController?.installationId]));
+    const managedBySomebodyElse = !props.presetOnly && (pooledDraft ? delegatedPreset && poolView?.access?.canManage !== true
+        : managingComputerShared ?? delegatedPreset);
+    const signInConsequence = useChoseRestrictedCloudMachines(managedBySomebodyElse ? catalog.binding : null)
+        ? t('machineSignIn.consequenceFull') : t('machineSignIn.consequence');
     // A page that names its controller (deep link, reload, handoff) before the Home's machine list has synced
     // has not been refused anything: it waits for the list that will either contain the controller or not.
     const controllerAwaitsMachineList = !props.presetOnly && !delegatedPreset && !!requestedController && !catalogController && !machineListSettled;
@@ -785,7 +795,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ? { kind: 'preset' as const, homeId: catalog.homeId, id: effectiveDraft.preset.id, revision: effectiveDraft.preset.revision }
             : facts?.optionStatus === 'current' && effectiveDraft.check?.available !== false
                 ? managedConfiguratorOneOffSelection(facts, catalog.homeId) : null;
-        return selection && readManagedAcquireAccountSignInReviewV1(selection) === 'requester_confirms' ? t('machineSignIn.consequence') : null;
+        return selection && readManagedAcquireAccountSignInReviewV1(selection) === 'requester_confirms' ? signInConsequence : null;
     })();
     const presetLaunch = React.useMemo(() => props.presetOnly && presetQuery.sameScope && draft
         ? managedConfiguratorPresetLaunch(draft, fieldInput) : null, [props.presetOnly, presetQuery.sameScope, draft, fieldInput]);
@@ -1482,7 +1492,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                         showManagedCreationReview({ name, setup: creationPreset.setup, scope: activeBinding?.scope ?? null,
                             projection: setupProjection, onEditSetup: () => router.push(`/settings/machines/presets/${encodeURIComponent(creationPreset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true` as never),
                             preset: { name: creationPreset.name, revision: creationPreset.revision },
-                            server: { title, spec: creationPreset.name, mark: receiptMark }, accountSignIn: t('machineSignIn.consequence'),
+                            server: { title, spec: creationPreset.name, mark: receiptMark }, accountSignIn: signInConsequence,
                             confirmLabel: t('managedMachines.creationReview.confirm'), onConfirm: start.onPress });
                     } else start.onPress();
                 }, disabled: !maySubmit || start.disabled === true, footnote: start.footnote,
@@ -1497,11 +1507,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         };
         if (cloudRunsStartAccount && activeBinding) return <MachinePresetCloudRunsStart lifetime={activeBinding} account={cloudRunsStartAccount}
             accountName={title} onAllowed={pin => { void submit(pin); }}>
-            {step => savedReview({ label: step.label, footnote: `${step.help} ${t('machineSignIn.consequence')}`, onPress: step.allow, disabled: step.disabled, loading: step.saving, failure: step.failure })}
+            {step => savedReview({ label: step.label, footnote: `${step.help} ${signInConsequence}`, onPress: step.allow, disabled: step.disabled, loading: step.saving, failure: step.failure })}
         </MachinePresetCloudRunsStart>;
         return savedReview({ label: props.flowHeading ? flowPrimaryLabel : props.onUse && !props.createOnUse ? t('common.use') : t('managedMachines.add.create'), onPress: () => { void submit(); },
             // A preset Create always signs the new machine into the person's account (readManagedAcquireAccountSignInReviewV1).
-            footnote: placementUnavailable ?? t('machineSignIn.consequence') });
+            footnote: placementUnavailable ?? signInConsequence });
     }
     if (setupOnlyEdit) {
         // What it sets up and its name; it never reads a provider catalog, and Save keeps it setup-only.

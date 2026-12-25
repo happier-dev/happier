@@ -1073,6 +1073,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         inboxTitle: "确认机器登录",
         confirm: "确认登录",
         consequence: "创建后，它会登录你的账户。",
+        consequenceFull: "创建后，它会以完整权限登录你的账户，即使你选择了“受限”。",
         consequenceTitle: "账户登录",
         expired: "登录批准已过期。重试设置以再次请求。",
         notWaiting: "已被处理或已过期。",

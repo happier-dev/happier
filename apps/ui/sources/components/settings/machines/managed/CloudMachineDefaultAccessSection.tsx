@@ -1,10 +1,5 @@
 import * as React from 'react';
-import {
-    ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1,
-    CloudMachineDefaultAccessV1Schema,
-    MachineAccessClassV1Schema,
-    type MachineAccessClassV1,
-} from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessClassV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
@@ -13,12 +8,11 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { serverFetch } from '@/sync/http/client';
-import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { MACHINES_DEFAULTS_SETTINGS } from '../machinesDefaultsSettings';
+import { requestCloudMachineDefaultAccess } from './cloudMachineDefaultAccess';
 
 const ROW_ID = 'settings.machineDefaults.cloudAccess';
 const accessClassLabels = {
@@ -59,21 +53,7 @@ export function CloudMachineDefaultAccessSection() {
         setView(previous => ({ account, value: valueForAccount(previous), status: 'pending' }));
 
         try {
-            const value = await runWithServerRequestAuthorityForServerAccountScope({
-                scope: account.scope, signal, activeRequest: serverFetch,
-            }, async authority => {
-                if (signal.aborted || !account.isCurrent()) return null;
-                const response = await authority.request(ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1,
-                    next === undefined ? { method: 'GET', signal } : {
-                        method: 'PUT',
-                        signal,
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ cloudMachineDefaultAccess: next }),
-                    }, { retry: 'none' });
-                if (next === undefined && (response.status === 404 || response.status === 403)) return null;
-                if (!response.ok) throw new Error('Cloud Machine default request failed');
-                return CloudMachineDefaultAccessV1Schema.parse(await response.json()).cloudMachineDefaultAccess;
-            });
+            const value = await requestCloudMachineDefaultAccess(account, signal, next);
             if (!signal.aborted && account.isCurrent()) {
                 setView({ account, value, status: value === null ? 'unavailable' : 'ready' });
             }

@@ -1073,6 +1073,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         inboxTitle: "Confirmar o início de sessão da máquina",
         confirm: "Confirmar início de sessão",
         consequence: "Depois de criada, ela inicia sessão na sua conta.",
+        consequenceFull: "Depois de criada, ela inicia sessão na sua conta com acesso Total, embora você tenha escolhido Restrito.",
         consequenceTitle: "Início de sessão na conta",
         expired: "A aprovação do início de sessão expirou. Tente a configuração de novo para pedir outra vez.",
         notWaiting: "Já foi respondido ou expirou.",

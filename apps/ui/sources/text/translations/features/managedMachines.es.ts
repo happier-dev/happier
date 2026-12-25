@@ -1073,6 +1073,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         inboxTitle: "Confirma el inicio de sesión de la máquina",
         confirm: "Confirmar inicio de sesión",
         consequence: "Una vez creada, inicia sesión en tu cuenta.",
+        consequenceFull: "Una vez creada, inicia sesión en tu cuenta con acceso Completo, aunque hayas elegido Restringido.",
         consequenceTitle: "Inicio de sesión en la cuenta",
         expired: "La aprobación del inicio de sesión caducó. Reintenta la configuración para pedirla de nuevo.",
         notWaiting: "Ya se respondió o caducó.",

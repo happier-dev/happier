@@ -1089,6 +1089,7 @@ export const managedMachinesEn = {
         inboxTitle: "Confirm machine sign-in",
         confirm: "Confirm sign-in",
         consequence: "Once it’s created, it signs into your Account.",
+        consequenceFull: "Once it’s created, it signs into your Account with Full access, even though you chose Restricted.",
         consequenceTitle: "Account sign-in",
         expired: "Sign-in approval expired. Retry setup to ask again.",
         notWaiting: "It was already answered or has expired.",

@@ -12,6 +12,7 @@ import {
   createManagedControllerMachineFixture as createMachineFixture,
 } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import * as React from 'react';
+import { ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { act } from 'react-test-renderer';
@@ -2037,6 +2038,41 @@ describe('mounted managed configurator', () => {
       await act(async () => { await publish(true); });
       await waitForHomeGovernance(() => expect(create()).toBe(false));
       expect(screen.getTextContent()).not.toContain(t('managedMachines.controller.requiredUnnamed'));
+    } finally { await screen.unmount(); }
+  });
+
+  it.each([
+    { access: 'restricted', computer: 'unseen', saysFull: true },
+    { access: 'restricted', computer: 'shared', saysFull: true },
+    { access: 'restricted', computer: 'own', saysFull: false },
+    { access: 'full', computer: 'unseen', saysFull: false },
+  ] as const)('says beside Create that a computer somebody else manages signs in with Full access ($access, $computer)', async ({ access, computer, saysFull }) => {
+    const host = `delegated-access-${access}-${computer}`;
+    const homeId = `srv_delegated_${access}_${computer}`;
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://${host}.example.test`,
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true, teamsEnabled: true });
+    const { teamSummaryFixture, teamCapabilitiesFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+    harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ id: 'team-1', viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }) });
+    harness.answer(serverId, ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1, { body: { cloudMachineDefaultAccess: access } });
+    const launch = { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } };
+    const saved = createPlainManagedMachinePresetFixture({ id: host, homeId, revision: 0,
+      name: 'Shared machine', owner: { kind: 'team', teamId: 'team-1' }, controller: defaultController, launch, teamAcquireDelegated: true });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createDelegatedManagedPresetFixture({
+      preset: { ...saved.opened, launch }, descriptor: provisioner.descriptor, custodianAccountId: computer === 'own' ? 'owner' : 'custodian',
+      installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey, 'base64url') }) } });
+    if (computer !== 'unseen') await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
+      id: defaultController.machineId, installationId: defaultController.installationId, active: true, activeAt: Date.now(), isShared: computer === 'shared' })]);
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} presetId={saved.id} />);
+    const [expected, other] = saysFull ? [t('machineSignIn.consequenceFull'), t('machineSignIn.consequence')] : [t('machineSignIn.consequence'), t('machineSignIn.consequenceFull')];
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false));
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(expected));
+      if (computer !== 'own') await waitForHomeGovernance(() => expect(harness.requestsFor(ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1)).not.toHaveLength(0));
+      await flushHookEffects();
+      expect(screen.getTextContent()).not.toContain(other);
     } finally { await screen.unmount(); }
   });
 

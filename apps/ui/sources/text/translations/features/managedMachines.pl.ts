@@ -1075,6 +1075,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         inboxTitle: "Potwierdź logowanie maszyny",
         confirm: "Potwierdź logowanie",
         consequence: "Po utworzeniu loguje się na twoje konto.",
+        consequenceFull: "Po utworzeniu loguje się na twoje konto z pełnym dostępem, choć wybrano „Ograniczony”.",
         consequenceTitle: "Logowanie na konto",
         expired: "Zgoda na logowanie wygasła. Ponów konfigurację, aby poprosić ponownie.",
         notWaiting: "Zostało już obsłużone albo wygasło.",

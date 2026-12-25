@@ -1073,6 +1073,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         inboxTitle: "Confirmer la connexion de la machine",
         confirm: "Confirmer la connexion",
         consequence: "Une fois créée, elle se connecte à ton compte.",
+        consequenceFull: "Une fois créée, elle se connecte à ton compte avec un accès Complet, même si tu as choisi Restreint.",
         consequenceTitle: "Connexion au compte",
         expired: "L’approbation de connexion a expiré. Relance la configuration pour la redemander.",
         notWaiting: "Elle a déjà reçu une réponse ou a expiré.",
