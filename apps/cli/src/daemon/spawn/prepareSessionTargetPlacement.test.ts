@@ -1104,6 +1104,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         // Only GitHub (release listing, asset download) is the boundary; selection, staging, promotion are the installer's own.
         const downloads: string[] = [];
         const downloadStarted = createDeferred<string>();
+        const sourceStarted = createDeferred();
         const transferStarted = createDeferred();
         const downloadGate = createDeferred();
         const workspaceGate = createDeferred();
@@ -1148,6 +1149,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
                 selection: { kind: 'copy_once' }, activeServerDir: '/unused', projectFilesSourceWorkspace: source,
                 prepareSource: async ({ targetRootPath, signal }) => {
                     workspaceSignal = signal;
+                    sourceStarted.resolve();
                     await waitForPreparation(workspaceGate, signal);
                     return { targetRootPath, baseline: null };
                 },
@@ -1157,6 +1159,8 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         let archive: string;
         try {
             archive = await Promise.race([downloadStarted.promise, pending.then(() => { throw new Error('Expected a cold download'); })]);
+            // The project files first ask the target whether it already holds them, so their work may start after the download.
+            await Promise.race([sourceStarted.promise, pending.then(() => { throw new Error('Expected the project files to be prepared'); })]);
             expect(workspaceSignal).toBeDefined();
             expect(downloadSignal).toBe(workspaceSignal);
 
