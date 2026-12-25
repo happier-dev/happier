@@ -209,6 +209,12 @@ function normalizeTarget(raw, index, version) {
   if (raw.focusedSlots !== undefined && (!Number.isSafeInteger(raw.focusedSlots) || raw.focusedSlots < 1)) {
     throw new Error(`[dev-targets] target ${name}: focusedSlots must be a positive integer`);
   }
+  // hstack-exec reads these: how many large and small runs may be on this worker at once.
+  for (const key of ['places', 'smallPlaces']) {
+    if (raw[key] !== undefined && (!Number.isSafeInteger(raw[key]) || raw[key] < 0)) {
+      throw new Error(`[dev-targets] target ${name}: ${key} must be a non-negative integer`);
+    }
+  }
   const autoResourceClasses = normalizeTargetAutoResourceClasses(raw.autoResourceClasses, name);
   const autoHostMemoryFloorKiB = raw.autoHostMemoryFloorKiB;
   if (autoHostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(autoHostMemoryFloorKiB) || autoHostMemoryFloorKiB < 0)) {
@@ -243,6 +249,8 @@ function normalizeTarget(raw, index, version) {
     ...(raw.watchPrimarySource === true ? { watchPrimarySource: true } : {}),
     ...(raw.focusedPrimary ? { focusedPrimary: true } : {}),
     ...(raw.focusedSlots ? { focusedSlots: raw.focusedSlots } : {}),
+    ...(raw.places !== undefined ? { places: raw.places } : {}),
+    ...(raw.smallPlaces !== undefined ? { smallPlaces: raw.smallPlaces } : {}),
     ...(autoResourceClasses !== undefined ? { autoResourceClasses } : {}),
     ...(autoHostMemoryFloorKiB !== undefined ? { autoHostMemoryFloorKiB } : {}),
     ...(hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),

@@ -121,6 +121,18 @@ test('dev-targets add preserves an explicit AUTO resource class restriction', as
   assert.deepEqual(saved.targets.find(target => target.name === 'small-worker').autoResourceClasses, classes);
 });
 
+test('changing a placement, a disk floor or a target keeps how many runs hstack-exec starts there', async t => {
+  const { root, overridePath, env } = await createConfigPathFixture(t);
+  const saved = JSON.parse(await readFile(overridePath, 'utf8'));
+  await writeFile(overridePath, JSON.stringify({ ...saved, targets: saved.targets.map(target =>
+    target.name === 'nl1' ? { ...target, places: 1, smallPlaces: 3 } : target) }));
+  await run(['placement', 'set', 'commands', 'auto', '--targets=nl1,nl3'], root, env);
+  await run(['disk-floor', 'nl1', '30000000000'], root, env);
+  await run(['add', 'nl1', '--platform=posix', '--ssh=nl1', '--repo-dir=/repo/nl1', '--cli-home-dir=/state/nl1'], root, env);
+  const { places, smallPlaces } = JSON.parse(await readFile(overridePath, 'utf8')).targets.find(target => target.name === 'nl1');
+  assert.deepEqual({ places, smallPlaces }, { places: 1, smallPlaces: 3 });
+});
+
 test('focused primary can move or clear without changing command pools or service placement', async t => {
   const { root, overridePath, env } = await createConfigPathFixture(t);
   await run(['placement', 'set', 'commands', 'auto', '--targets=nl1,nl3'], root, env);

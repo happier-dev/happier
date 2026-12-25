@@ -1124,6 +1124,9 @@ async function main() {
     const autoResourceClasses = explicitClasses ?? previousTarget?.autoResourceClasses;
     if (hostDiskFloorBytes !== undefined) candidate = { ...candidate, hostDiskFloorBytes };
     if (previousTarget?.focusedPrimary) candidate = { ...candidate, focusedPrimary: true };
+    for (const key of ['places', 'smallPlaces']) {
+      if (previousTarget?.[key] !== undefined) candidate = { ...candidate, [key]: previousTarget[key] };
+    }
     if (previousTarget?.focusedSlots) candidate = { ...candidate, focusedSlots: previousTarget.focusedSlots };
     if (autoResourceClasses !== undefined) candidate = { ...candidate, autoResourceClasses };
     const config = withTargets(loaded.config, [...remaining, candidate]);
