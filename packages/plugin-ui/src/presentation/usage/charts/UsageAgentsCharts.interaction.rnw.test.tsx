@@ -545,6 +545,36 @@ describe('Agent chart exact data targets', () => {
       }
     } finally { chart.unmount(); }
   });
+  it.each([330, 720])('stops every Constellation arrow outside the names of the two Agents it joins at %i px', (width) => {
+    const crowd = ['Muse', 'Claude', 'OpenCode', 'Codex'].map(name => ({ id: name.toLowerCase(), name, color: '#888888' }));
+    const pairs = crowd.flatMap(from => crowd.filter(to => to !== from).map(to => [from, to] as const));
+    const chart = mount(<UsageConstellation {...common} width={width} agents={crowd} model={{
+      nodes: crowd.map(agent => ({ agentId: agent.id, share: 0.25 })),
+      edges: pairs.map(([from, to]) => ({ from: from.id, to: to.id, kind: 'run' as const, count: 2 })), unknownStarts: 0,
+    }} labels={{ values: { ...values, agentColumn: 'Agent', shareColumn: 'Share', kindColumn: 'Kind', countColumn: 'Count' },
+      kinds: { session: 'Session', run: 'Run', native: 'Native' }, arrowNote: '', unknownStarts: String, nodesOnly: '', unknownAgent: 'Unknown' }} />);
+    try {
+      const size = 13;
+      const nameBox = (name: string) => {
+        const node = [...chart.container.querySelectorAll('svg text')].find(text => text.textContent === name)!;
+        const x = Number(node.getAttribute('x')), y = Number(node.getAttribute('y')), half = name.length * size * 0.3;
+        return { left: x - half, right: x + half, top: y - size * 0.75, bottom: y + size * 0.25 };
+      };
+      const arrows = [...chart.container.querySelectorAll('svg path')].filter(path => path.getAttribute('marker-end'));
+      expect(arrows).toHaveLength(pairs.length);
+      for (const [index, [from, to]] of pairs.entries()) {
+        const [x1, y1, cx, cy, x2, y2] = arrows[index]!.getAttribute('d')!.match(/-?[\d.]+/gu)!.map(Number) as [number, number, number, number, number, number];
+        for (const name of [from.name, to.name]) {
+          const box = nameBox(name);
+          for (let step = 0; step <= 100; step += 1) {
+            const t = step / 100, u = 1 - t;
+            const x = u * u * x1 + 2 * u * t * cx + t * t * x2, y = u * u * y1 + 2 * u * t * cy + t * t * y2;
+            expect(x > box.left && x < box.right && y > box.top && y < box.bottom, `${from.name} to ${to.name} over ${name}`).toBe(false);
+          }
+        }
+      }
+    } finally { chart.unmount(); }
+  });
   it('keeps the counts on crossing phone Constellation arrows readable', () => {
     const crowd = ['claude', 'codex', 'muse', 'opencode'].map(id => ({ id, name: id, color: '#888888' }));
     const chart = mount(<UsageConstellation {...common} width={330} agents={crowd} model={{

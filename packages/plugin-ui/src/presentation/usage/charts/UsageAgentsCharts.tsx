@@ -866,6 +866,16 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
           const ys = placeUsageOrbitLabels(boxes, { height, line: fontSize + 3 });
           return new Map(nodes.map((node, index) => [node.agentId, { ...boxes[index]!, y: ys[index]! }]));
         })() : null;
+        const labelOf = (id: string | null) => {
+          const [x, y] = position.get(id)!;
+          return besideLabels?.get(id) ?? { x, y: y + radius(id) + 15, span: nameOf(id).length * fontSize * 0.7, anchor: 'middle' as const };
+        };
+        // An arrow leaves and arrives beside a name, never over it.
+        const coversName = (id: string, point: { x: number; y: number }) => {
+          const { x, y, span, anchor } = labelOf(id);
+          const left = anchor === 'middle' ? x - span / 2 : anchor === 'end' ? x - span : x;
+          return point.x > left - 3 && point.x < left + span + 3 && point.y > y - fontSize - 2 && point.y < y + 6;
+        };
         return <>
           <Svg width={width} height={height}>
             <Defs>{nodes.map((node) => <Marker key={agentKey(node.agentId)} id={`${markerId}-arrow-${node.agentId}`} viewBox="0 0 8 8" refX={7} refY={4} markerWidth={9} markerHeight={9}
@@ -901,8 +911,23 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
               const twin = (directedEdgeCounts.get(`${edge.from}\u0000${edge.to}`) ?? 0) > 1;
               const back = directedEdgeCounts.has(`${edge.to}\u0000${edge.from}`);
               const bend = twin ? (edge.kind === 'session' ? -40 : 0) : back ? -40 : 14;
-              const sx = x1 + ux * (radius(edge.from) + 4), sy = y1 + uy * (radius(edge.from) + 4), tx = x2 - ux * (radius(edge.to) + 7), ty = y2 - uy * (radius(edge.to) + 7);
-              const mx = (sx + tx) / 2 - uy * bend, my = (sy + ty) / 2 + ux * bend;
+              const ax = x1 + ux * (radius(edge.from) + 4), ay = y1 + uy * (radius(edge.from) + 4), bx = x2 - ux * (radius(edge.to) + 7), by = y2 - uy * (radius(edge.to) + 7);
+              const cx = (ax + bx) / 2 - uy * bend, cy = (ay + by) / 2 + ux * bend;
+              const curve = (t: number) => {
+                const u = 1 - t;
+                return { x: u * u * ax + 2 * u * t * cx + t * t * bx, y: u * u * ay + 2 * u * t * cy + t * t * by };
+              };
+              // The drawn part of the curve runs from its last point over the first name to its first point over the second.
+              let start = 0, end = 1;
+              for (let step = 0; step < 25; step += 1) {
+                const t = step / 50;
+                if (coversName(edge.from, curve(t))) start = t + 0.02;
+                if (coversName(edge.to, curve(1 - t))) end = 1 - t - 0.02;
+              }
+              const { x: sx, y: sy } = curve(start), { x: tx, y: ty } = curve(end);
+              const mix = (from: number, middle: number, to: number) => (1 - start) * (1 - end) * from
+                + (start * (1 - end) + end * (1 - start)) * middle + start * end * to;
+              const mx = mix(ax, cx, bx), my = mix(ay, cy, by);
               const at = (t: number) => {
                 const u = 1 - t;
                 return { x: u * u * sx + 2 * u * t * mx + t * t * tx - uy * bend * 0.12,
@@ -922,8 +947,7 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
             })}
             {nodes.map((node) => { const [x, y] = position.get(node.agentId)!; return <G key={`n${node.agentId}`}>
               {!props.renderPlanet ? <Circle cx={r1(x)} cy={r1(y)} r={r1(radius(node.agentId) * 0.8)} fill={colour(node.agentId)} /> : null}
-              {svgText.draw(besideLabels ? { ...besideLabels.get(node.agentId)!, tone: 'strong', size: 'body', halo: props.paint.paper, text: nameOf(node.agentId) }
-                : { x, y: y + radius(node.agentId) + 15, anchor: 'middle', tone: 'strong', size: 'body', text: nameOf(node.agentId) })}
+              {svgText.draw({ ...labelOf(node.agentId), tone: 'strong', size: 'body', ...(besideLabels ? { halo: props.paint.paper } : {}), text: nameOf(node.agentId) })}
             </G>; })}
           </Svg>
           {edgeMarks}
