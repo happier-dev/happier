@@ -193,11 +193,11 @@ export function HomeEconomicsSubscriptions(
   const title = t('homeGovernance.economics.subscriptionsTitle', { month: month.label });
   if (!since || !plans?.length) {
     return (
-      <ItemGroup testID="home-economics-subscriptions">
-        <SurfaceStateCard kind="empty" iconName="arrows-clockwise" testID="home-economics-subscriptions-empty"
-          title={plans ? t('homeGovernance.economics.subscriptionsEmptyTitle', { month: month.label })
-            : t('homeGovernance.economics.subscriptionsNotRecordedTitle', { month: month.label })}
-          reason={since ? t('homeGovernance.economics.subscriptionsNotRecordedBody', { month: since })
+      <ItemGroup testID="home-economics-subscriptions"
+        title={plans ? t('homeGovernance.economics.subscriptionsEmptyTitle', { month: month.label })
+          : t('homeGovernance.economics.subscriptionsNotRecordedTitle', { month: month.label })}>
+        <SurfaceStateCard kind="empty" size="line" testID="home-economics-subscriptions-empty"
+          title={since ? t('homeGovernance.economics.subscriptionsNotRecordedBody', { month: since })
             : t('homeGovernance.economics.subscriptionsNoneYet')} />
       </ItemGroup>
     );
