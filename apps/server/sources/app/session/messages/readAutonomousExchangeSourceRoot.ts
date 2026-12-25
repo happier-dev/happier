@@ -157,17 +157,38 @@ function isColleagueInput(value: unknown, accountId: string): boolean {
  * Whether another person wrote an input of the work that the Account's own Session reports: of this turn or, for an
  * update without a queued input, of anything it reports. Then the report isn't the owner's request alone.
  */
-export async function isOwnWorkAskedByColleagueInTx(tx: Tx, input: Readonly<{
-    accountId: string; sourceSessionId: string; turnId: string | undefined; reported?: Readonly<{ afterSeq: number; throughSeq: number }>;
-}>): Promise<boolean> {
-    const asked = [
-        ...(input.turnId ? [{ acceptedTurnId: input.turnId }] : []),
-        ...(input.reported ? [{ acceptedTurnId: { not: null }, seq: { gt: input.reported.afterSeq, lte: input.reported.throughSeq } }] : []),
-    ];
-    if (asked.length === 0) return false;
-    const inputs = await tx.sessionMessage.findMany({ where: { sessionId: input.sourceSessionId,
-        session: { accountId: input.accountId }, OR: asked }, select: { inputAdmissionReceipt: true } });
-    return inputs.some(row => isColleagueInput(row.inputAdmissionReceipt, input.accountId));
+export async function isOwnWorkAskedByColleagueInTx(tx: Tx, input: OwnReportedWork & Readonly<{ accountId: string }>): Promise<boolean> {
+    return (await readOwnWorkAskedByColleagueInTx(tx, { accountId: input.accountId, reports: [input] })).has(input);
+}
+
+type OwnReportedWork = Readonly<{
+    sourceSessionId: string; turnId: string | undefined; reported?: Readonly<{ afterSeq: number; throughSeq: number }>;
+}>;
+
+/** The reports, of many Sessions at once, that `isOwnWorkAskedByColleagueInTx` answers yes for. */
+export async function readOwnWorkAskedByColleagueInTx<Report extends OwnReportedWork>(tx: Tx, input: Readonly<{
+    accountId: string; reports: readonly Report[];
+}>): Promise<ReadonlySet<Report>> {
+    const asked = new Set<Report>();
+    const reports = input.reports.filter(report => report.turnId || report.reported);
+    for (const chunk of portableQueryChunks({ values: reports, bindingsPerValue: 4, fixedBindings: 1 })) {
+        const inputs = await tx.sessionMessage.findMany({
+            where: { session: { accountId: input.accountId }, OR: chunk.map(({ sourceSessionId, turnId, reported }) => ({
+                sessionId: sourceSessionId, OR: [
+                    ...(turnId ? [{ acceptedTurnId: turnId }] : []),
+                    ...(reported ? [{ acceptedTurnId: { not: null }, seq: { gt: reported.afterSeq, lte: reported.throughSeq } }] : []),
+                ],
+            })) },
+            select: { sessionId: true, seq: true, acceptedTurnId: true, inputAdmissionReceipt: true },
+        });
+        const byColleague = inputs.filter(row => isColleagueInput(row.inputAdmissionReceipt, input.accountId));
+        for (const report of chunk) {
+            const { sourceSessionId, turnId, reported } = report;
+            if (byColleague.some(row => row.sessionId === sourceSessionId && (turnId !== undefined && row.acceptedTurnId === turnId
+                || reported !== undefined && row.seq > reported.afterSeq && row.seq <= reported.throughSeq))) asked.add(report);
+        }
+    }
+    return asked;
 }
 
 /**

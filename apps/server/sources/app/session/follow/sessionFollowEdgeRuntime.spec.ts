@@ -63,9 +63,9 @@ function runtimeFixture(policy: FollowPolicyV1 = { preset: 'quiet' }, sourceCoun
         },
         // No Account in this fixture holds a Team membership.
         teamMembership: { findFirst: vi.fn(async () => null) },
-        
-        
         sessionMessage: {
+            // Nobody else wrote an input of these sources.
+            findMany: vi.fn(async () => []),
             findUnique: vi.fn(async ({ where }: { where: { sessionId_localId: { sessionId: string; localId: string } } }) =>
                 where.sessionId_localId.sessionId === destination.id && where.sessionId_localId.localId === "input-1"
                     ? { seq: 2, messageRole: "user" }
@@ -125,7 +125,8 @@ describe("ordinary Account Follow runtime admission", () => {
             const f = runtimeFixture({ preset: 'everything' }, sourceCount);
             const result = await observePendingSessionFollowForDestinationInTx(f.tx, f.observeInput);
             expect(result.observations).toHaveLength(sourceCount);
-            reads.push(f.storage.session.findUnique.mock.calls.length + f.storage.session.findMany.mock.calls.length);
+            reads.push(f.storage.session.findUnique.mock.calls.length + f.storage.session.findMany.mock.calls.length
+                + f.storage.sessionMessage.findMany.mock.calls.length);
         }
         console.info('FOLLOW_OBSERVATION_DATABASE_READS', JSON.stringify(reads));
         expect(reads[1]).toBe(reads[0]);

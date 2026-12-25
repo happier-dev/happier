@@ -86,7 +86,7 @@ import { openSessionFollowListCursor, sealSessionFollowListCursor } from './sess
 import { readCurrentCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { readAdmittedSessionFollowInputInTx, readSessionFollowOriginalOccurrenceFrontiersInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, type SessionFollowInputRelation } from './sessionFollowRuleProgress';
 import { readAutonomousExchangeSourceRoot, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
-    isAutonomousExchangeRootReceiptForAccount, isOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, type AutonomousExchangeRoot } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
+    isAutonomousExchangeRootReceiptForAccount, readOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, type AutonomousExchangeRoot } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
 import { observeAccountDiscussionFollowOccurrenceInTx, type DiscussionFollowOccurrenceUnavailableCode } from './discussionFollowSource';
 import { SessionFollowRunOccurrenceRoutesRequestV1Schema, type SessionFollowSourceOccurrenceRoutesRequestV1,
@@ -1682,11 +1682,7 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
     const admissions = await input.admitSources([...new Set([...sources.keys(),
         ...ruleSelections.map(entry => entry.observation.sourceSessionId)])]);
 
-    const isAskedByColleague = async ({ sourceSessionId, delivered, observed }: Pick<SessionFollowSessionPendingObservationV1,
-        'sourceSessionId' | 'delivered' | 'observed'>) => await isOwnWorkAskedByColleagueInTx(tx, {
-        accountId: input.destinationRuntimeAccountId, sourceSessionId, turnId: observed.turn?.id,
-        reported: { afterSeq: delivered.transcriptSeq, throughSeq: observed.transcriptSeq } });
-    const pending: PendingSessionFollowObservationV1[] = [];
+    const pending: SessionFollowSessionPendingObservationV1[] = [];
     const currentSourceSessionIds: string[] = [];
     for (const edge of edges) {
         const source = sources.get(edge.sourceSessionId);
@@ -1706,8 +1702,6 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
         const observed = muted && (current.turn?.status === 'stalled' || current.turn?.status === 'waiting')
             ? { ...current, turn: delivered.turn } : current;
         if (compareSessionFollowFrontierProgressV1(delivered, observed) !== "ahead") continue;
-        const causedByAnotherPerson = edge.setByAnotherPerson
-            || await isAskedByColleague({ sourceSessionId: edge.sourceSessionId, delivered, observed });
         pending.push({
             sourceSessionId: edge.sourceSessionId,
             destinationSessionId: edge.destinationSessionId,
@@ -1716,16 +1710,22 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
             policy: edge.policy,
             relation: edge.relation,
             ...(edge.relation === 'manager' ? { attachedAt: edge.attachedAt.getTime() } : {}),
-            ...(causedByAnotherPerson ? { setByAnotherPerson: true as const } : {}),
+            ...(edge.setByAnotherPerson ? { setByAnotherPerson: true as const } : {}),
         });
     }
     for (const { observation } of ruleSelections) {
         if (admissions.get(observation.sourceSessionId)?.ok !== true) continue;
         currentSourceSessionIds.push(observation.sourceSessionId);
-        pending.push(await isAskedByColleague(observation) ? { ...observation, setByAnotherPerson: true } : observation);
+        pending.push(observation);
     }
+    const reports = pending.filter(observation => !observation.setByAnotherPerson).map(observation => ({ observation,
+        sourceSessionId: observation.sourceSessionId, turnId: observation.observed.turn?.id,
+        reported: { afterSeq: observation.delivered.transcriptSeq, throughSeq: observation.observed.transcriptSeq } }));
+    const askedByColleague = new Set([...await readOwnWorkAskedByColleagueInTx(tx, {
+        accountId: input.destinationRuntimeAccountId, reports })].map(report => report.observation));
     return { currentSourceSessionIds: [...new Set(currentSourceSessionIds)], observations: [
-        ...pending, ...await observeDiscussionFollowSourcesInTx(tx, input, readDeliveryMuted),
+        ...pending.map(observation => askedByColleague.has(observation) ? { ...observation, setByAnotherPerson: true as const } : observation),
+        ...await observeDiscussionFollowSourcesInTx(tx, input, readDeliveryMuted),
     ] };
 }
 
