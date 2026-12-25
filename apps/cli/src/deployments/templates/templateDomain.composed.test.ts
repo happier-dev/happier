@@ -32,6 +32,7 @@ import { readDeploymentDomainArtifactV1 } from '@happier-dev/deployments';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainFailureV1';
 import { socketRpcCodec } from '@happier-dev/sync-client';
+import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -126,7 +127,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                 rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
                     content: key === 'registry-sources' ? { t: 'plain', v: { key, value: { v: 2, sources: [sourceRow], disabledSourceIds: [] } } } : null })) } };
             if (path === '/v1/projects/sources/project') return { status: 200, data: { ok: true, canManage: true,
-                source: { id: 'project', revision: 1, name: 'Project', createdByAccountId: 'owner', audience: [] } } };
+                source: { id: 'project', revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', audience: [] } } };
             if (path === '/v1/projects/project/deployment-defaults') return { status: 200, data: ProjectDeploymentDefaultsOutputV1Schema.parse({
                 ok: true, projectSourceId: 'project', sourceRevision: 1, revision: 0, content: null }) };
             if (path.endsWith('/deployments')) return { status: 200, data: { ok: true, items: [], nextCursor: null } };
@@ -196,10 +197,12 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
             if (path === '/v1/deployments/environments') {
                 const input = DeploymentActionInputSchemasV1['deployments.environments.create'].parse(request.data);
                 if (!('contentArtifactId' in input) || !input.firstTargetLink) throw new Error('Expected prepared Environment');
-                Object.assign(environment.environment, { contentArtifactId: input.contentArtifactId,
+                // The Home creates the Environment under the id its prepared content names.
+                const id = input.preparedEnvironmentId ?? environment.environment.id;
+                Object.assign(environment.environment, { id, contentArtifactId: input.contentArtifactId,
                     contentHeaderVersion: input.contentHeaderVersion, contentBodyVersion: input.contentBodyVersion,
                     revision: 1, runtimeTargetLinkId: link.id });
-                Object.assign(link, { contentArtifactId: input.firstTargetLink.contentArtifactId,
+                Object.assign(link, { environmentId: id, contentArtifactId: input.firstTargetLink.contentArtifactId,
                     contentHeaderVersion: input.firstTargetLink.contentHeaderVersion, contentBodyVersion: input.firstTargetLink.contentBodyVersion });
                 environment.content = DeploymentEnvironmentContentV1Schema.parse(content(input.contentArtifactId));
                 return { status: 200, data: { ok: true, environmentId: environment.environment.id, revision: 1 } };
@@ -250,6 +253,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                 signature: execution.machineSignature, publicKey: identity.publicKey })
                 && doesDeploymentChildInputMatchRootV1({ rootInput, rootActionId: rootAuthorization.binding.actionId,
                     rootBinding: rootAuthorization.binding, rootPreparationAdmission: rootAuthorization.binding.deploymentPreparationAdmission,
+                    rootReviewedChildPlan: rootAuthorization.binding.deploymentReviewedChildPlan,
                     reviewedChild: execution.reviewedChild, child: job });
             if (!admitted) { acknowledge({ ok: false, error: 'action_forbidden' }); return; }
             if (job.kind === 'domainDiscover') {
@@ -297,12 +301,15 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                     domainBindings: templateInput.domainBindings });
             const target = { kind: 'machine' as const, machineId };
             const envelope = { v: 1 as const, requestId: 'template-domain-root', target, input };
+            const deploymentPreparationAdmission = projectDeploymentPreparationAdmissionV1(actionId, input);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-template-root', binding: {
                 accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
                 serverIdentityId: serverId, machineId, installationId: identity.installationId, admittedMachineRole: 'manage', target,
                 actionId, requestId: envelope.requestId,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input) } });
+                deploymentPreparationAdmission, deploymentChildRoot: true,
+                // The Home binds the plan of reviewed steps when it signs the start.
+                deploymentReviewedChildPlan: selectDeploymentReviewedChildPlanV1({ actionId, deploymentPreparationAdmission }) } });
             rootInput = input; rootAuthorization = authorization;
             const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => serverId,
                 resolveHostIdentity: async () => ({ machineId, installationId: identity.installationId, custodianAccountId: 'owner' }) });
@@ -311,7 +318,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                 try { return admitted.identity; } finally { await admitted.dispose(); }
             };
             requester = await prepareRequesterAccountActionContext({ authorization: sealExternalActionRequesterAccountContextV1({ authorization,
-                purpose: { kind: 'external_action' }, credentials: { token: credentials.token, encryption: null },
+                purpose: { kind: 'external_action' }, credentials: { token: credentials.token },
                 installationPublicKey: Buffer.from(identity.publicKey, 'base64url'), randomBytes: size => new Uint8Array(size).fill(31) }),
                 purpose: { kind: 'external_action' }, machineId, installationId: identity.installationId,
                 installationPrivateKey: Buffer.from(identity.privateKey, 'base64url'), serverId, serverIdentityId: serverId,

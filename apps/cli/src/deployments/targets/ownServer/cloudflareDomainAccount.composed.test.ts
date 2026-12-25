@@ -61,6 +61,7 @@ import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
 import { createOwnServerDomainNative } from './ownServerDomainNative';
 import { materializeCaddyDomainRouteV1 } from './caddyRouteMaterialization';
 import { enableExternalActionHttpBody } from '../../../../../server/sources/app/api/utils/externalActionHttpBody';
+import { registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Genuine network boundary: Node's HTTP adapter uses Undici; retain its real
@@ -84,6 +85,7 @@ it.each(['connector grant authorization refused', 'create connector grant author
     'runs the admitted Domain Action and its selected Account child across native lifecycle: %s', async scenario => withSocketTempDir(async directory => {
     const app = fastify().withTypeProvider<ZodTypeProvider>();
     enableExternalActionHttpBody(app);
+    registerOtherComputerSignInRoute(app);
     const privateWrites: string[] = [];
     app.addHook('onRequest', async request => {
         if (request.method === 'POST' && request.url === '/v1/artifacts') privateWrites.push(request.url);
@@ -882,7 +884,8 @@ it.each(['connector grant authorization refused', 'create connector grant author
             else {
                 expect(trace.indexOf('native-dispatch')).toBeGreaterThan(trace.indexOf('content-cas'));
                 expect(nativeJobs).toHaveLength(members.length);
-                expect(nativeJobs[0]).toMatchObject({ expectedDomainRevision: 1, actionOperationId: 'domain-operation',
+                // Members activate side by side, so their order is not fixed.
+                expect(nativeJobs.find(job => job.machineId === 'receiver')).toMatchObject({ expectedDomainRevision: 1, actionOperationId: 'domain-operation',
                     capture: { content: { contentBodyVersion: 2 }, placement: { nativeServer: 'private_app' } },
                     cloudflareConnector: { tunnelId: 'reviewed-tunnel', networkName: 'environment_default', grantRef,
                         connector: vendorController.connector,
