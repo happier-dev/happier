@@ -367,6 +367,7 @@ export type WorkflowsActionInputById = {
         cursor?: string | undefined;
         limit?: number | undefined;
         includeRepo?: true | undefined;
+        repositoryOnly?: true | undefined;
         definitionId?: string | undefined;
         definitionIds?: string[] | undefined;
         workflow?: string | undefined;
