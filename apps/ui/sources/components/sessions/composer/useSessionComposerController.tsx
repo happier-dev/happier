@@ -6391,6 +6391,8 @@ export function useSessionComposerController({
                 sessionActive: session.active === true,
                 appliedProviderBinding: providerLaunchBinding,
                 queuedInputDeliverable,
+                permissionModeUpdatedAt: session.permissionModeUpdatedAt,
+                modelModeUpdatedAt: session.modelModeUpdatedAt,
                 conversationGoneIssue: pendingMessages.reduce<ReturnType<typeof readConversationGoneIssue>>((found, message) =>
                     found ?? readConversationGoneIssue(message.pendingDeliveryRuntimeIssue), null),
             });

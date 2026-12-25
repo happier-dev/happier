@@ -914,6 +914,26 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('lets a start failure go once another permission mode was chosen, and keeps the message that waits', async () => {
+        setMachineOnline(true);
+        updateSession({ activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 301,
+            code: 'agent_tool_list_unsupported', agentId: 'codex',
+        }, metadata: { ...currentSession().metadata!, permissionMode: 'yolo', permissionModeUpdatedAt: 300 } });
+        storage.getState().applyPendingSnapshot('s1', { messages: [{ ...durablePendingRow('refused'),
+            pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+        }], discarded: [] });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('session-start-failure')).not.toBeNull());
+            await act(async () => { updateSession({ metadataVersion: currentSession().metadataVersion + 1,
+                ownerMetadataView: { ...readSessionOwnerMetadataView(currentSession())!, permissionMode: 'default', permissionModeUpdatedAt: 302 } }); });
+            await flushHookEffects();
+            expect(screen.findByTestId('session-start-failure')).toBeNull();
+            expect(storage.getState().sessionPending.s1?.messages).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
     it('settles a Side Chat composer handoff when owner facts prove context cannot be restored', async () => {
         updateSession({ metadata: { ...currentSession().metadata!, codexSessionId: '', forkV1: {
             v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 7,

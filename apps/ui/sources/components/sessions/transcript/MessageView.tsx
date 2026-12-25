@@ -997,6 +997,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
   const statedByStartFailureNotice = useSessionSelector(props.sessionId, props.serverId, (session) => (
     runtimeIssue !== null && session !== null && isRuntimeIssueStatedByStartFailureNotice(runtimeIssue, {
       issue: session.lastRuntimeIssue, sessionActive: session.active === true,
+      permissionModeUpdatedAt: session.permissionModeUpdatedAt, modelModeUpdatedAt: session.modelModeUpdatedAt,
     })));
   if (statedByStartFailureNotice) return null;
   return (

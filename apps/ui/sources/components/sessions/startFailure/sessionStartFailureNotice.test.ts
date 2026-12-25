@@ -133,6 +133,21 @@ describe('resolveSessionStartFailureNotice', () => {
         expect(resolveSessionStartFailureNotice({ issue: startFailure, sessionActive: true })).toBeNull();
     });
 
+    it.each([
+        ['agent_tool_list_unsupported', 'permissionModeUpdatedAt', 'modelModeUpdatedAt'],
+        ['acp_permission_intent_unsupported', 'permissionModeUpdatedAt', 'modelModeUpdatedAt'],
+        ['cloud_permission_policy_unsupported', 'permissionModeUpdatedAt', 'modelModeUpdatedAt'],
+        ['provider_model_not_found', 'modelModeUpdatedAt', 'permissionModeUpdatedAt'],
+    ] as const)('lets %s go once the person has changed what caused it', (code, cause, other) => {
+        const failed = issue({ code, failureCause: { phase: 'client_start', failureReason: 'unknown' } });
+        const after = failed.occurredAt + 1;
+        const notice = (chosen: object) => resolveSessionStartFailureNotice({ issue: failed, sessionActive: false, ...chosen });
+        expect(notice({})).toMatchObject({ code });
+        expect(notice({ [cause]: failed.occurredAt - 1 })).toMatchObject({ code });
+        expect(notice({ [other]: after })).toMatchObject({ code });
+        expect(notice({ [cause]: after })).toBeNull();
+    });
+
     it('leaves runtime failures after a successful start to their own surfaces', () => {
         expect(resolveSessionStartFailureNotice({ issue: issue({}), sessionActive: false })).toBeNull();
         expect(resolveSessionStartFailureNotice({

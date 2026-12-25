@@ -35,6 +35,21 @@ const QUEUED_INPUT_CAUSE_KEYS: Readonly<Partial<Record<string, TranslationKeyNoP
     team_credential_binding_not_current: 'session.startFailure.queuedInputCause.team_credential_binding_not_current',
 };
 
+/** The Agent can't work in the Session's permission mode; its step is another mode. */
+const PERMISSION_MODE_CAUSES: ReadonlySet<string> = new Set([
+    'agent_tool_list_unsupported', 'acp_permission_intent_unsupported', 'cloud_permission_policy_unsupported',
+]);
+
+/** The next start no longer runs into this failure's cause: the person chose another mode or model since. */
+function hasChangedCauseSince(
+    issue: SessionRuntimeIssueV1,
+    chosen: Readonly<{ permissionModeUpdatedAt?: number | null; modelModeUpdatedAt?: number | null }>,
+): boolean {
+    const changedAt = PERMISSION_MODE_CAUSES.has(issue.code) ? chosen.permissionModeUpdatedAt
+        : presentSessionRuntimeIssue(issue).recoveryAction === 'choose_model' ? chosen.modelModeUpdatedAt : null;
+    return typeof changedAt === 'number' && changedAt > issue.occurredAt;
+}
+
 /**
  * A Session that never reached a running runtime keeps the closed startup cause on its primary issue.
  * Only those causes explain "couldn't start"; a failure after a successful start (usage limits,
@@ -51,10 +66,13 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
     queuedInputDeliverable?: boolean;
     /** From `readConversationGoneIssue`: a running Session can't go on either once its conversation is gone. */
     conversationGoneIssue?: SessionRuntimeIssueV1 | null;
+    /** The Session's own stamps of its current mode and model, for a notice that ends with a new choice. */
+    permissionModeUpdatedAt?: number | null;
+    modelModeUpdatedAt?: number | null;
 }>): SessionStartFailureNotice | null {
     const issue = input.conversationGoneIssue ?? (input.sessionActive ? null : input.issue);
     if (!issue || issue.scope !== 'primary_session' || issue.status !== 'failed') return null;
-    if (issue.failureCause?.phase === 'turn') return null;
+    if (issue.failureCause?.phase === 'turn' || hasChangedCauseSince(issue, input)) return null;
     const queuedStepKey = input.queuedInputDeliverable ? QUEUED_INPUT_CAUSE_KEYS[issue.code] : undefined;
     const message = queuedStepKey ? t(queuedStepKey)
         : presentSessionStartupFailureRecovery([issue.code])?.message ?? presentSessionStartupFailureCause(issue.code, issue);
