@@ -73,15 +73,16 @@ it('keeps the trace check window entered while the statistic menu closes and sav
     };
     const settled: unknown[] = [];
     const configSchema: JsonValue = JSON.parse(JSON.stringify(TelemetryKeyFlowConfigV1Schema.jsonSchema));
+    async function executeAction<TAction extends PluginUiActionReference>(action: TAction): Promise<PluginUiActionResultFor<TAction>> {
+        const reply: JsonValue = typeof action === 'object' && action.localId === 'health/setup'
+            ? { mode: 'preview', destinationSelectionContext: { serverId: 'home', machineId: 'watcher' },
+                sourceConfig: { v: 1, subject, alerts: { channels: [], phases: ['open', 'recovered'] } } }
+            : [{ pluginId: kind.pluginId, id: kind.localId, title: 'Key flow', action: 'health/key-flow', configSchema }];
+        // The Host transport fixture returns the reply for the Action selected above.
+        return reply as PluginUiActionResultFor<TAction>;
+    }
     const hostApi = createHostApiStub(context, {
-        executeAction: async <TAction extends PluginUiActionReference>(action: TAction) => {
-            const reply = typeof action === 'object' && action.localId === 'health/setup'
-                ? { mode: 'preview', destinationSelectionContext: { serverId: 'home', machineId: 'watcher' },
-                    sourceConfig: { v: 1, subject, alerts: { channels: [], phases: ['open', 'recovered'] } } }
-                : [{ pluginId: kind.pluginId, id: kind.localId, title: 'Key flow', action: 'health/key-flow', configSchema }];
-            // The Host transport fixture returns the reply for the Action selected above.
-            return reply as PluginUiActionResultFor<TAction>;
-        },
+        executeAction,
         settleEphemeralInput: async settlement => { settled.push(settlement); },
     });
     const shell = document.body.appendChild(document.createElement('div'));

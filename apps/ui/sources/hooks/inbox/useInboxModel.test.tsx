@@ -273,7 +273,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
             described.push(request);
             await held.promise;
-            const section = request.sectionRead;
+            const section = request.selection === undefined ? request.sectionRead : undefined;
             return section ? projection.read(section.digest, section.offset, section.includeDigests) : projection.manifest;
         });
         const lifetime = new AbortController();
@@ -317,7 +317,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 await act(async () => held.resolve());
                 await vi.waitFor(() => expect(settled).toBe(true));
                 expect(await read).toMatchObject({ ok: true, status });
-                expect(described.filter(request => !request.sectionRead)).toHaveLength(1);
+                expect(described.filter(request => request.selection !== undefined || !request.sectionRead)).toHaveLength(1);
                 expect(managedMachineReads).toBe(1);
                 expect(methods()).toHaveLength(1);
             } finally {
@@ -1300,7 +1300,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                     return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' },
                         ExecutionRunListResponseSchema.parse(await executionRunBoundary.list(payload.method)), request.callId) };
                 });
-            }, request: ((request: ReturnType<typeof createSessionReadBatchFetchBoundary>): typeof fetch => async (url, init) => {
+            }, request: ((request: ReturnType<typeof createSessionReadBatchFetchBoundary>): typeof request => async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (pendingCensusSessions.size > 0) {
                 if (path === '/v2/sessions' && (init?.method ?? 'GET') === 'GET') pendingCensusListReads.push(path);
