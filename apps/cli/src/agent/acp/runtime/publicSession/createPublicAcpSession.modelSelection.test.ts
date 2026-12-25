@@ -57,7 +57,7 @@ import { createPublicAcpSession, type PublicAcpComposerDependencies } from './cr
 // Protocol fixture: FX v0.0.14 session/new (2026-10-27), with constructed
 // Gateway/custom-route and native-refusal variants, plus Kilo's declared model
 // config-option control and Oh My Pi 18.12.3 model config options. Only the OS peer is fake.
-async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', agentId: 'fx' | 'kilo' | 'codebuddy' | 'droid' | 'ohmypi' | 'copilot' | 'opencode' = 'fx', selectedAccount = agentId !== 'fx', selectedProvider = false, museAccount: boolean | 'apiKey' = false) {
+async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current' | 'noModelOption', agentId: 'fx' | 'kilo' | 'codebuddy' | 'droid' | 'ohmypi' | 'copilot' | 'opencode' = 'fx', selectedAccount = agentId !== 'fx', selectedProvider = false, museAccount: boolean | 'apiKey' = false) {
   const plugin = { fx: FX_PLUGIN, kilo: KILO_PLUGIN, codebuddy: CODEBUDDY_PLUGIN, droid: DROID_PLUGIN, ohmypi: OH_MY_PI_PLUGIN, copilot: COPILOT_PLUGIN, opencode: OPENCODE_PLUGIN }[agentId];
   const capture = join(dir, 'requests.json');
   const museProvider = museAccount === 'apiKey' ? 'meta' : 'muse-code';
@@ -76,7 +76,10 @@ async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', a
     if (process.env.AGENT_MODE === 'codebuddy') {
       const selected = JSON.parse(process.env.ACC_PRODUCT_CONFIG_V3 || '{"models":[{"id":"openai/selected-initial"}]}').models[0].id;
       configOptions = [{ id:'model', name:'Model', category:'model', type:'select', currentValue:selected,
-        options:[selected,'openai/unverified-native'].map(value => ({value,name:value})) }];
+        options:[selected,'openai/unverified-native'].map(value => ({value,name:value})) },
+        // CodeBuddy 2.192.0 names its effort option after the category.
+        { id:'thought_level', name:'Deep Thinking', category:'thought_level', type:'select', currentValue:'medium',
+          options:['low','medium','high'].map(value => ({value,name:value})) }];
     }
     if (process.env.AGENT_MODE === 'droid') {
       const settingsIndex = process.argv.indexOf('--settings');
@@ -98,6 +101,7 @@ async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', a
     configOptions = configOptions.map(option => option.id === 'provider'
       ? { ...option, options: [...option.options, {value:'private-route',name:'Configured route'},
           ...(process.env.FX_PROVIDER === 'happier' ? [{value:'happier',name:'Configured Provider'}] : [])] } : option);
+    if (process.env.SCENARIO === 'noModelOption') configOptions = configOptions.filter(option => option.id !== 'model');
     if (process.env.SCENARIO === 'current') configOptions = configOptions.map(option => option.id === 'model'
       ? { ...option, currentValue: 'custom/current', options: [...option.options, {value:'custom/current',name:'Custom'}] } : option);
     for await (const line of createInterface({ input: process.stdin })) {
@@ -455,6 +459,48 @@ describe('selected account native model catalog provenance', () => {
 });
 
 describe('FX model selection through the public ACP owner', () => {
+  it.each([['fx', 'effort'], ['codebuddy', 'thought_level']] as const)('sends the chosen effort through the option %s marks as its effort', async (agentId, optionId) => {
+    await withTempDir(`${agentId}-effort-`, async dir => {
+      const f = await fixture(dir, 'accept', agentId, agentId !== 'fx', agentId === 'fx');
+      const withEffort = (value: string, updatedAtMs: number) => ({
+        ...configuration(agentId === 'fx' ? 'vendor/selected-model' : 'openai/selected-initial', 'explicit'),
+        options: { reasoning_effort: { value, updatedAtMs } } });
+      const session = await f.open(withEffort('high', 2));
+      try {
+        await expect(session.updateConfiguration!(withEffort('low', 3))).resolves.toMatchObject({ status: 'applied' });
+        expect(f.setters().filter(setter => setter.configId !== 'model').map(({ configId, value }) => [configId, value]))
+          .toEqual([[optionId, 'high'], [optionId, 'low']]);
+      } finally { await session.dispose(); await f.dispose(); }
+    });
+  });
+
+  it('sends the chosen effort to an Agent whose effort option stands beside no model option', async () => {
+    await withTempDir('standalone-effort-', async dir => {
+      const f = await fixture(dir, 'noModelOption', 'codebuddy', false);
+      const withEffort = (value: string, updatedAtMs: number) => ({ mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: { reasoning_effort: { value, updatedAtMs } } });
+      const session = await f.open(withEffort('high', 2));
+      try {
+        await expect(session.updateConfiguration!(withEffort('low', 3))).resolves.toMatchObject({ status: 'applied' });
+        expect(f.setters().map(({ configId, value }) => [configId, value])).toEqual([['thought_level', 'high'], ['thought_level', 'low']]);
+      } finally { await session.dispose(); await f.dispose(); }
+    });
+  });
+
+  it.each([['copilot', 'vendor/selected-model', 'high', 'low'], ['codebuddy', 'openai/selected-initial', 'none', 'off']] as const)(
+    'opens a %s Session (%s) without an effort the Agent does not offer (%s), and never reports a new one as applied', async (agentId, modelId, initial, next) => {
+    await withTempDir(`${agentId}-unoffered-effort-`, async dir => {
+      const f = await fixture(dir, 'accept', agentId, agentId === 'codebuddy', agentId === 'copilot');
+      const withEffort = (value: string, updatedAtMs: number) => ({ ...configuration(modelId, 'explicit'),
+        options: { reasoning_effort: { value, updatedAtMs } } });
+      const session = await f.open(withEffort(initial, 2));
+      try {
+        await expect(session.updateConfiguration!(withEffort(next, 3))).resolves.toMatchObject({
+          status: 'unsupported', diagnostic: { code: 'provider_model_config_option_unsupported' } });
+      } finally { await session.dispose(); await f.dispose(); }
+    });
+  });
+
   it.each(['account', 'provider'] as const)('withholds FX %s inventory while explicit model changes reach the next native prompt', async route => {
     await withTempDir(`fx-${route}-catalog-`, async dir => {
       const f = await fixture(dir, 'accept', 'fx', route === 'account', route === 'provider');

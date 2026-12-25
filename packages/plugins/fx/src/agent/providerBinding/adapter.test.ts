@@ -276,32 +276,6 @@ describe('registered FX Provider binding', () => {
     } finally { await activation.dispose(); }
   });
 
-  it('applies the selected Provider effort through the FX native effort option at open and on update', async () => {
-    const activation = await createPluginTestkit({ manifest: FX_PLUGIN.manifest, module: { activate: FX_PLUGIN.activate } });
-    try {
-      const agent = activation.registration('agents', 'fx');
-      if (!agent?.factory) throw new Error('FX runtime factory missing');
-      const runtime = await agent.factory({ plugin: { id: FX_PLUGIN.manifest.id, version: FX_PLUGIN.manifest.version }, agent: { id: 'fx' }, signal: new AbortController().signal });
-      const at = (value: string | null) => ({ value, updatedAt: 1 });
-      const configuration = { mode: at(null), model: at('deepseek-chat'), permissionIntent: at(null), options: { reasoning_effort: at('high'), fast: at('false') } };
-      const request = { kind: 'create', sessionId: 'fx-effort', cwd: '/workspace', configuration,
-        providerBinding: { connectionId: 'pc_fx', upstream: { protocol: 'openai-chat', normalizedUrl: 'http://127.0.0.1:2345/v1', credential: 'none' }, model: { id: 'deepseek-chat', name: 'DeepSeek' }, materialization: { v: 1, kind: 'configFile', rootPath: '/private/provider', relativePaths: ['.fx/settings.json'] } } } as AgentSessionOpenRequest;
-      let openedOptions: unknown;
-      const updates: unknown[] = [];
-      // The host ACP composer and process service are the plugin↔host boundary.
-      const context = { signal: new AbortController().signal, session: { services: { nativeLaunch: Object.freeze({}) } }, services: { exec: { run: async () => ({
-        termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } }, stdout: new TextEncoder().encode(JSON.stringify({ kind: 'status', auth: 'configured provider', auth_refreshable: false, model: 'deepseek-chat' })),
-        stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false }) } }, protocols: { acp: { open: async (opened: AgentSessionOpenRequest) => {
-        openedOptions = opened.configuration?.options;
-        return { send: async () => ({ status: 'admitted' as const }), cancel: async () => ({ status: 'requested' as const }), watch: () => ({ dispose() {} }), dispose() {},
-          updateConfiguration: async (update: { options: unknown }) => { updates.push(update.options); return { status: 'applied' as const, changed: [] }; } };
-      } } } } as unknown as AgentSessionRuntimeContext;
-      const session = await runtime.sessions!.open(request, context);
-      expect(openedOptions).toEqual({ effort: at('high'), fast: at('false') });
-      await session.updateConfiguration!({ ...configuration, options: { reasoning_effort: at('low') } });
-      expect(updates).toEqual([{ effort: at('low') }]);
-    } finally { await activation.dispose(); }
-  });
   it.each([['create', 'openai-chat'], ['resume', 'openai-responses'], ['create', 'anthropic']] as const)('verifies the native credential source once before opening a bound %s over %s', async (kind, protocol) => {
     const activation = await createPluginTestkit({ manifest: FX_PLUGIN.manifest, module: { activate: FX_PLUGIN.activate } });
     try {

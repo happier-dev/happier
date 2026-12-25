@@ -1,7 +1,6 @@
 import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildQualifiedPluginContributionKey, isRecord, PluginError } from '@happier-dev/plugin-sdk';
-import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentRuntimeFactory, AgentSessionConfigurationSnapshot, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/plugin-sdk/providers';
+import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { FX_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
 import { FX_ACP_STEERING } from '../acp/steering.js';
@@ -43,14 +42,6 @@ function createFxAcpOptions(request: Pick<AgentSessionOpenRequest, 'providerBind
     catalogConfidence: 'account_unverified',
     projectModel: (_raw, model) => model,
   } } };
-}
-
-// FX names the Provider effort it declares in model metadata `effort`.
-const FX_EFFORT_CONFIG_OPTION_ID = 'effort';
-
-function withFxEffortOptionId<T extends Pick<AgentSessionConfigurationSnapshot, 'options'>>(configuration: T): T {
-  const { [PROVIDER_REASONING_EFFORT_OPTION_ID]: effort, ...options } = configuration.options;
-  return effort === undefined ? configuration : { ...configuration, options: { ...options, [FX_EFFORT_CONFIG_OPTION_ID]: effort } };
 }
 
 async function verifyProviderBinding(
@@ -107,19 +98,10 @@ export const createFxAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[
   open: createAcpConversationOpener(async (request, context) => {
     refuseUnenforceableToolList(request.configuration);
     await verifyProviderBinding(request, context);
-    const { configuration } = request;
-    const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, configuration?.model.value);
+    const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, request.configuration?.model.value);
     return {
       options: createFxAcpOptions(request),
-      request: {
-        ...(configuration ? { configuration: withFxEffortOptionId(configuration) } : {}),
-        ...(launchEnvironment ? { launchEnvironment } : {}),
-      },
-      overrides(conversation) {
-        const updateConfiguration = 'updateConfiguration' in conversation ? conversation.updateConfiguration?.bind(conversation) : undefined;
-        return updateConfiguration
-          ? { updateConfiguration: (update, options) => updateConfiguration(withFxEffortOptionId(update), options) } : {};
-      },
+      request: launchEnvironment ? { launchEnvironment } : {},
     };
   }),
 } })) satisfies AgentRuntimeFactory;

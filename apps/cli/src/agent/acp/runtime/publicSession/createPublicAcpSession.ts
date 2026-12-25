@@ -60,6 +60,7 @@ import { createSessionTaskSnapshotPublisher, type WorkStatePublisher } from '@ha
 import { getAgentSessionModeDescriptor, normalizeBundledAgentRoutingId, resolveRecoverableTurnFailureRetryDecision, resolveSessionAgentModeId, type AgentId } from '@happier-dev/agents';
 import { GENERIC_CONTINUATION_RESUME_PROMPT } from '@/daemon/connectedServices/continuation/continuationResumePrompt';
 import { createAcpBackend, type CreateAcpBackendOptions } from '@/agent/acp/createAcpBackend';
+import { findReasoningEffortOption, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -2612,9 +2613,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       // Standalone settings can scope the model catalog. Consume their accepted
       // snapshots before selecting the model and applying its advertised controls.
       // Remaining options always stay strictly sequential (agent-owned order/reset semantics).
+      const sentOptionIds = new Set<string>();
       for (const [id, value] of requestedOptions) {
         if (!standaloneOptionIds.has(id)) continue;
         if (isGoneChoice(id, value.value)) continue;
+        sentOptionIds.add(id);
         applyOptions?.signal?.throwIfAborted();
         await applyAcpRuntimeSessionConfigOption(controlContext, id, value.value);
       }
@@ -2641,9 +2644,19 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       // Preserve legacy pass-through only when the Agent has not advertised a catalog.
       const nativeOptions = backend.getSessionConfigOptionsState();
       const advertisedOptionIds = resolveAdvertisedSessionConfigOptionIds(nativeOptions, modelState);
-      const applicableOptions = requestedOptions.filter(([id]) => (
+      // The Agent may name its effort option itself; a value it doesn't offer there counts as not offered.
+      const ownEffortOption = findReasoningEffortOption(nativeOptions ?? []);
+      const applicableOptions = requestedOptions.map(([id, value]): typeof requestedOptions[number] => (
+        id === PROVIDER_REASONING_EFFORT_OPTION_ID && ownEffortOption?.options?.some(option => option.value === value.value)
+          ? [ownEffortOption.id, value] : [id, value]
+      )).filter(([id]) => (
         standaloneOptionIds.has(id) || advertisedOptionIds === null || advertisedOptionIds.has(id)
       ));
+      if (!applyOptions?.initial && requestedOptions.some(([id]) => id === PROVIDER_REASONING_EFFORT_OPTION_ID)
+        && !applicableOptions.some(([id]) => id === PROVIDER_REASONING_EFFORT_OPTION_ID || id === ownEffortOption?.id)) {
+        return { status: 'unsupported', diagnostic: diagnostic('provider_model_config_option_unsupported',
+          'The selected Provider model or Agent does not support the requested reasoning effort.') };
+      }
       const targetModelId = modelState?.currentModelId
         ?? (modelChanged ? update.model.value : previous?.model.value)
         ?? null;
@@ -2702,7 +2715,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       for (const [id, value] of applicableOptions) {
         if (isGoneChoice(id, value.value)) continue;
         applyOptions?.signal?.throwIfAborted();
-        if (!standaloneOptionIds.has(id) && !projectedOptionUpdates.some((entry) => entry.id === id)) {
+        if (!sentOptionIds.has(id) && !projectedOptionUpdates.some((entry) => entry.id === id)) {
           await applyAcpRuntimeSessionConfigOption(controlContext, id, value.value);
         }
         changed.push(`options.${id}`);
