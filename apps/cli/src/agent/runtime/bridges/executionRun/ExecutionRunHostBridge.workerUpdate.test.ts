@@ -466,6 +466,13 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     expect(await bridge.takeWorkerUpdate(sessionId, signal)).toBeNull();
   });
 
+  it('leaves the Session alone when a side question asked beside it is answered', async () => {
+    const sessionId = 'parent_session';
+    await finishExecutionRun({ ...createFinishingRun(sessionId, { intent: 'side_question', retentionPolicy: 'resumable',
+      notifyParentOnCompletion: true, launch: { launchOrigin: { kind: 'session', sessionId } } }), sendAcp: async () => {} });
+    expect(await (await createBridge()).takeWorkerUpdate(sessionId, new AbortController().signal)).toBeNull();
+  });
+
   it('wakes its Session after a restart under the person whose turn started the Run', async () => {
     const attribution = ActionRequestAttributionV1Schema.parse({ requestRef: 'turn', requester: { serverId: 'home', accountId: 'contributor' },
       persona: { serverId: 'home', sessionId: 'parent_session' }, origin: null });

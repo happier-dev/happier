@@ -18,6 +18,8 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
   if (!run.sessionId || run.status === 'running') return null;
   const origin = run.launch?.launchOrigin;
   const launchedByParentSession = origin?.kind === 'session' && origin.sessionId === run.sessionId && !run.parentRunId;
+  // A side question asked beside the conversation is answered in its own panel.
+  if (launchedByParentSession && run.intent === 'side_question') return null;
   if (!launchedByParentSession && run.notifyParentOnCompletion !== true) return null;
   const failed = run.status === 'failed' || run.status === 'timeout';
   const failure = run.error;
