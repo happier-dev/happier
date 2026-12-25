@@ -11,7 +11,7 @@ import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/
 import type { AutomationTriggerSummarySource } from "./automationTypes";
 
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { readStoredSep3415DeliveryAttention, readStoredSep3415SubscriptionMetadata, type Sep3415StoredSubscriptionMetadataV1 } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
+import { readSep3415SubscriptionExpiryMs, readStoredSep3415DeliveryAttention, readStoredSep3415SubscriptionMetadata, type Sep3415StoredSubscriptionMetadataV1 } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
 
 import { loadAutomationEventContributions } from './automationEventPayloadSchemaProjection';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -291,6 +291,7 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         ]);
     }
 
+    const now = Date.now();
     const endpointById = new Map(durablePushEndpoints.map((endpoint) => [endpoint.id, endpoint]));
     const catalogLookups = new Map<string, Omit<CatalogStatusLookup, "triggerId">>();
     const catalogLookupKeysByTriggerId = new Map<string, string>();
@@ -328,8 +329,14 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
             || endpoint.pluginId !== trigger.eventPluginId
         ) continue;
         if (endpoint.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
-            const webhookRenewalWarning = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy)?.warningCode;
-            const webhookDeliveryAttention = readStoredSep3415DeliveryAttention(endpoint.routingPolicy);
+            const subscription = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
+            const webhookRenewalWarning = subscription?.warningCode;
+            const expiry = subscription?.expiresAt === undefined
+                ? undefined
+                : readSep3415SubscriptionExpiryMs(subscription.expiresAt);
+            // A lapsed grant can still be renewed. Keep the expiry-derived status out of the stored delivery policy.
+            const webhookDeliveryAttention = readStoredSep3415DeliveryAttention(endpoint.routingPolicy)
+                ?? (expiry !== undefined && expiry <= now ? "terminated" : undefined);
             if (webhookRenewalWarning || webhookDeliveryAttention) {
                 webhookHealthByTrigger.set(trigger.id, { webhookRenewalWarning, webhookDeliveryAttention });
             }

@@ -12,7 +12,8 @@ import { shutdownSignal } from '@/utils/process/shutdown';
 import { delay } from '@/utils/runtime/delay';
 
 type Stop = () => Promise<void>;
-type ApiRuntime = Pick<Fastify, 'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine'>;
+type ApiRuntime = Pick<Fastify, 'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine'>
+    & Partial<Pick<Fastify, 'forwardManagedPluginWebhookToMachine'>>;
 
 async function listenPrivately(start: () => Promise<Stop>, module: string): Promise<Stop | undefined> {
     try {
@@ -163,7 +164,10 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
                         import('@/app/automations/automationScheduleWorker'),
                         import('@/app/automations/automationReplyHandoffWorker'),
                     ]);
-                    const schedules = startAutomationScheduleWorker(automation);
+                    const schedules = startAutomationScheduleWorker({
+                        readMachinePresence: automation.readMachinePresence,
+                        forwardManagedPluginWebhook: role === 'worker' ? undefined : api?.forwardManagedPluginWebhookToMachine,
+                    });
                     const replies = startAutomationReplyHandoffWorker({ dispatch: automation.dispatchReplyHandoff });
                     stops.push(schedules.stop, replies.stop);
                 }

@@ -4,6 +4,9 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { decodeScheduleTriggerPolicyEnvelopeV1 } from "@/app/workflows/workflowPreflightAndDedupe";
+import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
+import { readNextSep3415ShortGrantRenewalAt } from "@/app/plugins/webhooks/sep3415SubscriptionMetadata";
+import { renewSep3415WebhookSubscriptionOverHttpV1, sweepSep3415WebhookSubscriptionRenewalsV1 } from "@/app/plugins/webhooks/sep3415WebhookIngress";
 import { warn } from "@/utils/logging/log";
 import { withWebLatencyProducerTrace } from "@/utils/webLatencyTrace";
 import { armDeadlineTimer } from "@happier-dev/protocol/common/deadlineTimer";
@@ -251,6 +254,8 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
 
 export function startAutomationScheduleWorker(transport?: Readonly<{
     readMachinePresence: ReadMachineDaemonPresence;
+    /** Reaches a connected computer for the webhook grants only it can renew. */
+    forwardManagedPluginWebhook?: ForwardManagedPluginWebhookOperation;
 }>): Readonly<{ stop: () => Promise<void> }> {
     let stopped = false;
     let cancelTimer: (() => void) | null = null;
@@ -258,6 +263,39 @@ export function startAutomationScheduleWorker(transport?: Readonly<{
     let wakePending = false;
     let scanCursor: AutomationScheduleScanCursor | null = null;
     let scanFailed = false;
+    let webhookRenewalAt: Date | null = null;
+    let webhookRenewal: Promise<void> = Promise.resolve();
+
+    const renewWebhooks = async (): Promise<void> => {
+        const now = new Date();
+        let afterEndpointId: string | undefined;
+        do {
+            ({ nextEndpointId: afterEndpointId } = await sweepSep3415WebhookSubscriptionRenewalsV1({
+                batchSize: AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE,
+                afterEndpointId,
+                now,
+                shortGrants: true,
+                renewSubscription: renewSep3415WebhookSubscriptionOverHttpV1,
+                forward: transport?.forwardManagedPluginWebhook,
+            }));
+        } while (afterEndpointId !== undefined && !stopped);
+    };
+
+    /** Each armed renewal runs once, beside the schedules: a slow provider never holds them back. */
+    const readNextWebhookRenewal = async (): Promise<number> => {
+        try {
+            if (webhookRenewalAt !== null && webhookRenewalAt.getTime() <= Date.now()) {
+                webhookRenewal = webhookRenewal.then(renewWebhooks).catch(() => {
+                    warn({ module: "automation-schedule-worker" }, "MCP webhook renewal failed");
+                });
+            }
+            webhookRenewalAt = await readNextSep3415ShortGrantRenewalAt(new Date());
+        } catch {
+            webhookRenewalAt = null;
+            warn({ module: "automation-schedule-worker" }, "Could not read the next MCP webhook renewal");
+        }
+        return webhookRenewalAt?.getTime() ?? Infinity;
+    };
 
     const schedule = async (lastPass: Awaited<ReturnType<typeof runAutomationScheduleWorkerPass>>): Promise<void> => {
         if (stopped) return;
@@ -273,10 +311,11 @@ export function startAutomationScheduleWorker(transport?: Readonly<{
         scanCursor = null;
         const failed = scanFailed;
         scanFailed = false;
-        const nextDueAt = lastPass.nextDueAt;
+        const webhookDeadline = await readNextWebhookRenewal();
         if (stopped) return;
-        const deadline = failed ? Date.now() + AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS : nextDueAt?.getTime();
-        if (deadline === undefined) return;
+        const deadline = Math.min(webhookDeadline, failed
+            ? Date.now() + AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS : lastPass.nextDueAt?.getTime() ?? Infinity);
+        if (deadline === Infinity) return;
         cancelTimer = armDeadlineTimer(deadline, () => {
             cancelTimer = null;
             void trigger();
@@ -331,6 +370,7 @@ export function startAutomationScheduleWorker(transport?: Readonly<{
             cancelTimer?.();
             cancelTimer = null;
             await active;
+            await webhookRenewal;
         },
     };
 }

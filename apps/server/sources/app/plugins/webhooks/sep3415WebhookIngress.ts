@@ -20,6 +20,7 @@ import {
 
 import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
 
+import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
 import { publishAutomationSourceStatusChangeTx } from "@/app/automations/automationChangePublisher";
 import {
     admitAutomationEventV1,
@@ -34,7 +35,7 @@ import { createOutboundFetch } from "@/app/net/outboundIdentityFetch";
 import { vendorIdentityEndpointNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import { db } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { log } from "@/utils/logging/log";
 import {
@@ -377,6 +378,8 @@ async function updateSep3415SubscriptionPolicies(updates: readonly Sep3415Subscr
             }
         }
         for (const accountId of [...healthChanges].sort()) await publishAutomationSourceStatusChangeTx(tx, accountId);
+        // The schedule worker arms the renewal of a short grant.
+        afterTx(tx, emitAutomationScheduleWake);
     });
 }
 
@@ -700,6 +703,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
                 select: { id: true },
             });
             await ensureAutomationEventCatalogStateTx({ tx, accountId: params.accountId, projectionChanged: true });
+            if (expiresAt) afterTx(tx, emitAutomationScheduleWake);
         });
         return { endpointId, opaqueRouteId, callbackUrl, subscriptionId, ...(expiresAt ? { expiresAt } : {}),
             sourceIdentity: plainSourceIdentity ?? sourceInstanceId, observation };
@@ -726,12 +730,14 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
     batchSize: number;
     afterEndpointId?: string;
     now: Date;
+    /** Only grants about to lapse; the hourly pass covers every other one. */
+    shortGrants?: boolean;
     renewSubscription: (input: Sep3415WebhookRenewalRequestV1) => Promise<Sep3415WebhookRenewalResultV1>;
     /** Reaches a connected computer for the subscriptions only it can renew. */
     forward?: ForwardManagedPluginWebhookOperation;
 }>): Promise<Readonly<{ examined: number; renewed: number; warned: number; nextEndpointId?: string }>> {
-    const { batchSize, afterEndpointId, now, renewSubscription, forward } = params;
-    let endpoints = await readDueSep3415WebhookSubscriptions({ now, afterEndpointId, batchSize });
+    const { batchSize, afterEndpointId, now, shortGrants, renewSubscription, forward } = params;
+    let endpoints = await readDueSep3415WebhookSubscriptions({ now, afterEndpointId, batchSize, shortGrants });
     const examined = endpoints.length;
     const nextEndpointId = examined === batchSize ? endpoints.at(-1)!.id : undefined;
     if (forward) {
@@ -744,7 +750,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
         }
         if (targets.size > 0) {
             await Promise.allSettled([...targets.values()].map(target => renewManagedSep3415WebhooksOnMachineOnline({ target, forward, now })));
-            endpoints = (await readDueSep3415WebhookSubscriptions({ now, afterEndpointId, batchSize }))
+            endpoints = (await readDueSep3415WebhookSubscriptions({ now, afterEndpointId, batchSize, shortGrants }))
                 .filter(({ id }) => nextEndpointId === undefined || id <= nextEndpointId);
         }
     }

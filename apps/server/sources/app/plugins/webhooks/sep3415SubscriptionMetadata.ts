@@ -16,10 +16,12 @@ import { getActivePrismaRuntime } from "@/storage/prisma";
 
 /** Longer than the hourly maintenance interval, so a pass always renews before the subscription lapses. */
 const SEP3415_RENEWAL_LEAD_MS_V1 = 75 * 60_000;
+/** Only a grant shorter than the hourly pass can cover ever comes this close to its expiry. */
+const SEP3415_SHORT_GRANT_RENEWAL_LEAD_MS_V1 = 60_000;
 type Sep3415PolicyField = "sep3415Subscription" | "sep3415ReplayCursor" | "sep3415DeliveryAttention";
 
-export function sep3415RenewalDeadline(now: Date): Date {
-    return new Date(now.getTime() + SEP3415_RENEWAL_LEAD_MS_V1);
+export function sep3415RenewalDeadline(now: Date, leadMs = SEP3415_RENEWAL_LEAD_MS_V1): Date {
+    return new Date(now.getTime() + leadMs);
 }
 
 export type Sep3415SubscriptionGrant = Readonly<{
@@ -79,9 +81,9 @@ export function sep3415RoutingPolicySql() {
         return sql`json_remove(${source}, ${path})`;
     };
     const activeGrant = sql`COALESCE(${readPolicyText("sep3415DeliveryAttention")}, '') <> 'terminated'`;
-    const dueGrant = (now: Date) => {
+    const dueGrant = (now: Date, leadMs?: number) => {
         const expiry = readPolicyText("sep3415Subscription", "expiresAt");
-        const deadline = sep3415RenewalDeadline(now).toISOString();
+        const deadline = sep3415RenewalDeadline(now, leadMs).toISOString();
         // PostgreSQL 14 supports timezone-aware JSONPath and can ignore invalid retained strings.
         if (dialect === "postgres") return sql`
             jsonb_path_exists_tz(${policy},
@@ -100,9 +102,16 @@ export function sep3415RoutingPolicySql() {
         }
         return sql`julianday(${expiry}) <= julianday(${deadline})`;
     };
+    /** A trigger that is off or deleted keeps its endpoint, but needs no renewal every few minutes. */
+    const servesEnabledTrigger = sql`${identifier("id")} IN (
+        SELECT t.${identifier("webhookEndpointId")} FROM ${identifier("AutomationTrigger")} t
+        JOIN ${identifier("Automation")} a ON a.${identifier("id")} = t.${identifier("automationId")}
+        WHERE t.${identifier("webhookEndpointId")} IS NOT NULL
+            AND t.${identifier("enabled")} = TRUE AND t.${identifier("deletedAt")} IS NULL
+            AND a.${identifier("enabled")} = TRUE AND a.${identifier("deletedAt")} IS NULL)`;
     const policyAsText = dialect === "sqlite" ? sql`json(${policy})`
         : dialect === "mysql" ? sql`CAST(${policy} AS CHAR)` : sql`CAST(${policy} AS TEXT)`;
-    return { sql, join, identifier, withPolicyField, readPolicyText, clearRenewalWarning, activeGrant, dueGrant, policyAsText };
+    return { sql, join, identifier, withPolicyField, readPolicyText, clearRenewalWarning, activeGrant, dueGrant, servesEnabledTrigger, policyAsText };
 }
 
 /** Select finite, due grants in storage before paging or opening policy and credentials. */
@@ -110,10 +119,12 @@ export async function readDueSep3415WebhookSubscriptions(params: Readonly<{
     now: Date;
     afterEndpointId?: string;
     batchSize?: number;
+    /** Only grants about to lapse, for triggers that are on. */
+    shortGrants?: boolean;
     target?: Readonly<{ accountId: string; machineId: string; installationId: string }>;
 }>) {
-    const { sql, identifier, readPolicyText, activeGrant, dueGrant, policyAsText } = sep3415RoutingPolicySql();
-    const { afterEndpointId, batchSize, target } = params;
+    const { sql, identifier, readPolicyText, activeGrant, dueGrant, servesEnabledTrigger, policyAsText } = sep3415RoutingPolicySql();
+    const { afterEndpointId, batchSize, shortGrants, target } = params;
     const after = afterEndpointId === undefined ? sql`` : sql`AND ${identifier("id")} > ${afterEndpointId}`;
     const limit = batchSize === undefined ? sql`` : sql`LIMIT ${batchSize}`;
     const addressed = target === undefined ? sql`` : sql`
@@ -143,11 +154,35 @@ export async function readDueSep3415WebhookSubscriptions(params: Readonly<{
             AND ${identifier("releasedAt")} IS NULL
             AND ${readPolicyText("sep3415Subscription", "subscriptionId")} IS NOT NULL
             AND ${activeGrant}
-            AND ${dueGrant(params.now)}
+            AND ${dueGrant(params.now, shortGrants ? SEP3415_SHORT_GRANT_RENEWAL_LEAD_MS_V1 : undefined)}
+            ${shortGrants ? sql`AND ${servesEnabledTrigger}` : sql``}
             ${addressed} ${after}
         ORDER BY ${identifier("id")} ASC ${limit}
     `);
     return rows.map(({ policyJson, ...endpoint }) => ({ ...endpoint, routingPolicy: JSON.parse(policyJson) as unknown }));
+}
+
+/**
+ * When the next short grant must be renewed, always later than now: a refused or lapsed grant arms nothing and stays
+ * with the hourly pass. Expiries are stored as UTC ISO strings, which sort as text.
+ */
+export async function readNextSep3415ShortGrantRenewalAt(now: Date): Promise<Date | null> {
+    const { sql, identifier, readPolicyText, activeGrant, servesEnabledTrigger } = sep3415RoutingPolicySql();
+    const expiry = readPolicyText("sep3415Subscription", "expiresAt");
+    const [next] = await db.$queryRaw<Array<{ expiresAt: string }>>(sql`
+        SELECT ${expiry} AS ${identifier("expiresAt")}
+        FROM ${identifier("PluginWebhookEndpoint")}
+        WHERE ${identifier("pluginId")} = ${SEP3415_MCP_EVENTS_PLUGIN_ID_V1}
+            AND ${identifier("enabled")} = TRUE
+            AND ${identifier("revokedAt")} IS NULL
+            AND ${identifier("releasedAt")} IS NULL
+            AND ${activeGrant}
+            AND ${servesEnabledTrigger}
+            AND ${expiry} > ${sep3415RenewalDeadline(now, SEP3415_SHORT_GRANT_RENEWAL_LEAD_MS_V1).toISOString()}
+        ORDER BY ${expiry} ASC LIMIT 1
+    `);
+    const expiryMs = next && readSep3415SubscriptionExpiryMs(next.expiresAt);
+    return expiryMs === undefined ? null : new Date(expiryMs - SEP3415_SHORT_GRANT_RENEWAL_LEAD_MS_V1);
 }
 
 /** The signed route advances its safe watermark in the same commit as the admitted occurrence. */
