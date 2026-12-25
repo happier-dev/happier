@@ -338,6 +338,7 @@ import { getMachineSentenceName, keepHyphenatedNameTogether } from "@/utils/sess
 import { describeMachinePresenceLine } from "@/utils/sessions/machinePresenceLine";
 import { resolveHomeDisplayLabel } from "@/components/settings/server/homeDisplayName";
 import { machineCollectionHref } from "@/components/settings/machines/collection/machineCollectionModel";
+import { useWaitingMachine } from "@/components/settings/machines/managed/useWaitingMachine";
 import { presentMachineAgentStartRefusal } from "@/components/machines/agents/presentMachineAgentStartRefusal";
 import { resumeActionExecutionResult } from "@/components/approvals/actionApprovalContinuation";
 import { buildApprovalHref } from "@/components/approvals/approvalNavigation";
@@ -6311,6 +6312,14 @@ export function useSessionComposerController({
             && autoResumeAdmission !== 'held_by_person' && session.access?.capabilities.approveRuntimePermissions === true
             ? listPermissionRequestsHeldByAwayMachine(session).length : 0,
         [autoResumeAdmission, session, transcriptInteraction.machineOffline]);
+        // The Start the Session's Work pane offers for the same sleeping computer.
+        const machineToStart = useWaitingMachine(sessionRouteServerId || null,
+            machinePower && permissionRequestsHeldByAwayMachine > 0 ? sessionMachineRecord?.id ?? null : null);
+        const machineStartLabel = machineToStart?.action?.label ?? null;
+        const machineStartReason = machineToStart?.reason ?? null;
+        // Just pressed: the computer says so before its own state does.
+        const machinePowerText = machineToStart && !machineToStart.action ? machineToStart.title : machinePower?.word;
+        const startSleepingMachine = useEventCallback(() => machineToStart?.action?.onPress());
         const connectionStatus = React.useMemo(() => resolveSessionViewConnectionStatus({
             // The composer's status line is the one place a signed-out Account is said in the composer.
             accountSignedOut: authSurfaceState ? {
@@ -6366,7 +6375,9 @@ export function useSessionComposerController({
             permissionUnreachableLine: {
                 // A computer that sleeps comes back when it's started, so the line says whole what happens to the question.
                 ...(machinePower ? {
-                    text: `${t('status.permissionRequired')} · ${machinePower.word}. ${t('session.permissionUnreachable.detail')}`, wrapText: true,
+                    text: [`${t('status.permissionRequired')} · ${machinePowerText}. ${t('session.permissionUnreachable.detail')}`, machineStartReason]
+                        .filter(Boolean).join(' '), wrapText: true,
+                    ...(machineStartLabel ? { machineAction: 'start' as const } : {}),
                 } : { text: t('session.permissionUnreachable.status'), detail: t('session.permissionUnreachable.detail') }),
             },
             approvalAskWaiting,
@@ -6380,6 +6391,9 @@ export function useSessionComposerController({
             visibleUsageLimitRecoveryPresentation,
             pendingPermissionRequests.length,
             permissionRequestsHeldByAwayMachine,
+            machinePowerText,
+            machineStartLabel,
+            machineStartReason,
             approvalAskWaiting,
             providerBindingLine,
             pendingQueueLine,
@@ -6590,6 +6604,8 @@ export function useSessionComposerController({
                     ? { ...connectionStatus, action: { label: t('session.accountSignedOut.action'), onPress: () => router.push('/restore') } }
                 : connectionStatus.homeAction === 'recover' && homeNoticeActionLabel !== null
                     ? { ...connectionStatus, action: { label: homeNoticeActionLabel, onPress: () => { void recoverHome(); } } }
+                : connectionStatus.machineAction === 'start' && machineStartLabel !== null
+                    ? { ...connectionStatus, action: { label: machineStartLabel, onPress: () => { startSleepingMachine(); } } }
                 : connectionStatus.guardAction === 'keep_running' && guardMachineId
                     ? { ...connectionStatus, action: { label: t('machineGuard.session.keepRunning'), onPress: keepGuardedSessionRunning } }
                     : connectionStatus.providerBindingAction && providerBindingBanner
@@ -6614,7 +6630,7 @@ export function useSessionComposerController({
                                 } }
                                 : askHappierConnectionStatus ?? connectionStatus
                 : undefined
-        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, homeNoticeActionLabel, recoverHome, handlePendingQueueAction, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
+        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, homeNoticeActionLabel, recoverHome, machineStartLabel, startSleepingMachine, handlePendingQueueAction, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.

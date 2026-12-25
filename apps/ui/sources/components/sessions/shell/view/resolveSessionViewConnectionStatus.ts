@@ -30,6 +30,8 @@ export type SessionViewConnectionStatus = Readonly<{
     accountAction?: 'sign_in';
     /** This Session's Home can't be used: the line offers the Home notice's own way out. */
     homeAction?: 'recover';
+    /** The Session's sleeping machine: the line offers the step that starts it. */
+    machineAction?: 'start';
 }>;
 
 export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_online' | 'keep_queued'
@@ -160,7 +162,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     /** An Action approval ask is open in the composer's approval cards (their own source); its card says it. */
     approvalAskWaiting?: boolean;
     /** The line when a request waits on a machine that is offline: what it is and why it can't be answered here. */
-    permissionUnreachableLine?: Readonly<{ text: string; detail?: string; wrapText?: boolean }>;
+    permissionUnreachableLine?: Readonly<{ text: string; detail?: string; wrapText?: boolean; machineAction?: 'start' }>;
     composerNotice?: SessionComposerNotice | null;
     /** A new Session's first message states its launch outcome (starting, failed or unresolved). */
     launchOutcomeShown?: boolean;

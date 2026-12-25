@@ -397,6 +397,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
             await managedReadGate;
             return Response.json(managedWakeMachine);
         }
+        if (url.pathname === '/v1/machines/managed/actions/list' && managedWakeMachine) return Response.json({ machines: [managedWakeMachine] });
         if (url.pathname === '/v2/account/settings' && (sessionOpenDisabled || sessionOpenAskFirst || managedInspectAskFirst || resetStartAskFirst)) return Response.json({
             version: 1, content: { t: 'plain', v: {
                 actionsSettingsV1: { v: 1, actions: {
@@ -1903,6 +1904,31 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await act(async () => { updateSession({ agentStateVersion: 2, agentState: { controlledByUser: false, requests: {},
                 completedRequests: { 'perm-1': { tool: 'Bash', kind: 'permission', arguments: { command: 'date' }, createdAt: 100, completedAt: 200, status: 'denied' } } } }); });
             expect(queueLine(screen)?.text).toBe('session.inactiveMachineOffline');
+        } finally { await screen.unmount(); }
+    });
+
+    it('starts the sleeping Machine from the line that says a permission question waits', async () => {
+        const controller = { machineId: 'controller', installationId: 'controller-installation' };
+        const launch = { provider: { pluginId: 'custom.native', localId: 'vm' }, schemaVersion: 1, name: 'Build box', choices: {} };
+        managedWakeMachine = ManagedMachineV1Schema.parse({ id: 'managed-guest', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch,
+            resource: { contributionRef: { pluginId: 'custom.native', localId: 'vm' }, schemaVersion: 1, value: {} },
+            controller, enrolledMachineId: 'm-target', creationState: 'active', allocation: 'bound',
+            desired: 'stop', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained' },
+            reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'local', stoppedBilling: 'not-billed' },
+                prerequisites: [], retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] } },
+        });
+        updateSession({ active: false, presence: 0, agentStateVersion: 1, agentState: { controlledByUser: false,
+            requests: { 'perm-1': { tool: 'Bash', kind: 'permission', arguments: { command: 'date' }, createdAt: 100 } } } });
+        setMachineOnline(false, { managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } });
+        storage.getState().applyMachines([createMachineFixture({ id: 'controller', active: true, activeAt: Date.now() })], false, { sourceServerId: runtime.serverId });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await vi.waitFor(() => expect(queueLine(screen)?.action?.label).toBe('managedMachines.actions.start'));
+            await pressQueueLineAction(screen, 'managedMachines.actions.start');
+            await vi.waitFor(() => expect(httpWrites.filter(write => write.url.pathname === '/v1/actions/machines.managed.power.set')).toHaveLength(1));
         } finally { await screen.unmount(); }
     });
 
