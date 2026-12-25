@@ -13,7 +13,6 @@ import { startInstalledDaemonFixture } from '@/daemon/testkit/installedDaemon.co
 import { createFirstConversationAgentFixture } from '@/daemon/testkit/firstConversationAgent.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { replayLiveCliApprovalOrigin } from '@/session/actions/approvals/replayLiveOrigin';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQueueV2Transport';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -27,6 +26,14 @@ import { createDaemonManagedMachineActionAdapter } from './managedMachineActionA
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './managedMachinePolicyRuntime';
 import { executeManagedMachinePolicyAction } from './managedMachinePolicyAction';
 import { db } from '../../../../server/sources/storage/db';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...filesystem,
+    // The test runner can be inside the jobs slice without access to a systemd user bus.
+    readFile: (...args: Parameters<typeof filesystem.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/user.slice\n') : filesystem.readFile(...args) };
+});
 
 let captures: string;
 let guest: Awaited<ReturnType<typeof startInstalledDaemonFixture>>;
@@ -184,12 +191,8 @@ it('recovers the original accepted Pending input at controller startup, approves
   });
   onTestFinished(() => scheduler.stop());
   scheduler.notifyChanged();
-  const deciding = createActionExecutor({ ...createCliActionDeps({ ...executorParams,
-    credentials: guest.ownerCredentials, token: guest.ownerCredentials.token }),
-    approvalRequestApprovedReplay: request => replayLiveCliApprovalOrigin(request, {
-      token: guest.ownerCredentials.token, serverUrl: guest.home.baseUrl,
-    }),
-  });
+  const deciding = createActionExecutor(createCliActionDeps({ ...executorParams,
+    credentials: guest.ownerCredentials, token: guest.ownerCredentials.token }));
   let artifactId = '';
   await vi.waitFor(async () => {
     const artifacts = await db.artifact.findMany({ where: { accountId: guest.home.accountId } });
@@ -207,7 +210,11 @@ it('recovers the original accepted Pending input at controller startup, approves
     executionOriginV1: { accountId: guest.home.accountId, machineId: controller.id }, approval: { flow: 'blocking' },
   } } });
   expect((await readFile(nativeComputePath, 'utf8')).includes('"role":"power"')).toBe(false);
-  const approved = await deciding.execute('approval.request.decide', { artifactId, decision: 'approve' }, decisionContext);
+  // The person's press reaches the controller over its RPC, where the start still waits.
+  const controllerExecutor = createCliActionExecutorFromCredentials({ ...executorParams, serverApiUrl: guest.home.baseUrl,
+    machineId: controller.id, readCredentials: async () => guest.installedCredentials });
+  const approved = await controllerExecutor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+    { ...decisionContext, surface: 'rpc' });
   expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true });
   await vi.waitFor(async () => expect(await readFile(nativeComputePath, 'utf8')).toContain('"role":"power","intent":"start"'), { timeout: 20_000 });
   expect(await operations.handlers.getV2({ operationId: policyOperationId, waitForTerminal: true }))

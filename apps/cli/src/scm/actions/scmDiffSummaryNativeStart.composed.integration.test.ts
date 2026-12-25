@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { copyFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/mini';
 import {
   AgentSessionConfigurationSnapshotV1Schema, buildConnectedServiceCredentialRecord, ExecutionRunGetResponseSchema, PluginManifestV2Schema, ScmDiffSummaryGenerateOutputSchema,
@@ -12,6 +12,14 @@ import { startInstalledDaemonFixture } from '@/daemon/testkit/installedDaemon.co
 import { createFirstConversationAgentFixture } from '@/daemon/testkit/firstConversationAgent.testkit';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { removeTempDir } from '@/testkit/fs/tempDir';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...filesystem,
+    // The test runner can be inside the jobs slice without access to a systemd user bus.
+    readFile: (...args: Parameters<typeof filesystem.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/user.slice\n') : filesystem.readFile(...args) };
+});
 
 const nativeObservation = z.object({ input: z.string(), inputIds: z.array(z.string()), output: z.string(), pid: z.number() });
 
