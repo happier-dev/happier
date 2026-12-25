@@ -17,11 +17,14 @@ type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
 /** A reviewer being retried, using the same identity the opened Review names. */
 export type ReviewRetriedReviewer = Pick<ReviewRoundReviewer, 'reviewerId' | 'name' | 'agentId'>;
 
-/** A pull request round started from a Session's checkout, whose Git state can say what isn't pushed yet. */
+/** A pull request round, with the checkout it was started from, whose Git state can say what isn't pushed yet. */
 function readPullRequest(round: Round | undefined, scope: ServerAccountScope | null): ReviewNewRoundPullRequest | undefined {
-    const capture = round?.comparisonCapture?.input;
-    return scope && capture?.sessionId && capture.source.kind === 'pullRequest'
-        ? { serverId: scope.serverId, sessionId: capture.sessionId, number: capture.source.locator.number } : undefined;
+    const capture = round?.comparisonCapture;
+    if (!scope || capture?.input.source.kind !== 'pullRequest') return undefined;
+    const { serverId } = scope;
+    const { source, sessionId, cwd } = capture.input;
+    return { serverId, number: source.locator.number, reviewedHead: round?.reviewedHead, ...(sessionId ? { sessionId }
+        : capture.target.kind === 'machine' ? { folder: { serverId, machineId: capture.target.machineId, rootPath: cwd } } : {}) };
 }
 
 type RoundStartResult = Readonly<{ refusal: ReviewNewRoundRefusalV1 | null; failure?: string }>;

@@ -20,7 +20,8 @@ import { t } from '@/text';
 import { ReviewCostConsentRows } from '../start/ReviewCostConsentRows';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { scmStatusSync } from '@/scm/scmStatusSync';
-import { useSessionProjectScmSummarySelection } from '@/sync/store/scmHooks';
+import { useSessionProjectScmSummarySnapshot, useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /** A reviewer of the round being repeated, with what happens to it in the new round (from the round owner). */
@@ -50,20 +51,29 @@ export function projectReviewNewRoundStart(result: { ok: true } | { ok: false; e
   }
   return { ok: false, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
 }
-/** The pull request a round reads from its host, and the Session whose checkout it was started from. */
-export type ReviewNewRoundPullRequest = Readonly<{ sessionId: string; serverId: string; number: number }>;
+/** The pull request a round reads from its host, and the checkout it was started from: a Session's, or its folder's own. */
+export type ReviewNewRoundPullRequest = Readonly<{ number: number; reviewedHead?: string; serverId: string; sessionId?: string; folder?: WorkspaceScopeBase }>;
 
-/** Commits the reviewers won't see: a pull request round reads what was pushed. The checkout is read once, on open. */
-function UnpushedCommitsNote(props: Readonly<{ pullRequest: ReviewNewRoundPullRequest }>) {
-  const { sessionId, serverId, number } = props.pullRequest;
+/** Work the reviewers won't see: a pull request round reads what was pushed. The checkout is read once, on open. */
+function UnpushedWorkNote(props: Readonly<{ pullRequest: ReviewNewRoundPullRequest }>) {
+  const { sessionId = null, serverId, folder = null, number, reviewedHead } = props.pullRequest;
   React.useEffect(() => {
-    fireAndForget(scmStatusSync.invalidateFromUserAndAwait(sessionId, serverId), { tag: 'ReviewNewRoundDialog.unpushed' });
-  }, [serverId, sessionId]);
-  const count = useSessionProjectScmSummarySelection(sessionId, serverId,
-    snapshot => snapshot?.pullRequestStatus?.openPullRequest?.number === number ? snapshot.branch.ahead : 0);
-  return count > 0 ? <Text variant="body" testID="review-new-round:unpushed" style={styles.unpushed}>
-    {t('reviewWalkthrough.detail.newRoundUnpushed', { count })}
-  </Text> : null;
+    const target = sessionId ?? folder;
+    if (target) fireAndForget(scmStatusSync.invalidateFromUserAndAwait(target, serverId), { tag: 'ReviewNewRoundDialog.unpushed' });
+  }, [folder, serverId, sessionId]);
+  const sessionCheckout = useSessionProjectScmSummarySnapshot(sessionId, serverId);
+  const folderCheckout = useWorkspaceScmSummarySnapshot(sessionId ? null : folder);
+  const checkout = sessionId ? sessionCheckout : folderCheckout;
+  if (!checkout) return null;
+  const { branch: { ahead, headOid, upstreamOid }, totals } = checkout;
+  // A Machine that can't ask the forge which pull request is open knows the pushed commit the last round read.
+  const open = checkout.pullRequestStatus?.openPullRequest;
+  if (open ? open.number !== number : !reviewedHead || ![headOid, upstreamOid].includes(reviewedHead)) return null;
+  const unseen = [
+    ...(ahead > 0 ? [t('reviewWalkthrough.detail.newRoundUnpushed', { count: ahead })] : []),
+    ...(totals.includedFiles + totals.pendingFiles > 0 ? [t('reviewWalkthrough.detail.newRoundUncommitted')] : []),
+  ];
+  return unseen.length ? <Text variant="body" testID="review-new-round:unpushed" style={styles.unpushed}>{unseen.join(' ')}</Text> : null;
 }
 
 type ReviewNewRoundDialogProps = CustomModalInjectedProps &
@@ -122,7 +132,7 @@ export function ReviewNewRoundDialog(
   const title = !retried ? t('reviewWalkthrough.detail.newRound') : retried.length === 1
     ? t('reviewWalkthrough.detail.retryReviewer', { name: retried[0]! }) : t('reviewWalkthrough.detail.retryUnfinished', { count: retried.length });
   const unavailable = Boolean(props.reason);
-  const subtitle = t(!retried ? 'reviewWalkthrough.detail.newRoundDescription'
+  const subtitle = t(!retried ? props.pullRequest ? 'reviewWalkthrough.detail.newRoundPullRequestDescription' : 'reviewWalkthrough.detail.newRoundDescription'
     : props.retryingEveryone && retried.length > 1 ? 'reviewWalkthrough.detail.retryRoundDescriptionAll'
       : retried.length === 1 ? 'reviewWalkthrough.detail.retryRoundDescription' : 'reviewWalkthrough.detail.retryRoundDescriptionMany');
   const start = React.useCallback(async () => {
@@ -209,7 +219,7 @@ export function ReviewNewRoundDialog(
         ))}
       </ItemGroup>
       <ReviewCostConsentRows costs={costs} disabled={busy} />
-      {props.pullRequest ? <UnpushedCommitsNote pullRequest={props.pullRequest} /> : null}
+      {props.pullRequest ? <UnpushedWorkNote pullRequest={props.pullRequest} /> : null}
       <Text variant="body" style={styles.note}>
         {t('reviewWalkthrough.detail.newRoundNote', {
           round: props.previousRound,

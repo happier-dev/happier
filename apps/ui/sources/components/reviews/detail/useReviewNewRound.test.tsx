@@ -98,9 +98,17 @@ it('opens the person-only New round for a Review with a source Workflow', async 
 it.each([
   { number: 7, ahead: 1, said: "1 commit isn’t pushed yet, so this round won’t see it." },
   { number: 7, ahead: 0, said: null },
-  // The Session has since moved on to another pull request's branch.
-  { number: 8, ahead: 1, said: null },
-])('says what the pull request does not have yet ($number, $ahead ahead)', async ({ number, ahead, said }) => {
+  // An Agent repaired the folder and committed nothing.
+  { number: 7, ahead: 0, changed: 1, said: 'The folder has changes that aren’t committed and pushed yet, so this round won’t see them.' },
+  // A Review started without a Session still knows the folder it was started in.
+  { number: 7, ahead: 0, changed: 1, sessionId: null, said: 'The folder has changes that aren’t committed and pushed yet, so this round won’t see them.' },
+  // A Machine that can't ask the forge still knows which pushed commit its branch follows.
+  { number: null, pushed: 'reviewed-head', ahead: 0, changed: 1, said: 'The folder has changes that aren’t committed and pushed yet, so this round won’t see them.' },
+  { number: null, pushed: 'other-head', ahead: 1, changed: 1, said: null },
+  // The folder has since moved on to another pull request's branch.
+  { number: 8, ahead: 1, changed: 1, said: null },
+])('says what the pull request does not have yet ($number, $ahead ahead, $changed changed, Session $sessionId)', async ({
+  number, pushed, ahead, changed = 0, sessionId = 'fixing-session', said }) => {
   await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round' });
   const { storage } = await import('@/sync/domains/state/storage');
   const scope = storage.getState().profileScope;
@@ -108,13 +116,13 @@ it.each([
   storage.getState().applySessions([createSessionFixture({ id: 'fixing-session', serverId: scope.serverId, active: true,
     metadata: { machineId: 'selected-machine', host: 'tester.local', path: '/repo' } })]);
   storage.getState().updateSessionProjectScmSnapshot('fixing-session', { ...scmNetworkSnapshot,
-    projectKey: 'selected-machine:/repo', branch: { ...scmNetworkSnapshot.branch, ahead },
-    pullRequestStatus: { provider: scmProvider, baseBranch: 'dev', headBranch: 'main', openPullRequest: { provider: scmProvider, number, title: 'PR',
+    projectKey: 'selected-machine:/repo', totals: { ...scmNetworkSnapshot.totals, pendingFiles: changed }, branch: { ...scmNetworkSnapshot.branch, ahead, upstreamOid: pushed },
+    pullRequestStatus: { provider: scmProvider, baseBranch: 'dev', headBranch: 'main', openPullRequest: number === null ? null : { provider: scmProvider, number, title: 'PR',
       url: `https://github.com/acme/repo/pull/${number}`, state: 'open', baseBranch: 'dev', headBranch: 'main' } } }, scope.serverId);
   const record: ReviewArtifactV1 = { ...review, rounds: [{
-    ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 1, reviewerIds: [], runs: [{ kind: 'workflow', runId: 'source-workflow' }],
+    ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 1, reviewerIds: [], runs: [{ kind: 'workflow', runId: 'source-workflow' }], reviewedHead: 'reviewed-head',
     comparisonCapture: { target: { kind: 'machine', machineId: 'selected-machine' }, input: { cwd: '/repo', comparisonId: 'comparison',
-      sessionId: 'fixing-session', source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/repo', number: 7 } } } },
+      ...(sessionId ? { sessionId } : {}), source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/repo', number: 7 } } } },
   }] };
   const screen = await renderScreen(<Harness scope={scope} record={record}
     reviewers={[{ id: 'human-reviewer', label: 'Human reviewer', continuity: 'asked_again', mark: null }]} />);

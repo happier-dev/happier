@@ -126,6 +126,20 @@ describe('New round paid confirmation', () => {
   });
 });
 
+it('says that a round of a pull request reads what is pushed to it', async () => {
+  const subtitles: unknown[] = [];
+  const open = (pullRequest?: { number: number; serverId: string }) => renderScreen(<ReviewNewRoundDialog previousRound={1} reviewers={[]} ready
+    pullRequest={pullRequest} onStart={async () => ({ ok: true })} onClose={onClose}
+    setChrome={chrome => { if (chrome?.kind === 'card') subtitles.push(chrome.subtitle); }} />);
+  for (const [pullRequest, subtitle] of [
+    [undefined, 'reviewWalkthrough.detail.newRoundDescription'],
+    [{ number: 7, serverId: 'server-1' }, 'reviewWalkthrough.detail.newRoundPullRequestDescription'],
+  ] as const) {
+    const screen = await open(pullRequest);
+    try { expect(subtitles.at(-1)).toBe(t(subtitle)); } finally { await screen.unmount(); }
+  }
+});
+
 describe('Retrying reviewers that did not finish', () => {
   const titles: string[] = [];
   const subtitles: string[] = [];

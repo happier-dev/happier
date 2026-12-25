@@ -249,8 +249,10 @@ export type ReviewWalkthroughTranslations = {
         newRound: string;
         copyFixPrompt: string;
         newRoundDescription: string;
+        newRoundPullRequestDescription: string;
         newRoundNote: (params: Readonly<{ round: number }>) => string;
         newRoundUnpushed: (params: Readonly<{ count: number }>) => string;
+        newRoundUncommitted: string;
         newRoundFailed: (params: Readonly<{ round: number }>) => string;
         startRound: string;
         continuesSession: string;
@@ -593,8 +595,10 @@ export const en: ReviewWalkthroughTranslations = {
         newRound: 'New round',
         copyFixPrompt: 'Copy fix prompt',
         newRoundDescription: 'The reviewers read the updated code in this review.',
-        newRoundNote: ({ round }) => `Round ${round} verdicts stay visible, marked round ${round}, and no longer count. Findings are matched exactly against round ${round}: new, still there or not found. You decide what is fixed.`,
+        newRoundPullRequestDescription: 'The reviewers read what is pushed to the pull request.',
+        newRoundNote: ({ round }) => `Round ${round} verdicts stay visible, marked round ${round}, and no longer count. Findings are matched against round ${round}: new, still there or not found. You decide what is fixed.`,
         newRoundUnpushed: ({ count }) => count === 1 ? `1 commit isn’t pushed yet, so this round won’t see it.` : `${count} commits aren’t pushed yet, so this round won’t see them.`,
+        newRoundUncommitted: 'The folder has changes that aren’t committed and pushed yet, so this round won’t see them.',
         newRoundFailed: ({ round }) => `Round ${round} couldn’t start`,
         startRound: 'Start round',
         continuesSession: 'continues its session',
