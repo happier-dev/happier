@@ -6317,3 +6317,14 @@ test('a package build resolves nested pnpm to the invoking pinned pnpm, not a gl
   assert.ok(entries.indexOf(pinnedDir) >= 0 && entries.indexOf(pinnedDir) < entries.indexOf(dirname(process.execPath)),
     `pinned pnpm dir must precede node's bin dir: ${env.PATH}`);
 });
+
+test('a package build keeps the inherited search path when Windows names it Path', async (t) => {
+  // cli-smoke-test 51813142907: PowerShell passes `Path`. The build added a `PATH` holding only its own
+  // folders, Windows used that one, and every package build ended with "'pnpm.cmd' is not recognized".
+  const packageDir = mkdtempSync(join(tmpdir(), 'windows-path-name-'));
+  t.after(() => rmSync(packageDir, { recursive: true, force: true }));
+  const inherited = join(packageDir, 'npm-global');
+  const env = await defaultWorkspaceBuildBoundary.prepareEnv(packageDir, { Path: inherited });
+  assert.deepEqual(Object.keys(env).filter((name) => name.toUpperCase() === 'PATH'), ['PATH']);
+  assert.ok(env.PATH.split(delimiter).includes(inherited), env.PATH);
+});

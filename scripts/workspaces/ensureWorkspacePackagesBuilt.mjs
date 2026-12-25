@@ -1261,6 +1261,12 @@ function prependPathEntry(env, entry) {
 
 async function prepareWorkspaceBuildEnv(packageDir, envIn) {
   const env = { ...(envIn && typeof envIn === 'object' ? envIn : process.env) };
+  // PowerShell and cmd.exe name it `Path`. A new `PATH` beside it would hide every inherited entry on Windows.
+  const inheritedPathName = Object.keys(env).find((name) => name !== 'PATH' && name.toUpperCase() === 'PATH');
+  if (inheritedPathName !== undefined) {
+    env.PATH ??= env[inheritedPathName];
+    delete env[inheritedPathName];
+  }
   env.REDISMS_DISABLE_POSTINSTALL ??= '1';
   prependPathEntry(env, dirname(process.execPath));
   // Node's bin dir can hold a global pnpm. Nested `pnpm` in package scripts must stay the pinned
