@@ -327,8 +327,8 @@ function projectRunCallerAccess(census: Pick<WorkflowRunRecipientCensusResponseV
   return { canEdit: census.access !== 'view' };
 }
 
-function workflowError(code: string, details?: unknown): Error & { code: string; details?: unknown } {
-  return createActionExecuteFailureError({ ok: false, errorCode: code, error: code,
+function workflowError(code: string, details?: unknown, message = code): Error & { code: string; details?: unknown } {
+  return createActionExecuteFailureError({ ok: false, errorCode: code, error: message,
     ...(code === 'approval_stale' || code === 'workflow_requester_confirmation_required' ? { effectAttempted: false } : {}),
     ...(details === undefined ? {} : { details }) });
 }
@@ -1913,7 +1913,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const discussionOrigin = reviewedSources ? reviewedSources.accepted.origin?.discussion : await resolveDiscussion();
 
     if (!admittedTarget) throw workflowError('target_unavailable',
-      actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details);
+      actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details,
+      'No folder was given for this Workflow to run in. Add --project-directory <path> with --machine-id <id>, or start it from a Session, whose folder it then uses.');
     let controller: ReturnType<typeof currentControllerAuthorization> | undefined;
     const readController = () => controller ??= currentControllerAuthorization(args, combined !== undefined);
     let missingAgents: WorkflowMissingAgentsV1 | undefined;

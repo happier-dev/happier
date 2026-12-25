@@ -1,3 +1,5 @@
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import {
   type ProviderErrorCodeV1,
   type ProviderErrorV1,
@@ -176,4 +178,24 @@ export function presentProviderCliRefusal(error: ProviderErrorV1): readonly stri
     ...(error.sourceProfileId ? [presentBoundedCliContext('Source profile', error.sourceProfileId)] : []),
     ...(error.retryAfterMs !== undefined ? [`Retry after: ${error.retryAfterMs} ms`] : []),
   ]);
+}
+
+/** Names what has to be turned on where. Only for the caller's own answer: the short lines above also reach the Home. */
+function presentProviderNotEnabledOnMachine({ code, connectionId, machineId }: ProviderErrorV1): string | undefined {
+  if (code !== 'provider_not_enabled_on_machine' || !connectionId || !machineId) return undefined;
+  return `The Provider ${JSON.stringify(connectionId)} is not enabled on the computer ${JSON.stringify(machineId)} (${code}). `
+    + `Enable it for that computer in Settings > Providers, or with "happier providers enable ${connectionId} --machine ${machineId}".`;
+}
+
+/** An Action's failure carries a Provider refusal as a code; say it in words, for the command line and for Agents alike. */
+export function describeProviderActionRefusal(message: string | undefined, errorCode: string | undefined, details: unknown,
+  modelId?: string): string | undefined {
+  const refusal = isRecord(details) ? ProviderErrorV1Schema.safeParse(details.providerError).data : undefined;
+  if (!refusal || (message && message !== errorCode && message !== refusal.code)) return undefined;
+  const notEnabled = presentProviderNotEnabledOnMachine(refusal);
+  if (notEnabled) return notEnabled;
+  const [summary, recovery] = presentProviderCliRefusal(refusal);
+  const asked = modelId && (refusal.action === 'review_compatibility' || refusal.action === 'choose_model')
+    ? ` You asked for the model “${modelId}”.` : '';
+  return `${summary}${asked} ${recovery}`;
 }

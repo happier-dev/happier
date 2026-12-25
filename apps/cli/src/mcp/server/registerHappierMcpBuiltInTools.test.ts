@@ -12,6 +12,8 @@ import { configuration } from '@/configuration';
 
 import { prepareHappierMcpToolInventory, registerHappierMcpBuiltInTools, formatHappierMcpToolFailure } from './registerHappierMcpBuiltInTools';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ActionJsonSchemaProjectionError, zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { projectExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
@@ -106,6 +108,20 @@ describe('registerHappierMcpBuiltInTools', () => {
     expect(payload.error).toContain('untrusted');
     expect(JSON.stringify(result)).not.toContain('PRIVATE');
     expect(result.isError).toBe(true);
+  });
+
+  it.each([
+    ['provider_not_enabled_on_machine', [/"pc_gateway"/, /"machine-a"/, /Settings > Providers/, /happier providers enable pc_gateway --machine machine-a/]],
+    ['provider_secret_missing', [/credential is missing/, /Add a Saved Secret/]],
+  ] as const)('tells the Agent what a start refused with %s needs', (code, expected) => {
+    const providerError = createProviderErrorV1(code, { connectionId: 'pc_gateway', machineId: 'machine-a' });
+    const failure = projectSessionSpawnNewRefusalFailureV1({ type: 'error', code: 'spawn_failed', retryable: false,
+      providerError, launchError: { kind: 'launch_error', code, message: code } });
+    const block = formatHappierMcpToolFailure(failure).content[0];
+    if (block?.type !== 'text') throw new Error('Missing start refusal');
+    const payload = JSON.parse(block.text);
+    for (const part of expected) expect(payload.error).toMatch(part);
+    expect(payload).toMatchObject({ errorCode: 'spawn_failed', details: { providerError: { code } } });
   });
 
   it('asks the person for a replacement when the Workflow refuses the submitted choice', () => {

@@ -3944,6 +3944,18 @@ definition:
     }
   });
 
+  it('says that no folder was named, and how to name one', async () => {
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async () => { throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' }); } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.start', input: { runId, source: { kind: 'inline', definition } },
+      context: { surface: 'cli', externalActionTarget: { kind: 'machine', machineId: 'machine-a' } },
+    }).catch(normalizeWorkflowActionThrownError)).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      error: expect.stringMatching(/folder.*--project-directory <path>.*--machine-id <id>/),
+      details: { code: 'target_unavailable', reason: 'workspace_unavailable' } });
+  });
+
   it.each(['workspace_unavailable', 'workspace_conflict', 'committed_revision_unavailable'] as const)(
     'preserves the workspace preparation refusal %s before admission', async (code) => {
     const owner = createWorkflowAccountRunActionOwner({
