@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -46,6 +47,18 @@ import { useUsageWidgetPageFilters } from './useUsageWidgetPageFilters';
 import { UsageDrillProvider, useUsagePageDrill, useUsageDrill } from './usageDrill';
 import { UsageDailyWidget } from './widgets/UsageDailyWidget';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
+
+// The system tells the App whether anybody can see it: tests hide and show it.
+const appStateListeners = new Set<(state: AppStateStatus) => void>();
+vi.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
+    appStateListeners.add(listener as (state: AppStateStatus) => void);
+    return { remove: () => appStateListeners.delete(listener as (state: AppStateStatus) => void) } as never;
+});
+const appWindow = { show(shown: boolean) {
+    const state = shown ? 'active' : 'background';
+    Object.assign(AppState, { currentState: state });
+    for (const listener of appStateListeners) listener(state);
+} };
 
 // HTTP owns these fake Homes; real Socket.IO dials cannot supply their connection state.
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -845,7 +858,7 @@ describe('Usage widget shared Resource selection', () => {
             expect.soft(selected).toBe(retained);
         } finally { await screen.unmount(); }
     });
-    it('withdraws live Usage demand while a mounted page is hidden and refreshes changed facts once when shown', async () => {
+    it.each(['tab', 'window'] as const)('withdraws live Usage demand while its %s is hidden and refreshes changed facts once when shown', async hidden => {
         let amount = 1;
         let held: ReturnType<typeof createDeferred<void>> | undefined;
         const signals: (AbortSignal | null | undefined)[] = [];
@@ -873,11 +886,16 @@ describe('Usage widget shared Resource selection', () => {
         const posts = () => home!.requests.filter(request => request.path === '/v2/usage/query').length;
         const push = () => publishHomeAccountChange(home!.homes.a!.id, [], { changeKinds: ['account'],
             usageQueryAffects: true, usageAccountingChange: { sessionId: null } });
-        const screen = await renderScreen(page(false));
+        const show = async (shown: boolean) => {
+            if (hidden === 'tab') await screen.update(page(shown));
+            else await act(async () => { appWindow.show(shown); });
+        };
+        if (hidden === 'window') appWindow.show(false);
+        const screen = await renderScreen(page(hidden === 'window'));
         try {
             await flushHookEffects({ cycles: 20 });
             expect.soft(posts(), 'a retained hidden page does not acquire its cold accounting').toBe(0);
-            await screen.update(page(true));
+            await show(true);
             await expect.poll(() => model?.slice?.accounting?.totals.cost.reportedUsd).toBe(1);
             await expect.poll(() => model?.pending).toBe(false);
             const beforeUnfocused = posts();
@@ -889,13 +907,13 @@ describe('Usage widget shared Resource selection', () => {
             expect(posts() - beforeUnfocused, 'a presented unfocused pane remains live').toBe(1);
             const beforeHide = posts();
             const retained = model!.slice;
-            await screen.update(page(false));
+            await show(false);
             amount = 3;
             push();
             await flushHookEffects({ cycles: 20 });
             expect.soft(posts() - beforeHide, 'a genuine push demands no replacement on a hidden retained page').toBe(0);
             expect.soft(model!.slice, 'hidden facts remain the last presented facts').toBe(retained);
-            await screen.update(page(true));
+            await show(true);
             await expect.poll(() => model?.slice?.accounting?.totals.cost.reportedUsd).toBe(3);
             await expect.poll(() => model?.pending).toBe(false);
             expect(posts() - beforeHide, 'showing the changed page admits one real replacement').toBe(1);
@@ -906,7 +924,7 @@ describe('Usage widget shared Resource selection', () => {
             await act(async () => { refresh = model!.refresh(); });
             await expect.poll(posts).toBe(beforePending + 1);
             const admittedSignal = signals.at(-1);
-            await screen.update(page(false));
+            await show(false);
             amount = 5;
             push();
             held.resolve();
@@ -915,11 +933,11 @@ describe('Usage widget shared Resource selection', () => {
             await flushHookEffects({ cycles: 20 });
             expect(admittedSignal?.aborted, 'hiding releases pending work that only serves the departed page').toBe(true);
             expect(posts() - beforePending, 'a hidden push adds no follow-up to an admitted finite read').toBe(1);
-            await screen.update(page(true));
+            await show(true);
             await expect.poll(() => model?.slice?.accounting?.totals.cost.reportedUsd).toBe(5);
             await expect.poll(() => model?.pending).toBe(false);
             expect(posts() - beforePending, 'showing after the hidden push reads current accounting once').toBe(2);
-        } finally { held?.resolve(); await screen.unmount(); }
+        } finally { held?.resolve(); await screen.unmount(); appWindow.show(true); }
     });
     it.each(['evidence', 'quota'] as const)('cancels pending %s reads on leave and admits no replacement on the next page', async source => {
         const { UsageSessionEvidenceRequestSchema, USAGE_SESSION_EVIDENCE_PATH } = await import('@happier-dev/protocol/usage/usageSessionEvidence');

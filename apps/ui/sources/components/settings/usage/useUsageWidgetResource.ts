@@ -1,5 +1,6 @@
 import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import * as React from 'react';
+import { Platform } from 'react-native';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
@@ -13,6 +14,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storag
 import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, isUsageQueryResourceAuthorityLost, resolveUiUsageQueryAccountContext, type UsageQueryAccountContext, type UsageQueryResourceEntry } from '@/sync/api/account/usageQueryResource';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import type { UsageWidgetQueryPlan } from './usageWidgetQueries';
 
 export type UsageWidgetResource = Readonly<{ entry: UsageQueryResourceEntry | null; lifetime: ServerAccountScopeLifetime | null; plan: UsageWidgetQueryPlan }>;
@@ -20,9 +22,17 @@ export type UsageWidgetQueryIdentity = Readonly<{ query: UsageQuery; authority: 
 /** A body selects its consumed facts and source facets; shared Resource authority and transport lifecycle stay intact. */
 export type UsageWidgetSliceProjection = (slice: UsageQueryResultSlice, previous: UsageQueryResultSlice | undefined) => UsageQueryResultSlice;
 const identitySlice: UsageWidgetSliceProjection = slice => slice;
+/**
+ * Whether Usage keeps its facts current: its tab is shown and so is the window. A minimized window reads nothing.
+ * Not on iOS: these readers also feed the Home Screen widgets, which a person sees while the App is behind.
+ */
+export function useUsageReadsShown(): boolean {
+    const viewed = useHostActivelyViewed();
+    return useLayoutPresentationActive() && (viewed || Platform.OS === 'ios');
+}
 /** Presented bodies and page chrome share one live admission. Retained hidden views lend no demand. */
 export function useUsageWidgetResourceSubscription(entry: UsageQueryResourceEntry | null) {
-    const presented = useLayoutPresentationActive();
+    const presented = useUsageReadsShown();
     return React.useCallback((listener: () => void) => presented ? entry?.subscribe(listener, true) ?? (() => {}) : () => {},
         [entry, presented]);
 }
@@ -128,7 +138,7 @@ export function useUsageWidgetResource(input: Readonly<{
     /** Existing page selection identity; unrelated later plan changes are UI observations. */
     callerQuery?: UsageQuery;
 }>): UsageWidgetResource {
-    const presented = useLayoutPresentationActive();
+    const presented = useUsageReadsShown();
     const activeContext = useFocusedUsageWidgetAccountContext(input.enabled && input.accountContext === undefined ? input.credentials : null);
     const candidate = input.accountContext === undefined ? activeContext : input.accountContext;
     const context = input.enabled && candidate?.accountLifetime.isCurrent()

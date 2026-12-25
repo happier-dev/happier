@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
@@ -7,6 +8,18 @@ import { createProviderSettingsAccountHarness, createProviderSettingsHarness } f
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+
+// The system tells the App whether anybody can see it: tests hide and show it.
+const appStateListeners = new Set<(state: AppStateStatus) => void>();
+vi.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
+    appStateListeners.add(listener as (state: AppStateStatus) => void);
+    return { remove: () => appStateListeners.delete(listener as (state: AppStateStatus) => void) } as never;
+});
+const appWindow = { show(shown: boolean) {
+    const state = shown ? 'active' : 'background';
+    Object.assign(AppState, { currentState: state });
+    for (const listener of appStateListeners) listener(state);
+} };
 
 const account = createProviderSettingsAccountHarness();
 let reads = 0;
@@ -116,6 +129,30 @@ it('shares one discovery and one published update across aligned placements unti
     expect({ initial, shared, surviving, retired: statusReads - shared - surviving }).toEqual({
         initial: 1, shared: 1, surviving: 1, retired: 0,
     });
+});
+
+it.each([{ os: Platform.OS, hidden: 0, back: 1 }, { os: 'ios', hidden: 3, back: 3 }])(
+    'reads Sources $hidden times while the window is hidden, and $back in all once it is shown again ($os)', async expected => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const { OS } = Platform;
+    onTestFinished(() => { appWindow.show(true); Object.assign(Platform, { OS }); });
+    Object.assign(Platform, { OS: expected.os });
+    const rpc = createProviderSettingsHarness();
+    await account.restore({ machines: rpc.state.machines, currentAccount: true });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    const hook = await renderHook(() => useUsageSourcesController({ machineId: 'machine-a', lifetime, discoverWhileOnline: true }));
+    await vi.waitFor(() => expect(hook.getCurrent().snapshot).toMatchObject({ loaded: true, pending: [] }));
+    const shown = reads;
+    await act(async () => { appWindow.show(false); });
+    for (let change = 0; change < 3; change++) await act(async () => {
+        publishHomeAccountChange(lifetime!.scope.serverId, [], { usageSourcesMachineIds: ['machine-a'] });
+    });
+    const hidden = reads - shown;
+    await act(async () => { appWindow.show(true); });
+    await vi.waitFor(() => expect(reads - shown).toBe(expected.back));
+    await vi.waitFor(() => expect(hook.getCurrent().snapshot.pending).toEqual([]));
+    expect({ hidden, back: reads - shown }).toEqual({ hidden: expected.hidden, back: expected.back });
+    await hook.unmount();
 });
 
 it('reads a computer again once the Home connects when its first read failed, and only then', async () => {

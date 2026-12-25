@@ -8,7 +8,7 @@ import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol
 import { UsageNativeImportCoverageResultSchema, type UsageNativeImportCoverageResult } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
 import { UsageSourceInventoryScopeSchema, type UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usageQuery';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useUsageReadsShown } from '../useUsageWidgetResource';
 import { useActiveMachineFacts } from '@/sync/domains/state/storage';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
@@ -67,7 +67,7 @@ export function useUsageSourcesController(options: UsageSourcesHookOptions): Rea
     const controller = placement?.controller ?? null;
     const snapshot = useSyncExternalStore(controller?.subscribe ?? subscribeUnavailable,
         controller?.getSnapshot ?? readUnavailable, controller?.getSnapshot ?? readUnavailable);
-    const presented = useLayoutPresentationActive();
+    const presented = useUsageReadsShown();
     const discover = options.discoverWhileOnline === true;
     useEffect(() => {
         if (!placement || !presented || !discover || !ready) return;
@@ -91,7 +91,7 @@ type ImportCoverage = UsageNativeImportCoverageResult | 'unavailable' | null;
 /** One Account read for the whole offline cohort, refreshed by the existing accounting feed. */
 export function useOfflineUsageImports(lifetime: ServerAccountScopeLifetime | null, input: UsageSourceInventoryScope,
     executor?: UsageSourcesHookOptions['executor']): ImportCoverage {
-    const presented = useLayoutPresentationActive();
+    const presented = useUsageReadsShown();
     const mounted = useMountedActionExecution(lifetime?.scope);
     const execute = executor?.execute;
     const executeUi = mounted.execute;
