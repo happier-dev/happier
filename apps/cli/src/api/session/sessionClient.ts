@@ -3757,6 +3757,10 @@ export class ApiSessionClient extends EventEmitter {
         return isSameCommittedState() ? result : null;
     }
 
+    isWorkflowTurn(turnId: string): boolean {
+        return this.hostTurnAnswer?.turnId === turnId && this.hostTurnAnswer.workflowInvocation !== undefined;
+    }
+
     /** Tells the reader of an answer which Workflow input it worked on, without anybody else's word for it. */
     private readWorkflowAnswerMeta(turnId: string) {
         const { workflowInvocation } = this.hostTurnAnswer?.turnId === turnId ? this.hostTurnAnswer : {};

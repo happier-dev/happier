@@ -50,6 +50,8 @@ export type RuntimeTranscriptProjectionSession = Readonly<{
   requiresDurableTurnCompletionMarker?: true;
   /** Joins the exact host publication only when its runtime listener received this completion. */
   readHostTurnCompletionPublication?: (turnId: string) => Promise<void> | undefined;
+  /** A Workflow step reads what its Turn used from the transcript; no other Turn keeps that there. */
+  isWorkflowTurn?: (turnId: string) => boolean;
   enqueueUserTextMessageCommitted?: (
     text: string,
     opts: CommittedTranscriptMessageOptions,

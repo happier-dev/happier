@@ -171,7 +171,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
   let finalAssistantMessageId: string | undefined;
   const exactTurnUsage = createExactTurnUsageAccumulator();
 
-  const addTurnUsage = (value: unknown): void => {
+  const addTurnUsage = (value: unknown, meta: Record<string, unknown> | null): void => {
     const row = asRecord(value);
     const content = asRecord(row?.content) ?? row;
     const data = asRecord(content?.data);
@@ -183,12 +183,15 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
         : content.type === 'codex'
           ? 'codex'
           : 'unknown';
+    const nativeUsage = asRecord(meta?.nativeTurnUsageV1);
+    if (nativeUsage && (!params.turn || meta?.runtimeTurnId !== params.turn.turnId)) return;
     const observation = extractUsageObservationFromTokenCountMessage({
       provider,
-      body: data,
+      body: nativeUsage ?? data,
       defaultScope: 'turn_delta',
+      allowUnknownMeasurements: nativeUsage !== null,
     });
-    if (observation) exactTurnUsage.observe(observation);
+    if (observation) exactTurnUsage.observe(observation, nativeUsage ? observation.key ?? undefined : undefined);
   };
 
   const currentUsage = (): SessionInputUsageV1 | undefined => exactTurnUsage.current();
@@ -262,7 +265,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
         };
       }
       const decoded = decodeTranscriptBody(decrypted);
-      addTurnUsage(decrypted);
+      addTurnUsage(decrypted, meta);
       const segment = asRecord(meta?.happierStreamSegmentV1);
       const committedTurnText = readCommittedTurnText && (meta?.runtimeEventKind === 'transcript-message-committed'
         || segment?.segmentKind === 'assistant' && segment.segmentState === 'complete');

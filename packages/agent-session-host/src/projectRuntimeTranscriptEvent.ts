@@ -722,24 +722,38 @@ async function projectRuntimeTranscriptEventContent(
       }
     }
   }
-  // The Agent's live context reading, alone or together with paid tokens, which the usage publisher accounts for.
-  if (event.kind === 'usage-observed' && event.context?.source === 'provider_live') {
-    if (!params.provider || !params.session.enqueueAgentMessageCommitted) {
-      return { projected: false, reason: 'unsupported_event' };
+  if (event.kind === 'usage-observed') {
+    const context = event.context?.source === 'provider_live' ? event.context : undefined;
+    const turnId = event.scope === 'turn_delta' && event.turnId && !event.sidechainId && (event.tokens || event.cost)
+      && params.session.isWorkflowTurn?.(event.turnId) ? event.turnId : undefined;
+    if (context || turnId) {
+      if (!params.provider || !params.session.enqueueAgentMessageCommitted) {
+        return { projected: false, reason: 'unsupported_event' };
+      }
+      // Paid tokens stay out of the body: it feeds the context gauge, and the usage publisher accounts for them.
+      const key = turnId && createHash('sha256').update(JSON.stringify([turnId, event.observationId])).digest('hex');
+      const result = await params.session.enqueueAgentMessageCommitted(params.provider, {
+        type: 'token_count',
+        ...(context ? { contextSnapshot: context } : {}),
+      }, {
+        localId: key ? `turn-usage:${key}:${event.sequence}`
+          : context && !isNativeContextOnlyUsageObservation(event) ? contextReadingLocalId(event.observationId, context)
+          : event.observationId,
+        createdAt: context?.observedAtMs ?? event.emittedAtMs,
+        provenance: { kind: 'non_dependent', source: 'external' },
+        ...(key ? { meta: {
+          runtimeTurnId: turnId,
+          nativeTurnUsageV1: {
+            key, source: event.source,
+            tokens: event.tokens && { input: event.tokens.input, output: event.tokens.output },
+            cost: event.cost && { reportedUsd: event.cost.reportedUsd, currency: event.cost.currency, costSource: event.cost.costSource },
+          },
+        } } : {}),
+      });
+      if (!result.persisted) throw new Error('Native usage could not be published');
+      return { projected: true, kind: event.kind, ...closedReply };
     }
-    const result = await params.session.enqueueAgentMessageCommitted(params.provider, {
-      type: 'token_count',
-      contextSnapshot: event.context,
-    }, {
-      localId: isNativeContextOnlyUsageObservation(event) ? event.observationId : contextReadingLocalId(event.observationId, event.context),
-      createdAt: event.context.observedAtMs,
-      provenance: { kind: 'non_dependent', source: 'external' },
-    });
-    if (!result.persisted) throw new Error('Native context usage could not be published');
-    return { projected: true, kind: event.kind, ...closedReply };
-  }
-  if (event.kind === 'usage-observed' && closedReply?.finalAssistantMessageSeq !== undefined) {
-    return { projected: true, kind: event.kind, ...closedReply };
+    if (closedReply?.finalAssistantMessageSeq !== undefined) return { projected: true, kind: event.kind, ...closedReply };
   }
   if (event.kind === 'skill-usage') {
     if (!await params.recordSkillUsage?.(event.skills)) return { projected: false, reason: 'unsupported_event' };

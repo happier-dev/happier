@@ -383,6 +383,7 @@ describe('Session reply publication through the real Action and publisher', () =
     // The Agent's ordinary answer names the step its turn worked on, also when it arrives after the turn. Another turn's doesn't.
     client.observeHostTurnFacts({ turnId: 'accepted-turn', facts: null });
     for (const [turnId, expected] of [['accepted-turn', workflowInvocation], ['later-turn', undefined]] as const) {
+      expect(client.isWorkflowTurn(turnId)).toBe(expected !== undefined);
       await client.enqueueAgentMessageCommitted('happier', { type: 'message', message: turnId }, {
         localId: `native-${turnId}`, provenance: { kind: 'non_dependent', source: 'external' }, meta: { runtimeTurnId: turnId } });
       expect(publications.at(-1)).toMatchObject({ content: { v: { content: { data: { message: turnId } } } } });

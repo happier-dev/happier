@@ -2,13 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   AgentSessionRuntimeEventV1Schema,
+  SessionStoredMessageContentSchema,
   type AgentSessionRuntimeEventV1,
 } from '@happier-dev/protocol';
 import type { RuntimeTranscriptProjectionSession } from './projectRuntimeTranscriptEvent';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
+import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
+import { openSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { readAssistantTurnOutcomeAfterCurrentUserTurn, type AssistantTurnTranscriptReader } from '@happier-dev/session-core/transcript';
 import { assertCommittedTranscriptAdmission } from '@/api/session/transcriptPort';
 import {
   applyReducedMessages,
@@ -165,6 +169,64 @@ describe('projectRuntimeTranscriptEvent', () => {
     expect(state.latestUsage).toMatchObject({ contextSize: 20_000, contextWindowTokens: 200_000, contextSnapshot: context });
     // The Home reads a row's local id in the clear, so the Agent's own ids stay out of it.
     expect(localIds.join()).not.toMatch(/ses_native|msg_native/u);
+  });
+
+  it.each([
+    { mode: 'plain', secondTokens: { input: 20, output: 4 }, expectedUsage: { inputTokens: 32, outputTokens: 7 } },
+    { mode: 'e2ee', secondTokens: { input: 20, output: null }, expectedUsage: { inputTokens: 32 } },
+  ] as const)('reads exact native reviewer Turn usage from its committed $mode transcript', async ({ mode, secondTokens, expectedUsage }) => {
+    const { createRuntimeTranscriptProjector } = await import('./projectRuntimeTranscriptEvent');
+    const projectRuntimeTranscriptEvent = createRuntimeTranscriptProjector();
+    const storedContentContext: SessionStoredContentCryptoContext = mode === 'plain' ? { mode, ctx: null }
+      : { mode, ctx: { encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'dataKey' } };
+    const rows: Awaited<ReturnType<AssistantTurnTranscriptReader['readPage']>>[number][] = [];
+    const session: RuntimeTranscriptProjectionSession = {
+      sessionId: 'native-review',
+      isWorkflowTurn: turnId => turnId === 'review-turn',
+      enqueueAgentMessageCommitted: async (provider, body, opts) => {
+        if (!rows.some(row => row.localId === opts.localId)) {
+          const { payload } = buildDurableOutboundSessionMessagePayload(storedContentContext, {
+            content: buildAcpAgentMessageEnvelope({ provider, body, meta: opts.meta }),
+            sessionId: session.sessionId, localId: opts.localId,
+          });
+          rows.push({ seq: rows.length + 2, localId: opts.localId,
+            content: SessionStoredMessageContentSchema.parse(JSON.parse(JSON.stringify(payload))) });
+        }
+        return { persisted: true, delivered: true, committedSequence: rows.length + 1 };
+      },
+    };
+    const project = (observationId: string, tokens: { input: number; output: number | null }, turnId = 'review-turn', scope = 'turn_delta') => projectRuntimeTranscriptEvent({
+      session, provider: 'opencode', event: canonicalRuntimeEvent({
+        kind: 'usage-observed', scope, turnId, observationId,
+        tokens: { ...tokens, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+        source: 'opencode-native-accounting', sessionId: session.sessionId, emittedAtMs: 42,
+      }),
+    });
+    await project('first', { input: 10, output: 2 });
+    await project('second', secondTokens);
+    await project('first', { input: 12, output: 3 });
+    await project('other', { input: 50, output: 5 }, 'next-turn');
+    await project('snapshot', { input: 100, output: 10 }, 'review-turn', 'session_cumulative');
+    // Only a Workflow's own Turn keeps its measurements in the transcript.
+    expect(rows).toHaveLength(3);
+    const answer = await projectRuntimeTranscriptEvent({
+      session, provider: 'opencode', event: canonicalRuntimeEvent({
+        kind: 'transcript-message-committed', sessionId: session.sessionId, emittedAtMs: 43,
+        turnId: 'review-turn', role: 'assistant', messageId: 'review-answer', text: 'Review complete.',
+      }),
+    });
+    if (!answer.projected || answer.finalAssistantMessageSeq === undefined) throw new Error('Expected the committed review answer');
+
+    const outcome = await readAssistantTurnOutcomeAfterCurrentUserTurn({
+      transcript: {
+        readPage: async ({ afterSeq }) => rows.filter(row => row.seq > afterSeq),
+        openContent: content => openSessionStoredContent({ ...storedContentContext, content }),
+      },
+      localId: 'workflow-input', materializedSeq: 1,
+      hostTurn: { turnId: 'review-turn', status: 'completed', startedAt: 1, updatedAt: 43,
+        transcriptAnchors: { finalAssistantMessageSeq: answer.finalAssistantMessageSeq, endSeqInclusive: rows.length + 1 } },
+    });
+    expect(outcome).toEqual({ kind: 'completed', finalAssistantText: 'Review complete.', usage: expectedUsage });
   });
 
   it('never parses a tool payload again after ingress across transcript, turn and terminal consumers', async () => {
