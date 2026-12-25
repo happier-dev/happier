@@ -350,16 +350,19 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                     const { retryServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
                     const { normalizeCredentialScopeServerId } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
                     const scopeId = normalizeCredentialScopeServerId(actionHome.id);
-                    const credentialKey = [...webStorage.store.entries()]
-                        .find(([, value]) => value.includes(originalCredentials.token))?.[0];
+                    // Every test starts with its own device storage; the one installed during collection isn't read here.
+                    const deviceStorage = globalThis.localStorage;
+                    const credentialKey = Array.from({ length: deviceStorage.length }, (_, index) => deviceStorage.key(index))
+                        .find(key => key && deviceStorage.getItem(key)?.includes(originalCredentials.token));
                     if (!credentialKey) throw new Error('The saved Browser sign-in is missing');
                     let unavailable = false;
                     const unsubscribe = subscribeHomeCredentialMutations(event => {
                         if (event.kind === 'credentials_set' && event.credentials?.token === successor.token) unavailable = true;
                     });
-                    webStorage.getItemMock.mockImplementation(key => {
+                    const readStored = deviceStorage.getItem.bind(deviceStorage);
+                    const storageRead = vi.spyOn(deviceStorage, 'getItem').mockImplementation(key => {
                         if (unavailable && key === credentialKey) throw new Error('Browser credential storage unavailable');
-                        return webStorage.store.get(key) ?? null;
+                        return readStored(key);
                     });
                     boundary.renewal = { predecessorRefresh: originalCredentials.refreshCredential, ...successor };
                     const reopen = Promise.resolve(card.props.action.onPress());
@@ -385,7 +388,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                         expect(requests.map(request => request.token === 'Bearer ' + originalCredentials.token)).toEqual([true]);
                     } finally {
                         unsubscribe();
-                        webStorage.getItemMock.mockImplementation(key => webStorage.store.get(key) ?? null);
+                        storageRead.mockRestore();
                         releaseOpen.resolve();
                         await reopen.catch(() => undefined);
                     }
