@@ -285,7 +285,6 @@ describe('consumed ACP input → host turn → Pending', () => {
         await client.updateRuntimeActivityProjection({ runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 });
 
         const localId = 'withdrawn-' + randomUUID();
-        const request = { actorUserId: owner.id, sessionId: session.id, localId, authentication };
         const structuredInput = scenario === 'attachment' ? HappierStructuredInputV1Schema.parse({
             v: 1,
             composerAttachments: ['available', 'unavailable'].map(instanceId => ({
@@ -301,12 +300,18 @@ describe('consumed ACP input → host turn → Pending', () => {
         const wait = { mode: 'wait' } as const;
         const waitMeta = withSessionInputRequestV1({ [SESSION_MESSAGE_PROVENANCE_META_KEY]: host.provenance },
             SessionInputRequestV1Schema.parse({ ...host.request, replyIntent: wait }));
-        expect(await enqueuePendingMessage({ ...request, ciphertext: sealInput(
-            structuredInput ? 'Review the selected references.' : 'No tools. Reply QA_TEAM_DENIED.',
+        const pendingUrl = origin + '/v2/sessions/' + session.id + '/pending';
+        const headers = { Authorization: 'Bearer ' + token };
+        // Enqueue through the route that publishes the committed change to the host.
+        const enqueued = await axios.post(pendingUrl, {
+            localId,
+            ciphertext: sealInput(
+                structuredInput ? 'Review the selected references.' : 'No tools. Reply QA_TEAM_DENIED.',
                 structuredInput ? { happierStructuredInputV1: structuredInput } : waitMeta),
             ...(structuredInput ? {} : { reply: wait }),
-            requestedAction: { v: 1, kind: 'enqueue' } }))
-            .toMatchObject({ ok: true });
+            requestedAction: { v: 1, kind: 'enqueue' },
+        }, { headers });
+        expect(enqueued.data).toMatchObject({ didWrite: true, pendingCount: 1 });
         expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force',
             deliveryTiming: 'after_foreground_ready' })).toMatchObject({ type: 'materialized', localId });
         // Materialization invokes the real host admission/settlement writer.
@@ -316,9 +321,9 @@ describe('consumed ACP input → host turn → Pending', () => {
         })).toMatchObject({ localId, messageRole: 'user' });
         if (structuredInput) {
             const nextId = localId + '-next';
-            expect((await axios.post(origin + '/v2/sessions/' + session.id + '/pending', {
+            expect((await axios.post(pendingUrl, {
                 localId: nextId, ciphertext: sealInput('Next ordinary input'), requestedAction: { v: 1, kind: 'enqueue' },
-            }, { headers: { Authorization: 'Bearer ' + token } })).data).toMatchObject({ didWrite: true });
+            }, { headers })).data).toMatchObject({ didWrite: true });
 
             const runtime = createNativeAgentSessionOperations({
                 send: async () => { throw new Error('Unexpected native send'); },
@@ -399,8 +404,7 @@ describe('consumed ACP input → host turn → Pending', () => {
         });
         // The grant owner separately proves regrant admission. This is the
         // retained queue shape after that boundary: a fresh enqueue, no bypass.
-        const pendingInputUrl = origin + '/v2/sessions/' + session.id + '/pending/' + localId;
-        const headers = { Authorization: 'Bearer ' + token };
+        const pendingInputUrl = pendingUrl + '/' + localId;
         const retry = await axios.patch(pendingInputUrl + '/action', {
             requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true,
         }, { headers, validateStatus: () => true });
@@ -421,11 +425,9 @@ describe('consumed ACP input → host turn → Pending', () => {
         const abort = new AbortController();
         const nextInput = consumer.waitForNextInput({ abortSignal: abort.signal });
         try {
-            // The public route publishes the committed Pending change; the
-            // storage function alone deliberately does not emit that wake.
-            expect((await axios.post(origin + '/v2/sessions/' + session.id + '/pending', {
+            expect((await axios.post(pendingUrl, {
                 localId: freshId, ciphertext: sealInput('Fresh prompt'), requestedAction: { v: 1, kind: 'enqueue' },
-            }, { headers: { Authorization: 'Bearer ' + token } })).data).toMatchObject({ didWrite: true });
+            }, { headers })).data).toMatchObject({ didWrite: true });
             await waitForCondition(() => Promise.resolve(deliveredInputIds.has(freshId)), {
                 timeoutMs: 5_000, intervalMs: 10, label: 'fresh ordinary input pushed past retained Team refusal',
             });
