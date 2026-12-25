@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
-import type { AgentAcpRuntimeOptions, AgentExecutionRunRuntimeContextV1, AgentRuntimeContext, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AgentAcpRuntimeOptions, AgentPermissionIntent, AgentExecutionRunRuntimeContextV1, AgentRuntimeContext, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEBUDDY_PLUGIN } from '../../manifest.js';
@@ -158,6 +158,55 @@ describe('CodeBuddy with a chosen account or Provider and saved variables', () =
   });
 });
 
+describe('CodeBuddy with the person\'s own allow rules', () => {
+  const rules = ['Bash(npm:*)', 'Edit', 'Read', 'WebFetch', 'mcp__notes__add'];
+  let root = '';
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  async function start(permission: AgentPermissionIntent, allowedTools?: readonly string[]) {
+    root = mkdtempSync(join(tmpdir(), 'codebuddy-allow-'));
+    mkdirSync(join(root, 'project/.codebuddy'), { recursive: true });
+    writeFileSync(join(root, 'settings.json'), JSON.stringify({ permissions: { allow: rules } }));
+    writeFileSync(join(root, 'project/.codebuddy/settings.local.json'), JSON.stringify({ permissions: { allow: ['Write'] } }));
+    const applied = vi.fn(async () => ({ status: 'applied' as const }));
+    const open = vi.fn(async (_request: unknown, _options: AgentAcpRuntimeOptions) => ({ updateConfiguration: applied, async dispose() {} }));
+    const context = { services: { connectedAccounts: { getBinding: async () => null } }, protocols: { acp: { open } } } as unknown as AgentRuntimeContext;
+    const configure = (value: AgentPermissionIntent, updatedAtMs: number) => ({ mode: { value: null, updatedAtMs: 0 },
+      model: { value: null, updatedAtMs: 0 }, permissionIntent: { value, updatedAtMs }, options: {} });
+    const session = await createCodeBuddyAgentRuntime().sessions!.open({ kind: 'create', sessionId: 'rules', cwd: join(root, 'project'),
+      launchEnvironment: { values: { HOME: root, CODEBUDDY_CONFIG_DIR: root }, unset: [] },
+      configuration: { ...configure(permission, 1), ...(allowedTools ? { allowedTools, unlistedTools: 'deny' as const } : {}) } }, context);
+    const { transport } = open.mock.calls[0]![1];
+    const args = transport.kind === 'stdio' ? transport.args ?? [] : [];
+    const given = args.includes('--settings') ? JSON.parse(args[args.indexOf('--settings') + 1]!) : {};
+    // A saved `bypassPermissions` otherwise lets MCP tools run without asking in Plan.
+    expect(given.permissions?.defaultMode).toBe('default');
+    return { deny: given.permissions?.deny?.toSorted(), change: async (value: AgentPermissionIntent) => (await session.updateConfiguration!(configure(value, 2))).status };
+  }
+
+  // CodeBuddy 2.191.9 runs what an own `allow` rule names without asking in every mode; only a `deny` rule goes before it.
+  it.each([
+    ['read-only', undefined, ['Bash(npm:*)', 'Edit', 'Write']],
+    ['plan', undefined, ['Bash(npm:*)', 'Edit', 'Write']],
+    ['default', ['Read'], ['Bash(npm:*)', 'Edit', 'WebFetch', 'Write', 'mcp__notes__add']],
+    ['default', ['bash', 'edit', 'mcp__notes__*'], ['WebFetch', 'Write']],
+    ['default', ['Bash(npm:*)'], ['Edit', 'WebFetch', 'Write', 'mcp__notes__add']],
+    // The own rule reaches further than the listed command, so it goes, and the listed command with it.
+    ['default', ['Bash(npm test)'], ['Bash(npm:*)', 'Edit', 'WebFetch', 'Write', 'mcp__notes__add']],
+    ['default', undefined, undefined],
+    ['yolo', undefined, undefined],
+  ] as const)('takes back under %s with the tool list %j: %j', async (permission, tools, denied) => {
+    expect((await start(permission, tools)).deny).toEqual(denied);
+  });
+
+  it.each([
+    ['read-only', 'default', 'unsupported'], ['default', 'plan', 'unsupported'],
+    ['read-only', 'plan', 'applied'], ['default', 'yolo', 'applied'],
+  ] as const)('changes from %s to %s: %s, because the rules are read at the start', async (from, to, status) => {
+    expect(await (await start(from)).change(to)).toBe(status);
+  });
+});
+
 describe('CodeBuddy admitted Provider startup', () => {
   it.each(['create', 'resume', 'execution_run'] as const)(
     'starts %s on the admitted model and suppresses saved environment overrides',
@@ -174,7 +223,7 @@ describe('CodeBuddy admitted Provider startup', () => {
         const args = options.transport.kind === 'stdio' ? options.transport.args ?? [] : [];
         expect(args[args.indexOf('--model') + 1]).toBe(providerBinding.model.id);
         const settings = JSON.parse(args[args.indexOf('--settings') + 1]!);
-        expect(settings).toEqual({ env: {}, sandbox: { enabled: true } });
+        expect(settings).toEqual({ env: {}, sandbox: { enabled: true }, permissions: { defaultMode: 'default' } });
         const response = { stopReason: 'end_turn' };
         return { async send() { return response; }, async dispose() {} };
       });

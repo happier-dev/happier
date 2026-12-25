@@ -1,12 +1,12 @@
 import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { AgentAcpRuntimeOptions, AgentAcpToolNameResolver, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentAcpToolNameResolver, AgentExecutionRunConversationRuntimeV1, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from '../acp/runtimeDeclaration.js';
 import { projectCodeBuddyTerminalEvidence } from '../acp/failures.js';
 import { canonicalizePathSync, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { CODEBUDDY_NATIVE_HOME, prepareOpenedCodeBuddyTranscriptSource } from '../externalSessions/source.js';
 import { CODEBUDDY_TERMINAL_SURFACE } from '../terminal/contribution.js';
 import { prepareCodeBuddyConnectedAccount } from './connectedAccounts.js';
-import { codeBuddyNativeSandboxSettings, readCodeBuddySavedEnvironment } from './launchSettings.js';
+import { codeBuddyLaunchSettings, readCodeBuddyOverruledRules, readCodeBuddySavedEnvironment } from './launchSettings.js';
 import { createCodeBuddyPromptUsage } from './usage.js';
 export { codeBuddyExternalSessionsContribution } from '../externalSessions/contribution.js';
 
@@ -25,16 +25,6 @@ export const resolveCodeBuddyAcpToolName: AgentAcpToolNameResolver = ({ toolName
 };
 
 async function prepare(request: Pick<AgentSessionOpenRequest, 'cwd' | 'launchEnvironment' | 'configuration' | 'providerBinding'>, context: AgentRuntimeContext) {
-  const account = await prepareCodeBuddyConnectedAccount({ modelId: request.configuration?.model.value,
-    providerBinding: request.providerBinding, nativeSandbox: request.configuration?.nativeSandbox }, context);
-  const { transport, definition } = CODEBUDDY_ACP_RUNTIME_DECLARATION;
-  const sandbox = codeBuddyNativeSandboxSettings(request.configuration?.nativeSandbox);
-  // A named model selects the admitted endpoint before the first prompt. An
-  // explicit settings env keeps CodeBuddy's saved env from shadowing the
-  // Provider-owned child environment. The overlay contains no credential.
-  const nativeSettingsArgs = request.providerBinding
-    ? ['--model', request.providerBinding.model.id, '--settings', JSON.stringify({ ...sandbox, env: {} })]
-    : request.configuration?.nativeSandbox === undefined ? [] : ['--settings', JSON.stringify(sandbox)];
   // In the home folder itself, CodeBuddy takes the settings of this computer's user, sign-in included, for the
   // project's. A Session with a home of its own (another person's) then reads only its own settings.
   const launched = request.launchEnvironment?.values ?? {};
@@ -42,8 +32,20 @@ async function prepare(request: Pick<AgentSessionOpenRequest, 'cwd' | 'launchEnv
   const ownSettingsOnly = Boolean(launched[CODEBUDDY_NATIVE_HOME.environmentKey])
     && canonicalizePathSync(request.cwd) === canonicalizePathSync(resolveHomeDirFromEnvironment(environment));
   const ownSettingsArgs = ownSettingsOnly ? ['--setting-sources', 'user'] : [];
-  const env = account || request.providerBinding
-    ? readCodeBuddySavedEnvironment({ environment, ...(ownSettingsOnly ? {} : { cwd: request.cwd }) }) : undefined;
+  const savedSettings = { environment, ...(ownSettingsOnly ? {} : { cwd: request.cwd }) };
+  const nativeSandbox = request.configuration?.nativeSandbox;
+  const overruledRules = readCodeBuddyOverruledRules(request.configuration, savedSettings);
+  const account = await prepareCodeBuddyConnectedAccount({ modelId: request.configuration?.model.value,
+    providerBinding: request.providerBinding, nativeSandbox, overruledRules }, context);
+  const { transport, definition } = CODEBUDDY_ACP_RUNTIME_DECLARATION;
+  const settings = codeBuddyLaunchSettings({ nativeSandbox, overruledRules });
+  // A named model selects the admitted endpoint before the first prompt. An
+  // explicit settings env keeps CodeBuddy's saved env from shadowing the
+  // Provider-owned child environment. The overlay contains no credential.
+  const nativeSettingsArgs = request.providerBinding
+    ? ['--model', request.providerBinding.model.id, '--settings', JSON.stringify({ ...settings, env: {} })]
+    : ['--settings', JSON.stringify(settings)];
+  const env = account || request.providerBinding ? readCodeBuddySavedEnvironment(savedSettings) : undefined;
   // The host removes inherited values under these names, so the chosen account's own stand among the start's values.
   const launchEnvironment = account ? { values: { ...launched, ...account.env },
     unset: (request.launchEnvironment?.unset ?? []).filter(name => !Object.hasOwn(account.env, name.toUpperCase())) } : request.launchEnvironment;
@@ -53,7 +55,19 @@ async function prepare(request: Pick<AgentSessionOpenRequest, 'cwd' | 'launchEnv
       sessionUpdates: { project: () => null,
         projectTerminalEvidence: (evidence) => projectCodeBuddyTerminalEvidence(evidence, { connectedAccount: Boolean(account) }) },
       ...(account ? { models: account.models } : {}) } };
-  return { request: { launchEnvironment }, options, dispose: () => account?.dispose() };
+  // The rules of a running process stay as it was started, so a permission that needs others takes a new process.
+  const overrides = (conversation: AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1): Partial<AgentSessionRuntime> => {
+    const updateConfiguration = 'updateConfiguration' in conversation ? conversation.updateConfiguration?.bind(conversation) : undefined;
+    if (!updateConfiguration || !request.configuration) return {};
+    const { configuration } = request;
+    return { updateConfiguration: async (update, updateOptions) => {
+      const needed = readCodeBuddyOverruledRules({ ...configuration, permissionIntent: update.permissionIntent }, savedSettings);
+      if (needed.join() === overruledRules.join()) return await updateConfiguration(update, updateOptions);
+      return { status: 'unsupported', diagnostic: { code: 'codebuddy_permission_requires_restart', severity: 'error',
+        message: 'CodeBuddy takes back your own allow rules only when it starts.' } };
+    } };
+  };
+  return { request: { launchEnvironment }, options, overrides, dispose: () => account?.dispose() };
 }
 
 export const createCodeBuddyAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({

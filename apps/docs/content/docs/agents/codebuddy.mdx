@@ -51,13 +51,18 @@ separately enforces permissions for host-mediated tools:
 
 - **Default** uses `default`: CodeBuddy asks before it acts, even if your own
   settings open it in another mode. Rules you set in CodeBuddy still count.
-- **Read Only Mode** uses `dontAsk`: safe actions and anything you pre-approved
-  in CodeBuddy's permission settings run, and everything that would need
-  approval is denied without a prompt.
+- **Read Only Mode** uses `dontAsk`: safe actions run, and everything that would
+  need approval is denied without a prompt.
 - **Auto** uses `auto`: CodeBuddy's classifier approves safe actions and denies
   risky ones.
 - **YOLO** uses `bypassPermissions`.
 - **Plan Mode** uses `plan`.
+
+Under **Read Only Mode** and in a run or preset with a tool list, Happier takes
+back your own `allow` rules for commands, file changes, and unlisted tools while
+CodeBuddy runs. Your saved settings stay as they are. Changing to or from
+**Read Only Mode** can restart CodeBuddy in the same Session. When you choose
+**Plan** under **Mode**, your own rules still count.
 
 **Mode** offers **Build** and **Plan**. Choose **Build** to leave Plan and use
 the current permission setting again. Host-mediated tool permissions still

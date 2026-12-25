@@ -69,8 +69,8 @@ In Happier 0.3 development, choose **Plan** to prepare a plan, **Ask** to ask a 
 
 - Grok structured questions use Happier's native question UI. Zero-option questions accept freeform text; additional freeform text is translated to Grok's `Other` answer and notes annotation without flattening commas or newlines.
 - Permissions use Happier's shared permission flow. If your own Grok settings approve
-  everything, that counts under **Default**, but not under **Read only** or **Plan**
-  and not for a run or preset with a tool list.
+  everything, that counts under **Default** and when you choose **Plan** under **Mode**, but
+  not under **Read only** and not for a run or preset with a tool list.
 - Grok tool calls, results, file edits, and streaming updates use the shared ACP transcript projection.
 - Rapid in-progress tool updates are coalesced and cumulative text is bounded, while final completed, failed, or cancelled updates are always retained.
 - Native MCP delivery is experimental. Happier passes its configured MCP servers when creating the Grok session. Grok's later MCP server-status notification is validated and acknowledged, but it does not replace Happier's MCP configuration.
