@@ -3,6 +3,7 @@ import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/ses
 import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { listSessionMarkers, readKeptScopedSession } from '@/daemon/sessionRegistry';
 import type { StoredCredentials } from '@/persistence';
 import type { LocalServiceRunTargetDiscoveryOptions } from '../launch/runTargets';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -173,4 +174,12 @@ export function resolveSessionWorkspacePathsFromSessionMarkers(
         }
     }
     return Object.freeze([...paths]);
+}
+
+/** The folder(s) this Machine recorded for a Session it runs, or for another person's Session that it keeps after its process ended. */
+export async function readSessionWorkspacePaths(sessionId: string, machineId: string): Promise<readonly string[]> {
+    const running = resolveSessionWorkspacePathsFromSessionMarkers(await listSessionMarkers(), sessionId, machineId);
+    if (running.length > 0) return running;
+    const kept = await readKeptScopedSession(sessionId);
+    return kept ? resolveSessionWorkspacePathsFromSessionMarkers([{ happySessionId: sessionId, respawn: kept.respawn }], sessionId, machineId) : [];
 }

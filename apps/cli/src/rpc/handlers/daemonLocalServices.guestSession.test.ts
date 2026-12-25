@@ -15,7 +15,8 @@ import { createLocalServiceLauncherRoutes } from '@/daemon/local/services/launch
 import { discoverLocalServiceRunTargets } from '@/daemon/local/services/launch/runTargets';
 import { createRequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
-import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { readSessionWorkspacePaths } from '@/daemon/local/services/inventory/workspaces';
+import { forgetStoppedScopedSession, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
 import { registerDaemonLocalServicesMachineRpcHandlers } from './daemonLocalServices';
@@ -161,13 +162,13 @@ describe("Services ingress admission of a guest's own Session", () => {
  * Services, whatever scope or folder they name. Real: the RPC manager, the Machine RPC authorizer,
  * the Services ingress, the read custody, the snapshot reader, the launcher feed and its package
  * discovery over real folders. Replaced: Home's admission-currentness answer, the retained
- * Session-birth resolver, the Session-to-folder marker read, and the managed-services owner (no
- * Service is running in this case).
+ * Session-birth resolver, the folder of a Session that holds its person's sign-in, and the managed-services
+ * owner (no Service is running in this case).
  * A Session that runs here without its person's sign-in is read by this computer's own start record.
  */
 describe("Services ingress read of a guest's own Session", () => {
   const dirs: string[] = [];
-  afterEach(async () => { await removeSessionMarker(legacyPidSessionTrackingKey(4102)); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
+  afterEach(async () => { await removeSessionMarker(legacyPidSessionTrackingKey(4102)); await forgetStoppedScopedSession('guest-session'); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 
   const setup = async (withoutSignIn?: Readonly<{ managedTargetPlacement?: Readonly<{ managedId: string; workspaceRoot: string }> }>, settingsWithheld?: true, separateUsers = false) => {
     const definitionAccounts: unknown[] = [];
@@ -186,7 +187,11 @@ describe("Services ingress read of a guest's own Session", () => {
         : { requesterWorkAttributionV1: attribution('guest') }),
     };
     if (withoutSignIn) await writeSessionMarker({ trackingKey: guestSession.trackingKey, pid: guestSession.pid, happySessionId: 'guest-session',
-      scopedSessionRequester: { attribution: attribution('guest'), homeServerIdentityId: 'home-a' },
+      scopedSessionRequester: { attribution: attribution('guest'), homeServerIdentityId: 'home-a', sessionKeyDigest: 'c'.repeat(64),
+        start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+          accountEncryptionMode: 'plain', accountId: 'guest', custodianAccountId: 'custodian', serverIdentityId: 'home-a', machineId: 'machine_1',
+          installationId: 'installation_1', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true,
+          target: { kind: 'machine', machineId: 'machine_1' } } } },
       respawn: { version: 1, directory: guestRoot, ...withoutSignIn } });
     const sessionAccounts = createRequesterSessionAccountContextCustody({
       trackedSessions: new Map([[guestSession.trackingKey, guestSession]]),
@@ -234,7 +239,7 @@ describe("Services ingress read of a guest's own Session", () => {
         definitionAccounts.push(options?.projectDefinitionAccount);
         return discoverLocalServiceRunTargets({ roots: roots ?? [guestRoot, ownerRoot], ...options });
       },
-      resolveSessionWorkspacePaths: (sessionId) => sessionId === 'guest-session' ? [guestRoot] : [],
+      resolveSessionWorkspacePaths: sessionId => withoutSignIn ? readSessionWorkspacePaths(sessionId, 'machine_1') : sessionId === 'guest-session' ? [guestRoot] : [],
       projectManagedServices: { readProcessRoots: () => [],
         // No Service runs here: the complete read resolves, the incumbent read answers at once.
         listProjectServices: ((options?: unknown) => options ? Promise.resolve([]) : []) as never },
@@ -350,6 +355,16 @@ describe("Services ingress read of a guest's own Session", () => {
     expect(await own.snapshot({ sessionId: 'guest-session' }, 'someone-else')).not.toMatch(/guest-app|4321|owner/u);
     const inside = await setup({ managedTargetPlacement: { managedId: 'managed-1', workspaceRoot: '/workspace' } });
     expect(await inside.snapshot({ sessionId: 'guest-session' })).not.toMatch(/guest-app|4321|owner/u);
+  });
+
+  it("still shows a guest what is in their folder after their Session's process ended, and nobody else", async () => {
+    const { snapshot } = await setup({});
+    await removeSessionMarker(legacyPidSessionTrackingKey(4102));
+    const read = await snapshot({ sessionId: 'guest-session' });
+    expect(read).toContain('guest-app:dev');
+    expect(read).toContain('localhost:4321');
+    for (const fact of otherPersonsFacts) expect(read).not.toContain(fact);
+    expect(await snapshot({ sessionId: 'guest-session' }, 'someone-else')).not.toMatch(/guest-app|4321|owner/u);
   });
 
   it("keeps the Machine owner's full view", async () => {

@@ -61,7 +61,7 @@ import type {
 import {
     mergeLocalServiceWorkspaceFacts,
     resolveLocalServiceWorkspaceFactsFromSessionMarkers,
-    resolveSessionWorkspacePathsFromSessionMarkers,
+    readSessionWorkspacePaths,
     type LocalServiceWorkspaceFactsSnapshot,
 } from './inventory/workspaces';
 import {
@@ -691,9 +691,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
                 isWorkspacePathWithin(root, ref.rootPath) || isWorkspacePathWithin(ref.rootPath, root))) });
     };
     const runTargetsProvider = params.runTargets ?? defaultRunTargetsProvider;
-    const defaultResolveSessionWorkspacePaths = async (sessionId: string): Promise<readonly string[]> =>
-        resolveSessionWorkspacePathsFromSessionMarkers(await listSessionMarkers(), sessionId, params.machineId);
-    const resolveSessionWorkspacePaths = params.resolveSessionWorkspacePaths ?? defaultResolveSessionWorkspacePaths;
+    const resolveSessionWorkspacePaths = params.resolveSessionWorkspacePaths ?? (sessionId => readSessionWorkspacePaths(sessionId, params.machineId));
     // Terminate-detected (LSV-2): the daemon owns the only path that signals a process it did
     // not spawn. The capability is on by default, off without a Home answer, and resolved against the server
     // feature decision (`localServices.actions.terminate`) wherever the daemon advertises or
