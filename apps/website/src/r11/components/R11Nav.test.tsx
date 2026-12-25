@@ -73,6 +73,7 @@ describe('R11 navigation', () => {
   );
 
   beforeEach(() => {
+    vi.stubEnv('VITE_ALPHA_GITHUB', '1');
     (
       globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
     ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -84,6 +85,7 @@ describe('R11 navigation', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     window.localStorage.clear();
     window.history.replaceState(null, '', '/');
@@ -155,6 +157,13 @@ describe('R11 navigation', () => {
       expect(dialog.querySelector('form[aria-busy="true"]')).toBeNull();
     });
   }
+
+  it('leaves GitHub out until its sign-in app is connected', async () => {
+    vi.stubEnv('VITE_ALPHA_GITHUB', '');
+    const dialog = await openDialog(await mountNav());
+    expect(dialog.querySelector('a[href="/api/alpha/github"]')).toBeNull();
+    expect(dialog.querySelector('a[href="/api/alpha/discord"]')).not.toBeNull();
+  });
 
   it('offers email, GitHub and Discord', async () => {
     const dialog = await openDialog(await mountNav());

@@ -350,7 +350,8 @@ export function R11AlphaDialog({
     </form>
   );
 
-  const showGitHub = !sent && !githubJoined;
+  // The build sets VITE_ALPHA_GITHUB=1 once the Worker has the GitHub app's ALPHA_GITHUB_CLIENT_ID and secret.
+  const showGitHub = import.meta.env.VITE_ALPHA_GITHUB === '1' && !sent && !githubJoined;
   const providerJoin = (
     <div className="wl-path">
       {showGitHub && githubError ? (

@@ -376,6 +376,8 @@ jobs:
           # rather than quietly shipping an unmeasured build; set it to the
           # empty string to publish an intentionally blind one.
           VITE_POSTHOG_KEY: ${{ vars.POSTHOG_API_KEY }}
+          # '1' shows “Join with GitHub”; the Worker needs ALPHA_GITHUB_CLIENT_ID and its secret first.
+          VITE_ALPHA_GITHUB: ${{ vars.WEBSITE_ALPHA_GITHUB }}
           HAPPIER_WEBSITE_PLANS_URL: ${{ vars.HAPPIER_WEBSITE_PLANS_URL }}
           # Each public checkout link must return to /thanks on this target's origin. For production,
           # vite.config.ts fails the build on a pair the page would refuse or on a sandbox link.

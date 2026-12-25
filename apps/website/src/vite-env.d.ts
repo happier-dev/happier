@@ -12,6 +12,8 @@ interface ImportMetaEnv {
      * came to exist (apps/ui/sources/sync/runtime/appConfig.ts:120).
      */
     readonly VITE_POSTHOG_KEY?: string;
+    /** '1' shows “Join with GitHub”: set once the Worker has the GitHub app's client ID and secret. */
+    readonly VITE_ALPHA_GITHUB?: string;
     readonly VITE_DOWNLOAD_STATS_URL?: string;
     readonly VITE_DISCORD_STATS_URL?: string;
     readonly VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL?: string;
