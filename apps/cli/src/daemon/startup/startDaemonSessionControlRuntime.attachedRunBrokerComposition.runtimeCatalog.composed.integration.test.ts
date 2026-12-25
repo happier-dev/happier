@@ -33,6 +33,7 @@ import {
 
 const testState = vi.hoisted(() => ({
     controlInputs: new Map<number, unknown>(),
+    acceptedTeamCredentialBinding: null as unknown,
     nextControlPort: 44_310,
     readProcessIdentityByPid: vi.fn(),
     sessionInteractionHosts: [] as unknown[],
@@ -80,7 +81,9 @@ vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => 
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
     fetchSessionById: vi.fn(async ({ sessionId }: { sessionId: string }) => ({ id: sessionId, encryptionMode: 'plain' })),
-    fetchSessionByIdCompat: vi.fn(async () => null),
+    // The Home names the Team credential it accepted for the Session.
+    fetchSessionByIdCompat: vi.fn(async ({ sessionId }: { sessionId: string }) => ({ id: sessionId, encryptionMode: 'plain',
+        acceptedTeamCredentialBinding: testState.acceptedTeamCredentialBinding })),
 }));
 vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => ({
     ...await importOriginal<typeof import('@happier-dev/cli-common/firstPartyRuntime')>(),
@@ -161,6 +164,7 @@ describe('attached Execution Run Team credential binding (composed runner → da
             runOpenOperations,
         } = journey;
 
+        // The parent Session opened A before this case; the counts below start here.
         // --- 1. A brokered Run on B, in another Team, for another Agent and model. ---
         const selectionB: TeamCredentialProviderModelSelectionV1 = {
             kind: 'team_credential_provider_model',
@@ -172,7 +176,7 @@ describe('attached Execution Run Team credential binding (composed runner → da
             deliveryMode: 'brokered',
         };
         const runB = await startRun('run-b', selectionB);
-        expect(openTeamCredentialProviderBinding).toHaveBeenCalledTimes(2);
+        expect(openTeamCredentialProviderBinding).toHaveBeenCalledTimes(1);
         expect(openTeamCredentialProviderBinding).toHaveBeenLastCalledWith(expect.objectContaining({
             sessionId,
             teamId: 'team-b',
@@ -215,12 +219,13 @@ describe('attached Execution Run Team credential binding (composed runner → da
         const inherited = resolveInherited(true);
         expect(inherited.selectionSource).toBe('inherited');
         const runInherit = await startRun('run-inherit', inherited.teamCredentialModel, PARENT_AGENT_ID);
-        expect(openTeamCredentialProviderBinding).toHaveBeenCalledTimes(3);
+        expect(openTeamCredentialProviderBinding).toHaveBeenCalledTimes(2);
         expect(openTeamCredentialProviderBinding).toHaveBeenLastCalledWith(expect.objectContaining({
             sessionId,
             teamId: 'team-a',
             resourceId: 'resource-a',
-            expectedResourceRevision: 3,
+            // The revision the parent really opened, newer than the one the Home had accepted.
+            expectedResourceRevision: 5,
             deliveryMode: 'brokered',
             agentId: PARENT_AGENT_ID,
             agentTargetKey: PARENT_AGENT_TARGET_KEY,

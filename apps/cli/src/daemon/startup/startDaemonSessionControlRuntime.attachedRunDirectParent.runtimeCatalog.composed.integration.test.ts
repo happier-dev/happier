@@ -22,6 +22,7 @@ import {
 
 const testState = vi.hoisted(() => ({
     controlInputs: new Map<number, unknown>(),
+    acceptedTeamCredentialBinding: null as unknown,
     nextControlPort: 44_310,
     readProcessIdentityByPid: vi.fn(),
     sessionInteractionHosts: [] as unknown[],
@@ -69,7 +70,9 @@ vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => 
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
     fetchSessionById: vi.fn(async ({ sessionId }: { sessionId: string }) => ({ id: sessionId, encryptionMode: 'plain' })),
-    fetchSessionByIdCompat: vi.fn(async () => null),
+    // The Home names the Team credential it accepted for the Session.
+    fetchSessionByIdCompat: vi.fn(async ({ sessionId }: { sessionId: string }) => ({ id: sessionId, encryptionMode: 'plain',
+        acceptedTeamCredentialBinding: testState.acceptedTeamCredentialBinding })),
 }));
 vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => ({
     ...await importOriginal<typeof import('@happier-dev/cli-common/firstPartyRuntime')>(),

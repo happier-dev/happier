@@ -13,6 +13,7 @@
  * composes exactly once.
  */
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -80,6 +81,7 @@ export type AttachedRunCompositionTestState = {
     controlInputs: Map<number, unknown>;
     readProcessIdentityByPid: ReturnType<typeof vi.fn>;
     sessionInteractionHosts: unknown[];
+    acceptedTeamCredentialBinding: unknown;
 };
 
 function createSessionHostServiceOwners(): NativeAgentSessionHostServiceOwners {
@@ -271,6 +273,7 @@ export async function composeAttachedRunJourney(params: Readonly<{
         deliveryMode: parentDeliveryMode,
         teamId: 'team-a',
     });
+    testState.acceptedTeamCredentialBinding = parentTeamCredentialBinding;
     const tracked: TrackedSession = {
         trackingKey: legacyPidSessionTrackingKey(process.pid),
         pid: process.pid,
@@ -377,52 +380,61 @@ export async function composeAttachedRunJourney(params: Readonly<{
         processStartTimeMs: runner.processStartTimeMs,
         authorityFilePath,
     })).resolves.toBe(true);
+    // --- Loopback HTTP boundary: runner requests reach the real dispatcher.
+    // The runner's client owns its own dispatcher, so it needs a real listener. ---
+    const daemonRequests: AgentRuntimeDaemonServiceRequestV1[] = [];
+    const loopback = createServer(async (incoming, outgoing) => {
+        const reply = (status: number, body: unknown) =>
+            outgoing.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+        try {
+            if (incoming.url !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) return reply(404, {});
+            const cancellation = new AbortController();
+            outgoing.once('close', () => { if (!outgoing.writableEnded) cancellation.abort(); });
+            const chunks: Buffer[] = [];
+            for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+            const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            if (incoming.headers['x-happier-daemon-token'] !== authority.document.capability
+                || request.context.token !== authority.document.capability) {
+                return reply(403, { ok: false, error: { code: 'agent_runtime_daemon_service_forbidden', message: 'forbidden' } });
+            }
+            daemonRequests.push(request);
+            const response = await daemonServices.dispatch(request, {
+                sessionId,
+                runner: authority.document.runner,
+                retainedAgent: authority.document.retainedAgent,
+                invocationContext: tracked.runnerAgentInvocationContext!,
+                trackedSession: tracked,
+                isCurrent: async () => trackedSessionsByKey.get(tracked.trackingKey) === tracked,
+                signal: cancellation.signal,
+            });
+            return reply(200, response);
+        } catch {
+            return reply(500, {});
+        }
+    });
+    await new Promise<void>((resolve, reject) => {
+        loopback.once('error', reject);
+        loopback.listen(0, '127.0.0.1', resolve);
+    });
+    cleanups.push(async () => {
+        loopback.closeAllConnections();
+        await new Promise<void>(resolve => loopback.close(() => resolve()));
+    });
+    const loopbackAddress = loopback.address();
+    if (!loopbackAddress || typeof loopbackAddress === 'string') throw new Error('Expected the daemon loopback listener');
     const authority = await refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority({
         happyHomeDir,
         publicReleaseRing: 'stable',
-        httpPort: daemon.controlPort,
+        httpPort: loopbackAddress.port,
         sessionId,
         tracked,
         resolveCurrentRetainedAgent: () => retainedAgent,
         readProcessIdentityByPidFn: testState.readProcessIdentityByPid,
     });
 
-    // --- Loopback HTTP boundary: runner requests reach the real dispatcher. ---
-    const daemonRequests: AgentRuntimeDaemonServiceRequestV1[] = [];
-    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-        const url = new URL(input instanceof Request ? input.url : input.toString());
-        if (url.pathname !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) {
-            return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
-        }
-        const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(
-            JSON.parse(String(init?.body ?? 'null')) as unknown,
-        );
-        const suppliedCapability = new Headers(init?.headers).get('x-happier-daemon-token');
-        if (
-            Number(url.port) !== authority.document.httpPort
-            || suppliedCapability !== authority.document.capability
-            || request.context.token !== authority.document.capability
-        ) {
-            return new Response(JSON.stringify({
-                ok: false,
-                error: { code: 'agent_runtime_daemon_service_forbidden', message: 'forbidden' },
-            }), { status: 403, headers: { 'content-type': 'application/json' } });
-        }
-        daemonRequests.push(request);
-        const response = await daemonServices.dispatch(request, {
-            sessionId,
-            runner: authority.document.runner,
-            retainedAgent: authority.document.retainedAgent,
-            invocationContext: tracked.runnerAgentInvocationContext!,
-            trackedSession: tracked,
-            isCurrent: async () => trackedSessionsByKey.get(tracked.trackingKey) === tracked,
-            signal: init?.signal ?? undefined,
-        });
-        return new Response(JSON.stringify(response), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-        });
-    }));
+    // No other HTTP leaves this fixture.
+    vi.stubGlobal('fetch', vi.fn(async () =>
+        new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })));
 
     // --- The runner: its Agent source and the parent Session's native runtime. ---
     const source = await createRunnerAgentSessionRuntimeSource({
