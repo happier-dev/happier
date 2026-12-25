@@ -1584,7 +1584,7 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Artifac
         if (!row) return { artifactId, read: { ok: false, error: 'artifact_not_found' }, census: null };
         const access = captured.accessByArtifact.get(artifactId);
         if (!access) return { artifactId, read: artifactWithheld(row, input.actorAccountId), census: null };
-        const header = projectArtifactHeaderForRecipient(row, input.actorAccountId, access, accounts.get(input.actorAccountId)?.readiness, row.currentRecipient);
+        const header = projectArtifactAdmittedHeader(row, input.actorAccountId, accounts.get(input.actorAccountId)?.readiness, access);
         const publicAudience = projectArtifactPublicAudience(captured.publications.get(artifactId) ?? null, row.signedInLink !== null);
         const unavailable = (failure: ArtifactReadFailure): ArtifactBatchReadItem<ArtifactInventoryItemForCaller> => {
             // A recipient whose key hasn't arrived learns that, instead of a failed read. An owner's failure is their own recovery.
@@ -1595,10 +1595,8 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Artifac
             return { artifactId, read: failure, census: null };
         };
         if (!header.ok) return unavailable(header);
-        const artifact = { ...header.artifact,
-            sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(artifactGrantContributionFacts(row), input.actorAccountId) };
-        const content = input.projection === 'headers' ? projectArtifactRevisionMetadata(artifact, row)
-            : projectArtifactBody(artifact, row);
+        const content = input.projection === 'headers' ? projectArtifactRevisionMetadata(header.artifact, row)
+            : projectArtifactBody(header.artifact, row);
         if (!content.ok) return unavailable(content);
         const audience = captured.audienceProjectionIds.has(row.id)
             ? projectArtifactReadAudienceV1(access.level, captured.ownerAudienceByArtifact.get(artifactId), publicAudience)

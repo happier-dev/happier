@@ -1824,6 +1824,66 @@ describe("Artifact document grants (real SQLite)", () => {
         });
     });
 
+    it("returns the caller's own encrypted Workflow save in the full batch read", async () => {
+        const owner = await artifactRecipient();
+        const reader = await artifactRecipient();
+        const artifactId = crypto.randomUUID();
+        const contentKey = tweetnacl.randomBytes(32);
+        const privateKey = tweetnacl.randomBytes(32);
+        const provenanceKey = (await owner.seal(privateKey)).encryptedDataKey;
+        const bodyVersion = 8;
+        const privateMetadata = ArtifactPrivateRevisionMetadataV1Schema.parse({
+            v: 1, artifactId, bodyVersion, provenance: { savedBy: { kind: 'person', accountId: owner.id } },
+        });
+        await db.artifact.create({ data: {
+            id: artifactId, accountId: owner.id,
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: 'workflow-definition.v1' }),
+            header: new Uint8Array(await sealSessionDataKeyBundleV0({ title: "ENC A" }, contentKey)),
+            body: new Uint8Array(await sealSessionDataKeyBundleV0({ prompt: "Before" }, contentKey)),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'self', dataKey: contentKey,
+                contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes }),
+            provenanceDataEncryptionKey: privacyKit.decodeBase64(provenanceKey),
+            headerVersion: 1, bodyVersion: bodyVersion - 1,
+        } });
+        await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
+            const url = `/v1/artifacts/${artifactId}`;
+            const headers = { "x-test-user-id": owner.id, ...protocolHeaders };
+            const provenance = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(privateMetadata, privateKey));
+            const save = await app.inject({ method: "POST", url, headers, payload: {
+                body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ prompt: "After" }, contentKey)),
+                expectedBodyVersion: bodyVersion - 1, provenance,
+            } });
+            expect(save.statusCode, save.body).toBe(200);
+            expect(save.json()).toMatchObject({ success: true, bodyVersion });
+
+            const readBatch = async (accountId: string) => {
+                const response = await app.inject({ method: "POST", url: "/v1/artifacts/read",
+                    headers: { "x-test-user-id": accountId, ...protocolHeaders }, payload: { artifactIds: [artifactId] } });
+                expect(response.statusCode, response.body).toBe(200);
+                const [item] = ArtifactReadBatchResponseV1Schema.parse(response.json()).items;
+                if (!item?.ok) throw new Error(`Workflow not readable: ${item?.error}`);
+                return item.artifact;
+            };
+            const single = await app.inject({ method: "GET", url, headers });
+            expect(single.statusCode, single.body).toBe(200);
+            expect(ArtifactHttpReadV1Schema.parse(single.json())).toMatchObject({ bodyVersion, provenance, bodyWrittenBy: owner.id });
+
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: reader.id,
+                accessLevel: 'view', createdByAccountId: owner.id } });
+            const envelope = await reader.seal(contentKey);
+            await db.artifactKeyEnvelope.create({ data: { artifactId, recipientAccountId: reader.id,
+                encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+                recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
+            const other = await readBatch(reader.id);
+            expect(other.bodyVersion).toBe(bodyVersion);
+            expect(other.bodyWrittenBy).toBeUndefined();
+            const own = await readBatch(owner.id);
+            expect(own.bodyVersion).toBe(bodyVersion);
+            expect(own.provenance === provenance).toBe(true);
+            expect(own.bodyWrittenBy).toBe(owner.id);
+        });
+    });
+
     it("names no writer for an earlier version, whoever wrote the current one", async () => {
         const owner = await plainAccount();
         const artifact = await plainArtifact(owner.id);
