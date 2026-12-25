@@ -7,7 +7,7 @@ function createDeps() {
   return createCliApprovalActionDeps({}, {
     approvalsStore: null, managedMachineReferences: async () => { throw new Error('unexpected_machine_reference_read'); },
     normalizeStringValue: value => typeof value === 'string' ? value : null,
-    pluginInstallApprovalChangeServices: {}, readRecord: () => ({}),
+    pluginInstallApprovalChangeServices: {}, readPackageScriptName: async () => null, readRecord: () => ({}),
     resolvePluginInstallWorkspaceRoot: async () => undefined,
     resolvePluginInstallRegistry: async () => ({ ok: true, registry: null }),
   });
@@ -56,7 +56,7 @@ describe('Session creation approval preview', () => {
     } }, {
       approvalsStore: null, managedMachineReferences: async () => { throw new Error('unexpected_machine_reference_read'); },
       normalizeStringValue: value => typeof value === 'string' ? value : null,
-      pluginInstallApprovalChangeServices: {}, readRecord: () => ({}),
+      pluginInstallApprovalChangeServices: {}, readPackageScriptName: async () => null, readRecord: () => ({}),
       resolvePluginInstallWorkspaceRoot: async () => undefined,
       resolvePluginInstallRegistry: async () => ({ ok: true, registry: null }),
     });

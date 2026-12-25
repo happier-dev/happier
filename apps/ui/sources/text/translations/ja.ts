@@ -18132,6 +18132,7 @@ settingsSession: {
       projectRequesterCredentialsUnavailable: "プロジェクトのリクエスト元の認証情報が利用できなくなりました。プロジェクトを開き直して、もう一度お試しください。",
       projectWorkspaceChanged: "このプロジェクトのワークスペースが変更されました。ターミナルを起動する前に、プロジェクトを開き直してください。",
       projectWorkspaceUnavailable: "このプロジェクトのワークスペースは、選択したマシンで利用できなくなりました。",
+      projectScriptMissing: "このスクリプトは、プロジェクトの package.json にもうありません。",
       projectSetupConsentRequired: "ターミナルを起動する前に、このプロジェクトのセットアップを確認して承認してください。",
       projectSetupEffectChanged: "このプロジェクトのセットアップが変更されました。ターミナルを起動する前に、もう一度確認してください。",
     },

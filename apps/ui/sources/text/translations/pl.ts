@@ -17672,6 +17672,7 @@ settingsSession: {
       projectRequesterCredentialsUnavailable: "Dane uwierzytelniające osoby otwierającej projekt nie są już dostępne. Otwórz projekt ponownie i spróbuj jeszcze raz.",
       projectWorkspaceChanged: "Obszar roboczy tego projektu się zmienił. Otwórz projekt ponownie przed uruchomieniem terminala.",
       projectWorkspaceUnavailable: "Obszar roboczy tego projektu nie jest już dostępny na wybranej maszynie.",
+      projectScriptMissing: "Tego skryptu nie ma już w pliku package.json projektu.",
       projectSetupConsentRequired: "Przejrzyj i zatwierdź konfigurację tego projektu przed uruchomieniem terminala.",
       projectSetupEffectChanged: "Konfiguracja tego projektu się zmieniła. Przejrzyj ją ponownie przed uruchomieniem terminala.",
     },

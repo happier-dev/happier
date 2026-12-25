@@ -10,7 +10,7 @@ import type { DaemonPersonTerminalPresentationV1, DaemonTerminalError, DaemonTer
 import { presentMachineAuthorityV1, type MachineDaemonRightsV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { normalizeWorkspaceRootPathV1, projectWorkspaceRefV1, resolveWorkspaceRefV1, workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { StoredCredentials } from '@/persistence';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { requireAgentIsolationMaterialNativeIdentity, type AgentLaunchOperationMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
@@ -23,7 +23,9 @@ import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
 import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import { expandHomeDirPath, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
-import { resolveLocalServiceRunTargetScriptName } from '@/daemon/local/services/launch/runTargets';
+import { findDeclaredPackageScript } from '@/daemon/local/services/launch/runTargets';
+import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provenance';
+import { readNativePackage } from '@/workspaces/projectSetup/nativePackageScripts';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { projectRuntimeAccountRowsInput, readProjectAccountRows, type ProjectRuntimeAccountAccess } from '@/workspaces/projectAccountRows';
 import { readAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
@@ -838,21 +840,21 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
         selection: { kinds: ['workspace-ref'], serverId: selectedHomeServerId },
       }));
       if (context.signal.aborted) return refused('machine_admission_changed');
-      // Directory selects only an exact accepted checkout. Its stored Project anchor,
-      // never an inferred enclosing root, supplies preparation/trust association.
+      // The offered declaration names an exact accepted checkout and its script. That checkout's stored Project
+      // anchor, never an inferred enclosing root, supplies preparation/trust association.
       const homeServerId = await resolveServerProfileHomeIdentityId(runtime.serverId) ?? runtime.serverId;
-      const accepted = resolveWorkspaceRefV1(rows.workspaceRefs, { serverId: runtime.serverId, machineId: runtime.machineId, rootPath: cwd },
-        { normalizeServerId: id => id === runtime.serverId ? homeServerId : id });
-      if (accepted.kind !== 'resolved' || !accepted.ref.projectKey) return refused('project_workspace_unavailable');
-      const scriptName = await readRequesterCheckout({ runtime, requesterIdentity, context, workspace: accepted.ref,
-        read: () => resolveLocalServiceRunTargetScriptName({ cwd: accepted.ref.rootPath, runTargetId }) });
+      const workspaces = rows.workspaceRefs.filter((ref): ref is MachineWorkspaceRefV1 => !isManagedWorkspaceRefV2(ref)
+        && (ref.serverId === homeServerId || ref.serverId === runtime.serverId) && ref.machineId === runtime.machineId && ref.projectKey !== undefined
+        && isWorkspacePathWithin(ref.rootPath, cwd));
+      if (!workspaces.length) return refused('project_workspace_unavailable');
+      const script = findDeclaredPackageScript({ cwd, runTargetId, workspaces });
+      const stillDeclared = script && await readRequesterCheckout({ runtime, requesterIdentity, context, workspace: script.workspace,
+        read: async () => Boolean((await readNativePackage(cwd))?.scripts[script.source.target]) });
       if (context.signal.aborted) return refused('machine_admission_changed');
-      if (!scriptName) return refused('native_target_missing');
+      if (!stillDeclared) return refused('native_target_missing');
       // The receiving producer must borrow the incumbent PTY, including its rings and holds.
       if (runtime.terminalSessions !== getSessionManager()) return refused('project_terminal_owner_mismatch');
-      const scriptInput = { workspace: workspaceAddressFromRefV1(accepted.ref), selection: { kind: 'native' as const, source: {
-        kind: 'native' as const, tool: 'package_script' as const, file: 'package.json', target: scriptName,
-      } } };
+      const scriptInput = { workspace: workspaceAddressFromRefV1(script.workspace), selection: { kind: 'native' as const, source: script.source } };
       const result = reviewedChild
         ? await reviewedChild.invoke({ ...MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1, input: scriptInput })
         : await dispatchProjectAction(runtime, context, 'projects.script.run', scriptInput);

@@ -51,6 +51,24 @@ describe('terminal error copy', () => {
         });
     });
 
+    it.each([
+        ['native_target_missing', 'terminalEmbedded.errors.projectScriptMissing'],
+        ['project_script_effect_changed', 'approvals.staleFailure'],
+        ['project_script_pending', 'notifications.activity.permissionFallbackBody'],
+        ['approvals_not_supported', 'notifications.activity.permissionFallbackBody'],
+        ['target_mismatch', 'projects.open.targetMismatch'],
+        ['machine_admission_required', 'projects.open.accessUnconfirmed'],
+        ['machine_admission_changed', 'projects.open.accessUnconfirmed'],
+        ['project_finite_execution_unavailable', 'machines.terminals.unavailable'],
+        ['project_preparation_unavailable', 'machines.terminals.unavailable'],
+        ['project_terminal_owner_mismatch', 'machines.terminals.unavailable'],
+        ['project_terminal_unavailable', 'machines.terminals.unavailable'],
+    ] as const)('says why a package script did not start for %s instead of naming an invalid request', (error, bodyKey) => {
+        const failure = { ok: false as const, errorCode: 'terminal_invalid_request', error };
+        expect(resolveTerminalErrorCopy(resolveTerminalAdmissionErrorCode(failure))).toEqual({ bodyKey });
+        expect(resolveTerminalFailureMessage(failure)).toBe(t(bodyKey));
+    });
+
     it('keeps the admitted envelope code when its detail is not a known user-facing cause', () => {
         expect(resolveTerminalAdmissionErrorCode({
             errorCode: 'terminal_invalid_request',

@@ -17721,6 +17721,7 @@ settingsSession: {
       projectRequesterCredentialsUnavailable: "Les identifiants du demandeur du projet ne sont plus disponibles. Rouvre le projet et réessaie.",
       projectWorkspaceChanged: "L’espace de travail de ce projet a changé. Rouvre le projet avant de démarrer un terminal.",
       projectWorkspaceUnavailable: "L’espace de travail de ce projet n’est plus disponible sur la machine sélectionnée.",
+      projectScriptMissing: "Ce script n’est plus dans le package.json du projet.",
       projectSetupConsentRequired: "Relis et approuve la configuration de ce projet avant de démarrer un terminal.",
       projectSetupEffectChanged: "La configuration de ce projet a changé. Relis-la avant de démarrer un terminal.",
     },

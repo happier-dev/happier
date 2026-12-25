@@ -2,7 +2,10 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { CliActionDepsParams } from '../cliActionDeps/types';
 import type { logger } from '@/ui/logger';
 import { ManagedDeleteInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
+import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readAdmittedRequesterAccessClassV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectRequesterSessionCredentialDisclosure } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -20,11 +23,13 @@ export function createCliApprovalActionDeps(
   params: Pick<CliActionDepsParams, 'happyHomeDir'> & Readonly<{
     requesterSessionBootstrap?: Pick<NonNullable<CliActionDepsParams['requesterSessionBootstrap']>, 'attribution' | 'isCurrent'>;
   }>,
-  { approvalsStore, managedMachineReferences, normalizeStringValue, pluginInstallApprovalChangeServices, readRecord, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry }: Readonly<{
+  { approvalsStore, managedMachineReferences, normalizeStringValue, pluginInstallApprovalChangeServices, readPackageScriptName, readRecord, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry }: Readonly<{
     approvalsStore: ReturnType<typeof createCliApprovalsArtifactStore> | null;
     managedMachineReferences: NonNullable<ActionExecutorDeps["managedMachineReferences"]>;
     normalizeStringValue: (value: unknown) => string | null;
     pluginInstallApprovalChangeServices: CliPluginAdministrationActionDeps["pluginInstallApprovalChangeServices"];
+    /** The name behind the script id in this terminal request; null when it can't be read. */
+    readPackageScriptName: (input: unknown, context: ActionExecutorContext) => Promise<string | null>;
     readRecord: (value: unknown) => Record<string, unknown>;
     resolvePluginInstallWorkspaceRoot: CliPluginAdministrationActionDeps["resolvePluginInstallWorkspaceRoot"];
     resolvePluginInstallRegistry: CliPluginAdministrationActionDeps["resolvePluginInstallRegistry"];
@@ -42,6 +47,11 @@ buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machine
         const references = machineReferences ?? await managedMachineReferences({ input: ManagedDeleteInputV1Schema.parse(input),
           context, signal: context.signal });
         return { ...defaultPreview, machineReferences: references };
+      }
+      if (isMachineTerminalOpenOrRestartActionIdV1(actionId) && readRecord(readRecord(input).launch).kind === 'package_script') {
+        const packageScript = await readPackageScriptName(input, context);
+        return packageScript ? { ...defaultPreview, packageScript,
+          summary: buildApprovalPreviewSummary(getActionSpec(actionId), input, { packageScript }) } : defaultPreview;
       }
       // A foreign requester's Machine-owned spawn names the custodian and class Home already admitted in the
       // signed binding; no requester Account carrier is needed and the daemon decides neither fact.

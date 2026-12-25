@@ -136,7 +136,7 @@ describe('executePluginDevLoopAction', () => {
       approvalsStore: null,
       managedMachineReferences: async () => { throw new Error('Unexpected Machine lookup'); },
       normalizeStringValue: value => typeof value === 'string' ? value : null,
-      pluginInstallApprovalChangeServices: {},
+      pluginInstallApprovalChangeServices: {}, readPackageScriptName: async () => null,
       readRecord: value => value && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown> : {},
       resolvePluginInstallWorkspaceRoot: async () => undefined,

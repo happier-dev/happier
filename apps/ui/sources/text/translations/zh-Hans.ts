@@ -17363,6 +17363,7 @@ settingsSession: {
       projectRequesterCredentialsUnavailable: "项目请求方的凭据已不可用。请重新打开项目后重试。",
       projectWorkspaceChanged: "此项目的工作区已更改。请在启动终端前重新打开项目。",
       projectWorkspaceUnavailable: "此项目的工作区在所选机器上已不可用。",
+      projectScriptMissing: "此脚本已不在项目的 package.json 中。",
       projectSetupConsentRequired: "请在启动终端前检查并批准此项目的设置。",
       projectSetupEffectChanged: "此项目的设置已更改。请在启动终端前重新检查。",
     },

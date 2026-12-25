@@ -20065,6 +20065,7 @@ const enTerminalEmbedded = {
       'This Project workspace changed. Reopen the Project before starting a terminal.',
     projectWorkspaceUnavailable:
       'This Project workspace is no longer available on the selected machine.',
+    projectScriptMissing: "This script is no longer in the Project’s package.json.",
     projectSetupConsentRequired:
       'Review and approve this Project\u2019s setup before starting a terminal.',
     projectSetupEffectChanged:

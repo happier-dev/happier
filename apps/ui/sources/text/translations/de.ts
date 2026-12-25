@@ -17920,6 +17920,7 @@ settingsSession: {
             projectRequesterCredentialsUnavailable: "Die Zugangsdaten für die Projektanfrage sind nicht mehr verfügbar. Öffne das Projekt erneut und versuche es noch einmal.",
             projectWorkspaceChanged: "Dieser Projektarbeitsbereich hat sich geändert. Öffne das Projekt erneut, bevor du ein Terminal startest.",
             projectWorkspaceUnavailable: "Dieser Projektarbeitsbereich ist auf dem gewählten Rechner nicht mehr verfügbar.",
+            projectScriptMissing: "Dieses Skript steht nicht mehr in der package.json des Projekts.",
             projectSetupConsentRequired: "Prüfe und genehmige die Einrichtung dieses Projekts, bevor du ein Terminal startest.",
             projectSetupEffectChanged: "Die Einrichtung dieses Projekts hat sich geändert. Prüfe sie erneut, bevor du ein Terminal startest.",
             missingMachineTarget: 'Dieser Session fehlt ein Zielrechner.',

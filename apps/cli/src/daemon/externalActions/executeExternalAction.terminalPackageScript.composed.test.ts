@@ -4,6 +4,7 @@ import { PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/proj
 import { MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { afterEach, expect, it, vi } from 'vitest';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { discoverLocalServiceRunTargets } from '@/daemon/local/services/launch/runTargets';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { acceptedProjectSetupPath, createHarness, resetFilesystemApprovalSocketBoundary } from './executeExternalAction.filesystemApprovals.testkit';
 
@@ -15,6 +16,13 @@ afterEach(() => {
 });
 
 const terminalOpen = 'machines.terminal.open';
+
+/** The app's menu sends the id the launcher offers for an accepted Project, not the package's name. */
+async function offeredDevScript(h: Awaited<ReturnType<typeof createHarness>>): Promise<string> {
+  const { targets: [offered] } = await discoverLocalServiceRunTargets({ roots: [h.rootPath], acceptedWorkspaceRefs: [{ ...h.ref, rootPath: h.rootPath }] });
+  if (!offered || !('packageScript' in offered)) throw new Error('The launcher offers no package script');
+  return offered.id;
+}
 
 async function finishSetupBeforeTerminal<T>(h: Awaited<ReturnType<typeof createHarness>>, opening: Promise<T>): Promise<T> {
   const setup = await Promise.race([h.waitForSpawn(0), opening.then(() => null)]);
@@ -29,7 +37,7 @@ it('runs the reviewed package script under the terminal open approval, with no s
   try {
     await writeFile(join(h.rootPath, 'package.json'), JSON.stringify({ name: 'pkg', scripts: { dev: 'vite' } }));
     expect(await h.runOriginalCli({ serverId: 'srv_n2', machineId: 'machine', terminalKey: 'pkg-dev', cwd: h.rootPath,
-      launch: { kind: 'package_script', runTargetId: 'pkg:dev' } }, terminalOpen))
+      launch: { kind: 'package_script', runTargetId: await offeredDevScript(h) } }, terminalOpen))
       .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(h.spawned).toHaveLength(0);
     const approvalNetworkStart = h.networkPaths.length;
@@ -48,7 +56,7 @@ it('runs a package script at the press in the app, without a question or a waiti
   try {
     await writeFile(join(h.rootPath, 'package.json'), JSON.stringify({ name: 'pkg', scripts: { dev: 'vite' } }));
     const opened = await finishSetupBeforeTerminal(h, h.run({ serverId: 'srv_n2', machineId: 'machine', terminalKey: 'pkg-dev-press',
-      cwd: h.rootPath, launch: { kind: 'package_script', runTargetId: 'pkg:dev' } }, 'ui', false, 'present_user'));
+      cwd: h.rootPath, launch: { kind: 'package_script', runTargetId: await offeredDevScript(h) } }, 'ui', false, 'present_user'));
     expect(opened, JSON.stringify({ opened, outcomes: h.rpcOutcomes })).toMatchObject({ ok: true, result: { terminalId: expect.any(String) } });
     expect(h.hasApproval()).toBe(false);
     expect(h.spawned).toHaveLength(2);
@@ -62,7 +70,7 @@ it('asks a person who wants to be asked first once, in place, and names the scri
   try {
     await writeFile(join(h.rootPath, 'package.json'), JSON.stringify({ name: 'pkg', scripts: { dev: 'vite' } }));
     const input = { serverId: 'srv_n2', machineId: 'machine', terminalKey: 'pkg-dev-ui', cwd: h.rootPath,
-      launch: { kind: 'package_script', runTargetId: 'pkg:dev' } };
+      launch: { kind: 'package_script', runTargetId: await offeredDevScript(h) } };
     // The app's one in-place review names the script child; nothing runs before it.
     const review = await h.run(input, 'ui', false, 'present_user');
     expect(review).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required', details: { review: { preview: {
@@ -88,7 +96,7 @@ it('runs an Allowed package-script terminal from an external MCP agent with no p
     await writeFile(join(h.rootPath, 'package.json'), JSON.stringify({ name: 'pkg', scripts: { dev: 'vite' } }));
     const opened = await finishSetupBeforeTerminal(h,
       h.runSavedProfileMcp({ serverId: 'srv_n2', machineId: 'machine', terminalKey: 'pkg-dev-allowed',
-        cwd: h.rootPath, launch: { kind: 'package_script', runTargetId: 'pkg:dev' } }, terminalOpen, true));
+        cwd: h.rootPath, launch: { kind: 'package_script', runTargetId: await offeredDevScript(h) } }, terminalOpen, true));
     expect(opened, JSON.stringify({ opened, outcomes: h.rpcOutcomes })).toMatchObject({ terminalId: expect.any(String) });
     expect(h.hasApproval()).toBe(false);
     expect(h.spawned).toHaveLength(2);
@@ -107,8 +115,12 @@ it('asks once before an external MCP agent runs a script it is not Allowed to ru
   try {
     await writeFile(join(h.rootPath, 'package.json'), JSON.stringify({ name: 'pkg', scripts: { dev: 'vite' } }));
     const waiting = await h.runSavedProfileMcp({ serverId: 'srv_n2', machineId: 'machine', terminalKey: 'pkg-dev-asked',
-      cwd: h.rootPath, launch: { kind: 'package_script', runTargetId: 'pkg:dev' } }, terminalOpen, true);
+      cwd: h.rootPath, launch: { kind: 'package_script', runTargetId: await offeredDevScript(h) } }, terminalOpen, true);
     expect(waiting, JSON.stringify({ waiting, outcomes: h.rpcOutcomes })).toMatchObject({ kind: 'approval_request_created', actionId: terminalOpen });
     expect(h.spawned).toHaveLength(0);
+    // The person reads the script by its name; the request itself carries only its id.
+    const question = await h.approval();
+    expect(question.summary).toContain('and run the package script “dev”.');
+    expect(question.preview).toMatchObject({ packageScript: 'dev' });
   } finally { await h.close(); }
 });

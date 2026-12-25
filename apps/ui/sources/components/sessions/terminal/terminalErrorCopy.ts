@@ -29,6 +29,17 @@ const COPY_BY_ERROR_CODE: Record<string, TerminalErrorCopy> = {
     project_workspace_unavailable: { bodyKey: 'terminalEmbedded.errors.projectWorkspaceUnavailable' },
     project_setup_consent_required: { bodyKey: 'terminalEmbedded.errors.projectSetupConsentRequired' },
     project_setup_effect_changed: { bodyKey: 'terminalEmbedded.errors.projectSetupEffectChanged' },
+    native_target_missing: { bodyKey: 'terminalEmbedded.errors.projectScriptMissing' },
+    project_script_effect_changed: { bodyKey: 'approvals.staleFailure' },
+    project_script_pending: { bodyKey: 'notifications.activity.permissionFallbackBody' },
+    approvals_not_supported: { bodyKey: 'notifications.activity.permissionFallbackBody' },
+    target_mismatch: { bodyKey: 'projects.open.targetMismatch' },
+    machine_admission_required: { bodyKey: 'projects.open.accessUnconfirmed' },
+    machine_admission_changed: { bodyKey: 'projects.open.accessUnconfirmed' },
+    project_finite_execution_unavailable: { bodyKey: 'machines.terminals.unavailable' },
+    project_preparation_unavailable: { bodyKey: 'machines.terminals.unavailable' },
+    project_terminal_owner_mismatch: { bodyKey: 'machines.terminals.unavailable' },
+    project_terminal_unavailable: { bodyKey: 'machines.terminals.unavailable' },
     terminal_busy: { bodyKey: 'terminalEmbedded.errors.busy' },
 };
 

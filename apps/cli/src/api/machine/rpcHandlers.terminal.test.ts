@@ -28,6 +28,7 @@ import {
   decodeTerminalStreamBytesFrame,
   type TerminalStreamBytesFrame,
 } from '@happier-dev/protocol';
+import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
@@ -2074,31 +2075,25 @@ describe('registerMachineTerminalRpcHandlers', () => {
       } });
     if ('getFiniteTerminalSessions' in registration) sessionManager = registration.getFiniteTerminalSessions();
     const automationIngress = { ...ingress, callerAuthority: 'account_automation' as const };
+    // The id the launcher offers for this Project's dev script.
+    const devScriptId = createProjectServiceDeclarationTargetIdV1(workspace,
+      { kind: 'native', source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'dev' } });
     const invoke = (method: string = RPC_METHODS.DAEMON_TERMINAL_ENSURE, cwd = root, context: RpcHandlerContext = automationIngress,
-      runTargetId = 'web; echo untrusted:dev') => handlers.get(method)!({
+      runTargetId = devScriptId) => handlers.get(method)!({
       terminalKey: 'mounted', cwd, launch: { kind: 'package_script', runTargetId },
     }, context);
-    return { root, ingress, invoke, handlers, provider, sessionManager, operationRuntime, runtime, admissionDrain, get, post, retire: () => { current.machineAdmission = false; },
+    return { root, devScriptId, ingress, invoke, handlers, provider, sessionManager, operationRuntime, runtime, admissionDrain, get, post, retire: () => { current.machineAdmission = false; },
       dispose: async () => { await registration.dispose(); vi.restoreAllMocks(); await rm(root, { recursive: true, force: true }); } };
   }
 
-  it.each(['base', 'scoped'] as const)('mounts accepted finite work with a %s package identity after drain closes and retains bytes after nonzero exit', async identity => {
+  it('mounts accepted finite work after drain closes and retains bytes after nonzero exit', async () => {
     const h = await finiteHarness({ waived: true, acceptedRootTrailingSlash: true });
-    const sibling = identity === 'scoped' ? await realpath(await mkdtemp(join(tmpdir(), 'happier-package-identity-'))) : undefined;
     const unsubscribe = h.operationRuntime.store.subscribe(() => {
       const progress = h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')?.progress;
       if (progress?.kind === 'phase' && progress.phase === 'preparing') h.admissionDrain.beginUnusedStopDrain();
     });
     try {
-      let runTargetId = 'web; echo untrusted:dev';
-      if (sibling) {
-        await writeFile(join(sibling, 'package.json'), JSON.stringify({ name: 'web; echo untrusted', scripts: { dev: 'vite' } }));
-        const target = ((await discoverLocalServiceRunTargets({ roots: [h.root, sibling] })).targets).find(candidate => candidate.cwd === h.root);
-        if (!target) throw new Error('Accepted package target missing');
-        expect(target.id).not.toBe(runTargetId);
-        runTargetId = target.id;
-      }
-      const ensured = await h.invoke(undefined, undefined, undefined, runTargetId);
+      const ensured = await h.invoke();
       expect(ensured).toMatchObject({ ok: true, terminalId: expect.any(String), reused: false });
       expect(h.admissionDrain.isQuiescing()).toBe(true);
       expect(h.provider.spawned).toHaveLength(1);
@@ -2121,7 +2116,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
       if (!read.ok) throw new Error(read.code);
       const bytes = read.frames.filter((frame): frame is TerminalStreamBytesFrame => frame.t === 'bytes');
       expect(Buffer.concat(bytes.map(frame => Buffer.from(decodeTerminalStreamBytesFrame(frame)))).toString('utf8')).toBe('finite output');
-    } finally { unsubscribe(); await h.dispose(); if (sibling) await rm(sibling, { recursive: true, force: true }); }
+    } finally { unsubscribe(); await h.dispose(); }
   });
 
   it('lets the requester Session read retained finite and interactive output while refusing foreign custody', async () => {
@@ -2297,17 +2292,46 @@ describe('registerMachineTerminalRpcHandlers', () => {
       h.operationRuntime.runner.cancel({ accountId: 'owner', machineId: 'machine' }, 'operation');
       await expect(pending).resolves.toMatchObject({ ok: false, error: 'cancelled' });
       await mkdir(join(h.root, 'nested'));
-      await expect(h.invoke(RPC_METHODS.DAEMON_TERMINAL_RESTART, join(h.root, 'nested'))).resolves.toMatchObject({ ok: false, error: 'project_workspace_unavailable' });
+      await expect(h.invoke(RPC_METHODS.DAEMON_TERMINAL_RESTART, join(h.root, 'nested'))).resolves.toMatchObject({ ok: false, error: 'native_target_missing' });
       expect(h.provider.spawned).toHaveLength(0);
       await expect(h.invoke(RPC_METHODS.DAEMON_TERMINAL_ENSURE, h.root, { ...h.ingress, machineAdmission: { ...h.ingress.machineAdmission!, actorAccountId: 'teammate' } })).resolves.toMatchObject({ ok: false, error: 'project_requester_credentials_unavailable' });
       h.retire();
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, {
-        terminalKey: 'mounted', cwd: h.root, launch: { kind: 'package_script', runTargetId: 'web; echo untrusted:dev' },
+        terminalKey: 'mounted', cwd: h.root, launch: { kind: 'package_script', runTargetId: h.devScriptId },
       }, { rpcContext: { ...h.ingress, callerAuthority: 'account_automation' } })).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
       expect(h.provider.spawned).toHaveLength(0);
     } finally { await h.dispose(); }
   });
 
+  it.each(['the Project folder', 'a package inside the Project'] as const)('runs the script the launcher offers for %s', async place => {
+    const h = await finiteHarness({ waived: true });
+    try {
+      const cwd = place === 'the Project folder' ? h.root : join(h.root, 'apps', 'web');
+      if (cwd !== h.root) {
+        await mkdir(cwd, { recursive: true });
+        await writeFile(join(cwd, 'package.json'), JSON.stringify({ name: 'site', scripts: { dev: 'echo selected' } }));
+      }
+      // The launcher names an accepted Project's scripts by their declaration, never by package name.
+      const offered = (await discoverLocalServiceRunTargets({ roots: [h.root], acceptedWorkspaceRefs: [{ id: 'accepted', serverId: 'home',
+        machineId: 'machine', rootPath: h.root, createdAtMs: 1, projectKey: 'project' }] })).targets.find(target => target.cwd === cwd);
+      if (!offered) throw new Error('The launcher offers no script here');
+      await expect(h.invoke(undefined, cwd, undefined, offered.id)).resolves.toMatchObject({ ok: true, terminalId: expect.any(String) });
+      expect(h.provider.spawned).toHaveLength(1);
+      expect(h.provider.spawned[0]!.params).toMatchObject({ file: '/managed/yarn', args: ['run', 'dev'], options: { cwd } });
+    } finally { await h.dispose(); }
+  });
+  it('refuses an offered script once its package no longer has it, and one offered for another Project', async () => {
+    const h = await finiteHarness({ waived: true });
+    try {
+      const offeredFor = async (id: string) => (await discoverLocalServiceRunTargets({ roots: [h.root], acceptedWorkspaceRefs: [{ id, serverId: 'home',
+        machineId: 'machine', rootPath: h.root, createdAtMs: 1, projectKey: 'project' }] })).targets[0]!.id;
+      await expect(h.invoke(undefined, undefined, undefined, await offeredFor('another'))).resolves.toMatchObject({ ok: false, error: 'native_target_missing' });
+      const offered = await offeredFor('accepted');
+      await writeFile(join(h.root, 'package.json'), JSON.stringify({ name: 'web; echo untrusted', packageManager: 'yarn@1', scripts: { start: 'echo other' } }));
+      await expect(h.invoke(undefined, undefined, undefined, offered)).resolves.toMatchObject({ ok: false, error: 'native_target_missing' });
+      expect(h.provider.spawned).toHaveLength(0);
+    } finally { await h.dispose(); }
+  });
   it('retains the canonical default invocation approval on raw package-script RPC', async () => {
     const h = await finiteHarness();
     try {
@@ -2318,7 +2342,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
   });
   it('spends an admitted open only on its exact reviewed package script, Machine and requester', async () => {
     const h = await finiteHarness();
-    const runTargetId = 'web; echo untrusted:dev';
+    const runTargetId = h.devScriptId;
     const reviewedPort = (input: Record<string, unknown>) => {
       const execute = vi.fn(async () => ({ ok: false as const, errorCode: 'reviewed_child_spent', error: 'reviewed_child_spent' }));
       const port = createHostReviewedChildPortV1({ actionId: 'machines.terminal.open', input, context: {}, reviewAdmitted: true,
@@ -2336,7 +2360,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
       expect(exact.execute.mock.calls[0]).toMatchObject([{ selection: { kind: 'native', source: { tool: 'package_script', target: 'dev' } } },
         expect.anything(), 'projects.script.run']);
       // Another script, another Machine or another requester never spends the reviewed child.
-      for (const mismatch of [{ ...parent, launch: { kind: 'package_script', runTargetId: 'web; echo untrusted:build' } },
+      for (const mismatch of [{ ...parent, launch: { kind: 'package_script', runTargetId: 'another-script' } },
         { ...parent, machineId: 'other-machine' }]) {
         const refused = reviewedPort(mismatch);
         await expect(h.invoke(undefined, undefined, withPort(refused.port))).resolves.toMatchObject({ ok: false, error: 'target_mismatch' });
@@ -2354,7 +2378,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
     const execute = vi.fn(async () => ({ ok: false as const, errorCode: 'prepared_child_spent', error: 'prepared_child_spent' }));
     const port = createHostReviewedChildPortV1({ actionId: 'machines.terminal.open', context: {},
       input: { serverId: 'home', machineId: 'machine', terminalKey: 'mounted', cwd: h.root,
-        launch: { kind: 'package_script', runTargetId: 'web; echo untrusted:dev' } },
+        launch: { kind: 'package_script', runTargetId: h.devScriptId } },
       plan: { children: [{ ...MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1 }] }, execute });
     try {
       await expect(h.invoke(undefined, undefined, { ...h.ingress, callerAuthority: 'account_automation',
@@ -2379,7 +2403,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
         expect(logged).toMatchObject({ errorCode: 'terminal_invalid_request' });
         return { result, logged };
       };
-      const script = await refusedReason({ launch: { kind: 'package_script', runTargetId: 'web; echo untrusted:missing' } });
+      const script = await refusedReason({ launch: { kind: 'package_script', runTargetId: 'web; echo untrusted:dev' } });
       expect(script.result).toMatchObject({ ok: false, error: 'native_target_missing' });
       expect(script.logged).toMatchObject({ causeCode: 'native_target_missing' });
     } finally { await h.dispose(); }

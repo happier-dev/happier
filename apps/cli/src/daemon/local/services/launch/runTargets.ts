@@ -9,7 +9,7 @@ import type { ProjectEffectiveDefinitionV1 } from '@happier-dev/protocol/workspa
 import { readProjectWorktreePortSlotsV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import { inspectProjectDefinitions, inspectProjectDefinitionFiles, NATIVE_PROJECT_DEFINITION_FILES } from '@/workspaces/projectSetup/nativeDefinitionInspection';
 import { collectNativePackageDirectories, readNativePackage, resolveNativePackageManager, type NativePackageManager } from '@/workspaces/projectSetup/nativePackageScripts';
-import { projectNativeSourceKey, resolveNativePackageScript } from '@/workspaces/projectSetup/projectNativeResolution';
+import { projectNativeSourceKey } from '@/workspaces/projectSetup/projectNativeResolution';
 import { isWorkspacePathWithin, matchWorkspaceAssociation } from '../inventory/provenance';
 
 export type LocalServicePackageManager = NativePackageManager;
@@ -66,6 +66,11 @@ function declarationTarget(workspace: MachineWorkspaceRefV1, selection: ProjectS
         title: selection.kind === 'manifest' ? selection.name : selection.source.target };
 }
 
+function packageScriptSource(rootPath: string, cwd: string, scriptName: string) {
+    return { kind: 'native' as const, tool: 'package_script' as const,
+        file: relative(rootPath, join(cwd, 'package.json')).replaceAll('\\', '/'), target: scriptName };
+}
+
 const SERVER_SCRIPT_PRIORITY = ['dev', 'serve', 'preview', 'start'] as const;
 const RUN_TARGET_ID_MAX_LENGTH = 256;
 const RUN_TARGET_ID_HASH_LENGTH = 12;
@@ -81,38 +86,22 @@ function disambiguatedRunTargetId(baseId: string, cwd: string): string {
 function withStableRunTargetIds(targets: readonly LocalServiceRunTarget[]): readonly LocalServiceRunTarget[] {
     return targets.map(target => ({ ...target, id: disambiguatedRunTargetId(target.id, resolve(target.cwd)) }));
 }
-/** Resolve a launcher selection from the actual package, not its presentation preview.
- * Only the canonical finite script vocabulary is admitted, so the resulting
- * command contains no user-authored shell syntax on POSIX, cmd or PowerShell.
- */
-export async function resolveLocalServiceRunTargetScriptName(input: Readonly<{
+/** The accepted checkout and script an offered target names. Whether the package still has that script is read separately. */
+export function findDeclaredPackageScript<T extends MachineWorkspaceRefV1>(input: Readonly<{
     cwd: string;
     runTargetId: string;
-}>): Promise<string | null> {
-    const packageJson = await readNativePackage(input.cwd);
-    if (!packageJson) return null;
-    const scriptName = SERVER_SCRIPT_PRIORITY.find((name) => {
-        const baseId = `${packageJson.name}:${name}`;
-        return packageJson.scripts[name]
-            && (input.runTargetId === baseId
-                || input.runTargetId === disambiguatedRunTargetId(baseId, resolve(input.cwd))
-                // Retained pre-FX224 selections hashed their original path spelling.
-                || input.runTargetId === disambiguatedRunTargetId(baseId, input.cwd));
-    });
-    return scriptName ?? null;
+    workspaces: readonly T[];
+}>): Readonly<{ workspace: T; source: ReturnType<typeof packageScriptSource> }> | null {
+    for (const workspace of input.workspaces) {
+        if (!isWorkspacePathWithin(workspace.rootPath, input.cwd)) continue;
+        for (const scriptName of SERVER_SCRIPT_PRIORITY) {
+            const source = packageScriptSource(workspace.rootPath, input.cwd, scriptName);
+            if (declarationTarget(workspace, { kind: 'native', source }).id === input.runTargetId) return { workspace, source };
+        }
+    }
+    return null;
 }
 
-export async function resolveLocalServiceRunTargetCommand(input: Readonly<{
-    cwd: string;
-    runTargetId: string;
-}>): Promise<string | null> {
-    const scriptName = await resolveLocalServiceRunTargetScriptName(input);
-    if (!scriptName) return null;
-    // Workspace packages inherit the root's declaration or lockfile. Read ancestors
-    // without discovering or executing other packages.
-    const selected = await resolveNativePackageScript({ root: input.cwd, file: 'package.json', target: scriptName, inheritAncestors: true });
-    return selected.kind === 'selected' ? `${selected.packageManager.manager} run ${scriptName}` : null;
-}
 /** Launcher targets address a Machine checkout; the daemon's accepted census holds only Machine refs. */
 export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[]; acceptedWorkspaceRefs: readonly MachineWorkspaceRefV1[] }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery>;
 export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[] }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery<LocalServiceRunTarget>>;
@@ -203,8 +192,7 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
             Object.hasOwn(manifestServices, source.target) || declaredSources.has(projectNativeSourceKey(workspace.rootPath, source));
         for (const { target } of packageTargets.filter(target => target.workspace?.id === workspace.id)) {
             const packageManager = packageManagers.get(target.cwd)!;
-            const selected = declarationTarget(workspace, { kind: 'native', source: { kind: 'native', tool: 'package_script',
-                file: relative(workspace.rootPath, join(target.cwd, 'package.json')).replaceAll('\\', '/'), target: target.scriptName } });
+            const selected = declarationTarget(workspace, { kind: 'native', source: packageScriptSource(workspace.rootPath, target.cwd, target.scriptName) });
             if (selected.declaration.selection.kind === 'native' && isDeclared(selected.declaration.selection.source)) continue;
             declarations.push({ ...selected, cwd: target.cwd, title: `${target.packageName}:${target.scriptName}`,
                 packageScript: { packageName: target.packageName, packageManager, scriptName: target.scriptName } });

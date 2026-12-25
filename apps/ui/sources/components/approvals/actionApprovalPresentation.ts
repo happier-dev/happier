@@ -27,7 +27,7 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/man
 import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describeManagedAcquireApprovalLine } from '@/components/settings/machines/managed/managedProvisionerKind';
-import { describeApprovalActionFields, readScmApprovalRepository, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation, readTeamMemberSeatApproval,
+import { describeApprovalActionFields, readPackageScriptApprovalName, readScmApprovalRepository, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation, readTeamMemberSeatApproval,
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
@@ -495,6 +495,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const titleSource = serviceShare?.title ?? botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? providerSwitchTitle ?? readUsageRecapTitle(input) ?? readUsageCoachChangeTitle(input) ?? browserStep?.source ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const scmRepository = readScmApprovalRepository(input.preview);
+    const packageScript = readPackageScriptApprovalName(input.preview);
     const teamCredentialSources = readTeamCredentialApprovalSources(input.preview);
     const spawnCredentialSuffix = spec.id === SESSION_SPAWN_NEW_ACTION_ID_V1
         ? appendTeamCredentialSourceSummary('', teamCredentialSources) : '';
@@ -507,7 +508,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         ...(input.formatPath ? { formatPath: input.formatPath } : {}), ...(widgetPresentation ? { widgetPresentation } : {}),
         teamCredentialSources: spawnCredentialSuffix ? [] : teamCredentialSources,
         ...(teamMember ? { teamMemberPresentation: teamMember } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}),
-        ...(scmRepository ? { scmRepository } : {}),
+        ...(scmRepository ? { scmRepository } : {}), ...(packageScript ? { packageScript } : {}),
         formatGovernanceSummary: review => {
             if (review.kind === 'homeLayout' && (review.effect.kind === 'groupCreate' || review.effect.kind === 'addGroup')) {
                 homeLayoutTitle = t('actionConfirmations.governance.homeLayout.groupCreateTitle');

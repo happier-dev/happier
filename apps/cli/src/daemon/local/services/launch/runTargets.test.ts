@@ -5,7 +5,7 @@ import * as filesystem from 'node:fs/promises';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { discoverLocalServiceRunTargets, resolveLocalServiceRunTargetCommand } from './runTargets';
+import { discoverLocalServiceRunTargets } from './runTargets';
 import { buildLocalServiceLauncherSnapshot } from './suggestions';
 import { matchWorkspaceAssociation } from '../inventory/provenance';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -260,7 +260,6 @@ describe('discoverLocalServiceRunTargets', () => {
             await writeJson(join(outside, 'package.json'), { name: 'outside', scripts: { dev: 'echo private' } });
             await symlink(join(outside, 'package.json'), join(root, 'package.json'));
             expect((await discoverLocalServiceRunTargets({ roots: [root] })).targets).toEqual([]);
-            expect(await resolveLocalServiceRunTargetCommand({ cwd: root, runTargetId: 'outside:dev' })).toBeNull();
         } finally {
             await Promise.all([root, outside].map((directory) => rm(directory, { recursive: true, force: true })));
         }
@@ -276,12 +275,11 @@ describe('discoverLocalServiceRunTargets', () => {
             await writeJson(join(cwd, 'package.json'), { name: 'web', scripts: { dev: 'vite' } });
             const targets = (await discoverLocalServiceRunTargets({ roots: [root] })).targets;
             expect(targets[0]?.packageManager).toBe('bun');
-            expect(await resolveLocalServiceRunTargetCommand({ cwd, runTargetId: targets[0]!.id })).toBe('bun run dev');
         } finally {
             await rm(root, { recursive: true, force: true });
         }
     });
-    it('uses the same nearest lockfile manager for discovery and shell execution', async () => {
+    it('uses the same nearest lockfile manager for discovery', async () => {
         const root = await makeRepo();
         await writeFile(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
         const cwd = join(root, 'web');
@@ -290,8 +288,6 @@ describe('discoverLocalServiceRunTargets', () => {
         await writeJson(join(cwd, 'package.json'), { name: 'web;echo injected', scripts: { dev: 'vite' } });
         const targets = (await discoverLocalServiceRunTargets({ roots: [root] })).targets;
         expect(targets[0]?.packageManager).toBe('npm');
-        expect(await resolveLocalServiceRunTargetCommand({ cwd, runTargetId: targets[0]!.id })).toBe('npm run dev');
-        expect(await resolveLocalServiceRunTargetCommand({ cwd, runTargetId: 'web;echo injected:dev & malicious' })).toBeNull();
     });
     it('discovers server-oriented package scripts across workspace folders', async () => {
         const root = await makeRepo();

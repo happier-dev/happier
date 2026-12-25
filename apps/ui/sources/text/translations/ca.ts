@@ -16937,6 +16937,7 @@ settingsSession: {
           projectRequesterCredentialsUnavailable: "Les credencials de qui ha sol·licitat el projecte ja no estan disponibles. Torna a obrir el projecte i torna-ho a provar.",
           projectWorkspaceChanged: "Aquest espai de treball del projecte ha canviat. Torna a obrir el projecte abans d’iniciar un terminal.",
           projectWorkspaceUnavailable: "Aquest espai de treball del projecte ja no està disponible a la màquina seleccionada.",
+          projectScriptMissing: "Aquest script ja no és al package.json del projecte.",
           projectSetupConsentRequired: "Revisa i aprova la configuració d’aquest projecte abans d’iniciar un terminal.",
           projectSetupEffectChanged: "La configuració d’aquest projecte ha canviat. Revisa-la de nou abans d’iniciar un terminal.",
         },

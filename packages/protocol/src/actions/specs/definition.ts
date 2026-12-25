@@ -80,6 +80,8 @@ export type ApprovalPresentationContext = Readonly<{
   teamMemberSeat?: TeamMemberSeatApproval;
   /** The repository a Git question is about, read when the question was asked. */
   scmRepository?: ScmApprovalRepository;
+  /** The package script a terminal runs, read by the computer that asks: the request carries only its id. */
+  packageScript?: string;
   /** The listener isn't given file names: a Git question counts the files instead. */
   withoutFileNames?: boolean;
   /** Recipient-safe source names captured before admission, never selected adapter facts. */

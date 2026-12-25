@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { Duplex, Readable } from 'node:stream';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionOwnerMetadataV1Schema, sealSessionOwnerMetadataEnvelopeV1, TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame, type TerminalStreamBytesFrame } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
@@ -60,6 +61,12 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import * as scmProcess from '@/scm/runtime';
+
+/** The id the launcher offers for the dev script of an accepted Project. */
+function devScriptId(workspace: Readonly<{ serverId: string; machineId: string; workspaceId: string }>): string {
+  return createProjectServiceDeclarationTargetIdV1({ ...workspace, id: workspace.workspaceId },
+    { kind: 'native', source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'dev' } });
+}
 
 function closedFailureReason(value: unknown, field: string) {
   const candidate: unknown = value && typeof value === 'object' ? Reflect.get(value, field) : undefined;
@@ -567,7 +574,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
   it('runs an admitted Use member package script through its own Account and native Project owner', async () => {
     const f = await fixture({ finite: true, nativePackageScript: true });
     const opened = await f.invokeTerminal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, { terminalKey: 'member-package-script',
-      cwd: f.member.workspaceRoot, launch: { kind: 'package_script', runTargetId: 'native-member:dev' } });
+      cwd: f.member.workspaceRoot, launch: { kind: 'package_script', runTargetId: devScriptId(f.workspace) } });
     const failure = { errorCode: closedFailureReason(opened, 'errorCode'), error: closedFailureReason(opened, 'error') };
     expect(opened, JSON.stringify(failure)).toMatchObject({ ok: true, terminalId: expect.any(String) });
     expect(f.processes).toHaveLength(1);
@@ -599,7 +606,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     const workspace = { serverId: ref.serverId, workspaceId: ref.id, machineId: ref.machineId, rootPath: ownerRoot };
     const result = kind === 'package_script'
       ? await f.invokeTerminal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, { terminalKey: 'owner-script', cwd: ownerRoot,
-        launch: { kind: 'package_script', runTargetId: 'owner-private:dev' } })
+        launch: { kind: 'package_script', runTargetId: devScriptId(workspace) } })
       : await f.invokeTerminal(kind === 'ensure' ? RPC_METHODS.DAEMON_TERMINAL_ENSURE : RPC_METHODS.DAEMON_TERMINAL_RESTART,
         { terminalKey: 'owner-shell', workspace });
     expect(result).toMatchObject({ ok: false, error: 'project_workspace_unavailable' });
@@ -614,7 +621,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     f.setHeldHome(null);
     nativeOs.ownerRoots = [f.member.workspaceRoot];
     const result = await f.invokeTerminal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, { terminalKey: 'unknown-script', cwd: f.workspace.rootPath,
-      launch: { kind: 'package_script', runTargetId: 'native-member:dev' } });
+      launch: { kind: 'package_script', runTargetId: devScriptId(f.workspace) } });
     expect(result).toMatchObject({ ok: false, error: 'agent_isolation_unavailable' });
     expect(nativeOs.ownerDaemonReads).toEqual([]);
     expect(f.processes).toEqual([]);

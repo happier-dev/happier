@@ -14876,6 +14876,7 @@ settingsSession: {
             projectRequesterCredentialsUnavailable: '專案請求者的憑證已無法使用。請重新開啟專案後再試一次。',
             projectWorkspaceChanged: '此專案的工作區已變更。請先重新開啟專案，再啟動終端機。',
             projectWorkspaceUnavailable: '所選機器上的此專案工作區已無法使用。',
+            projectScriptMissing: "此指令碼已不在專案的 package.json 中。",
             projectSetupConsentRequired: '啟動終端機前，請先檢查並核准此專案的設定。',
             projectSetupEffectChanged: '此專案的設定已變更。啟動終端機前，請再次檢查。',
         },

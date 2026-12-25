@@ -167,7 +167,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { SessionPullRequestBindingInputV1 } from '@happier-dev/channels-protocol/v1';
 import { DeploymentTemplateInstantiateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
-import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { admitDeploymentRepositoryCaptureWorkspaceV1, DeploymentMoveToRepositoryResultV1Schema, resolveDeploymentMoveToRepositoryExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 
@@ -853,7 +853,23 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const pluginAdministrationDeps = createCliPluginAdministrationActionDeps(params, { approvalsStore, notSupported, readRecord, resolveCurrentSessionValue });
 
   const { pluginInstallApprovalChangeServices, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry } = pluginAdministrationDeps;
-  const approvalActionDeps = createCliApprovalActionDeps(params, { approvalsStore, managedMachineReferences, normalizeStringValue, pluginInstallApprovalChangeServices, readRecord, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry });
+  // The question names the script; without its name it still says that a package script runs.
+  const readPackageScriptName = async (input: unknown, context: ActionExecutorContext) => {
+    const { cwd, workspace, launch } = readRecord(input);
+    const folder = normalizeStringValue(cwd) ?? normalizeStringValue(readRecord(workspace).rootPath);
+    const runTargetId = normalizeStringValue(readRecord(launch).runTargetId);
+    if (!folder || !runTargetId) return null;
+    try {
+      const [{ findDeclaredPackageScript }, rows] = await Promise.all([import('@/daemon/local/services/launch/runTargets'),
+        readProjectRows({ kinds: ['workspace-ref'], serverId: await resolveProjectHomeIdentity() }, context.signal, context)]);
+      const workspaces = rows.workspaceRefs.filter((ref): ref is MachineWorkspaceRefV1 => !isManagedWorkspaceRefV2(ref));
+      return findDeclaredPackageScript({ cwd: folder, runTargetId, workspaces })?.source.target ?? null;
+    } catch {
+      context.signal?.throwIfAborted();
+      return null;
+    }
+  };
+  const approvalActionDeps = createCliApprovalActionDeps(params, { approvalsStore, managedMachineReferences, normalizeStringValue, pluginInstallApprovalChangeServices, readPackageScriptName, readRecord, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry });
   const artifactApprovalStore = approvalActionDeps.artifactApprovalStore;
   const { sessionRpcAuthority, readTransportSessionOwnerMetadata, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc } = createCliSessionActionTransport(params, { callMachineAction, normalizeStringValue, readCurrentSessionMetadata, readServerFeaturesSnapshot, resolveCurrentSessionValue, resolveServerRequestHeaders, withProjectHome });
 

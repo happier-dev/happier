@@ -36,6 +36,12 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ ...input, preview: undefined }).title).toContain('Release notes');
         expect(presentActionApproval({ ...input, kind: undefined }).title).toContain('Release notes');
     });
+    it('names the package script a terminal will run, as the asking computer read it', () => {
+        const actionArgs = { serverId: 'home', machineId: 'machine', terminalKey: 'key', cwd: '/work/hello-world',
+            launch: { kind: 'package_script', runTargetId: `project-service:${'a'.repeat(64)}` } };
+        const shown = presentActionApproval({ actionId: 'machines.terminal.open', actionArgs, preview: { packageScript: 'dev' } });
+        expect(shown.summary).toContain('run the package script “dev”');
+    });
     it('preserves standalone delete, provider removal and registry removal confirmations', () => {
         for (const input of [
             { actionId: 'artifact.delete', actionArgs: { artifactId: 'document-1' }, subject: 'Release notes' },

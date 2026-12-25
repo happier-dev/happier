@@ -25,12 +25,13 @@ describe('machine terminal approval presentation', () => {
     }
   });
 
-  it('names the package script a terminal open or restart will run', () => {
-    const script = { ...open, launch: { kind: 'package_script', runTargetId: 'hello-world:dev' } };
-    expect(buildApprovalPreviewSummary(getActionSpec('machines.terminal.open'), script))
-      .toBe('Open a terminal in “hello-world” and run the package script “hello-world:dev”.');
-    expect(buildApprovalPreviewSummary(getActionSpec('machines.terminal.restart'), script))
-      .toContain('and run the package script “hello-world:dev”');
+  it('names the package script a terminal open or restart will run, never by its id', () => {
+    const script = { ...open, launch: { kind: 'package_script', runTargetId: `project-service:${'a'.repeat(64)}` } };
+    for (const id of ['machines.terminal.open', 'machines.terminal.restart'] as const) {
+      expect(buildApprovalPreviewSummary(getActionSpec(id), script, { packageScript: 'dev' }))
+        .toContain('terminal in “hello-world” and run the package script “dev”.');
+      expect(buildApprovalPreviewSummary(getActionSpec(id), script)).toContain('and run a package script.');
+    }
     expect(buildApprovalPreviewSummary(getActionSpec('machines.terminal.open'), open)).toBe('Open a terminal in “hello-world”.');
   });
 

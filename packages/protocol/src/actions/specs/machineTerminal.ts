@@ -59,6 +59,11 @@ function terminalFolderName(input: unknown, context?: ApprovalPresentationContex
   return path.split(/[\\/]/u).filter(Boolean).at(-1) ?? null;
 }
 
+/** The card reads the script's name back from the stored request, where the computer that asks put it. */
+export function readPackageScriptApprovalName(preview: unknown): string | undefined {
+  return readNonEmptyString(readRecord(preview).packageScript);
+}
+
 /**
  * What approving will do, in the words a person uses. The Machine is named by its Details row; the raw terminal key and daemon vocabulary stay out of the reading.
  */
@@ -67,8 +72,8 @@ function describeMachineTerminalApprovalSummary(actionId: MachineTerminalActionI
   const where = folder ? ` in “${folder}”` : '';
   // A package-script launch is part of what the person approves: name the script that runs.
   const launch = readRecord(readRecord(input).launch);
-  const runTargetId = launch.kind === 'package_script' ? readNonEmptyString(launch.runTargetId) : null;
-  const runs = runTargetId ? ` and run the package script “${runTargetId}”` : '';
+  const script = context?.packageScript;
+  const runs = launch.kind !== 'package_script' ? '' : script ? ` and run the package script “${script}”` : ' and run a package script';
   switch (actionId) {
     case 'machines.terminal.open': return `Open a terminal${where}${runs}.`;
     case 'machines.terminal.restart': return `Restart the terminal${where}${runs}. Anything running in it stops.`;
