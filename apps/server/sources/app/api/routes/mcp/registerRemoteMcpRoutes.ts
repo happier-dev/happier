@@ -7,6 +7,7 @@ import { toWebRequest } from "@modelcontextprotocol/node";
 import { createMcpHandler, McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { memorySkillFiles, SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { createRequestAbortSignal } from "@/app/api/utils/createRequestAbortSignal";
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
 
@@ -377,16 +378,6 @@ function formatMcpActionFailure(
     recovery?: Readonly<{ retryWith: "machineId" }>,
 ) {
     return formatMcpToolError(errorCode, { ...details, ...(error === errorCode ? {} : { message: error }), ...recovery });
-}
-
-function createRequestAbortSignal(reply: FastifyReply): AbortSignal {
-    const controller = new AbortController();
-    const abortIfUnfinished = () => {
-        if (!reply.raw.writableFinished) controller.abort();
-    };
-    if (reply.raw.destroyed) abortIfUnfinished();
-    else reply.raw.once("close", abortIfUnfinished);
-    return controller.signal;
 }
 
 async function executeRemoteMcpToolCall(params: Readonly<{

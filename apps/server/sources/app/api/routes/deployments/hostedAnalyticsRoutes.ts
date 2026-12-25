@@ -3,6 +3,7 @@ import type { FastifyReply } from 'fastify';
 import { ANALYTICS_BROWSER_SCRIPT_JS, ANALYTICS_INGEST_LIMITS_V1 } from '@happier-dev/plugins-telemetry/analytics';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import type { Fastify } from '../../types';
@@ -64,6 +65,7 @@ export function registerHostedAnalyticsRoutes(app: Fastify, env: NodeJS.ProcessE
         schema: { body: z.strictObject({ operation: z.string(), input: z.unknown() }) },
     }, async (request, reply) => send(reply, await analytics.queryHostedAnalytics(
         request.userId, readTeamOperationAuthenticationFromRequest(request, env), request.body.operation, request.body.input,
+        createRequestAbortSignal(reply),
     )));
     return analytics;
 }

@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm';
 import cors from '@fastify/cors';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
+import { request as httpRequest } from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { ArtifactHttpLockedListItemV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -116,6 +117,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let ttlSql: string[];
     let insightsReads: string[][];
     let onInsert: (() => Promise<void>) | undefined;
+    let onTrend: ((signal: AbortSignal) => Promise<void>) | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-analytics-', initAuth: true, initEncrypt: true, initFiles: false });
@@ -138,6 +140,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         ttlSql = [];
         insightsReads = [];
         onInsert = undefined;
+        onTrend = undefined;
         function parseClickHouseStringArrayParam(raw: string | null): string[] {
             const text = (raw ?? '[]').trim();
             if (!text.startsWith('[') || !text.endsWith(']')) {
@@ -278,6 +281,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 return new Response(selected.length ? JSON.stringify({ period: 'current', at, visits: 1, bounces: 1 }) : '');
             }
             if (sql.includes('grouping(bucket)')) {
+                if (onTrend && init.signal) await onTrend(init.signal);
                 expect(sql).toContain('FINAL');
                 return new Response(JSON.stringify({ isTotal: 1, bucket: 0, events: selected.length, actors: 0 }));
             }
@@ -800,6 +804,26 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect((await query(a, a, 'deleteActor')).statusCode).toBe(200);
         expect((await query(a)).json()).toMatchObject({ result: { totalEvents: 0 } });
         expect((await query(b)).json()).toMatchObject({ result: { totalEvents: 1 } });
+    });
+
+    it('stops the storage read when the reader leaves', async () => {
+        await start();
+        const f = await fixture();
+        let storageRead: AbortSignal | undefined;
+        onTrend = signal => new Promise(resolve => {
+            storageRead = signal;
+            signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        const address = new URL(await app.listen({ port: 0, host: '127.0.0.1' }));
+        const reader = httpRequest({ host: address.hostname, port: address.port, method: 'POST', path: '/v1/hosted/analytics/query',
+            headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' } });
+        reader.on('error', () => undefined);
+        reader.end(JSON.stringify({ operation: 'trend', input: { serverId, environmentId: f.environmentId,
+            since: 0, until: Date.now() + 10_000, bucketMs: 60_000 } }));
+        await vi.waitFor(() => expect(storageRead).toBeDefined());
+        expect(storageRead?.aborted).toBe(false);
+        reader.destroy();
+        await vi.waitFor(() => expect(storageRead?.aborted).toBe(true));
     });
 
     it('uses the Team bucket and lets a Team reader query without granting deletion', async () => {
