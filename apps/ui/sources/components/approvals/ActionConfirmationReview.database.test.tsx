@@ -47,7 +47,7 @@ it('names the database and exact Environment before confirming a Production Cons
         const prepared = await prepareApprovalRequest({ actionId, input, actionArgs: input, context: { surface: 'ui' }, deps: {},
             forCarriedReview: true, carriedContributedSecretInputPaths: databaseActionMetadata[DATABASE_STATEMENT_RUN_ACTION_ID_V1]
                 .secretInputPaths?.map(path => `input.${path}`) });
-        if (!prepared || 'errorCode' in prepared) throw new Error('Expected the receiving executor’s Console review');
+        if (!prepared || 'ok' in prepared) throw new Error('Expected the receiving executor’s Console review');
         const presentation = presentActionApproval({ actionId, actionArgs: prepared.actionArgs, preview: prepared.preview, kind: 'confirmation' });
         const screen = await renderScreen(<ModalProvider />);
         const answer = confirmActionReview({ actionId, actionArgs: prepared.actionArgs, preview: prepared.preview,

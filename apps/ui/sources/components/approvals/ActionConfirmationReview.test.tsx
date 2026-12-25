@@ -239,7 +239,7 @@ describe('native confirmation of a carried executor review', () => {
     });
     const prepared = await prepareApprovalRequest({ actionId, input: actionArgs, actionArgs, deploymentReview,
       context: { surface: 'ui' }, deps: {} });
-    if (!prepared || 'errorCode' in prepared) throw new Error('fixture_preparation_failed');
+    if (!prepared || 'ok' in prepared) throw new Error('fixture_preparation_failed');
     const presentation = presentActionApproval({ actionId, actionArgs: prepared.actionArgs,
       preview: prepared.preview, kind: 'confirmation' });
     const screen = await renderScreen(<ModalProvider />);
@@ -311,7 +311,7 @@ describe('native confirmation of a carried executor review', () => {
     });
     const prepared = await prepareApprovalRequest({ actionId, input: actionArgs, actionArgs, deploymentReview,
       context: { surface: 'ui' }, deps: {} });
-    if (!prepared || 'errorCode' in prepared) throw new Error('fixture_preparation_failed');
+    if (!prepared || 'ok' in prepared) throw new Error('fixture_preparation_failed');
     const presentation = presentActionApproval({ actionId, actionArgs: prepared.actionArgs,
       preview: prepared.preview, kind: 'confirmation' });
     const screen = await renderScreen(<ModalProvider />);
@@ -354,7 +354,7 @@ describe('native confirmation of a carried executor review', () => {
       target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
     const prepared = await prepareApprovalRequest({ actionId, input: actionArgs, actionArgs, deploymentReview,
       context: { surface: 'ui' }, deps: {} });
-    if (!prepared || 'errorCode' in prepared) throw new Error('fixture_preparation_failed');
+    if (!prepared || 'ok' in prepared) throw new Error('fixture_preparation_failed');
     const agentInstructions = spec.inputHints?.description;
     if (!agentInstructions) throw new Error('fixture_requires_action_api_instructions');
     const presentation = presentActionApproval({ actionId, actionArgs: prepared.actionArgs,
@@ -411,7 +411,7 @@ describe('native confirmation of a carried executor review', () => {
     const prepared = await prepareApprovalRequest({ actionId: SAVED_HEALTH_ALERT_TEST_ACTION_ID, input: actionArgs, actionArgs,
       context: { surface: 'ui' }, deps: { prepareNotificationTestApproval: async ({ input }) => ({ request: input,
         controllerMachineId: 'controller', destination: { room: 'operations-alerts' }, disclosure: 'Diagnostic content leaves this Home.' }) } });
-    if (!prepared || 'errorCode' in prepared) throw new Error('fixture_preparation_failed');
+    if (!prepared || 'ok' in prepared) throw new Error('fixture_preparation_failed');
     const screen = await renderScreen(<ActionConfirmationReviewFacts actionId={SAVED_HEALTH_ALERT_TEST_ACTION_ID}
       actionArgs={prepared.actionArgs} preview={prepared.preview} serverId={null} testID="review" />);
     expect(screen.getTextContent()).toContain('operations-alerts');
@@ -432,7 +432,7 @@ describe('native confirmation of a carried executor review', () => {
           references: [{ kind: 'deployment_environment', id: 'environment', name: 'Production status', deploymentRoles: ['edge'] }] };
       },
       machineServiceAction: async () => ({ kind: 'unavailable', reason: 'unavailable' }) } });
-    if (!prepared || 'errorCode' in prepared) throw new Error('fixture_preparation_failed');
+    if (!prepared || 'ok' in prepared) throw new Error('fixture_preparation_failed');
     const screen = await renderScreen(<ActionConfirmationReviewFacts actionId="machines.reboot"
       actionArgs={prepared.actionArgs} preview={prepared.preview} serverId={null} testID="review" />);
     expect(screen.getTextContent()).toContain('Production status');

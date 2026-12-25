@@ -42,7 +42,7 @@ it('names only admitted Environment dependencies in the mounted Machine reboot r
                 machineRebootReferences: ({ cursor, signal }) => read({ homeId, machineId: input.machineId, cursor }, signal),
                 machineServiceAction: async () => ({ kind: 'unavailable', reason: 'unavailable' }),
             } });
-        if (!prepared || 'errorCode' in prepared) throw new Error('Expected reboot approval preview');
+        if (!prepared || 'ok' in prepared) throw new Error('Expected reboot approval preview');
         const screen = await renderScreen(<ActionConfirmationReviewFacts actionId={actionId} actionArgs={prepared.actionArgs}
             preview={prepared.preview} serverId={serverId} testID="review" />);
         try {
