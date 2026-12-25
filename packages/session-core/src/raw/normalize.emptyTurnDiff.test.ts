@@ -12,6 +12,8 @@ function createEmptyTurnDiffInput() {
     return {
         files: [],
         _happier: {
+            v: 2,
+            protocol: 'codex',
             sessionChangeScope: 'turn',
             workspaceMutationSignal: 'turn-change-set',
             turnId: 'turn-1',
@@ -124,6 +126,10 @@ describe('normalizeRawMessage empty canonical turn diff tools', () => {
             status: 'completed',
             files: [],
             _happier: {
+                v: 2,
+                protocol: 'codex',
+                provider: 'codex',
+                rawToolName: 'RepositoryCheckpointDiff',
                 canonicalToolName: 'Diff',
             },
         };
