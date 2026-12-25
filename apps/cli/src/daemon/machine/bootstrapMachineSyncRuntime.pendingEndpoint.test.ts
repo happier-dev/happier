@@ -217,6 +217,13 @@ describe('Pending recovery after Machine endpoint publication', () => {
       const metadataAck = createDeferred<void>();
       let metadataEntered = false;
       let publishedInstallationKey: string | undefined;
+      let published: ReturnType<Parameters<MachineClient['updateMachineMetadata']>[0]> | undefined;
+      // A container with a Restricted sign-in: the Home projects the relation into its row and refuses its managed read.
+      const containerMetadata = { host: 'old-host', platform: 'linux', happyCliVersion: 'old', homeDir, happyHomeDir: homeDir,
+        happyLibDir: homeDir, devcontainerChild: { relation: { managedMachineId: 'managed-child',
+          managedMachineKind: 'devcontainer' as const, parentMachineId: 'controller' },
+          observation: { nativeResourceId: 'native-child', user: 'root', workspaceFolder: '/work',
+            storage: { kind: 'child' as const, childPath: '/work' } } } };
       const installation = await readOrCreateInstallationIdentity();
       const unrelatedStartup = createDeferred<void>();
       const unrelatedStartupEntered = createDeferred<void>();
@@ -235,7 +242,8 @@ describe('Pending recovery after Machine endpoint publication', () => {
           endpointPublished = publicationOutcome !== 'suppressed'; return publicationOutcome; },
         updateMachineMetadata: async (reduce: Parameters<MachineClient['updateMachineMetadata']>[0]) => {
           metadataEntered = true;
-          publishedInstallationKey = reduce(null).installationPublicKey;
+          published = reduce(null);
+          publishedInstallationKey = published.installationPublicKey;
           await metadataAck.promise;
           return 'published' as const;
         },
@@ -247,7 +255,9 @@ describe('Pending recovery after Machine endpoint publication', () => {
       let connecting: Promise<void> | undefined;
       try {
         runtime = await bootstrapMachineSyncRuntime({ cliVersion: 'test', machineId, credentials,
-          machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+          machine: { id: machineId, encryptionMode: 'plain', metadata: pending === 'independent' ? containerMetadata : null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+          resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_child_home', machineId }),
           preferredHost: 'host', happyHomeDir: homeDir, happyLibDir: homeDir,
           filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false,
           createConnectedApiMachine: () => transport as unknown as MachineClient,
@@ -298,6 +308,10 @@ describe('Pending recovery after Machine endpoint publication', () => {
         unrelatedStartup.resolve();
         metadataAck.resolve();
         await connecting;
+        if (pending === 'independent') {
+          await vi.waitFor(() => expect(published).toMatchObject({ host: 'host', happyCliVersion: 'test',
+            devcontainerChild: containerMetadata.devcontainerChild }));
+        }
         expect(inventoryTraversals).toBe(1);
         expect(running).toBe(pending === 'independent' || pending === 'broker-blocked' && endpointPublished);
         expect(attempts).toBe(pending === 'none' ? 0 : pending === 'independent' ? 1 : endpointPublished ? 2 : 1);

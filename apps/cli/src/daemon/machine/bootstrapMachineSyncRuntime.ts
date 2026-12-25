@@ -128,7 +128,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
 import { createMachineSharedProviderGatewayResolver } from '@/providers/lifecycle/sharedGatewayIdentity';
 export { createMachineSharedProviderGatewayResolver } from '@/providers/lifecycle/sharedGatewayIdentity';
-import { readCurrentManagedChildMachineMetadata, refreshMachineMetadataForCurrentDaemon } from './metadata';
+import { refreshMachineMetadataForCurrentDaemon } from './metadata';
 import { detectCliSnapshotOnDaemonPath } from '@/capabilities/snapshots/cliSnapshot';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createLegacyProfileMigrationRpcServices } from '@/providers/migrations/rpc';
@@ -2635,16 +2635,6 @@ export async function bootstrapMachineSyncRuntime(
         const cliUpdate = params.readCliUpdateFacts?.();
         const cliSnapshot = await detectCliSnapshotOnDaemonPath({});
         const agentInventoryCheckedAt = Date.now();
-        let devcontainerChild: MachineMetadata['devcontainerChild'] | null = undefined;
-        if (params.machine.metadata?.devcontainerChild && params.credentials) {
-          const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
-          if (!origin || origin.machineId !== params.machineId) {
-            throw new Error('Current Home identity is unavailable for admitted child metadata.');
-          }
-          devcontainerChild = await readCurrentManagedChildMachineMetadata({ current: params.machine.metadata,
-            credentials: params.credentials, homeId: origin.serverIdentityId, machineId: origin.machineId,
-            serverHttpBaseUrl: resolveServerHttpBaseUrl() });
-        }
         const outcome = await connectedApiMachine.updateMachineMetadata((metadata) => {
           const base = (metadata ?? params.machine.metadata ?? {}) as Partial<MachineMetadata>;
           return refreshMachineMetadataForCurrentDaemon(base, {
@@ -2658,7 +2648,6 @@ export async function bootstrapMachineSyncRuntime(
             ...(params.organizationPolicySummaryV1 ? { organizationPolicySummaryV1: params.organizationPolicySummaryV1 } : {}),
             ...(installationPublicKey ? { installationPublicKey } : {}),
             ...(cliUpdate ? { cliUpdate } : {}),
-            ...(devcontainerChild !== undefined ? { devcontainerChild } : {}),
           });
         }, { agentInventoryObservation: { snapshot: cliSnapshot, checkedAt: agentInventoryCheckedAt } });
         if (outcome !== 'suppressed') {

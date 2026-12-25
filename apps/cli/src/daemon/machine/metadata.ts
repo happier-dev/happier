@@ -7,60 +7,36 @@ import { configuration } from '@/configuration';
 import { projectPath } from '@/projectPath';
 import type { MachineMetadata } from '@/api/types';
 import { projectOrganizationPolicyMachineSummaryV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { deriveManagedDevcontainerChildProjectionV1, isManagedDevcontainerChildProjectionCurrentV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { readManagedMachineFull } from '@/machines/managed/readManagedMachine';
-import type { StoredCredentials } from '@/persistence';
 import packageJson from '../../../package.json' with { type: 'json' };
 
 export async function getPreferredHostName(): Promise<string> {
   return await readPreferredHostName();
 }
 
-/** A retained home may reuse its installation, but never its old native observation. */
-export async function readCurrentManagedChildMachineMetadata(input: Readonly<{
-  current: Partial<MachineMetadata>; credentials: StoredCredentials;
-  homeId: string; machineId: string; serverHttpBaseUrl: string;
-}>): Promise<MachineMetadata['devcontainerChild'] | null> {
-  const prior = input.current.devcontainerChild;
-  if (!prior) return undefined;
-  const managedMachine = await readManagedMachineFull({ credentials: input.credentials,
-    serverHttpBaseUrl: input.serverHttpBaseUrl, homeId: input.homeId, managedId: prior.relation.managedMachineId });
-  const projection = deriveManagedDevcontainerChildProjectionV1({ managedMachineId: managedMachine.id,
-    controllerMachineId: managedMachine.controller?.machineId, enrolledMachineId: managedMachine.enrolledMachineId,
-    resource: managedMachine.resource });
-  return managedMachine.id === prior.relation.managedMachineId
-    && isManagedDevcontainerChildProjectionCurrentV1({ homeId: input.homeId, machineId: input.machineId, projection, managedMachine })
-    ? projection : null;
-}
-
 type CurrentDaemonMachineMetadataFields = Pick<
   MachineMetadata,
   'host' | 'platform' | 'happyCliVersion' | 'homeDir' | 'happyHomeDir' | 'happyLibDir'
-> & Partial<Pick<MachineMetadata, 'arch' | 'cliUpdate' | 'agentInventory' | 'installationPublicKey' | 'organizationPolicySummaryV1'>> & Readonly<{
-  /** Undefined preserves the last admitted fact; null removes a retired fact. */
-  devcontainerChild?: MachineMetadata['devcontainerChild'] | null;
-}>;
+> & Partial<Pick<MachineMetadata, 'arch' | 'cliUpdate' | 'agentInventory' | 'installationPublicKey' | 'organizationPolicySummaryV1'>>;
 
 /**
  * The daemon-owned metadata fields, refreshed without touching user-owned ones (e.g.
- * `displayName`). `cliUpdate` is the daemon's K5 CLI update facts (plan R13): absent from a caller
- * that does not produce them, which leaves the stored facts as they were.
+ * `displayName`) or `devcontainerChild`, which the Home projects from its own row. `cliUpdate` is
+ * the daemon's K5 CLI update facts (plan R13): absent from a caller that does not produce them,
+ * which leaves the stored facts as they were.
  */
 
 export function refreshMachineMetadataForCurrentDaemon(
   current: Partial<MachineMetadata>,
   fields: CurrentDaemonMachineMetadataFields,
 ): MachineMetadata {
-  const { cliUpdate, devcontainerChild, ...ownedFields } = fields;
+  const { cliUpdate, ...ownedFields } = fields;
   const next: MachineMetadata = {
     ...current,
     ...ownedFields,
     ...(cliUpdate ? { cliUpdate } : {}),
-    ...(devcontainerChild ? { devcontainerChild } : {}),
     daemonTerminalSessionAttachSupported: true,
     daemonSessionGoalControlsSupported: true,
   };
-  if (devcontainerChild === null) delete next.devcontainerChild;
   if (isDeepStrictEqual(current, next)) {
     return current as MachineMetadata;
   }
