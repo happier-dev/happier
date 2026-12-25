@@ -782,7 +782,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
     let contributes = params?.contributes
         ?? (params?.accountExecution ? getResolvedContributionRegistry() : await resolveMergedContributionRegistry({
             happyHomeDir: params?.happyHomeDir,
-            accountStorageDependencies: params?.accountStorageDependencies,
+            // A runtime started without an Account must not take the plugin choices of whoever is signed in on this computer.
+            accountStorageDependencies: scopedActionRuntime?.credentials === null
+                ? { ...params?.accountStorageDependencies, readCredentials: readSessionCredentials }
+                : params?.accountStorageDependencies,
             ...(params?.declarationPublication
                 ? { onDeclarationCensus: (observed: AccountPluginDeclarationCensus) => { declarationCensus = observed; } }
                 : {}),
