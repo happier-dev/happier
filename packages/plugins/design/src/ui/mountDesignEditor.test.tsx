@@ -1037,7 +1037,7 @@ describe('hosted Design editor mounted observation', () => {
             // The Side Chat's Undo and Redo are this editor's own Action calls, run by the host as the person.
             const offer = () => publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
             const edited = persisted.frames[frameId]!.layerTree;
-            expect(offer()).toMatchObject({ title: '1 layer changed', detail: `Saved as revision ${currentRevision.bodyVersion}`,
+            expect(offer()).toMatchObject({ title: '1 layer changed', detail: `Saved as version ${currentRevision.bodyVersion}`,
                 state: 'applied', action: DESIGN_ACTION_IDS.edit });
             const runOffer = async () => {
                 const { action, input } = offer();
@@ -1815,7 +1815,7 @@ describe('hosted Design editor mounted observation', () => {
                 { actorId: 'guest:jules', equalityToken: 'A'.repeat(43), reaction: approval, mine: false },
                 { actorId: 'mika', equalityToken: 'B'.repeat(42) + 'A', reaction: approval, mine: true },
             ] };
-        const otherGuest = { ...guest, id: 'c2', content: { ...guest.content,
+        const otherGuest = { ...guest, id: 'c2', createdAt: 2, content: { ...guest.content,
             publicReview: { ...guest.content.publicReview, name: 'Another guest' } } };
         let comments: unknown[] = [guest, otherGuest];
         const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
@@ -1891,8 +1891,12 @@ describe('hosted Design editor mounted observation', () => {
             ['artifact.public_link.list', { artifactId: 'older-preview' }, expect.anything()],
         ]);
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Guest (unverified)');
-        const pin = host.querySelector<HTMLButtonElement>('.dce-pin');
-        expect(pin).not.toBeNull();
+        // Guests' comments follow the order of everybody's: the newest thread first.
+        expect([...host.querySelectorAll('.dce-cms .dce-cm b')].map(name => name.textContent)).toEqual(['Another guest', 'Jules Roche']);
+        const chosenState = () => [...host.querySelectorAll('.dce-cms [aria-label="Discussion state"] button.on')].map(button => button.textContent);
+        expect(chosenState()).toEqual(['Open']);
+        const pin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')].find(button => button.getAttribute('aria-label')?.includes('Jules Roche'));
+        expect(pin).toBeDefined();
         await act(async () => pin!.click());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('jules@example.test');
         await chooseAudience(host, 'comment');
@@ -2398,7 +2402,7 @@ describe('hosted Design editor mounted observation', () => {
             opened: { artifactId: 'preview', revision: { headerVersion: 1, bodyVersion: 12 }, title: 'Pricing', work: createPricingWork() },
             watchPresence, onStatus() {},
         }); });
-        expect(host.querySelector('.dce-frozen')?.textContent).toBe('Public preview · revision 12');
+        expect(host.querySelector('.dce-frozen')?.textContent).toBe('Public preview · version 12');
         expect([...host.querySelectorAll('button')].map(button => button.textContent?.trim())).not.toContain('Export / Code');
         expect([...host.querySelectorAll('[role="tab"]')].map(tab => tab.textContent?.trim())).not.toContain('Code');
         expect(watchPresence).not.toHaveBeenCalled();
@@ -2543,7 +2547,10 @@ describe('hosted Studio parity', () => {
             await act(async () => button('Close', host.querySelector('[role=dialog][aria-label=Export]')!).click());
             await act(async () => more().click());
             await act(async () => button('History', menu()).click());
-        } else await act(async () => button('History').click());
+        } else {
+            await act(async () => button('More', host.querySelector('.dce-band')!).click());
+            await act(async () => button('History', host.querySelector('[role=menu][aria-label=More]')!).click());
+        }
         expect(executeAction).toHaveBeenCalledWith('artifact.revisions.list', { artifactId: 'work', projection: 'headers' }, expect.anything());
         const history = host.querySelector('[role=dialog][aria-label=History]')!;
         await act(async () => button('Version 1', history).click());
@@ -2942,7 +2949,7 @@ describe('Studio tools on a brand-new Work', () => {
             const expectedBasis = kind === 'repo' ? { ref, repoSaveBasis }
                 : { ref: { serverId: 'home', artifactId: 'selected-work' }, expectedRevision: revision };
             expect(seed.currentUiContext?.detail).toMatchObject(expectedBasis);
-            expect(seed.currentUiContext?.navigation.title).toContain(kind === 'repo' ? repoSaveBasis.manifestHash : 'revision 7');
+            expect(seed.currentUiContext?.navigation.title).toContain(kind === 'repo' ? repoSaveBasis.manifestHash : 'version 7');
             expect(seed.currentUiContext?.detail).not.toHaveProperty('selection');
             const attachment = seed.attachments?.[0];
             expect(attachment).toMatchObject({ attachmentLocalId: 'mix-selection', value: { value: {
@@ -3637,7 +3644,7 @@ describe('Studio editing commands', () => {
         await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
         const preview = f.host.querySelector<HTMLElement>('[aria-label="Import preview"]')!;
         await act(async () => f.host.querySelector<HTMLInputElement>('input[type=radio][value=editable]')!.click());
-        const submit = [...preview.querySelectorAll('button')].find(button => button.textContent === 'Import into Work')!;
+        const submit = [...preview.querySelectorAll('button')].find(button => button.textContent === 'Import into design')!;
         await act(async () => submit.click());
 
         expect(Object.values(f.nodes())).toEqual(expect.arrayContaining([
@@ -3661,7 +3668,7 @@ describe('Studio editing commands', () => {
         await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
         const preview = f.host.querySelector<HTMLElement>('[aria-label="Import preview"]')!;
         await act(async () => f.host.querySelector<HTMLInputElement>('input[type=radio][value=editable]')!.click());
-        const submit = [...preview.querySelectorAll('button')].find(button => button.textContent === 'Import into Work')!;
+        const submit = [...preview.querySelectorAll('button')].find(button => button.textContent === 'Import into design')!;
         await act(async () => submit.click());
 
         expect(Object.values(f.nodes())).toEqual(expect.arrayContaining([

@@ -162,7 +162,7 @@ export function designUiContext(input: Readonly<{
 }>) {
   const name = input.title.trim() || say('plugin.design.name', 'Design');
   const revision = input.revision === undefined ? undefined : typeof input.revision === 'number'
-    ? say('plugins.design.ui.revision3', 'revision {bodyVersion}', { bodyVersion: input.revision })
+    ? say('plugins.design.ui.revision3', 'version {bodyVersion}', { bodyVersion: input.revision })
     : say('plugins.design.ui.checkout', 'checkout {manifestHash}', { manifestHash: input.revision.manifestHash });
   return {
     navigation: { area: 'design', screen: 'work', presentation: 'screen' as const, ...(revision ? { title: `${name} · ${revision}` } : {}) },

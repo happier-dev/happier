@@ -1231,7 +1231,7 @@ it.each([
     }));
     // Assets show what was picked first; the button that imports them is also the one to press again.
     const importAssets = origin === 'assets';
-    const retry = () => [...root.querySelectorAll('button')].find(button => !button.hidden && button.textContent?.trim() === (importAssets ? 'Import into Work' : 'Retry'));
+    const retry = () => [...root.querySelectorAll('button')].find(button => !button.hidden && button.textContent?.trim() === (importAssets ? 'Import into design' : 'Retry'));
     const pick = async (file: File) => {
         await pickFile(root, file);
         if (!importAssets) return;

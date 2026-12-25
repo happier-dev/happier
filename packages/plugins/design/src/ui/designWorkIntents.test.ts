@@ -125,7 +125,7 @@ describe('Draw → Send', () => {
     const handoff = SessionInputHandoffInputV1Schema.parse(input);
     expect(handoff.input.text).toBe('Feedback on "Launch card": Make it bigger\nFrames: Hero.');
     expect(handoff.defaults?.destination).toMatchObject({ kind: 'new', seed: { currentUiContext: {
-      navigation: { title: 'Launch card · revision 7' },
+      navigation: { title: 'Launch card · version 7' },
       entity: { kind: 'design-work', label: 'Launch card', reference: { artifactId: 'work-1' } },
       detail: { revision: 7, frames: [{ frameId: 'hero', frameRevision: 3 }] },
     } } });

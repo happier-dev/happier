@@ -195,7 +195,7 @@ export function projectDesignDiscussionRead(
             id: root.discussionId, frameId, nodeId, where: pinned ? `${work.nodes[frameId]?.title ?? frameId} › ${designLayerName(frame, nodeId)}`
                 : work.nodes[frameId]?.title ?? 'Design',
             ...(pinned ? {} : { unpinned: true, earlier: true }),
-            resolved: false, messages: comments, parent: root.messageRef,
+            resolved: false, messages: comments, startedAt: root.createdAt, parent: root.messageRef,
             ...(pinned && isDesignReview(root) ? { reviewNote: comments.find(comment => comment.id === root.id)?.text } : {}),
         } } : {}),
     };
@@ -266,6 +266,7 @@ export function projectDesignLinkReview(
             where: pinned && frame ? `${frameTitle} › ${designLayerName(frame, pin!.nodeId)}` : frameTitle,
             resolved: false,
             source: 'link' as const,
+            startedAt: messages[0]!.createdAt,
             ...(reactionDiscussionId ? { reactionDiscussionId } : {}),
             ...(pinned ? {} : { unpinned: true, ...(pin ? { earlier: true } : {}) }),
             parent: { kind: 'link-review', ...link, commentId: rootId } satisfies DesignLinkReviewParent,

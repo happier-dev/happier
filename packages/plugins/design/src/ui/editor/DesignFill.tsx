@@ -963,8 +963,8 @@ function bulkRowResult(outcomes: BulkOutcomes | undefined, index: number, leftOu
   if (!outcome) return leftOut?.reason;
   if (outcome.status === 'created') return say('plugins.design.ui.created', 'Created');
   const reason = outcome.status === 'unknown'
-    ? say('plugins.design.ui.checkDesignHomeToSee', 'Check Design Home to see if this Work was created.')
-    : readableDesignMessage(outcome.failure.message) ?? say('plugins.design.ui.thisWorkCouldNotBe', 'This Work could not be created.');
+    ? say('plugins.design.ui.checkDesignHomeToSee', 'Check Design Home to see if this design was created.')
+    : readableDesignMessage(outcome.failure.message) ?? say('plugins.design.ui.thisWorkCouldNotBe', 'This design could not be created.');
   return say('plugins.design.ui.row2', 'Row {value} · {reason}', { value: outcome.rowIndex + 1, reason });
 }
 
@@ -1470,7 +1470,7 @@ export function DesignFill(props: {
   const phoneRecord = editingPhoneRow && !batch?.outcomes[selected] ? bulk.recordAt(selected) : undefined;
   const outputChoice = !batch && controls.canCreatePerRow && slides > 0 ? (
     <Segmented name={say('plugins.design.ui.bulkOutput', 'Bulk output')} value={perRow ? 'per-row' : 'single-work'}
-      options={[['single-work', say('plugins.design.ui.oneWork', 'One Work')], ['per-row', say('plugins.design.ui.oneWorkPerRow', 'One Work per row')]]}
+      options={[['single-work', say('plugins.design.ui.oneWork', 'One design')], ['per-row', say('plugins.design.ui.oneWorkPerRow', 'One design per row')]]}
       onPick={output => draft.set({ perRow: output === 'per-row' })} />
   ) : null;
   const downloadSlides = slides ? <>

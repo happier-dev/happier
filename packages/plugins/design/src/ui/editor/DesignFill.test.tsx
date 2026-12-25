@@ -351,7 +351,7 @@ describe('Design Fill', () => {
     const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 2 headline"]')!;
     await kit.type(editor, 'Final slide');
     await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-    await kit.press('One Work per row');
+    await kit.press('One design per row');
     await kit.press('Create 2 designs');
     expect(kit.applied).toEqual([expect.objectContaining({ output: 'per-row', rows: [
       { title: 'First slide', values: { headline: 'First slide' } },
@@ -399,7 +399,7 @@ describe('Design Fill', () => {
     await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!,
       'headline\nSaved\nRefused\n""\nUnconfirmed');
     await kit.press('Use rows');
-    await kit.press('One Work per row');
+    await kit.press('One design per row');
     await kit.press('Create 3 designs');
 
     expect(saved).toEqual(['Saved', 'Unconfirmed']);
@@ -491,7 +491,7 @@ describe('Design Fill', () => {
     await kit.press('Paste rows');
     await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!, 'headline\nSaved\nRetry');
     await kit.press('Use rows');
-    await kit.press('One Work per row');
+    await kit.press('One design per row');
     await kit.press('Create 2 designs');
     expect([...outputs.keys()]).toEqual(['Saved']);
     expect(kit.host.textContent).toContain('Upload expired.');

@@ -191,8 +191,8 @@ export function DesignWorkTitle({
           </div>
           {place.onDuplicate || place.onAddDarkMode || place.formats || place.panel ? (
             <>
-              <div className="h">{say('plugins.design.ui.work', 'Work')}</div>
-              <div role="menu" aria-label={say('plugins.design.ui.work', 'Work')} className="dce-workprojects">
+              <div className="h">{say('plugins.design.ui.work', 'Design')}</div>
+              <div role="menu" aria-label={say('plugins.design.ui.work', 'Design')} className="dce-workprojects">
                 {place.onDuplicate ? (
                   <button type="button" role="menuitem" className="dce-mi2"
                     onClick={() => { close(); place.onDuplicate?.(); }}>

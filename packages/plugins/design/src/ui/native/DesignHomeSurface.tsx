@@ -1197,70 +1197,72 @@ export function DesignHomePage({
         <>
           {noticeBanner}
           {failures}
-          <CollectionToolbar
-            slots={slots}
-            sectionSwitch={<>{slots.title}</>}
-            refine={{
-              label: ownerOptions.length > 0 ? translate('plugins.design.owner.filter', 'Filter by owner') : say('plugins.design.ui.sortDesigns', 'Sort designs'),
-              ...(ownerOptions.length > 0 ? {
-                activeCount: ownerFilter ? 1 : 0,
-                sheet: { render: ({ close }) => (
-                  <Select label={ownerLabel} value={ownerFilter?.key ?? 'all'} options={ownerOptions}
-                    onChange={(value) => {
-                      if (typeof value !== 'string') return;
-                      setChosenOwner(value);
-                      close();
-                    }}
-                    testID="design.home.ownerFilter" />
-                ) },
-              } : {}),
-              foldedChoices: {
-                groups: [
-                  {
-                    id: SORT_GROUP_ID,
-                    accessibilityLabel: say('plugins.design.ui.sortDesigns', 'Sort designs'),
-                    items: designCatalogSorts().map(({ id, label }) => ({
-                      id,
-                      label,
-                      kind: 'radio' as const,
-                      radioGroupId: SORT_GROUP_ID,
-                    })),
-                  },
+          <ContentInset>
+            <CollectionToolbar
+              slots={slots}
+              sectionSwitch={<>{slots.title}</>}
+              refine={{
+                label: ownerOptions.length > 0 ? translate('plugins.design.owner.filter', 'Filter by owner') : say('plugins.design.ui.sortDesigns', 'Sort designs'),
+                ...(ownerOptions.length > 0 ? {
+                  activeCount: ownerFilter ? 1 : 0,
+                  sheet: { render: ({ close }) => (
+                    <Select label={ownerLabel} value={ownerFilter?.key ?? 'all'} options={ownerOptions}
+                      onChange={(value) => {
+                        if (typeof value !== 'string') return;
+                        setChosenOwner(value);
+                        close();
+                      }}
+                      testID="design.home.ownerFilter" />
+                  ) },
+                } : {}),
+                foldedChoices: {
+                  groups: [
+                    {
+                      id: SORT_GROUP_ID,
+                      accessibilityLabel: say('plugins.design.ui.sortDesigns', 'Sort designs'),
+                      items: designCatalogSorts().map(({ id, label }) => ({
+                        id,
+                        label,
+                        kind: 'radio' as const,
+                        radioGroupId: SORT_GROUP_ID,
+                      })),
+                    },
+                  ],
+                  radioGroups: [{ id: SORT_GROUP_ID, accessibilityLabel: say('plugins.design.ui.sortDesigns', 'Sort designs'), selectedId: sort }],
+                  onSelect: (id) => setSort(id as DesignCatalogSort),
+                },
+              }}
+              more={{
+                label: say('plugins.design.ui.viewOptions', 'View options'),
+                items: folders.create ? [{ id: 'new-folder', label: say('plugins.design.ui.newFolder', 'New folder'), icon: 'folder' }] : [],
+                onSelect: () => {
+                  // Folders show under All only, so the new one is in view once it is made.
+                  setScope('all');
+                  setCreateFolderOpen(true);
+                },
+              }}
+              views={{
+                label: say('plugins.design.ui.viewOptions', 'View options'),
+                value: view,
+                options: [
+                  { value: 'grid', label: say('plugins.design.ui.grid', 'Grid'), icon: 'grid' },
+                  { value: 'list', label: say('plugins.design.ui.list', 'List'), icon: 'list' },
                 ],
-                radioGroups: [{ id: SORT_GROUP_ID, accessibilityLabel: say('plugins.design.ui.sortDesigns', 'Sort designs'), selectedId: sort }],
-                onSelect: (id) => setSort(id as DesignCatalogSort),
-              },
-            }}
-            more={{
-              label: say('plugins.design.ui.viewOptions', 'View options'),
-              items: folders.create ? [{ id: 'new-folder', label: say('plugins.design.ui.newFolder', 'New folder'), icon: 'folder' }] : [],
-              onSelect: () => {
-                // Folders show under All only, so the new one is in view once it is made.
-                setScope('all');
-                setCreateFolderOpen(true);
-              },
-            }}
-            views={{
-              label: say('plugins.design.ui.viewOptions', 'View options'),
-              value: view,
-              options: [
-                { value: 'grid', label: say('plugins.design.ui.grid', 'Grid'), icon: 'grid' },
-                { value: 'list', label: say('plugins.design.ui.list', 'List'), icon: 'list' },
-              ],
-              onChange: (value) => setView(value === 'list' ? 'list' : 'grid'),
-            }}
-            primary={{
-              label: busy ? say('plugins.design.ui.creating', 'Creating…') : say('plugins.design.ui.newDesign', 'New design'),
-              testID: 'design.home.new',
-              menu: {
-                items: [],
-                groups: starterMenuGroups,
-                onSelect: (id) => selectStarter(id as DesignHomeStarterId),
-              },
-            }}
-          />
-          {scopeControl}
-          {folderPath}
+                onChange: (value) => setView(value === 'list' ? 'list' : 'grid'),
+              }}
+              primary={{
+                label: busy ? say('plugins.design.ui.creating', 'Creating…') : say('plugins.design.ui.newDesign', 'New design'),
+                testID: 'design.home.new',
+                menu: {
+                  items: [],
+                  groups: starterMenuGroups,
+                  onSelect: (id) => selectStarter(id as DesignHomeStarterId),
+                },
+              }}
+            />
+          </ContentInset>
+          <ContentInset>{scopeControl}</ContentInset>
+          {folderPath ? <ContentInset>{folderPath}</ContentInset> : null}
           <HomeFolderCards folders={folderCards} tree={tree} onOpen={setChosenFolder}
             canCollapse={!search && visibleRows.length > 0}
             expanded={expandedFolder === openFolder}

@@ -170,6 +170,8 @@ export type DesignCommentThread = Readonly<{
     resolved: boolean;
     canRestore?: boolean;
     messages: readonly DesignCommentMessage[];
+    /** When its first comment was written; the list reads newest first. */
+    startedAt?: number;
     parent: unknown;
     /** A pinned Workflow review can seed Refine from this committed note. */
     reviewNote?: string;
@@ -249,8 +251,8 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
     return (
         <div className="dce-cms" role="list">
             {demand?.selectState ? <div className="dce-seg" role="group" aria-label={say('plugins.design.ui.discussionState', 'Discussion state')}>
-                <button type="button" aria-pressed={!resolved} onClick={() => demand.selectState?.('active')}>{say('plugins.design.ui.openDiscussions', 'Open')}</button>
-                <button type="button" aria-pressed={resolved} onClick={() => demand.selectState?.('archived')}>{say('plugins.design.ui.resolved', 'Resolved')}</button>
+                <button type="button" className={resolved ? '' : 'on'} aria-pressed={!resolved} onClick={() => demand.selectState?.('active')}>{say('plugins.design.ui.openDiscussions', 'Open')}</button>
+                <button type="button" className={resolved ? 'on' : ''} aria-pressed={resolved} onClick={() => demand.selectState?.('archived')}>{say('plugins.design.ui.resolved', 'Resolved')}</button>
             </div> : null}
             {demand?.loading ? <div role="status" className="dce-empty">{say('plugins.design.ui.loadingDiscussions', 'Loading discussions…')}</div> : demand?.error ? <div role="alert" className="dce-empty">{demand.error}<button type="button" className="dce-btn ghost" aria-label={say('plugins.design.ui.retryDiscussions', 'Retry discussions')} onClick={demand.retry}>{say('plugins.design.ui.retry', 'Retry')}</button></div> : null}
             {!demand?.loading && !demand?.error && !demand?.locked && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews
@@ -881,7 +883,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
             resolveAsset={props.resolveAsset} fonts={props.fonts}
             {...(marked ? { marks } : {})} {...(markFloor === undefined ? {} : { markFloor })} />
     );
-    const before = <span><b>{say('plugins.design.ui.before', 'Before')}</b> · {say('plugins.design.ui.revision', 'revision {revision}', { revision: proposal.baseRevision.bodyVersion })}</span>;
+    const before = <span><b>{say('plugins.design.ui.before', 'Before')}</b> · {say('plugins.design.ui.revision', 'version {revision}', { revision: proposal.baseRevision.bodyVersion })}</span>;
     const proposed = <span><b>{say('plugins.design.ui.after', 'After')}</b> · {say('plugins.design.ui.proposal', 'proposal')}</span>;
     const figure = (work: DesignWorkV1, caption: React.ReactNode, marked: boolean) => (
         <figure className="dce-propfig" style={size}>
@@ -895,7 +897,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     const heading = phone ? headingHere : count
         ? sayCount(count, ['plugins.design.ui.1ChangeProposedFor', '1 change proposed for {frame}'], ['plugins.design.ui.changesProposedFor', '{count} changes proposed for {frame}'], proposedFor)
         : say('plugins.design.ui.newChangesProposedFor', 'New changes proposed for {frame}', proposedFor);
-    const basis = say('plugins.design.ui.basedOnRevision', 'based on revision {bodyVersion}', { bodyVersion: proposal.baseRevision.bodyVersion });
+    const basis = say('plugins.design.ui.basedOnRevision', 'based on version {bodyVersion}', { bodyVersion: proposal.baseRevision.bodyVersion });
     const details = refusal?.details;
     const lockedNodeId = locked && isRecord(details) && typeof details.nodeId === 'string' ? details.nodeId : null;
     const lockedName = lockedNodeId === null ? null
@@ -999,8 +1001,8 @@ export function DesignProposalReview(props: DesignPanelPreview & {
             ) : (
                 <footer className="dce-propfoot">
                     {asked ? <span className="st" role="status"><DesignIcon name="check" size={14} />{asked.text}</span> : stale
-                        ? <span className="st warn"><DesignIcon name="history" size={14} />{say('plugins.design.ui.basedOnRevisionTheWork', 'Based on revision {bodyVersion} · the work is now at {bodyVersion2}', { bodyVersion: proposal.baseRevision.bodyVersion, bodyVersion2: proposal.currentRevision.bodyVersion })}</span>
-                        : props.canDecide && !locked ? <span className="st"><DesignIcon name="checkCircle" size={14} />{say('plugins.design.ui.acceptingSavesRevision', 'Accepting saves revision {value}', { value: proposal.currentRevision.bodyVersion + 1 })}</span> : null}
+                        ? <span className="st warn"><DesignIcon name="history" size={14} />{say('plugins.design.ui.basedOnRevisionTheWork', 'Based on version {bodyVersion} · the design is now at {bodyVersion2}', { bodyVersion: proposal.baseRevision.bodyVersion, bodyVersion2: proposal.currentRevision.bodyVersion })}</span>
+                        : props.canDecide && !locked ? <span className="st"><DesignIcon name="checkCircle" size={14} />{say('plugins.design.ui.acceptingSavesRevision', 'Accepting saves version {value}', { value: proposal.currentRevision.bodyVersion + 1 })}</span> : null}
                     <span className="sp" />
                     {props.canDecide ? (
                         <>
@@ -1009,7 +1011,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                             {props.onRequestTweak ? <button type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={props.onRequestTweak}>{stale ? say('plugins.design.ui.askToUpdateIt', 'Ask {proposer} to update it', { proposer: proposal.proposer }) : say('plugins.design.ui.requestTweak', 'Request tweak')}</button> : null}
                             {stale ? null : <button type="button" className="dce-btn primary" disabled={locked || refusal?.code === 'design_invalid_edit'} onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />{say('plugins.design.ui.accept', 'Accept')}</button>}
                         </>
-                    ) : <span className="dce-none">{say('plugins.design.ui.onlyPeopleWhoCanEdit', 'Only people who can edit this work decide proposals.')}</span>}
+                    ) : <span className="dce-none">{say('plugins.design.ui.onlyPeopleWhoCanEdit', 'Only people who can edit this design decide proposals.')}</span>}
                 </footer>
             )}
         </section>
@@ -1032,6 +1034,7 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-av.sm.agent{color:var(--dce-text);box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dce-av.lg{width:28px;height:28px;border-radius:14px;flex:none;display:grid;place-items:center}
 .dce-cms{display:flex;flex-direction:column;overflow-y:auto;min-height:0}
+.dce-cms>.dce-seg{flex:none;margin-bottom:8px}
 .dce-cm{display:flex;gap:10px;padding:10px 8px;border-radius:8px;text-align:left;width:100%}
 .dce-cm + .dce-cm{border-top:1px solid var(--dce-divider);border-radius:0}
 .dce-cm:hover{background:var(--dce-row-sel)}

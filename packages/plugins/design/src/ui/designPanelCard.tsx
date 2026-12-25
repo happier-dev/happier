@@ -764,7 +764,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
         </p>
       ) : <p className="t">{say('plugins.design.ui.selectAPartOfAny', 'Select a part of any design.')}</p>;
     } else {
-      const own = refinement ? (refinement.showing === 'refined' ? say('plugins.design.ui.yourRefinementRevision', 'Your refinement · revision {revision}', { revision: refinement.revision }) : say('plugins.design.ui.asDrawn', 'As drawn')) : '';
+      const own = refinement ? (refinement.showing === 'refined' ? say('plugins.design.ui.yourRefinementRevision', 'Your refinement · version {revision}', { revision: refinement.revision }) : say('plugins.design.ui.asDrawn', 'As drawn')) : '';
       row = focus.hypothesis || own || round || drawing
         ? <p className="t" id={`${baseId}-why`}>{own ? <b className="own">{own}</b> : null}{focus.hypothesis}</p> : null;
     }
@@ -1112,7 +1112,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           <div className="dce dpc-below">
             <DesignIcon name="checkCircle" size={14} className="done" />
             <span>
-              <b>{say('plugins.design.ui.youRefined', 'You refined {title}', { title: focus.title })}</b> · {say('plugins.design.ui.revision', 'revision {revision}', { revision: refinement.revision })}
+              <b>{say('plugins.design.ui.youRefined', 'You refined {title}', { title: focus.title })}</b> · {say('plugins.design.ui.revision', 'version {revision}', { revision: refinement.revision })}
               {refinement.changes ? ` · ${sayCount(refinement.changes, ['plugins.design.ui.1ChangeAccepted', '1 change accepted'], ['plugins.design.ui.changesAccepted', '{count} changes accepted'])}` : ''}
             </span>
             {props.onShowDrawn ? (

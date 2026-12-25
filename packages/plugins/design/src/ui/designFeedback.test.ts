@@ -19,7 +19,7 @@ it('writes feedback in the person’s words and carries the design, revision and
   const [draft, sent] = executeAction.mock.calls.map(([, input]) => SessionInputHandoffInputV1Schema.parse(input));
   for (const handoff of [draft!, sent!]) expect(handoff.input.text).toBe('Feedback on "Untitled design", Logo: Too small');
   expect(draft!.newSession?.seed.currentUiContext).toMatchObject({
-    navigation: { title: 'Untitled design · revision 3' }, entity: { label: 'Untitled design', reference: ref }, detail: { target },
+    navigation: { title: 'Untitled design · version 3' }, entity: { label: 'Untitled design', reference: ref }, detail: { target },
   });
   // A Session that is already running reads the same facts from the design selection.
   expect(DESIGN_MIX_ATTACHMENT.value.parse(sent!.input.attachments?.[0]?.value.value)).toMatchObject({

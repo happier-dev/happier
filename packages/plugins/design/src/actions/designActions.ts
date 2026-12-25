@@ -1014,7 +1014,7 @@ export const designActions = {
         confirmation: {
             title: { key: 'plugins.design.text.restoreDesignVersionQuestion', fallback: 'Restore Design version?' },
             body: { key: 'plugins.design.text.restoreTheSelectedSnapshotAsTheCurrent', fallback: 'Restore the selected snapshot as the current version.' },
-            inputFields: [{ path: 'ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'bodyVersion', title: { key: 'plugins.design.text.revision', fallback: 'Revision' } }],
+            inputFields: [{ path: 'ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'bodyVersion', title: { key: 'plugins.design.text.revision', fallback: 'Version' } }],
             confirmLabel: { key: 'plugins.design.text.restore', fallback: 'Restore' },
         },
     }),

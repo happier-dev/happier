@@ -440,7 +440,7 @@ export function DesignTokensBody(props: {
   if (!mode && entries.length === 0)
     return (
       <p className="dce-none">
-        {say('plugins.design.ui.thisWorkHasNoTokens', 'This work has no tokens yet.')}
+        {say('plugins.design.ui.thisWorkHasNoTokens', 'This design has no tokens yet.')}
         {props.canEdit ? say('plugins.design.ui.askTheAgentToAdd', ' Ask the agent to add them, or link a design system.') : ''}
       </p>
     );

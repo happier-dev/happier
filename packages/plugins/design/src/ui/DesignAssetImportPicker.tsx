@@ -198,7 +198,7 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
           <ul>{issues.map((message, itemIndex) => <li key={itemIndex}>{message}</li>)}</ul>
         </details> : null}
       </li>)}</ul>
-      <button type="button" className="dce-btn primary" disabled={busy} aria-busy={busy} onClick={() => void confirm()}>{say('plugins.design.ui.importIntoWork', 'Import into Work')}</button>
+      <button type="button" className="dce-btn primary" disabled={busy} aria-busy={busy} onClick={() => void confirm()}>{say('plugins.design.ui.importIntoWork', 'Import into design')}</button>
       {canSavePack ? <DesignForm aria-label={say('plugins.design.ui.saveAssetPack', 'Save Asset Pack')} onSubmit={form => void savePack(form)}>
         <fieldset disabled={busy}>
           <legend>{say('plugins.design.ui.saveToYourLibrary', 'Save to Your library')}</legend>
@@ -209,7 +209,7 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
           </select></label>
           <button type="submit" className="dce-btn ghost">{say('plugins.design.ui.saveAsAssetPack', 'Save as Asset Pack')}</button>
         </fieldset>
-      </DesignForm> : <p>{say('plugins.design.ui.gifFilesCanBeImported', 'GIF files can be imported into a Work. Choose PNG, JPEG, WebP or SVG files to save an Asset Pack.')}</p>}
+      </DesignForm> : <p>{say('plugins.design.ui.gifFilesCanBeImported', 'GIF files can be imported into a design. Choose PNG, JPEG, WebP or SVG files to save an Asset Pack.')}</p>}
     </div> : null}
     {notice ? <p role="status">{notice}</p> : null}
     {error || selection.error ? <p role="alert">{error ?? selection.error}</p> : null}

@@ -202,7 +202,7 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
       setCopyFailed(true);
     }
   };
-  const where = facts.tokens ? say('plugins.design.ui.wholeWorkAllModes', 'Whole Work · all modes')
+  const where = facts.tokens ? say('plugins.design.ui.wholeWorkAllModes', 'Whole design · all modes')
     : [scopeName || frameTitle, modeName, viewportSize].filter(Boolean).join(' · ');
   const body = (
     <>
@@ -238,14 +238,14 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
       <div className="dce-xcodef" aria-label={say('plugins.design.ui.codeFacts', 'Code facts')}>
         <span className="mono">{facts.filename}</span>
         {where ? <span className="where">· {where}</span> : null}
-        {typeof revision === 'number' ? <span>{say('plugins.design.ui.revision2', '· revision {revision}', { revision })}</span> : null}
+        {typeof revision === 'number' ? <span>{say('plugins.design.ui.revision2', '· version {revision}', { revision })}</span> : null}
       </div>
       {copyFailed ? <p className="dce-xcodew" role="status">{say('plugins.design.ui.copyWasBlockedSelectThe', 'Copy was blocked. Select the code and copy it.')}</p> : null}
     </>
   );
   const actions = (
     <>
-      <span className="dim">{say('plugins.design.ui.eachFileIsReadAt', 'Each file is read at this revision')}</span>
+      <span className="dim">{say('plugins.design.ui.eachFileIsReadAt', 'Each file comes from this version')}</span>
       <span className="sp" />
       <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>{say('plugins.design.ui.copy', 'Copy')}</button>
       {download ? <DownloadMenu files={CODE_DOWNLOADS} download={download} tone={implement ? 'secondary' : 'primary'} /> : null}
@@ -637,7 +637,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
         <ChecksStrip checks={checks} run={runChecks} busy={checking} />
       </>,
       <>
-        <span className="dim">{say('plugins.design.ui.currentRevision', 'Current revision')}</span>
+        <span className="dim">{say('plugins.design.ui.currentRevision', 'Current version')}</span>
         <span className="sp" />
         {renderExports?.saveImage ? <button type="button" className="dce-btn secondary sm" disabled={checking}
           onClick={() => void run(say('plugins.design.ui.savingImage', 'Saving image…'), () => renderExports.saveImage!(targetOf(frameId, viewport.id)), say('plugins.design.ui.imageSavedToArtifacts', 'Image saved to Artifacts.'))}>{say('plugins.design.ui.saveAsImage', 'Save as image')}</button> : null}
@@ -686,7 +686,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
       <ChecksStrip checks={checks} run={runChecks} busy={checking} />
     </>,
     <>
-      <span className="dim">{say('plugins.design.ui.pngsKeepTheWorksFrame', 'PNGs keep the Work’s frame order')}</span>
+      <span className="dim">{say('plugins.design.ui.pngsKeepTheWorksFrame', 'PNGs keep the design’s frame order')}</span>
       <span className="sp" />
       <button type="button" className="dce-btn secondary sm icon" aria-label={say('plugins.design.ui.downloadPngs', 'Download PNGs')} disabled={checking || !selected.length}
         onClick={() => void downloadSocialPngs()}><DesignIcon name="drop" size={14} /><span className="t">{say('plugins.design.ui.downloadPngs', 'Download PNGs')}</span></button>

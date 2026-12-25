@@ -655,7 +655,7 @@ export async function mountDesignPage(context: RenderContext) {
             try {
                 const latest = await checkRefine(artifactId, shown, async head => {
                     if (note && !Object.hasOwn(head.work.frames[note.frameId]?.layerTree.nodes ?? {}, note.nodeId)) {
-                        throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This Design part is unavailable in the latest revision.'));
+                        throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This part of the design is unavailable in the latest version.'));
                     }
                     if (head.artifact.access === 'view') throw new Error(say('plugins.design.ui.youNeedEditAccessTo', 'You need edit access to refine this Design.'));
                     await open(artifactId, { ...input, refinement: head, refinementNote: note,
@@ -810,11 +810,11 @@ export async function mountDesignPage(context: RenderContext) {
                 const opened = openedWork(basis);
                 if (!opened.canEdit) throw new Error(say('plugins.design.ui.youNeedEditAccessTo', 'You need edit access to refine this Design.'));
                 if (part && !opened.work.frames[part.frameId]?.layerTree.nodes[part.layerId]) {
-                    throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This Design part is unavailable in the latest revision.'));
+                    throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This part of the design is unavailable in the latest version.'));
                 }
                 if (show) show(openedWork(basis, basis.breakpointProjection
                     ? await untilReadRetires(basis.breakpointProjection, signal) : undefined));
-                flushSync(() => openPanelEditor(part ? say('plugins.design.ui.closeWork', 'Close Work') : say('plugins.design.ui.closeRefinement', 'Close refinement'), {
+                flushSync(() => openPanelEditor(part ? say('plugins.design.ui.closeWork', 'Close design') : say('plugins.design.ui.closeRefinement', 'Close refinement'), {
                     opened, retainSavedRevision: true,
                     ...(protection ? { initialLayerLock: { frameId: protection.part.frameId, layerId: protection.part.layerId,
                         lock: protection.locked ? 'full' : null } } : { refinement: true, startRefinement: true }),
@@ -984,7 +984,7 @@ export async function mountDesignPage(context: RenderContext) {
                     controls.clearSelection();
                     await displayed.write(input.destination.ref, revision, { ...options, round: candidate?.round }, 'refined', original);
                     if (candidate) await controls.refresh(candidate, revision);
-                    controls.notice({ tone: 'done', text: say('plugins.design.ui.theMixIsNowRevision', 'The Mix is now revision {bodyVersion} of {title}.', { bodyVersion: revision.bodyVersion, title }) });
+                    controls.notice({ tone: 'done', text: say('plugins.design.ui.theMixIsNowRevision', 'The Mix is now version {bodyVersion} of {title}.', { bodyVersion: revision.bodyVersion, title }) });
                 }
                 function reviewMix() {
                     const pending = proposal;

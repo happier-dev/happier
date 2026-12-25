@@ -202,7 +202,7 @@ export const designPreviewActions = {
         confirmVerb: { key: 'plugins.design.text.publish', fallback: 'Publish' },
         confirmation: { title: { key: 'plugins.design.text.publishThisDesignPreviewQuestion', fallback: 'Publish this Design preview?' }, body: { key: 'plugins.design.text.saveAFrozenCopyOfThisVersion', fallback: 'Save a frozen copy of this version so you can create a public link.' },
             confirmLabel: { key: 'plugins.design.text.publish', fallback: 'Publish' }, variant: { when: { op: 'truthy' as const, path: 'existingPreviewRef.artifactId' },
-                title: { key: 'plugins.design.text.updateLinkToLatestQuestion', fallback: 'Update link to latest?' }, body: { key: 'plugins.design.text.anyoneWithTheCurrentLinkWillSee', fallback: 'Anyone with the current link will see the latest saved version of this Work.' },
+                title: { key: 'plugins.design.text.updateLinkToLatestQuestion', fallback: 'Update link to latest?' }, body: { key: 'plugins.design.text.anyoneWithTheCurrentLinkWillSee', fallback: 'Anyone with the current link will see the latest saved version of this design.' },
                 confirmLabel: { key: 'plugins.design.text.updateLink', fallback: 'Update link' } } },
     },
 };

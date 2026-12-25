@@ -539,7 +539,7 @@ describe('DesignCanvasEditor', () => {
       expect(readCode).toHaveBeenCalledTimes(2);
       // The read names its file, the selected layer it was scoped to, the mode, the size and the exact revision.
       const codeFacts = editor.container.querySelector('[aria-label="Code facts"]')?.textContent;
-      for (const fact of ['DesignFrame.tsx', 'Start a Team', '1440 × 900', 'revision 14']) expect(codeFacts).toContain(fact);
+      for (const fact of ['DesignFrame.tsx', 'Start a Team', '1440 × 900', 'version 14']) expect(codeFacts).toContain(fact);
 
       await act(async () => editor.button('Image')!.click());
       const pdfOption = [...editor.container.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Image format"] [role="radio"]')]
@@ -828,7 +828,7 @@ describe('DesignCanvasEditor', () => {
       await act(async () => [...formats.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
         .find(option => option.dataset.format === 'tokens-json')!.click());
       expect(editor.container.querySelector('button[aria-label="Export format"]')?.textContent).toBe('Token JSON');
-      expect(editor.container.querySelector('[aria-label="Code facts"]')?.textContent).toBe('design.tokens.json· Whole Work · all modes');
+      expect(editor.container.querySelector('[aria-label="Code facts"]')?.textContent).toBe('design.tokens.json· Whole design · all modes');
       expect(editor.container.querySelector('.dce-code')?.textContent).toBe('{"tokens":{}}');
     } finally {
       await editor.unmount();
@@ -966,7 +966,7 @@ describe('DesignCanvasEditor', () => {
       await editor.unmount();
       return text;
     };
-    expect(await reads({ canEdit: false })).toBe('This work has no tokens yet.');
+    expect(await reads({ canEdit: false })).toBe('This design has no tokens yet.');
     expect(await reads({ canEdit: true })).toContain('Ask the agent');
   });
 

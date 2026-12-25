@@ -383,10 +383,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         void runControl(async () => {
             const fresh = await refreshSelected(candidate.index);
             if (!fresh || fresh.retainedDraft || !Object.hasOwn(fresh.opened.work.frames[part.frameId]?.layerTree.nodes ?? {}, part.layerId)) {
-                throw new Error(say('plugins.design.ui.thisDesignChangedSelectThe', 'This Design changed. Select the part in the current revision.'));
+                throw new Error(say('plugins.design.ui.thisDesignChangedSelectThe', 'This design changed. Select the part in the current version.'));
             }
             if (!sameDesignRevision(fresh.ref.revision, candidate.ref.revision)) {
-                throw new Error(say('plugins.design.ui.thisDesignChangedSelectThe', 'This Design changed. Select the part in the current revision.'));
+                throw new Error(say('plugins.design.ui.thisDesignChangedSelectThe', 'This design changed. Select the part in the current version.'));
             }
             const { revision, ...ref } = fresh.ref;
             const pinned = designMixPart(fresh.opened.work, part.frameId, part.layerId, part.variantIndex, { ref, revision });

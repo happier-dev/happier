@@ -134,11 +134,11 @@ export function DesignFontFamilyField({
   const current = designFirstFontFamily(value);
   const inWork = controls.familySet.has(current);
   const source = inWork
-    ? say('plugins.design.ui.inThisWork', 'In this Work')
+    ? say('plugins.design.ui.inThisWork', 'In this design')
     : GOOGLE_FONT_FAMILIES.has(current)
       ? 'Google Fonts'
       : current
-        ? say('plugins.design.ui.notInThisWork', 'Not in this Work')
+        ? say('plugins.design.ui.notInThisWork', 'Not in this design')
         : say('plugins.design.ui.inherited', 'Inherited');
   if (!onPick) {
     return (
@@ -202,7 +202,7 @@ export function DesignFontFamilyField({
           const matches = (candidate: Row) =>
             !q || `${candidate.family} ${candidate.caption}`.toLowerCase().includes(q);
           const work: readonly Row[] = controls.families
-            .map((family) => ({ family, caption: say('plugins.design.ui.inThisWork', 'In this Work'), google: false }))
+            .map((family) => ({ family, caption: say('plugins.design.ui.inThisWork', 'In this design'), google: false }))
             .filter(matches);
           const googleRows: readonly Row[] = add
             ? GOOGLE_FONTS.filter(([family]) => !controls.familySet.has(family))
@@ -236,7 +236,7 @@ export function DesignFontFamilyField({
                 />
               </span>
               <div role="listbox" aria-label={say('plugins.design.ui.fonts', 'Fonts')} className="dce-fontlist">
-                {work.length ? <div className="h">{say('plugins.design.ui.inThisWork', 'In this Work')}</div> : null}
+                {work.length ? <div className="h">{say('plugins.design.ui.inThisWork', 'In this design')}</div> : null}
                 {work.map((option) => row(option, close))}
                 {googleRows.length ? <div className="h">Google Fonts</div> : null}
                 {googleRows.map((option) => row(option, close))}
@@ -260,14 +260,14 @@ export function DesignFontFamilyField({
                 {!work.length && !googleRows.length && !tryExact ? (
                   <p className="dce-hint dce-fontnone">
                     {q
-                      ? say('plugins.design.ui.noFontInThisWork', 'No font in this Work matches “{trim}”.', { trim: query.trim() })
-                      : say('plugins.design.ui.thisWorkHasNoFonts', 'This Work has no fonts of its own yet.')}
+                      ? say('plugins.design.ui.noFontInThisWork', 'No font in this design matches “{trim}”.', { trim: query.trim() })
+                      : say('plugins.design.ui.thisWorkHasNoFonts', 'This design has no fonts of its own yet.')}
                   </p>
                 ) : null}
               </div>
               {add ? (
                 <p className="dce-hint dce-fontfoot">
-                  {say('plugins.design.ui.pickingAGoogleFamilyAdds', 'Picking a Google family adds it to this Work.')}
+                  {say('plugins.design.ui.pickingAGoogleFamilyAdds', 'Picking a Google family adds it to this design.')}
                 </p>
               ) : null}
             </>

@@ -120,7 +120,7 @@ export function RepoDesignEditorNotice(props: Readonly<{
   if (!props.diagnostics?.length) return null;
   return <aside className="dce-repo-notice">
     <div role="alert">
-      <strong>{say('plugins.design.ui.unsupportedMarkupInThisWork', 'Unsupported markup in this Work')}</strong>
+      <strong>{say('plugins.design.ui.unsupportedMarkupInThisWork', 'Unsupported markup in this design')}</strong>
       <p>{say('plugins.design.ui.editingAnAffectedFrameMay', 'Editing an affected frame may replace markup omitted from the preview.')}</p>
       <details>
         <summary>{say('plugins.design.ui.showAffectedFiles', 'Show affected files')}</summary>

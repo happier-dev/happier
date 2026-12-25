@@ -1964,7 +1964,7 @@ describe('DocumentShareSheet', () => {
         try {
             await settle();
             expect(host.cloudRequests.every(request => !request.path.includes('previewBodyVersion='))).toBe(true);
-            expect(screen.getTextContent()).toContain('Frozen at revision 6');
+            expect(screen.getTextContent()).toContain('Frozen at version 6');
             host.cloudPublication = { ...host.cloudPublication!, bodyVersion: 7 };
             await screen.pressByTestIdAsync('document-share-public-link-open-preview');
             await settle();
@@ -1973,7 +1973,7 @@ describe('DocumentShareSheet', () => {
                 method: 'GET', accountId: CLOUD_ACCOUNT,
             }]);
             expect(diagnosticCodes(screen, 'document-share-public-link-preview-failed')).toEqual(['version-mismatch']);
-            expect(screen.getTextContent()).toContain('Frozen at revision 6');
+            expect(screen.getTextContent()).toContain('Frozen at version 6');
             expect(host.publicRequests).toEqual([]);
         } finally {
             await screen.unmount();
@@ -2465,7 +2465,7 @@ describe('DocumentShareSheet', () => {
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
         expect(screen.findByTestId('document-share-public-link-update-preview')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('Frozen at revision 14');
+        expect(screen.getTextContent()).toContain('Frozen at version 14');
         expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
     });
 

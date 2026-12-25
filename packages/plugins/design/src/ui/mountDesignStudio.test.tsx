@@ -730,7 +730,7 @@ it('imports Home images as one populated Design Work and leaves no Work for an i
     .toBeGreaterThan(100 * 1024 * 1024);
   await select([file('hero.svg', first, 'image/svg+xml'), file('logo.svg', second, 'image/svg+xml')]);
   expect(persist).not.toHaveBeenCalled();
-  await act(async () => button(root, 'Import into Work').click());
+  await act(async () => button(root, 'Import into design').click());
   expect(persist).toHaveBeenCalledOnce();
   const content = decodeDesignPackageV1(bytes!);
   const saved = DesignWorkV1Schema.parse(JSON.parse(content.snapshot));
@@ -771,7 +771,7 @@ it('previews editable SVG losses before creating layers and offers Keep original
   await act(async () => mode('keep-original').click());
   expect(root.textContent).not.toContain('onclick');
   await act(async () => mode('editable').click());
-  await act(async () => button(root, 'Import into Work').click());
+  await act(async () => button(root, 'Import into design').click());
   expect(persist).toHaveBeenCalledOnce();
   const content = decodeDesignPackageV1(bytes!);
   const saved = DesignWorkV1Schema.parse(JSON.parse(content.snapshot));
@@ -809,7 +809,7 @@ it('shows the typed import refusal and retries with the retained file', async ()
   Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
   Object.defineProperty(imageInput, 'files', { value: [file] });
   await act(async () => imageInput.dispatchEvent(new Event('change', { bubbles: true })));
-  const confirm = button(root, 'Import into Work');
+  const confirm = button(root, 'Import into design');
   await act(async () => confirm.click());
 
   expect(persist).toHaveBeenCalledOnce();
@@ -1557,7 +1557,7 @@ it('inserts a local image whose base64 would overflow the Action envelope into t
     picker.dispatchEvent(new Event('change', { bubbles: true }));
   });
   expect(receives).toBe(0);
-  await act(async () => button(studio.root, 'Import into Work').click());
+  await act(async () => button(studio.root, 'Import into design').click());
   await vi.waitFor(() => {
     expect(studio.root.querySelector('#status')?.textContent ?? '').toBe('');
     expect(receives).toBe(1);
@@ -2510,7 +2510,7 @@ it('imports Iconify collection author and license links into the saved Work', as
   const picker = root.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
   Object.defineProperty(picker, 'files', { value: files });
   await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
-  await act(async () => button(root, 'Import into Work').click());
+  await act(async () => button(root, 'Import into design').click());
   expect(bytes).toBeDefined();
   const saved = DesignWorkV1Schema.parse(JSON.parse(decodeDesignPackageV1(bytes!).snapshot));
   expect(Object.values(saved.frames).flatMap(frame => Object.values(frame.layerTree.nodes))).toEqual([

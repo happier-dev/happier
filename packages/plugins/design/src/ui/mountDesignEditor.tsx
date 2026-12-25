@@ -407,7 +407,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const mutationId = globalThis.crypto.randomUUID();
     // The basis is the one this edit produced, so the Action refuses the call once anyone changed the frame again.
     agentEdit = { entry, mutationId, published: {
-      title, detail: artifact ? say('plugins.design.ui.savedAsRevision', 'Saved as revision {bodyVersion}', { bodyVersion: artifact.revision.bodyVersion }) : say('plugins.design.ui.savedToTheCheckout', 'Saved to the checkout'), state,
+      title, detail: artifact ? say('plugins.design.ui.savedAsRevision', 'Saved as version {bodyVersion}', { bodyVersion: artifact.revision.bodyVersion }) : say('plugins.design.ui.savedToTheCheckout', 'Saved to the checkout'), state,
       action: DESIGN_ACTION_IDS.edit, input: { ...mutationBasis(), frameId: entry.frameId, expectedFrameRevision: frameRevision,
         mutationId, operations: projectNativeJsonValueForTransport(entry.inverse), ...(entry.allowLocked ? { allowLocked: true } : {}) },
     } };
@@ -1184,7 +1184,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!pinWork && !saved) return;
     const frameId = selection?.frameId;
     const frame = typeof frameId === 'string' ? saved?.work.frames[frameId] : undefined;
-    if (selection && !frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsNo', 'The selected frame is no longer in the Work.'));
+    if (selection && !frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsNo', 'The selected frame is no longer in the design.'));
     const selected = selection && frame ? { ...saved?.basis, ...selection, expectedFrameRevision: frame.frameRevision } : undefined;
     const contextDetail = { ...saved?.basis, ...(projectKey ? { projectKey } : {}), ...detail,
       ...(typeof frameId === 'string' && frame ? { frameId, expectedFrameRevision: frame.frameRevision } : {}),
@@ -1409,12 +1409,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   };
   const shareChoices: DesignShareChoice[] = [
-    ...(input.openWorkShare ? [{ id: 'work', label: say('plugins.design.ui.shareWork', 'Share Work'), icon: 'users' as const,
-      description: say('plugins.design.ui.invitePeopleToViewOr', 'Invite people to view or edit this live Work.'), onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(() => input.openWorkShare!(anchor))() }] : []),
+    ...(input.openWorkShare ? [{ id: 'work', label: say('plugins.design.ui.shareWork', 'Share design'), icon: 'users' as const,
+      description: say('plugins.design.ui.invitePeopleToViewOr', 'Invite people to view or edit this live design.'), onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(() => input.openWorkShare!(anchor))() }] : []),
     ...(input.openRepoShare ? [{ id: 'preview', label: say('plugins.design.ui.publishFrozenPreview', 'Publish frozen preview'), icon: 'link' as const,
       description: say('plugins.design.ui.aReadOnlyLinkPinned', 'A read-only link pinned to this version.'), onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(() => openRepoShare(anchor))() }] : []),
     ...(repo ? [{ id: 'copy-home', label: say('plugins.design.ui.copyToHappierHome', 'Copy to Happier Home'), icon: 'copy' as const,
-      description: say('plugins.design.ui.createASeparateWorkIn', 'Create a separate Work in your Home.'), onSelect: reportOperation(copyRepoToHome) }] : []),
+      description: say('plugins.design.ui.createASeparateWorkIn', 'Create a separate design in your Home.'), onSelect: reportOperation(copyRepoToHome) }] : []),
   ];
 
   /**
@@ -2353,7 +2353,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }));
       projected = {
         comments: [...projection.flatMap(item => item.thread ? [item.thread] : []),
-          ...linkReview.flatMap(review => projectDesignLinkReview(review.comments, review.link, work, review.discussionId))],
+          ...linkReview.flatMap(review => projectDesignLinkReview(review.comments, review.link, work, review.discussionId))]
+          .sort((left, right) => (right.startedAt ?? 0) - (left.startedAt ?? 0)),
         proposals: projection.flatMap(item => item.proposals).sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0)),
       };
     }
@@ -2701,7 +2702,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const { ref, revision } = artifactBasis();
       const result = await input.executeAction(DESIGN_ACTION_IDS.fontsAdd, { artifactId: ref.artifactId, expectedRevision: revision, family }, options);
       if (!await adoptMutation(result, 'font', undefined, refuse)) return;
-      if (root && !input.signal.aborted) input.onStatus(say('plugins.design.ui.addedToThisWork', '{family} added to this Work.', { family }));
+      if (root && !input.signal.aborted) input.onStatus(say('plugins.design.ui.addedToThisWork', '{family} added to this design.', { family }));
     });
   }
 
@@ -2735,7 +2736,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       if (!root || input.signal.aborted) return;
       const count = result.assetIds.length;
-      input.onStatus(sayCount(count, ['plugins.design.ui.imported1AssetIntoThis', 'Imported 1 asset into this Work.'], ['plugins.design.ui.importedAssetsIntoThisWork', 'Imported {count} assets into this Work.']));
+      input.onStatus(sayCount(count, ['plugins.design.ui.imported1AssetIntoThis', 'Imported 1 asset into this design.'], ['plugins.design.ui.importedAssetsIntoThisWork', 'Imported {count} assets into this design.']));
       imported = true;
     });
     if (failure) throw failure.cause;
@@ -2778,7 +2779,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       from: { brief: `Improve ${name}.` },
       target: { ref, frameId, name, async revision() {
         const saved = await savedWork();
-        if (!saved?.artifact || !saved.work.frames[frameId]) throw new Error(say('plugins.design.ui.thisFrameIsNoLonger', 'This frame is no longer in the Work.'));
+        if (!saved?.artifact || !saved.work.frames[frameId]) throw new Error(say('plugins.design.ui.thisFrameIsNoLonger', 'This frame is no longer in the design.'));
         return saved.artifact.revision;
       } },
     });
@@ -2807,7 +2808,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!saved?.artifact) return;
     const { ref, revision } = saved.artifact;
     const frame = saved.work.frames[request.frameId];
-    if (!frame) throw new Error(say('plugins.design.ui.thisFrameIsNoLonger', 'This frame is no longer in the Work.'));
+    if (!frame) throw new Error(say('plugins.design.ui.thisFrameIsNoLonger', 'This frame is no longer in the design.'));
     const project = input.sessionId ? undefined : request.project;
     const panelInput = designPanelStartInput({
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
@@ -2960,7 +2961,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }, () => {});
       }
     }).catch(error => {
-      void refusalText(error, say('plugins.design.ui.theWorkCouldNotBe', 'The work could not be reopened.')).then(message => { if (root && !input.signal.aborted) input.onStatus(message); });
+      void refusalText(error, say('plugins.design.ui.theWorkCouldNotBe', 'The design could not be reopened.')).then(message => { if (root && !input.signal.aborted) input.onStatus(message); });
     }).finally(() => {
       writes--;
       if (writes > 0) return;
@@ -3443,7 +3444,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const ids = await insertPreparedMedia(prepared, target, { pickedFile: file, additionalLayers });
       if (!ids?.length) throw new Error(inserted.length
         ? say('plugins.design.ui.layersWereImportedBeforeThe', '{count} layers were imported before the next asset could be placed.', { count: inserted.length })
-        : say('plugins.design.ui.theAssetsCouldNotBePlaced', 'The assets could not be placed in this Work.'));
+        : say('plugins.design.ui.theAssetsCouldNotBePlaced', 'The assets could not be placed in this design.'));
       inserted.push(...ids);
     }
     return inserted;

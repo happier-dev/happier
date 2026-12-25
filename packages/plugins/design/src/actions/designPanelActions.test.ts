@@ -98,7 +98,7 @@ it('names the saved design an approval acts on, never a name the caller sends', 
     for (const input of [implement, { ...implement, draftFrame: { frameId: 'phone' } }]) {
         const rows = shown(designMixActions[DESIGN_ACTION_IDS.mixHandoff], input);
         expect(rows).toContainEqual(design);
-        expect(rows).toContainEqual(expect.objectContaining({ title: 'Revision', value: '7' }));
+        expect(rows).toContainEqual(expect.objectContaining({ title: 'Version', value: '7' }));
         expect(JSON.stringify(rows)).not.toContain('Round 3');
     }
 });

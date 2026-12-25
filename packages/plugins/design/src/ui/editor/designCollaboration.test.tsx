@@ -275,7 +275,7 @@ describe('Design collaboration', () => {
         const stale = await mount({ work, proposals: [{ ...proposal, currentRevision: { headerVersion: 2, bodyVersion: 14 } }], canEdit: true, onDecideProposal, onComment: vi.fn(), initialSelection: null,
             comments: [{ id: 'thread', frameId: 'pricing-page', nodeId: cta, where: 'Pricing', resolved: false, messages: [], parent: null }] });
         await act(async () => stale.button('proposed a change')!.click());
-        expect(stale.container.querySelector('.dce-propfoot .warn')?.textContent).toContain('the work is now at 14');
+        expect(stale.container.querySelector('.dce-propfoot .warn')?.textContent).toContain('the design is now at 14');
         expect(stale.container.querySelectorAll('.dce-propfig')).toHaveLength(0);
         expect(stale.button('Accept')).toBeUndefined();
         expect(stale.button("Ask Ari's agent to update it")).toBeDefined();
@@ -466,7 +466,7 @@ describe('Design collaboration', () => {
         const thread: DesignCommentThread = { id: 't1', frameId: 'pricing-page', nodeId: layerIdByName(work, 'pricing-page', 'Hero'), where: 'Pricing › Hero', resolved: false, parent: null,
             messages: [{ id: 'm1', author: { name: 'Mika Tanaka', initials: 'MT', color: '#E0567C', agent: false }, text: 'x', at: '10:16' }] };
         const editor = await mount({ work, frozenPreview: { revision: 12 }, comments: [thread], presence: designPresenceViewers({ state: 'active', viewers: [{ account: account('mt', 'Mika Tanaka'), typing: false }] }, null), initialSelection: null });
-        expect(editor.container.querySelector('.dce-frozen')?.textContent).toBe('Public preview · revision 12');
+        expect(editor.container.querySelector('.dce-frozen')?.textContent).toBe('Public preview · version 12');
         expect(editor.container.querySelector('.dce-band .dce-pres')).toBeNull();
         expect(editor.container.querySelector('.dce-pin')).toBeNull();
         expect(editor.button('Share')).toBeUndefined();

@@ -33,7 +33,7 @@ it('shows everything Implement sends to the Session: the instruction, the parts 
         const mixed = { ...plain, ...selection, intentNotes: { states: 'Keep focus on the card.' }, idempotencyKey: 'implement-mix' };
         const design = [
             expect.objectContaining({ title: 'Design', reference: { kind: 'artifact', id: 'destination' } }),
-            expect.objectContaining({ title: 'Revision', value: '1' }),
+            expect.objectContaining({ title: 'Version', value: '1' }),
             expect.objectContaining({ title: 'Session', reference: { kind: 'session', id: session.sessionId } }),
         ];
         expect(asks(designMixActions[ids.mixHandoff], plain).rows).toEqual(design);

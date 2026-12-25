@@ -35,6 +35,11 @@
     main:has(> div, > %23work:not(:empty)) > %23status:not(:empty):has(+ %23retry:not([hidden])) { width: min(520px, calc(100vw - 24px)); padding-right: 84px; }
     main:has(> div, > %23work:not(:empty)) > %23status[aria-busy=true]::before { display: none; }
     main:has(> div, > %23work:not(:empty)) > %23retry:not([hidden]) { left: auto; right: calc(50vw - min(260px, 50vw - 12px) + 8px); top: auto; bottom: 92px; z-index: 32; margin: 0; height: 26px; }
+    /* A notice of two lines or more keeps its button in the middle. */
+    @supports (anchor-name: --a) {
+      main:has(> div, > %23work:not(:empty)) > %23status:not(:empty) { anchor-name: --design-notice; }
+      main:has(> div, > %23work:not(:empty)) > %23retry:not([hidden]) { position-anchor: --design-notice; bottom: auto; top: anchor(center); translate: 0 -50%; }
+    }
     .design-import-diagnostics { position: fixed; z-index: 31; inset: auto 12px 88px; max-height: 40vh; overflow: auto; padding: 0 12px; border-radius: 8px; background: var(--shell-float); }
     @keyframes design-shell-spin { to { transform: rotate(1turn); } }
     @media (prefers-reduced-motion: reduce) { %23status[aria-busy=true]::before { animation-duration: 2.4s; } }">

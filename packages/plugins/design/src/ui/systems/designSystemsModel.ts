@@ -137,7 +137,7 @@ export function resolveBreakpointView(input: Readonly<{
 }
 
 export const breakpointLevelNote = (level: DesignBreakpointLevel): string => ({
-    work: say('plugins.design.ui.setOnThisWork', 'Set on this work.'),
+    work: say('plugins.design.ui.setOnThisWork', 'Set on this design.'),
     project: say('plugins.design.ui.setForThisProjectEveryone', 'Set for this Project; everyone here uses them.'),
     account: say('plugins.design.ui.fromYourDesignSettingsUntil', 'From your Design settings, until this Project sets its own.'),
     default: say('plugins.design.ui.happiersDefaultUntilThisProjectSets', 'Happier\'s default, {widths}, until this Project sets its own.', { widths: say('plugins.design.ui.and', '{list} and {last}',

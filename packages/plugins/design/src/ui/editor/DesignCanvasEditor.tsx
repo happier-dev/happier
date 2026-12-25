@@ -19,7 +19,6 @@ import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/proto
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -655,7 +654,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [formatsOpen, setFormatsOpen] = useState(false);
   const [historyPreviewHost, setHistoryPreviewHost] = useState<HTMLDivElement | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
-  const studioMenu = useRef<HTMLDivElement>(null);
   const [duplicating, setDuplicating] = useState(false);
   const [implementing, setImplementing] = useState(false);
   const [improveSetup, setImproveSetup] = useState<DesignImproveSetup>();
@@ -665,7 +663,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <DesignStylesheet css={DESIGN_WORK_CONTROLS_CSS} />
     <DesignImproveSheet setup={improveSetup} models={improveModels} onClose={() => setImproveSetup(undefined)} />
   </> : null;
-  const studioMenuId = useId();
   const [tokenView, setTokenView] = useState<'list' | 'grid'>('list');
   const [selectedToken, setSelectedToken] = useState<string | null>(null);
   const { markupDraftDevice, onEditError } = props;
@@ -1666,7 +1663,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         if (markupSending || markupApprovalPending) return;
         setMarkupSending(true);
         try {
-          if (exportRevision === undefined) throw new Error(say('plugins.design.ui.theWorkRevisionIsUnavailable', 'The Work revision is unavailable. Reopen this Work before sending.'));
+          if (exportRevision === undefined) throw new Error(say('plugins.design.ui.theWorkRevisionIsUnavailable', 'This version is unavailable. Reopen this design before sending.'));
           const captured = await rasterizeMountedDesignMarkup(document, placements.map(placement => {
             const frame = work.frames[placement.frameId]!;
             return { x: placement.x, y: placement.y, frameId: placement.frameId, title: placement.title, frameRevision: frame.frameRevision,
@@ -2029,7 +2026,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {!mainPageOpen ? <>
           {proposalChip}
           {props.frozenPreview ? (
-            <span className="dce-frozen"><DesignIcon name="link" size={12} />{say('plugins.design.ui.publicPreviewRevision', 'Public preview · revision {revision}', { revision: props.frozenPreview.revision })}</span>
+            <span className="dce-frozen"><DesignIcon name="link" size={12} />{say('plugins.design.ui.publicPreviewRevision', 'Public preview · version {revision}', { revision: props.frozenPreview.revision })}</span>
           ) : collaboration ? (
             <DesignPresenceStack viewers={props.presence ?? []} agentName={agent?.name ?? null} />
           ) : null}
@@ -2060,8 +2057,16 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             onClick={() => importInput.current?.click()}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
           {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={props.onCommitCheckout}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
           {checkoutRefreshButton(undefined, 'dce-btn ghost dce-band-secondary')}
-          {studioMenuAvailable ? <button type="button" className="dce-ib dce-band-more"
-            aria-label={say('plugins.design.ui.more', 'More')} popoverTarget={studioMenuId}><DesignIcon name="more" /></button> : null}
+          {studioMenuAvailable ? (
+            <DesignMenu label={say('plugins.design.ui.more', 'More')} align="end" triggerClassName="dce-ib dce-band-more" trigger={<DesignIcon name="more" />}>
+              {(close) => <>
+                {checkoutRefreshButton(close, 'dce-mi2')}
+                {props.onCommitCheckout && !props.checkout ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); props.onCommitCheckout?.(); }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
+                {figmaInput ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); importInput.current?.click(); }}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
+                {props.history ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); setHistoryOpen(true); }}>{say('plugins.design.ui.history', 'History')}</button> : null}
+              </>}
+            </DesignMenu>
+          ) : null}
           {(placements.length || playing) && !filling ? (
             <button
               type="button"
@@ -2085,23 +2090,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       ) : null}
       {props.notice}
       {mainPageOpen ? <>{props.mainPage}{historyPanel}</> : <>
-      {studio && !focus && studioMenuAvailable ? (
-        <div ref={studioMenu} id={studioMenuId} popover="auto" className="dce-flt dce-studio-more">
-          {checkoutRefreshButton(() => studioMenu.current?.hidePopover())}
-          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => {
-            studioMenu.current?.hidePopover();
-            props.onCommitCheckout?.();
-          }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
-          {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => {
-            studioMenu.current?.hidePopover();
-            importInput.current?.click();
-          }}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
-          {props.history ? <button type="button" className="dce-btn ghost" onClick={() => {
-            studioMenu.current?.hidePopover();
-            setHistoryOpen(true);
-          }}>{say('plugins.design.ui.history', 'History')}</button> : null}
-        </div>
-      ) : null}
       {chrome === 'details' ? (
         <header className="dce-dhead">
           {props.onBack ? <button type="button" className="dce-ib" aria-label={props.backLabel ?? say('plugins.design.ui.back', 'Back')} title={props.backLabel ?? say('plugins.design.ui.back', 'Back')}

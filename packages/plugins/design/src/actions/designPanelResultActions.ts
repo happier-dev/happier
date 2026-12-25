@@ -173,7 +173,7 @@ export const designPanelResultActions = {
                 body: { key: 'plugins.design.text.itIsSavedToYourHomeAnd', fallback: 'It is saved to your Home and shown on the session’s Board.' }, confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' },
                 inputFields: [{ path: 'title', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'hypothesis', title: { key: 'plugins.design.text.idea', fallback: 'Idea' } }],
                 variant: { when: { op: 'truthy', path: 'bestRef' }, title: { key: 'plugins.design.text.saveThisRoundQuestion', fallback: 'Save this round?' },
-                    body: { key: 'plugins.design.text.ifTheReviewFoundItBetterIt', fallback: 'If the review found it better, it becomes the design’s next revision.' }, confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' },
+                    body: { key: 'plugins.design.text.ifTheReviewFoundItBetterIt', fallback: 'If the review found it better, it becomes the design’s next version.' }, confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' },
                     // The round is written to `source`; `bestRef` only says what it was compared with.
                     inputFields: [{ path: 'source.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'title', title: { key: 'plugins.design.text.nameAfterSaving', fallback: 'Name after saving' } }] } } }),
         resultSchema: designPanelJsonSchema(z.union([DesignPanelCandidateSchema, DesignPanelImproveEvaluationSchema])),

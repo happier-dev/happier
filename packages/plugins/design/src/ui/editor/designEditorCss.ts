@@ -144,7 +144,7 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-band{height:56px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px 0 10px;border-bottom:1px solid var(--dce-divider);min-width:0;overflow:hidden}
 .dce-band .sp{flex:1}
 .dce-band .dce-btn{flex:none}
-.dce-band .dce-band-more{display:none}
+.dce-band>.dce-crumbw:has(>.dce-band-more){display:none}
 /* The title is the first to shorten; every action keeps its place. */
 .dce-band>.dce-crumbw:has(>.dce-title){flex:0 1 auto;min-width:0}
 /* The Project chip gives way before the title: its folder, then its name, shortens with dots, and a word with no room for
@@ -164,17 +164,12 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 button.dce-title{height:32px;max-width:min(360px,40vw);padding:0 6px 0 8px;border-radius:8px;color:var(--dce-text)}
 button.dce-title:hover,button.dce-title[aria-expanded=true]{background:var(--dce-row-sel)}
 button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
-.dce-studio-more{inset:52px 12px auto auto;margin:0;padding:4px;border:0;border-radius:12px;color:var(--dce-text)}
-.dce-studio-more .dce-btn{display:flex;width:100%}
 /* The row with every word (title, Machine chip, Edit with an agent, History, Share, Play, Export / Code) needs about 1200px.
    Below that the rarer actions move into "…" and the Machine chip keeps only its glyph. */
 @container (width < 1240px){
   .dce-band .dce-band-secondary{display:none}
-  .dce-band .dce-band-more{display:inline-grid}
+  .dce-band>.dce-crumbw:has(>.dce-band-more){display:inline-flex}
   .dce-band .dce-btn.dce-machine{width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
-}
-@container (width >= 1240px){
-  .dce-studio-more{display:none}
 }
 /* A waiting proposal adds about 290px, so the other words give way sooner. */
 @container (width < 1540px){
@@ -325,7 +320,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-worknote{display:flex;align-items:center;gap:8px;min-height:30px;padding:0 10px;font-size:var(--dce-meta-size);color:var(--dce-text2)}
 .dce-worknote .dce-btn{height:24px;padding:0 8px;margin-left:auto}
 .dce-thread.dce-history-popover{right:16px;top:16px;max-width:calc(100% - 32px);max-height:calc(100% - 32px);overflow:auto}
-.dce-history-popover>.dce-ib{align-self:flex-end;margin:6px 6px 0}
+.dce-history-popover>.dce-ib{position:absolute;z-index:1;top:6px;right:6px}
 .dce-history{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:12px;min-height:0;overflow:auto}
 .dce-history-selection{display:flex;flex-direction:column;gap:8px}
 .dce-history-preview{position:absolute;inset:0;z-index:15;display:grid;align-content:center;background:var(--dce-canvas);text-align:center}
