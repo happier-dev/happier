@@ -560,6 +560,49 @@ test('a worker installs again only for what an installation reads, and keeps the
   assert.equal(installs()[0], true);
 });
 
+test('a run on a worker finds the Session holder and the Iroh addon, compiled once for all installations, or hears that they are missing', { skip }, t => {
+  const { run, write, base, worker } = checkout(t);
+  const iroh = 'packages/iroh-native';
+  for (const file of ['scripts/build-node-addon.mjs', 'scripts/ensure-rust-toolchain.mjs', 'rust-toolchain.toml']) {
+    write(`${iroh}/${file}`, readFileSync(new URL(`../../../${iroh}/${file}`, import.meta.url)));
+  }
+  write('.gitignore', 'node_modules\nnative/\n.project/\nunpacked/\n');
+  write('packages/cli-common/registerSourceRuntime.mjs', '');
+  // Stands for the CLI's own preparation, which builds the holder with the same script.
+  write('apps/cli/src/test-setup.ts', `import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+    export const prepareNativeCustody = async () => {
+      if (existsSync('apps/cli/.project/tmp/holder-publication.json')) return;
+      await (await import(process.cwd() + '/${iroh}/scripts/build-node-addon.mjs')).buildSessionHolder();
+      mkdirSync('apps/cli/.project/tmp', { recursive: true }); mkdirSync('apps/cli/tools/unpacked', { recursive: true });
+      writeFileSync('apps/cli/tools/unpacked/happier-process-custody', ''); writeFileSync('apps/cli/.project/tmp/holder-publication.json', '');
+    };`);
+  const tools = join(worker, '.cargo/bin');
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(join(tools, 'rustup'), '#!/bin/sh\n', { mode: 0o755 });
+  writeFileSync(join(tools, 'cargo'), `#!/bin/sh
+case "$*" in *happier-session-holder*) name=happier-session-holder ;; *) name=libhappier_iroh_node.so; [ ! -e ${base}/broken ] || exit 1 ;; esac
+echo "$name" >>${base}/compiled
+while [ "$1" != --target ]; do shift; done
+mkdir -p "$CARGO_TARGET_DIR/$2/release"; echo "$name" >"$CARGO_TARGET_DIR/$2/release/$name"
+`, { mode: 0o755 });
+  const show = () => run('--target=w', '--', 'sh', '-c', `cat ${iroh}/native/*`);
+  const found = show();
+  assert.equal(found.stdout, 'libhappier_iroh_node.so\nhappier-session-holder\n', found.stderr);
+  assert.equal(readFileSync(join(base, 'compiled'), 'utf8'), 'happier-session-holder\nlibhappier_iroh_node.so\n');
+  assert.doesNotMatch(found.stderr, /native helpers could not/);
+  // Another lockfile, the same native sources: the programs are taken over.
+  write('packages/a/package.json', '{"name":"@happier-dev/a","version":"1.0.1"}');
+  const taken = show();
+  assert.match(taken.stderr, /installing dependencies/);
+  assert.equal(taken.stdout, found.stdout, taken.stderr);
+  assert.equal(readFileSync(join(base, 'compiled'), 'utf8'), 'happier-session-holder\nlibhappier_iroh_node.so\n');
+  writeFileSync(join(base, 'broken'), '');
+  write(`${iroh}/rust/lib.rs`, '// changed');
+  const without = show();
+  assert.equal(without.stdout, 'happier-session-holder\n', without.stderr);
+  assert.match(without.stderr, /the native helpers could not be built/);
+});
+
 test('runs with an installed copy do not wait for the installation of another run', { skip }, async t => {
   const { run, start, write, base, worker } = checkout(t);
   const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();

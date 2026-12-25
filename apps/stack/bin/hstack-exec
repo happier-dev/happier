@@ -296,13 +296,15 @@ probe_worker() { # caller size docker|- places
   echo "all ${4:-$(default_places "$2")} places for $2 runs are taken"
 }
 
-# The programs that CLI tests expect to find: the Go process helper and the Rust Session holder.
+# The programs that CLI tests expect to find: the Go process helper, the Rust Session holder and the Iroh addon.
 # With "host" only those for this computer, as most tests need. The check after a landing wants all of them.
+# With "taken" the files of an earlier build are here: what is still current is not compiled again.
 build_native() {
   export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$PWD/../cargo"
   node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform "${1:-session-targets}" \
     && node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module \
-      -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: process.argv[1] !== "host" })' "${1-}"
+      -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: process.argv[1] !== "host" })' "${1-}" \
+    && { [ "${2-}" = taken ] || node packages/iroh-native/scripts/build-node-addon.mjs --addon-only; }
   set -- $?; rm -rf ../cargo; return "$1"
 }
 
@@ -360,8 +362,13 @@ serve() { # checkout-id folder wait size places command...
   if cp --version >/dev/null 2>&1; then link='cp -alf'; else link='cp -Rpc'; fi
   # Dependencies: one installed copy per state of the files that decide them, shared by all runs with that state.
   # Of a package.json, the exports and the scripts that no installation runs do not count.
+  native=$(cd "$mirror/src" && {
+    declare -f build_native
+    grep -E '^(apps/cli/native|packages/iroh-native)/.*\.(rs|go|toml|lock|mod|sum|mjs)$' "$mirror/names" | tr '\n' '\0' | xargs -0 cksum
+  } | cksum | tr ' ' -)
   state=$(cd "$mirror/src" && {
-    grep -E '^pnpm-(lock|workspace)\.yaml$|^patches/|^apps/server/prisma/schema\.prisma$|^(apps/cli/native|packages/iroh-native)/.*(\.(rs|go|toml|lock|mod|sum|mjs)|/Cargo\.lock)$' \
+    echo "$native"
+    grep -E '^pnpm-(lock|workspace)\.yaml$|^patches/|^apps/server/prisma/schema\.prisma$' \
       "$mirror/names" | tr '\n' '\0' | xargs -0 cksum
     grep -E '(^|/)package\.json$' "$mirror/names" | node -e 'const fs = require("fs");
       for (const file of fs.readFileSync(0, "utf8").trim().split("\n")) {
@@ -393,8 +400,13 @@ serve() { # checkout-id folder wait size places command...
       say 'installing dependencies on the worker'
       rm -rf "$installed"; mkdir "$installed"; cp -Rp "$aside/src" "$installed/files"
       # Without the scopes named here every package would be built, from the caller's half-finished edits.
+      # The native helpers take minutes to compile. An installation with the same sources for them has them already.
+      earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1) taken=''
       (cd "$installed/files" && export HAPPIER_INSTALL_SCOPE=ui,cli && pnpm install --frozen-lockfile \
-        && { pnpm --dir apps/server run generate:providers || say 'the database clients could not be generated'; build_native host || say 'the native helpers could not be built'; }) \
+        && { pnpm --dir apps/server run generate:providers || say 'the database clients could not be generated'
+          [ -z "$earlier" ] || ! (set -o pipefail; cd "${earlier%/native}/files" && tar -cf - apps/cli/tools/unpacked/happier-process-custody* \
+            apps/cli/.project/tmp/*-publication.json packages/iroh-native/native | tar -C "$installed/files" -xf -) || taken=taken
+          if build_native host "$taken"; then echo "$native" >"$installed/native"; else say 'the native helpers could not be built'; fi; }) \
         </dev/null >"$installed/install.log" 2>&1 || { tail -30 "$installed/install.log" >&2; discard "$aside"; exit 1; }
       grep -F '[hstack-exec]' "$installed/install.log" >&2
       # Only what the installation added stays.

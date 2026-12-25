@@ -105,6 +105,8 @@ export async function buildNodeAddon({
   env = process.env,
   cargoTargetDir = resolve(env.CARGO_TARGET_DIR || join(packageDir, "rust", "target")),
   testRelayFixture = false,
+  /** For callers that have built the Session holders already. */
+  addonOnly = false,
   artifactDir = join(packageDir, testRelayFixture ? "native-test" : "native"),
   platform = process.platform,
   arch = process.arch,
@@ -141,7 +143,7 @@ export async function buildNodeAddon({
   mkdirSync(artifactDir, { recursive: true });
   rmSync(artifact, { force: true });
   copyFileSync(dylib, artifact);
-  if (!testRelayFixture) {
+  if (!testRelayFixture && !addonOnly) {
     await buildSessionHolder({ packageDir, env, cargoTargetDir, artifactDir, platform, arch, profile, musl, offline, runCommand });
     await buildSessionTargetHolders({ packageDir, env, cargoTargetDir, artifactDir, profile, offline, runCommand, prepareTargetToolchain });
   }
@@ -280,7 +282,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const profile = args.includes("--debug") ? "debug" : "release";
     const musl = args.includes("--musl");
     const artifact = await buildNodeAddon({ profile, musl,
-      testRelayFixture: args.includes("--test-relay-fixture"), offline: args.includes("--offline") });
+      testRelayFixture: args.includes("--test-relay-fixture"), addonOnly: args.includes("--addon-only"), offline: args.includes("--offline") });
     process.stdout.write(`${artifact} (rust target ${resolveRustTarget(process.platform, process.arch, { musl })}, ${profile})\n`);
   } catch (error) {
     process.stderr.write(`Unable to build the Iroh native addon: ${error.message}\n`);
