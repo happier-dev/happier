@@ -814,7 +814,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
         const { row } = item;
         if (row.detail === null || !readTriageRowSaysReasonV1(item, sharedGroupReasons)) return null;
         return <Text testID={TRIAGE_ROW_REASON_TEST_ID_V1} variant="meta"
-          tone="warning" value={row.detail} numberOfLines={1} />;
+          tone={readTriageRowDetailToneV1(row) ?? 'secondary'} value={row.detail} numberOfLines={1} />;
       } } : {}),
       ...(withSignal ? {
         // The list row has no Signal column: it ends its line with the same status (lab p7Issues/inboxp

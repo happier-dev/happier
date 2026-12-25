@@ -328,7 +328,7 @@ describe('PRs & Issues table columns', () => {
     expect(anatomy.reason).toBeDefined();
   });
 
-  it('draws attention reasons as words and omits unmaterialized pin help from the reason column', async () => {
+  it('keeps a suggestion quiet, draws attention reasons as words and omits unmaterialized pin help from the reason column', async () => {
     const row = {
       key: 'happier.forge/items|pull-request|origin|31',
       entryRef: { source: { pluginId: 'happier.forge', sourceId: 'items' }, kindId: 'pull-request', collisionScope: 'origin', entryId: '31' },
@@ -343,6 +343,7 @@ describe('PRs & Issues table columns', () => {
       const anatomy = useTriageListAnatomyV1({ });
       return <>{anatomy.reason?.(item)}
         {anatomy.reason?.({ ...item, row: { ...row, pinned: true, materialized: false, detailKind: 'presence', detail: 'Open to read details' } })}
+        {anatomy.reason?.({ ...item, row: { ...row, detailKind: 'attention', detail: 'Review requested' } })}
       </>;
     });
     let fixture!: PluginUiTestkit;
@@ -359,5 +360,10 @@ describe('PRs & Issues table columns', () => {
     expect(document.querySelector(`[data-testid="${TRIAGE_ROW_REASON_TEST_ID_V1}"]`)).not.toBeNull();
     expect(document.querySelector(`[data-testid="${TRIAGE_ROW_REASON_TEST_ID_V1}:icon"]`)).toBeNull();
     await expect(fixture.queryByText('Open to read details')).resolves.toBeUndefined();
+    // Only what waits for the person takes the attention colour; why else a row is here stays quiet.
+    const [suggestion, attention] = [...document.querySelectorAll<HTMLElement>(`[data-testid="${TRIAGE_ROW_REASON_TEST_ID_V1}"]`)]
+      .map(element => getComputedStyle(element).color);
+    expect(attention).toBeTruthy();
+    expect(suggestion).not.toBe(attention);
   });
 });
