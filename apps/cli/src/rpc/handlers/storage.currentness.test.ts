@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createStorageScanIndex } from '@/storage/scan/scanIndex';
+import { readPrivateCapturePaths } from '@/storage/storageOperations';
 import { logger } from '@/ui/logger';
 import { STORAGE_SLOW_READ_LOG_THRESHOLD_MS } from '@/daemon/externalActions/webLatencyTrace';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -33,7 +34,9 @@ function deferred() {
 async function fixture() {
     const home = await realpath(await mkdtemp(join(tmpdir(), 'happier-storage-currentness-')));
     const target = { serverId: 'home', machineId: 'machine', installationId: 'installation', custodianAccountId: 'owner' };
-    const index = createStorageScanIndex({ activeServerDir: home });
+    const happyHomeDir = join(home, 'absent');
+    // The service finds this index again only under the same private-folder scope.
+    const index = createStorageScanIndex({ activeServerDir: home, excludedPaths: await readPrivateCapturePaths(happyHomeDir) });
     await index.initialize([{ id: 'volume', mountPath: home, usedBytes: 0 }], true);
     const state = await index.begin({ volumeId: 'volume', root: home, target: { folderPath: home }, usedBytes: 0,
         fullDiskAccess: { state: 'not_applicable', binary: { name: 'fixture', path: process.execPath } } });
@@ -49,7 +52,7 @@ async function fixture() {
         depsEntered.resolve();
         if (holdDeps) await releaseDeps.promise;
         if (failDeps) throw new Error('Fixture storage initialization failed');
-        return { catalog: { happyHomeDir: join(home, 'absent'), activeServerDir: home, tempRoot: join(home, 'tmp') },
+        return { catalog: { happyHomeDir, activeServerDir: home, tempRoot: join(home, 'tmp') },
             readVolumes: () => [{ id: 'volume', mount: home, label: 'Fixture', totalBytes: 1000, availableBytes: 900 }],
             resourcesPolicy: policy };
     } });
