@@ -38,7 +38,7 @@ import { ApiTokenGrantDeployApprovalRow, ApiTokenGrantEditor, ApiTokenGrantPicke
 import { API_TOKEN_LIMITED_GRANT_START_V1, API_TOKEN_READ_ONLY_GRANT_V1, areApiTokenGrantsEqual, isApiTokenGrantDraftSendable,
     readApiTokenGrantSelection, setApiTokenGrantSelection } from './grant/apiTokenGrantDraft';
 import { toggleActionId } from '@/components/settings/actions/picker/actionPickerSelection';
-import type { API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenGrantRestrictedV1, type API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
@@ -252,6 +252,27 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
         footer,
     }), [draft.label, footer, onAccessStage, props.deploymentTitle, props.revealCopy?.title, reveal]));
 
+    // A token that nothing limits any more works like full access, so it gets the same choice.
+    const widened = !deployment && !draft.embedConfig && !isApiTokenGrantRestrictedV1(grant);
+    const encryptionChoice = state.encryptionAvailability === 'ready' ? (
+        <Item
+            title={t('settingsApiTokens.encryption.choice')}
+            // A switched Account issues its content root (v2); before that, the original content key (v1).
+            subtitle={t(state.encryptionIssuesContentRoot
+                ? 'settingsApiTokens.encryption.consequence'
+                : 'settingsApiTokens.encryption.originalKeyConsequence')}
+            subtitleLines={0}
+            rightElement={<Switch
+                testID="settings-api-tokens-encryption-access"
+                accessibilityLabel={t('settingsApiTokens.encryption.choice')}
+                value={draft.encryptionAccess === true}
+                disabled={state.createPending}
+                onValueChange={(encryptionAccess) => setDraft({ ...draft, encryptionAccess })}
+            />}
+            showChevron={false}
+        />
+    ) : null;
+
     return (
         <ScrollView
             keyboardShouldPersistTaps="handled"
@@ -314,8 +335,9 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             disabled={state.createPending}
                             label={draft.label}
                             expiresAt={resolveApiTokenExpiryInstant(draft.expiryPreset, Date.now())}
-                            opensOnlyOwnSessions={!draft.embedConfig && isEncryptedAccountAvailability(state.encryptionAvailability)}
+                            opensOnlyOwnSessions={!draft.embedConfig && !widened && isEncryptedAccountAvailability(state.encryptionAvailability)}
                         />}
+                        {widened && encryptionChoice && !pickerOpen ? <ItemGroup>{encryptionChoice}</ItemGroup> : null}
                         {state.createError ? (
                             <Text accessibilityLiveRegion="assertive" style={[styles.error, styles.note]} testID="settings-api-tokens-create-error">
                                 {t(resolveApiTokenOperationErrorMessageKey(state.createError))}
@@ -371,24 +393,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             />
                         </ItemGroup>
                         {!deployment ? <ItemGroup>
-                            {!restricted && state.encryptionAvailability === 'ready' ? (
-                                <Item
-                                    title={t('settingsApiTokens.encryption.choice')}
-                                    // A switched Account issues its content root (v2); before that, the original content key (v1).
-                                    subtitle={t(state.encryptionIssuesContentRoot
-                                        ? 'settingsApiTokens.encryption.consequence'
-                                        : 'settingsApiTokens.encryption.originalKeyConsequence')}
-                                    subtitleLines={0}
-                                    rightElement={<Switch
-                                        testID="settings-api-tokens-encryption-access"
-                                        accessibilityLabel={t('settingsApiTokens.encryption.choice')}
-                                        value={draft.encryptionAccess === true}
-                                        disabled={state.createPending}
-                                        onValueChange={(encryptionAccess) => setDraft({ ...draft, encryptionAccess })}
-                                    />}
-                                    showChevron={false}
-                                />
-                            ) : null}
+                            {!restricted ? encryptionChoice : null}
                             <Item
                                 title={t('settingsApiTokens.unattended.choice')}
                                 subtitle={t('settingsApiTokens.unattended.consequence')}

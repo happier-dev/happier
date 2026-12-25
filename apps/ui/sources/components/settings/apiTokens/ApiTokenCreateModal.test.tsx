@@ -313,6 +313,29 @@ describe('ApiTokenCreateModal', () => {
         expect((await footer()).findByTestId('settings-api-tokens-create-submit')?.props.disabled).toBe(true);
     });
 
+    it('offers encryption access where a limited token is widened to every action, machine and model', async () => {
+        const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
+        const accessStep = async (grant: typeof API_TOKEN_FULL_GRANT_V1) => {
+            const state: ApiTokenSettingsState = { ...createState(null), encryptionAvailability: 'ready',
+                createDraft: { label: 'Nightly work', expiryPreset: '30d', access: 'limited', grant } };
+            const controller = createController(state);
+            const update = vi.spyOn(controller, 'setCreateDraft');
+            const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+            const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={setChrome} />);
+            const footer = await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
+            await act(async () => { footer.findByTestId('settings-api-tokens-create-continue')?.props.onPress(); });
+            return { screen, state, update };
+        };
+        const widened = await accessStep(API_TOKEN_FULL_GRANT_V1);
+        // Nothing limits this token any more, so it gets no key of its own and isn't held to its own Sessions.
+        expect(widened.screen.getTextContent()).not.toContain('settingsApiTokens.detail.contentOwnSessions');
+        await act(async () => widened.screen.findByTestId('settings-api-tokens-encryption-access')!.props.onValueChange(true));
+        expect(widened.update).toHaveBeenCalledWith({ ...widened.state.createDraft, encryptionAccess: true });
+
+        const limited = await accessStep({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } });
+        expect(limited.screen.findByTestId('settings-api-tokens-encryption-access')).toBeNull();
+    });
+
     it('says beside "Sessions and machines" which Sessions a limited token opens on an encrypted Account', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [] } };
