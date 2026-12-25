@@ -357,6 +357,11 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       const { serverId, credentials } = await f.reopen(dir);
       const old = f.home.state;
       const machineId = await f.retainClassicalRegistration(dir);
+      if (!exactIdentity) {
+        // The sign-in saved which Home accepted it; without that, nothing ties the saved entry to a Home.
+        const { clearServerProfileObservations } = await import('@/persistence');
+        await clearServerProfileObservations(serverId);
+      }
 
       const moved = await startReplacedRecoveryHome({ homeId, accountId, account: f.account });
       onTestFinished(async () => { await moved.close(); });
