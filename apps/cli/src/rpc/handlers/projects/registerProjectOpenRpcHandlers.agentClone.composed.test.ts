@@ -84,7 +84,7 @@ vi.mock('@happier-dev/cli-common/process', async original => {
     const { runWorkspaceCheckoutCwdBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
     const cwd = await runWorkspaceCheckoutCwdBoundary(input[2].inputBytes, input[2].signal);
     if (cwd) return cwd;
-    expect(await readAgentLaunchFrame(Readable.from([input[2].inputBytes], { objectMode: false }), input[2].signal, true))
+    expect(await readAgentLaunchFrame(Readable.from([input[2].inputBytes], { objectMode: false }), undefined, true))
       .toMatchObject({ action: 'retire_operation' });
     return { stdout: '', stderr: '' };
   } };

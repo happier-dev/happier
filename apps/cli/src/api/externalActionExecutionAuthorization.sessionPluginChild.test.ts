@@ -9,7 +9,7 @@ import { deliverAdmittedExternalActionRoot } from './externalActionExecutionAuth
 const origin = 'http://home.test';
 const target = { kind: 'machine' as const, machineId: 'owner-machine' };
 const clientActionBinding = { pluginId: 'com.acme.design', pluginVersion: '1.2.3', contributionLocalId: 'read',
-  occurrenceId: 'requester-account', sourceCustody: { kind: 'account_release', pluginId: 'com.acme.design', version: '1.2.3',
+  occurrenceId: 'requester-account', sourceCustody: { kind: 'account_release' as const, pluginId: 'com.acme.design', version: '1.2.3',
     archiveDigestSha256: `sha256:${'a'.repeat(64)}` } };
 const envelope = { v: 1 as const, requestId: 'session-child', target,
   input: { action: { pluginId: 'com.acme.design', localId: 'repo-read' }, input: { path: 'work.json' } },
@@ -26,7 +26,7 @@ const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
   sessionPluginChild: clientActionBinding,
 } });
 const installationPublicKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).publicKey;
-const credentials = { token: 'requester-token' } as Parameters<typeof deliverAdmittedExternalActionRoot>[0]['credentials'];
+const credentials = { token: 'requester-token', encryption: null };
 
 let restore: (() => void) | undefined;
 afterEach(() => { restore?.(); restore = undefined; });
