@@ -2,6 +2,7 @@ import { statSync } from 'node:fs';
 import { createVitestExpoRouterAliases } from '../../scripts/testing/vitestExpoRouterAliases';
 import { createVitestGestureHandlerAliases } from '../../scripts/testing/vitestGestureHandlerAliases';
 import { createVitestWorkletsAliases, vitestWorkletsInlineDependencies } from '../../scripts/testing/vitestWorkletsAliases';
+import { generatedFilesPlugin } from '../../scripts/testing/vitestGeneratedFiles';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -289,6 +290,6 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
         { find: '@more-tech/react-native-libsodium', replacement: 'libsodium-wrappers' },
       ],
     },
-    plugins: [appSourceAliasesPlugin, expoNodeModuleStubsPlugin],
+    plugins: [generatedFilesPlugin, appSourceAliasesPlugin, expoNodeModuleStubsPlugin],
   };
 }

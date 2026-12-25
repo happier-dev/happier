@@ -7,6 +7,7 @@ import { dirname, resolve } from "node:path";
 import { resolveVitestFeatureTestExcludeGlobs } from "../../scripts/testing/featureTestGating";
 import { serverWorkspacePackageSourcesPlugin } from './vitestWorkspacePackageResolution';
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs';
+import { generatedFilesPlugin } from '../../scripts/testing/vitestGeneratedFiles';
 import { workspacePackageSourcesPlugin as cliWorkspacePackageSourcesPlugin } from '../cli/scripts/vitestWorkspacePackageResolution';
 import { createWorkspaceHostSourceAlias } from '../../scripts/testing/vitestWorkspacePackageResolution';
 
@@ -80,7 +81,7 @@ export default defineConfig({
     // Cross-owner DB contracts exercise the real CLI consumer against server
     // routes. Resolve each importer's own alias without scanning Expo projects.
     resolve: { alias: [createWorkspaceHostSourceAlias(resolve(__dirname, '../..'), resolve(__dirname, './sources'))] },
-    plugins: [serverWorkspacePackageSourcesPlugin, cliWorkspacePackageSourcesPlugin, tsconfigPaths({ projects: [
+    plugins: [generatedFilesPlugin, serverWorkspacePackageSourcesPlugin, cliWorkspacePackageSourcesPlugin, tsconfigPaths({ projects: [
         resolve(__dirname, "./tsconfig.vitest.json"), resolve(__dirname, "../cli/tsconfig.json"),
     ] })],
 });

@@ -7,6 +7,7 @@ import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/feat
 import { serverWorkspacePackageSourcesPlugin } from './vitestWorkspacePackageResolution';
 import { workspacePackageSourcesPlugin as cliWorkspacePackageSourcesPlugin } from '../cli/scripts/vitestWorkspacePackageResolution';
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs';
+import { generatedFilesPlugin } from '../../scripts/testing/vitestGeneratedFiles';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const homeIrohRealIntegrationTest = 'sources/app/iroh/homeIrohEndpoint.composed.real.integration.test.ts';
@@ -77,6 +78,7 @@ export default defineConfig({
   // its real source boundary. `vite-tsconfig-paths` selects the nearest project
   // for each importer, so server, UI, and CLI `@/` aliases remain separate owners.
   plugins: [
+    generatedFilesPlugin,
     serverWorkspacePackageSourcesPlugin,
     // Composed Action/approval specs consume the CLI's production wiring; use
     // its manifest-derived source closure instead of externalizing stale dist.

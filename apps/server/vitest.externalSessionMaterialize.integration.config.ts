@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { serverWorkspacePackageSourcesPlugin } from './vitestWorkspacePackageResolution';
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs';
+import { generatedFilesPlugin } from '../../scripts/testing/vitestGeneratedFiles';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +32,7 @@ export default defineConfig({
     },
   },
   plugins: [
+    generatedFilesPlugin,
     serverWorkspacePackageSourcesPlugin,
     tsconfigPaths({
       projects: [

@@ -7,6 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating';
 import { serverWorkspacePackageSourcesPlugin } from './vitestWorkspacePackageResolution';
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs';
+import { generatedFilesPlugin } from '../../scripts/testing/vitestGeneratedFiles';
 import unitExcludes from './vitest.unit.excludes.json' with { type: 'json' };
 import { createWorkspaceHostSourceAlias } from '../../scripts/testing/vitestWorkspacePackageResolution';
 
@@ -47,6 +48,7 @@ export default defineConfig({
   // Restrict tsconfig resolution to server only.
   // Otherwise vite-tsconfig-paths may scan the repo and attempt to parse Expo tsconfigs.
   plugins: [
+    generatedFilesPlugin,
     serverWorkspacePackageSourcesPlugin,
     tsconfigPaths({ projects: [resolve(__dirname, './tsconfig.vitest.json')] }),
   ]

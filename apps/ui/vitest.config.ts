@@ -6,6 +6,7 @@ import { dirname, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs'
+import { generatedFilesPlugin } from '../../scripts/testing/vitestGeneratedFiles';
 
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating'
 import { resolveVitestWorkers } from '../../scripts/testing/vitestWorkers'
@@ -344,5 +345,5 @@ export default defineConfig({
             createWorkspaceHostSourceAlias(repoRoot, resolve('./sources')),
         ],
     },
-    plugins: [expoNodeModuleStubsPlugin],
+    plugins: [generatedFilesPlugin, expoNodeModuleStubsPlugin],
 })
