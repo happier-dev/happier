@@ -1193,6 +1193,20 @@ describe('WorkflowRunContent', () => {
     expect(offlineLines(await renderContent({ ...offline, selectedInvocationId: hold.id }))).toEqual([reconnect]);
   });
 
+  it('leaves out when recovery choices appear while the Run offers to start its sleeping Machine', async () => {
+    const hold = createWorkflowInvocationIndexFixture({ id: 'hold', parentRecordId: 'root', lifecycle: 'waiting_for_review' });
+    const asleep = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'running', attentionRequired: true }),
+      machineName: 'Build box', machineReachable: false, invocations: [hold], invocationProgressById: openedLeafProgress('hold'),
+      firstFailedInvocationId: null, firstFailedInvocationResolution: 'resolved' as const, selectedInvocationId: null,
+      machineStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Asleep' },
+      waitingMachine: { title: 'Waiting for Build box', tone: 'neutral', action: { label: 'Start', onPress: vi.fn() } },
+    });
+    expect(asleep.findByTestId('workflow-run-machine-start')).not.toBeNull();
+    expect(asleep.findByTestId('workflow-run-failure-next')).toBeNull();
+    expect(asleep.findByTestId('workflow-run-machine-unavailable')).toBeNull();
+  });
+
   it('names the failed step the Map marks while the first-failure lookup is still settling (LABPARITY-ACCEPT-F fix 2)', async () => {
     // The Run's pages land before its separate first-failure lookup: the Map already marks step 1 failed,
     // so the headline reads that same row instead of saying no step finished.

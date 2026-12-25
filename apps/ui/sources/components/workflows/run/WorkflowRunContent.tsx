@@ -1085,7 +1085,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         && (props.run.state === 'failed' || props.run.state === 'interrupted')
         && props.firstFailedInvocationResolution === 'loading' && (phone || props.selectedInvocationId === null);
     const failureChoices = failurePresentation == null ? null : resolveWorkflowRecoveryChoices(failurePresentation.recovery, props);
-    const failureRecoveryInstruction = (failureCardSaysRecovery ? null : failurePresentation?.recovery.usageLimitWait ?? failureChoices?.waitLine)
+    // A sleeping computer comes back with Start, so nothing else says what the Run waits for.
+    const failureRecoveryInstruction = props.waitingMachine != null && failurePresentation?.recovery.usageLimitWait == null ? null
+        : (failureCardSaysRecovery ? null : failurePresentation?.recovery.usageLimitWait ?? failureChoices?.waitLine)
         ?? (failureChoices?.noChoices === true && primaryAction === 'stop' ? t('workflows.recovery.nextStop') : null);
     // That line already names the away Machine and when choices appear, so the page does not say contact was lost
     // a second time beside it (FIN-DESIGN-ACCEPT-4 G).
