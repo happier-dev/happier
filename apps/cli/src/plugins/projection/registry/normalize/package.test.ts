@@ -122,7 +122,7 @@ it('keeps conditional mutations visible in the static Action effect catalog', as
 it('runs the Design blend under a Read-only token and runs extract only when explicitly selected', async () => {
   const pluginRootPath = fileURLToPath(new URL('../../../../../../../packages/plugins/design/', import.meta.url));
   const entryPath = `${pluginRootPath}src/index.ts`;
-  const { manifest: authoredManifest, activate } = await import('../../../../../../../packages/plugins/design/src/manifest');
+  const { manifest: authoredManifest, activate, activateAccount } = await import('../../../../../../../packages/plugins/design/src/manifest');
   const manifest = normalizePluginManifestV2(authoredManifest);
   const design: LoadedPlugin = {
     pluginId: manifest.id, pluginRootPath, manifestPath: `${pluginRootPath}src/manifest.ts`,
@@ -164,7 +164,7 @@ it('runs the Design blend under a Read-only token and runs extract only when exp
   const extract = definitions.find(action => action.pluginId === manifest.id && action.localId === DESIGN_ACTION_IDS.extract);
   assert(extract);
   const fileReads: string[] = [];
-  const kit = await createPluginTestkit({ manifest: authoredManifest, module: { activate }, services: {
+  const kit = await createPluginTestkit({ manifest: authoredManifest, module: { activate, activateAccount }, services: {
     worktreeEnvironment: {
       async readDotenv() { throw new Error('Unexpected dotenv read'); },
       async listDotenv() { throw new Error('Unexpected dotenv listing'); },
@@ -181,7 +181,8 @@ it('runs the Design blend under a Read-only token and runs extract only when exp
         .map(row => row.definition).filter(definition => !selection?.id || selection.id === definition.id),
       invokeContributedAction: async ({ action, input }) => {
         assert(action.pluginId === manifest.id);
-        return { ok: true, result: await kit.invokeAction(action.localId, (input ?? null) as JsonValue) };
+        return { ok: true, result: await kit.invokeAction(action.localId, (input ?? null) as JsonValue,
+          action.localId === DESIGN_ACTION_IDS.blend ? { accountScope: { serverId: 'requester-home', accountId: 'requester' }, surface: 'cli' } : undefined) };
       },
     });
     const context: ActionExecutorContext = {
