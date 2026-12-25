@@ -23,7 +23,7 @@ import { COMMIT_RESOLUTION_CONFIG, COMMIT_SOURCE_PATH, commitChangedPaths, creat
   observedRevisionInputChanged, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { SERVER_GENERATED_CLIENT_INPUTS, SERVER_SCHEMA_SYNC, serverGeneratedClientPaths } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
-import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
+import { ACTION_TYPE_MAP_GRAPH, BUNDLED_MANIFEST_GRAPH } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { pluginSdkPreparedScriptEnv } from './pluginSdkPreparedScriptEnv.mjs';
@@ -48,7 +48,7 @@ const ENTRY_ACTIVE = 'ENTRY_ACTIVE ';
 const ENTRY_LOAD_MEMORY_CAP_BYTES = 6 * 1024 ** 3;
 const ENTRY_GRAPHS_PATH = 'apps/stack/scripts/perf/entry-graphs.mjs';
 const ENTRY_LOAD_PATH = 'apps/stack/scripts/perf/entry-load.mjs';
-const ACTION_DTO_GRAPH = 'plugin-sdk-action-type-map';
+const ACTION_DTO_GRAPH = ACTION_TYPE_MAP_GRAPH.id;
 const CLI_GRAPH = 'cli';
 const DAEMON_GRAPH = 'daemon';
 const DAEMON_ENTRY = 'apps/cli/src/daemon/startDaemon.ts';
@@ -1219,7 +1219,7 @@ export async function regenerateCommitOutputs({ repo, base, tree, outputs = [], 
     }
     if (dto) {
       before = sourceSnapshot(dir);
-      const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
+      const graph = ACTION_TYPE_MAP_GRAPH;
       await run(graph.entry, ['--write'], { cwd: join(dir, graph.cwd),
         runnerEnv: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) });
       const after = sourceSnapshot(dir);
@@ -2204,7 +2204,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
           }
         }
       }
-      const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
+      const graph = ACTION_TYPE_MAP_GRAPH;
       const dtoOptions = { cwd: join(dir, graph.cwd), env: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) };
       if (render) {
         await write('dto', graph.entry, ['--write'], after => {

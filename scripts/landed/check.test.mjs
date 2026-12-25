@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -133,14 +133,12 @@ test('without the generated clients it needs a package is not run, whatever its 
     return JSON.parse(run.stdout.trim().split('\n').at(-1)).state[name];
   };
   const types = () => step('types');
-  step('tests');
   const without = types();
   assert.deepEqual(Object.entries(without.packages).filter(([, { sha }]) => sha).map(([folder]) => folder), ['packages/other']);
   assert.match(render({ types: without }, { restart: 'R' }), /NOT COMPLETE[\s\S]*not run: types of packages\/cli: the generated clients of packages\/server are missing.*no engine/u);
   write('packages/server/package.json', JSON.stringify({ name: 'server', scripts: scripts('true') }));
   commit('fix: succeed without output', 'ONE');
   assert.match(types().packages['packages/cli'].reason, /are missing/u, 'a generator that made nothing did not succeed');
-  assert.match(step('tests').stopped, /clients of packages\/server are missing/u, 'tests need them too');
   write('packages/server/package.json', JSON.stringify({ name: 'server', scripts: scripts('touch client') }));
   commit('fix: make the client', 'ONE');
   assert.deepEqual(Object.values(types().packages).map(({ reason }) => reason), [undefined, undefined, undefined]);
@@ -183,18 +181,19 @@ test('a long step on one worker does not hold up a step on another', async t => 
   const say = state => `console.log(JSON.stringify(${JSON.stringify({ state })}));`;
   // Each worker only knows its own steps. What it says about others is old.
   worker('slow', `${say({ types: { sha: 'new', failures: {}, packages: {} }, generated: { sha: 'wrong', failures: {} } })} setTimeout(() => {}, 60_000);`);
-  worker('quick', say({ generated: { sha: 'right', failures: {} } }));
-  const settings = { Steps: 'types generated', Worker: 'here', WorkerDir: join(home, 'slow'), GeneratedWorker: 'here', GeneratedWorkerDir: join(home, 'quick') };
+  // This one also hands over a file it made, at a revision nobody can land from.
+  worker('quick', `if (!process.argv.includes('newest')) throw new Error('?'); console.log(JSON.stringify({ state: { generated: { sha: 'right', failures: { x: { text: 'generator two: broke' } } } }, patches: { 'packages/a/made.json': 'x' } }));`);
+  const settings = { Steps: 'types generated', TypesWorker: 'here', TypesWorkerDir: join(home, 'slow'), GeneratedWorker: 'here', GeneratedWorkerDir: join(home, 'quick') };
   const env = { ...process.env, GIT_CONFIG_COUNT: String(Object.keys(settings).length) };
   Object.entries(settings).forEach(([name, value], i) => Object.assign(env, { [`GIT_CONFIG_KEY_${i}`]: `happier.landed${name}`, [`GIT_CONFIG_VALUE_${i}`]: value }));
   const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
   t.after(() => { process.kill(-follower.pid); rmSync(home, { recursive: true, force: true }); });
   let page = '';
-  for (let i = 0; i < 100 && !/\*\*generated\*\*: green at right/u.test(page); i += 1) {
+  for (let i = 0; i < 100 && !/NOT LANDED/u.test(page); i += 1) {
     await new Promise(next => setTimeout(next, 100));
     try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
   }
-  assert.match(page, /Running now: types since[\s\S]*\*\*types\*\*: green at new[\s\S]*\*\*generated\*\*: green at right/u);
+  assert.match(page, /Running now: types since[\s\S]*\*\*types\*\*: green at new[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n/u);
 });
 
 test('ends a command that runs while the disk falls below the floor, and asks for that package again', { skip }, t => {
@@ -209,47 +208,57 @@ test('ends a command that runs while the disk falls below the floor, and asks fo
   assert.equal(types.packages['packages/a'].tried, undefined);
 });
 
-/** The same repository with tests that the real Vitest runs. */
-function repositoryWithTests(t) {
+/** The same repository with tests that the real Vitest runs. In place of a worker the launcher uses a copy of the revision. */
+async function repositoryWithTests(t) {
   const made = repository(t);
   const { repo, write, start } = made;
   write('packages/a/package.json', JSON.stringify({ name: 'a' }));
   write('packages/a/vitest.config.ts', "export default { test: { exclude: ['**/*.integration.test.ts'] } };\n");
   write('packages/a/src/value.ts', 'export const value = 1;\n');
+  const vitest = realpathSync(dirname(createRequire(import.meta.url).resolve('vitest/package.json')));
+  write('apps/stack/bin/hstack-exec', `#!/bin/sh
+echo '[hstack-exec] every worker is full; waiting' >&2
+base=\${1#--base=} cwd=\${2#--cwd=}; shift 3
+copy=$(mktemp -d); trap 'rm -rf "$copy"' EXIT
+git archive "$base" | tar -x -C "$copy"
+mkdir -p "$copy/node_modules/.bin"; ln -s ${vitest} "$copy/node_modules/vitest"
+printf '#!/bin/sh\\nexec node ${vitest}/vitest.mjs "$@"\\n' >"$copy/node_modules/.bin/vitest"; chmod +x "$copy/node_modules/.bin/vitest"
+cd "$copy/$cwd" && TMPDIR=$copy PATH="$copy/node_modules/.bin:$PATH" "$@"
+`);
+  chmodSync(join(repo, 'apps/stack/bin/hstack-exec'), 0o755);
   start();
-  const tests = () => {
-    const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'tests'], { cwd: repo, encoding: 'utf8' });
-    assert.equal(run.status, 0, run.stderr);
-    const { tests: state } = JSON.parse(run.stdout.trim().split('\n').at(-1)).state;
-    return { ...state, page: render({ tests: state }, { restart: 'R' }) };
+  const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const entry = { failures: {} };
+  const tests = async () => {
+    await check.tests({ entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), tell: () => {} });
+    return { ...entry, page: render({ tests: entry }, { restart: 'R' }) };
   };
-  tests(); // the first run only remembers the revision
-  symlinkSync(realpathSync(dirname(createRequire(import.meta.url).resolve('vitest/package.json'))), join(repo, 'node_modules/vitest'));
+  await tests(); // the first run only remembers the revision
   const file = (name, body) => write(`packages/a/src/${name}.test.ts`, `import { describe, expect, it } from 'vitest';\nimport { value } from './value';\n${body}\n`);
   return { ...made, file, tests };
 }
 
-test('tests that were stopped are named and not green', { skip }, t => {
-  const { write, commit, file, tests } = repositoryWithTests(t);
+test('tests that were stopped are named and not green', async t => {
+  const { write, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(1));");
   write('packages/a/vitest.config.ts', "throw new Error('no such setup');\n");
   commit('test: add one', 'TWO');
-  const { page } = tests();
+  const { page } = await tests();
   assert.match(page, /\*\*tests\*\*: NOT COMPLETE, 0 failures/u);
   assert.match(page, /not run: tests of packages\/a[^\n]*no such setup[^\n]*: src\/one\.test\.ts/u);
 });
 
-test('only a file that ran and passed is green: skipped ones and those the configuration leaves out are named', { skip }, t => {
-  const { repo, commit, file, tests } = repositoryWithTests(t);
+test('only a file that ran and passed is green: skipped ones and those the configuration leaves out are named', async t => {
+  const { repo, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(2));");
   commit('test: add one', 'TWO');
-  assert.equal(Object.keys(tests().failures).length, 1);
+  assert.equal(Object.keys((await tests()).failures).length, 1);
 
   file('one', "describe.skip('later', () => { it('is one', () => expect(value).toBe(2)); });");
   file('two.integration', "it('is two', () => expect(value).toBe(2));");
   file('three', "it('is one', () => expect(value).toBe(1));");
   commit('test: skip one, add two and three', 'THREE');
-  const open = tests();
+  const open = await tests();
   assert.equal(Object.keys(open.failures).length, 1, 'a failure stays until its file ran green');
   assert.match(open.page, /\*\*tests\*\*: NOT COMPLETE, 1 failures/u);
   assert.match(open.page, /not run: tests of packages\/a: skipped[^\n]*: src\/one\.test\.ts/u);
@@ -259,9 +268,32 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   file('one', "it('is one', () => expect(value).toBe(1));");
   rmSync(join(repo, 'packages/a/src/two.integration.test.ts'));
   commit('test: repair one, remove two', 'FOUR');
-  const green = tests();
+  const green = await tests();
   assert.deepEqual(green.failures, {});
   assert.match(green.page, /\*\*tests\*\*: green/u);
+});
+
+test('a start file that no longer loads is a failure of the change since it last loaded', async t => {
+  const { write, commit, tests } = await repositoryWithTests(t);
+  const starts = (status, end = '') => write('apps/stack/scripts/perf/entry-load.mjs', `import 'node:fs'; ${end}
+    console.log(JSON.stringify({ graph: 'cli', entry: 'apps/cli/src/index.ts', status: 'passed' }));
+    console.log(JSON.stringify({ graph: 'server', entry: 'apps/server/main.ts', status: '${status}', firstFailingModule: process.cwd() + '/packages/a/src/value.ts', loadError: { message: 'no export' } }));
+    process.exitCode = ${Number(status === 'failed')};`);
+  starts('passed');
+  commit('feat: add start files', 'TWO');
+  assert.match((await tests()).page, /green at [^\n]*all 2 start files load/u);
+
+  write('packages/a/src/value.ts', 'export const other = 1;\n');
+  starts('failed');
+  commit('refactor: rename the value', 'THREE');
+  const red = await tests();
+  assert.deepEqual(Object.values(red.failures).map(({ file, text, known, by }) => [file, text, known, by.lane]), [['packages/a/src/value.ts', 'apps/server/main.ts does not load: packages/a/src/value.ts: no export', true, 'THREE']]);
+
+  starts('passed', "throw new Error('out of memory');");
+  commit('test: break the check', 'FOUR');
+  const open = await tests();
+  assert.equal(Object.keys(open.failures).length, 1, 'a check without a result says nothing about the old failure');
+  assert.match(open.page, /not run: whether every start file loads:[^\n]*out of memory/u);
 });
 
 test('a change voids only the packages it can reach', () => {

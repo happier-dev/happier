@@ -15,8 +15,8 @@ import { ENTRY_GRAPHS, loadEntryGraph } from './entry-load.mjs';
 const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
 
 test('manifest entry and sentinel reject stale projections and invalid authored declarations', async t => {
-  assert.equal(ENTRY_GRAPHS.find(graph => graph.id === BUNDLED_MANIFEST_GRAPH.id), BUNDLED_MANIFEST_GRAPH,
-    'entry-loads must invoke the same manifest check as the sentinel');
+  assert.ok(!ENTRY_GRAPHS.some(({ args = [] }) => args.includes('--check') || args.includes('check')),
+    'a landed commit may hold older generated files, its start files load all the same');
   const fixture = await createTempFixture(t, { prefix: 'hstack-manifest-contract-' });
   const repoDir = fixture.path('repo');
   const cliDir = join(repoDir, 'apps/cli');

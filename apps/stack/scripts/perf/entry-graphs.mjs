@@ -21,14 +21,20 @@ export const BUNDLED_MANIFEST_GRAPH = Object.freeze({
   },
 });
 
+export const ACTION_TYPE_MAP_GRAPH = Object.freeze({
+  id: 'plugin-sdk-action-type-map',
+  entry: 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs',
+  cwd: 'packages/plugin-sdk',
+  args: ['--check'],
+});
+
+// What has to load. The two above compare generated files instead; after a landing those are refreshed by
+// scripts/landed, so on a landed commit they may well be older than their sources.
 // Source imports use the same entry owners as the existing per-package probes.
 // UI needs its canonical native-platform boundary harness; SDK needs browser
 // bundling/evaluation rather than Node's different export conditions.
 export const ENTRY_GRAPHS = Object.freeze([
   { id: 'daemon-entry-preparation', entry: 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts', cwd: 'apps/cli', tsconfig: 'apps/cli/tsconfig.runtime.json' },
-  BUNDLED_MANIFEST_GRAPH,
-  { id: 'plugin-sdk-action-type-map', entry: 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs',
-    cwd: 'packages/plugin-sdk', args: ['--check'] },
   { id: 'daemon', entry: 'apps/cli/src/daemon/startDaemon.ts', cwd: 'apps/cli', tsconfig: 'apps/cli/tsconfig.runtime.json' },
   { id: 'cli', entry: 'apps/cli/src/index.ts', cwd: 'apps/cli', tsconfig: 'apps/cli/tsconfig.runtime.json' },
   { id: 'voice-inference-worker', entry: 'apps/cli/src/daemon/inference/worker/workerEntry.ts', cwd: 'apps/cli', tsconfig: 'apps/cli/tsconfig.runtime.json' },
