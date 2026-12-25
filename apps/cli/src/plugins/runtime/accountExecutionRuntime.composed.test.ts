@@ -14,6 +14,7 @@ import { createManagedProviderOperationAuthority } from '@/daemon/connectedServi
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
+import { executeAccountPluginAction, readRoutedAccountPluginActionResult } from '@/session/actions/executeAccountPluginAction';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -23,6 +24,7 @@ import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRu
 import { resolveAccountExecutionRuntime } from './accountExecutionRuntime';
 import { PLUGIN_MANIFEST as boatManifest } from '../../../../../packages/plugins/machine-boat/src/manifest';
 import { PLUGIN_MANIFEST as agent37Manifest } from '../../../../../packages/plugins/machine-agent37/src/manifest';
+import { PLUGIN_MANIFEST as vercelMachineManifest } from '../../../../../packages/plugins/machine-vercel/src/manifest';
 import { PLUGIN_MANIFEST as vercelManifest } from '../../../../../packages/plugins/deploy-vercel/src/manifest';
 import { openApiTypedRuntimeLog } from '../../../../../packages/plugins/deploy-vercel/src/platform/fixtures/runtimeLogResponse';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -197,9 +199,11 @@ it('follows real Vercel Account runtime frames through the canonical deployment 
     app.get('/v1/features', () => features);
     app.get('/v1/features/authenticated', () => features);
     const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/deploy-vercel');
+    const connectionRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/machine-vercel');
     const release = await registerAuthoredAccountActionRelease(app, accountId, { primary: {
         manifest: vercelManifest, projectRoot, entryPath: join(projectRoot, 'src/accountRuntime.ts'), manifestExport: null,
-    } });
+    }, additional: [{ manifest: vercelMachineManifest, projectRoot: connectionRoot,
+        entryPath: join(connectionRoot, 'src/manifest.ts'), manifestExport: null }] });
     const environment = createDeploymentEnvironmentDetailV1();
     environment.environment.owner = { kind: 'account', accountId };
     delete environment.environment.buildMachineId;
@@ -299,9 +303,18 @@ it('follows real Vercel Account runtime frames through the canonical deployment 
                     const admission = await requester.resolveActionRequester!(context);
                     try { return admission.identity; } finally { await admission.dispose(); }
                 }, runtime: { async acquire() { throw new Error('A platform log read must not acquire native execution'); } } });
-            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
-                listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(registry, selection),
-                invokeContributedAction: createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: acquireLease }) });
+            const actionDeps = { ...createUnavailableActionTransportDeps(), ...deps,
+                listContributedActionDefinitions: (selection?: Parameters<typeof listRuntimeContributedActionDefinitions>[1]) => listRuntimeContributedActionDefinitions(registry, selection),
+                invokeContributedAction: createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: acquireLease }) };
+            const host = { credentials, happyHomeDir: directory, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: home,
+                runtimeActionMachineId: 'machine-a', savedSecretOperationContext,
+                resolveServerFeaturesSnapshot: () => ({ status: 'ready' as const, features }) };
+            // As the daemon does: every Account child call opens its own runtime for that one call.
+            const executor = createActionExecutor({ ...actionDeps, routeHostChildAction: async request => {
+                if (request.actionId !== 'action.invoke') return null;
+                return readRoutedAccountPluginActionResult(await executeAccountPluginAction({ host, deps: actionDeps,
+                    actionId: request.actionId, input: request.input, context: request.context }));
+            } });
             const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId: 'home',
                 actionRequestId: 'vercel-runtime-read', actionsSettings: snapshot.settings.actionsSettingsV1,
                 runtimeAccountId: accountId, actionCaller: { kind: 'host' }, signal: new AbortController().signal,

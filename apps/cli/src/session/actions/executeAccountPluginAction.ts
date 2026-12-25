@@ -69,7 +69,26 @@ type AccountActionInvokerOptions = NonNullable<Parameters<typeof createCommitted
 
 export function executeAccountPluginAction(params: AccountPluginActionRequest): Promise<CurrentProcessPluginActionExecutionAttempt> {
   return withAccountPluginActionRuntime(params,
-    (runtime, credentials, requester) => executeInAccountRuntime(params, runtime, credentials, requester));
+    (runtime, credentials, requester, context) => executeInAccountRuntime({ ...params, ...(context ? { context } : {}) }, runtime, credentials, requester));
+}
+
+/** A followed log keeps reading after its call returned, so closing it closes the runtime it reads from. */
+function lendRuntimeToFollow(context: RpcActionExecutorContext | undefined, runtime: AccountExecutionRuntime) {
+  const close = () => runtime.registry.dispose();
+  const logs = context?.machineServiceLogsResource;
+  const observation = logs?.observation;
+  if (!observation) return { context, settle: close };
+  let followed = false;
+  return {
+    context: { ...context, machineServiceLogsResource: { ...logs, observation: { ...observation,
+      accept(subscription: Parameters<typeof observation.accept>[0]) {
+        followed = true;
+        observation.accept({ async dispose() {
+          try { await subscription.dispose(); } finally { await close(); }
+        } });
+      } } } },
+    settle: async () => { if (!followed) await close(); },
+  };
 }
 
 /** Reads one contract page by page from one admitted Account runtime, never composing it again per page. */
@@ -182,7 +201,8 @@ function withoutOwnSessionActionRoot(context: RpcActionExecutorContext): RpcActi
 /** Selects Account custody for both invocation and host-private declaration reads. */
 async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActionExecutionAttempt | { definition: ActionDefinitionV1 | null } | { spec: unknown }>(
   params: AccountPluginActionRuntimeRequest,
-  useRuntime: (runtime: AccountExecutionRuntime, credentials: StoredCredentials, requester?: RequesterAccountActionContext) => T | Promise<T>,
+  useRuntime: (runtime: AccountExecutionRuntime, credentials: StoredCredentials, requester?: RequesterAccountActionContext,
+    context?: RpcActionExecutorContext) => T | Promise<T>,
   readDaemonDeclaration?: (manifest: PluginPortableReleaseManifestV1,
     declaration: PluginPortableReleaseManifestV1['contributes']['actions'][number]) => T,
   readAccountDeclaration?: (
@@ -206,7 +226,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
   if (params.context?.signal?.aborted) return { matched: true,
     result: { ok: false, errorCode: 'cancelled', error: 'cancelled' } };
   if (params.accountRuntime) {
-    return await useRuntime(await params.accountRuntime.read(), hostCredentials);
+    return await useRuntime(await params.accountRuntime.read(), hostCredentials, undefined, params.context);
   }
   if (params.host.isCredentialCurrent && !await params.host.isCredentialCurrent()) return { matched: true,
     result: { ok: false, errorCode: 'plugin_action_generation_retired', error: 'plugin_action_generation_retired' } };
@@ -442,9 +462,10 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
       errorCode: 'plugin_action_handler_missing', error: 'plugin_action_handler_missing' } };
     const runtime = await acquireRuntime();
     if (!runtime) return search ? { matched: false } : accountHandlerUnavailable;
+    const lent = lendRuntimeToFollow(params.context, runtime);
     let retired: { attempt: CurrentProcessPluginActionExecutionAttempt; pluginId: string; custodyId: string };
     try {
-      const attempt = await useRuntime(runtime, credentials, requester);
+      const attempt = await useRuntime(runtime, credentials, requester, lent.context);
       if ('definition' in attempt || 'spec' in attempt || !attempt.matched || attempt.result.ok || attempt.result.errorCode !== 'plugin_action_generation_retired'
         || attempt.result.effectAttempted !== false || !pluginId || params.actionId !== 'action.invoke'
         || params.inheritedInvocation || params.context?.expectedContributedActionOccurrenceId !== undefined
@@ -454,21 +475,22 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
       const selection = runtime.registry.readAccountExecutionSelection?.(pluginId);
       if (selection?.kind !== 'available') return attempt;
       retired = { attempt, pluginId, custodyId: selection.custodyId };
-    } finally { await runtime.registry.dispose(); }
+    } finally { await lent.settle(); }
 
     // The first child never entered its handler. Reopen custody under the same
     // parent and operands and let normal Action admission decide the child again.
     if (!await isCredentialCurrent()) return retired.attempt;
     const replacement = await acquireRuntime();
+    const relent = replacement && lendRuntimeToFollow(params.context, replacement);
     try {
       const selection = replacement?.registry.readAccountExecutionSelection?.(retired.pluginId);
-      if (!replacement || selection?.kind !== 'available') {
+      if (!replacement || !relent || selection?.kind !== 'available') {
         const code = selection?.kind === 'unavailable' ? selection.code : 'plugin_account_execution_unavailable';
         return { matched: true, result: { ok: false, errorCode: code, error: code, effectAttempted: false } };
       }
       if (selection.custodyId === retired.custodyId) return retired.attempt;
-      return await useRuntime(replacement, credentials, requester);
-    } finally { await replacement?.registry.dispose(); }
+      return await useRuntime(replacement, credentials, requester, relent.context);
+    } finally { await relent?.settle(); }
   });
 }
 
