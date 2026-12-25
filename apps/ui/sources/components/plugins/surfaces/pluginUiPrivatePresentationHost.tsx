@@ -464,15 +464,13 @@ function PluginUiPrivateQRCode(props: Readonly<{ data: string; size: number; tes
     const { theme } = useUnistyles();
     return (
         <View testID={props.testID} collapsable={false}>
-            <QRCode
-                data={props.data}
-                size={props.size}
-                // The code sits on the page's own surface, which is its quiet zone: its edge lines up with the text.
-                quietZone={false}
-                bleed={1}
-                foregroundColor={theme.colors.text.primary}
-                backgroundColor={theme.colors.surface.base}
-            />
+            {/* On a light page the page itself is the code's paper, and its edge lines up with the text. A dark page
+                gets the code on its own white paper with its margin: scanners read dark on light. */}
+            {theme.dark ? (
+                <View style={{ alignSelf: 'flex-start', overflow: 'hidden', borderRadius: theme.borderRadius.md }}>
+                    <QRCode data={props.data} size={props.size} />
+                </View>
+            ) : <QRCode data={props.data} size={props.size} quietZone={false} bleed={1} backgroundColor="transparent" />}
         </View>
     );
 }
