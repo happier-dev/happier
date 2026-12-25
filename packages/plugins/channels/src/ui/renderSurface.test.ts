@@ -2254,6 +2254,11 @@ describe('Channels mounted provider setup recovery', () => {
       await startProviderSetup(fixture);
       const create = await fixture.getByRole('button', { name: 'Create connection' });
       expect(appList()).toBeNull();
+      // With a webhook the Home keeps messages while the machine is off; only what these two sentences name can be lost.
+      const continuity = document.querySelector('[data-testid="channels-provider-setup-review-continuity"]')?.textContent;
+      expect(continuity).toContain('keeps messages for up to 7 days while this machine is off');
+      expect(continuity).toContain('while your Home is offline may be lost');
+      expect(continuity).not.toContain('during an interruption');
       await fixture.press(create);
       await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-provider-setup-creation-failed"]')).not.toBeNull());
       expect(document.body.textContent).not.toContain('secret-shown-once');
@@ -3411,7 +3416,7 @@ describe('Channels mounted binding creation', () => {
       const summary = document.querySelector<HTMLElement>('[data-testid="channels-binding-create-summary"]');
       expect(summary).not.toBeNull();
       expect(summary?.textContent).toContain('Integration provider');
-      expect(summary?.textContent).toContain('machine-1');
+      expect(summary?.textContent).not.toContain('machine-1');
       expect(summary?.textContent).toContain('Ada');
       expect(summary?.textContent).toContain('principal-ada');
       expect(summary?.textContent).toContain('Every message from people you let in');
@@ -4991,7 +4996,13 @@ describe('Channels mounted binding creation', () => {
       });
 
       try {
-        await openBindingEndpointSelection(fixture);
+        await fixture.press(await fixture.getByRole('button', { name: 'Add binding' }));
+        // What the app can look up is said before the first search, not after it failed.
+        await expect(fixture.getByText('Some apps find a conversation only by its ID, and the bot must already be in it.')).resolves.toBeDefined();
+        await enterTextByTestId('channels-binding-create-endpoint-query', bindingEndpointSelection.query);
+        await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
+        await fixture.press(await fixture.getByRole('button', { name: bindingEndpointCandidate.label }));
+        await expect(fixture.getByText('Some apps find a person only by their ID, which you copy from their profile there.')).resolves.toBeDefined();
         await searchBindingPrincipal(fixture);
 
         await expect(fixture.getByText(settlement.expectedTitle)).resolves.toBeDefined();
@@ -6084,6 +6095,7 @@ describe('Channels mounted binding editor', () => {
       await fixture.press(await fixture.findByRole('button', { name: 'Release decisions' }));
       await expect(fixture.queryByText('Workflow result delivery')).resolves.toBeUndefined();
       await fixture.press(await fixture.getByRole('button', { name: flow === 'create' ? 'Review conversation' : 'Review changes' }));
+      expect(document.body.textContent).not.toContain('Selected machine ID');
       await expect(fixture.getByText('Answers only')).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: flow === 'create' ? 'Link conversation' : 'Save conversation' }));
       await vi.waitFor(() => expect(mutationInputs).toEqual([expect.objectContaining({ target: {
@@ -6806,10 +6818,10 @@ describe('Channels mounted binding editor', () => {
       await fixture.press(await fixture.getByRole('radio', { name: 'This Session' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review changes' }));
       await expect(fixture.getByText('Everyone who can write here')).resolves.toBeDefined();
-      // The confirmation boundary for a widening change states the execution
-      // machine and the permission scope (delivery + ceiling) alongside the
-      // destination and admitted principals.
-      expect(document.body.textContent).toContain('machine-1');
+      // The confirmation boundary for a widening change states the permission
+      // scope (delivery + ceiling) alongside the destination and admitted
+      // principals. A machine's raw ID says nothing to the reader.
+      expect(document.body.textContent).not.toContain('machine-1');
       expect(document.body.textContent).toContain('The most the agent may do');
       expect(document.body.textContent).toContain('What goes back');
       await fixture.press(await fixture.getByRole('button', { name: 'Save conversation' }));
@@ -10230,7 +10242,7 @@ describe('Channels offline Account-local binding policy', () => {
         state: { checked: false },
       }));
       // Consequences stay visible in the editor; the Action policy admits Save.
-      expect(document.body.textContent).toContain('machine-1');
+      expect(document.body.textContent).not.toContain('machine-1');
       expect(document.body.textContent).toContain('What goes back');
       await fixture.press(await fixture.getByRole('button', { name: 'Save conversation' }));
 

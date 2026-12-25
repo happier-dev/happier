@@ -124,8 +124,9 @@ export function ConnectionWaitingBanner(props: Readonly<{
     <Banner
       testID="channels-connection-waiting"
       tone={waiting.tone}
-      title={waiting.title}
-      description={[waiting.reason, consequence].filter(Boolean).join(' ')}
+      // The row above already names the machine it waits for; this says what follows.
+      title={consequence ?? waiting.title}
+      description={waiting.reason}
       action={waiting.action ? (
         <Button
           testID="channels-connection-waiting-action"

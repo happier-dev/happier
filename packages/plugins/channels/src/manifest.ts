@@ -1016,7 +1016,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         placementBindings: ['primary'],
         dangerLevel: 'destructive',
         confirmation: {
-          title: { key: 'plugins.channels.text.deleteConversationConnectionQuestion', fallback: 'Delete conversation connection?' },
+          title: { key: 'plugins.channels.text.deleteConversationConnectionQuestion', fallback: 'Delete connection?' },
           body: { key: 'plugins.channels.text.thisDisablesTheConnectionAndRemovesIts', fallback: 'This turns the connection off and removes its linked conversations.' },
           confirmLabel: { key: 'plugins.channels.text.deleteConnection', fallback: 'Delete connection' },
         },

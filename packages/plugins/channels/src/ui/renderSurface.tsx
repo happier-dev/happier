@@ -1157,6 +1157,7 @@ function transportOutcomeLabel(transport: ConnectionTransport, t: Translate): st
 
 function connectionPolicyOutcome(
   presentation: PreparedConnectionPresentation,
+  transport: ConnectionCreateTransport | undefined,
   t: Translate,
 ): string {
   const overlap = presentation.overlapSafety === 'safe'
@@ -1164,11 +1165,14 @@ function connectionPolicyOutcome(
     : presentation.overlapSafety === 'providerExclusive'
       ? t('plugins.channels.surface.connectionReviewOverlapExclusive', 'The app allows only one way at a time to receive messages. If you change it later, messages may stop for a moment.')
       : t('plugins.channels.surface.connectionReviewOverlapDestructive', 'If you change how messages arrive later, the app’s setup is replaced and messages can be interrupted.');
-  const replay = presentation.replayContinuity === 'checkpointed'
-    ? t('plugins.channels.surface.connectionReviewReplayCheckpointed', 'Happier continues where it stopped.')
-    : presentation.replayContinuity === 'sessionBound'
-      ? t('plugins.channels.surface.connectionReviewReplaySession', 'Happier continues where it stopped, as long as the selected machine keeps running.')
-      : t('plugins.channels.surface.connectionReviewReplayNone', 'Messages sent during an interruption may be lost.');
+  // The Home keeps what reaches it. It can't get back what was sent while it was offline itself.
+  const replay = transport === 'durablePush'
+    ? t('plugins.channels.surface.connectionReviewReplayWebhook', 'Happier keeps messages for up to 7 days while this machine is off. Messages sent while your Home is offline may be lost.')
+    : presentation.replayContinuity === 'checkpointed'
+      ? t('plugins.channels.surface.connectionReviewReplayCheckpointed', 'Happier continues where it stopped.')
+      : presentation.replayContinuity === 'sessionBound'
+        ? t('plugins.channels.surface.connectionReviewReplaySession', 'Happier continues where it stopped, as long as the selected machine keeps running.')
+        : t('plugins.channels.surface.connectionReviewReplayNone', 'Messages sent during an interruption may be lost.');
   return `${overlap} ${replay}`;
 }
 
@@ -1230,7 +1234,7 @@ function ConnectionPreparationReview(props: Readonly<{
         <Item
           testID={`${props.testID}-continuity`}
           title={props.t('plugins.channels.surface.connectionReviewContinuity', 'If something interrupts it')}
-          subtitle={connectionPolicyOutcome(props.presentation, props.t)}
+          subtitle={connectionPolicyOutcome(props.presentation, props.selectedTransport, props.t)}
         />
       </ItemGroup>
       {props.inOpenRow ? privacy : <ContentInset>{privacy}</ContentInset>}
@@ -3395,6 +3399,7 @@ function ConversationBotGroup(props: Readonly<{
         testID="channels-page-manage-bot"
         title={t('plugins.channels.page.manageBot', 'Manage bot')}
         subtitle={t('plugins.channels.page.manageBotDescription', 'Credential, machine, transfer and delete, in Settings.')}
+        showChevron
         onPress={props.onManage}
       />
     </ItemGroup>
@@ -3758,17 +3763,26 @@ function resolverRefusalOf(failure: ConversationProviderFailureV1): ResolverRefu
 
 type ResolverNothingFound = 'endpointNotFound' | 'principalNotFound';
 
+/** What a search can find, said under its field from the start: not every app looks up names. */
+function resolverQueryHint(kind: 'endpoint' | 'principal', t: Translate): string {
+  return kind === 'endpoint'
+    ? t('plugins.channels.surface.bindingCreateEndpointHint',
+      'Some apps find a conversation only by its ID, and the bot must already be in it.')
+    : t('plugins.channels.surface.bindingCreatePrincipalHint',
+      'Some apps find a person only by their ID, which you copy from their profile there.');
+}
+
 function resolverNothingFoundCopy(t: Translate): Readonly<Record<ResolverNothingFound, readonly [string, string]>> {
   return {
     endpointNotFound: [
       t('plugins.channels.surface.resolverEndpointNotFoundTitle', 'No conversation found'),
       t('plugins.channels.surface.resolverEndpointNotFoundDescription',
-        'Check what you typed. Some apps find a conversation only by its ID, and the bot must already be in it.'),
+        'Check what you typed.'),
     ],
     principalNotFound: [
       t('plugins.channels.surface.resolverPrincipalNotFoundTitle', 'Nobody found'),
       t('plugins.channels.surface.resolverPrincipalNotFoundDescription',
-        'Check what you typed. Some apps find a person only by their ID, which you copy from their profile there.'),
+        'Check what you typed.'),
     ],
   };
 }
@@ -3931,12 +3945,11 @@ function bindingEditorTargetFromBinding(binding: ConversationBindingV1): Binding
 }
 
 /**
- * Both binding editors show the destination, admitted principals, execution
- * machine, permission scope and consequence. Action policy owns approval.
+ * Both binding editors show the destination, admitted principals, permission
+ * scope and consequence. Action policy owns approval.
  */
 function BindingEditConfirmationSummary(props: Readonly<{
   draft: BindingEditorDraft;
-  connection: ChannelsConnection | undefined;
   t: Translate;
 }>): React.ReactElement {
   const { draft, t } = props;
@@ -3997,16 +4010,6 @@ function BindingEditConfirmationSummary(props: Readonly<{
             value: bindingCreateSenderFeedbackLabel(draft.senderFeedback, t),
           },
           { label: t('plugins.channels.surface.bindingEditEnabled', 'Turn this conversation on'), value: bindingEnabledLabel(draft.enabled, t) },
-        ]}
-      />
-      <Metadata
-        title={t('plugins.channels.surface.technicalDetails', 'Technical details')}
-        entries={[
-          {
-            label: t('plugins.channels.surface.selectedMachineId', 'Selected machine ID'),
-            value: props.connection?.selectedMachineId
-              ?? t('plugins.channels.surface.bindingCreateConnectionUnavailable', 'Connection unavailable'),
-          },
         ]}
       />
     </Stack>
@@ -6963,6 +6966,9 @@ function BindingCreateJourney(props: Readonly<{
                   />
                 </Row>
               )}
+              {currentConnection?.privateChatPairing === 'required' ? null : (
+                <Text tone="secondary" value={resolverQueryHint('endpoint', props.t)} />
+              )}
               {feedbackContent}
               {endpointCandidates.length > 0 ? (
                 <List accessibilityLabel={props.t('plugins.channels.surface.bindingCreateEndpointCandidates', 'Conversations found')}>
@@ -7028,6 +7034,7 @@ function BindingCreateJourney(props: Readonly<{
                   onPress={searchPrincipals}
                 />
               </Row>
+              <Text tone="secondary" value={resolverQueryHint('principal', props.t)} />
               {feedbackContent}
               <BindingPrincipalChoices
                 testID="channels-binding-create-principal-candidates"
@@ -7521,16 +7528,6 @@ function BindingCreateJourney(props: Readonly<{
                     {
                       label: props.t('plugins.channels.surface.bindingCreateTarget', 'Target'),
                       value: target.label,
-                    },
-                  ]}
-                />
-                <Metadata
-                  title={props.t('plugins.channels.surface.technicalDetails', 'Technical details')}
-                  entries={[
-                    {
-                      label: props.t('plugins.channels.surface.selectedMachineId', 'Selected machine ID'),
-                      value: currentConnection?.selectedMachineId
-                        ?? props.t('plugins.channels.surface.bindingCreateConnectionUnavailable', 'Connection unavailable'),
                     },
                   ]}
                 />
@@ -8805,6 +8802,7 @@ function BindingEditJourney(props: Readonly<{
             onChange={setEndpointQuery}
             onSubmitEditing={() => { if (endpointQuery.trim() !== '') void searchEndpoints(); }}
           />
+          <Text tone="secondary" value={resolverQueryHint('endpoint', props.t)} />
           <Button
             title={props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search conversations')}
             busy={resolveAction.execution.status === 'pending'}
@@ -8849,6 +8847,7 @@ function BindingEditJourney(props: Readonly<{
             onChange={setPrincipalQuery}
             onSubmitEditing={() => { if (principalQuery.trim() !== '') void searchPrincipals(); }}
           />
+          <Text tone="secondary" value={resolverQueryHint('principal', props.t)} />
           <Button
             title={props.t('plugins.channels.surface.bindingCreatePrincipalSearch', 'Search people')}
             busy={resolveAction.execution.status === 'pending'}
@@ -8964,7 +8963,7 @@ function BindingEditJourney(props: Readonly<{
       {stage === 'review' && draft !== undefined ? (
         <Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingEditReview', 'Review changes')} focusTarget={stageFocusTarget} />
-          <BindingEditConfirmationSummary draft={draft} connection={currentConnection} t={props.t} />
+          <BindingEditConfirmationSummary draft={draft} t={props.t} />
         </Stack>
       ) : null}
       {feedbackContent}
@@ -10048,7 +10047,6 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       )}
       <BindingEditConfirmationSummary
         draft={draft}
-        connection={props.presentation?.connection}
         t={props.t}
       />
       {feedbackContent}
@@ -10677,6 +10675,7 @@ function ConnectionRow(props: Readonly<{
             execution={policyExecution}
             execute={executePolicy}
             transferring={transferOpen}
+            waiting={waiting !== null}
             onRefresh={requestRefresh}
             t={props.t}
           />
@@ -10701,12 +10700,14 @@ function ConnectionPolicy(props: Readonly<{
   execute: ConnectionPolicyOperation['execute'];
   /** The open transfer says how messages arrive itself. */
   transferring: boolean;
+  /** Its machine takes in nothing right now; the notice above says so. */
+  waiting: boolean;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement {
   const { connection, execution, t } = props;
-  // A connection the app refuses takes in nothing, whatever the switch says; its notice above says why.
-  const refusedByApp = connection.attention.providerReadiness !== null || connection.attention.pollFailure?.phase === 'blocked';
+  // A connection the app refuses, or whose machine is off, takes in nothing, whatever the switch says; its notice above says why.
+  const takesInNothing = props.waiting || connection.attention.providerReadiness !== null || connection.attention.pollFailure?.phase === 'blocked';
   const [asked, setAsked] = React.useState<Readonly<{ revision: number; enabled: boolean }> | undefined>();
   const enabledLabel = t('plugins.channels.surface.enabledPolicy', 'Enabled');
   const setEnabled = async (enabled: boolean) => {
@@ -10725,7 +10726,7 @@ function ConnectionPolicy(props: Readonly<{
         <Item
           showDivider={!props.transferring}
           title={enabledLabel}
-          {...(refusedByApp ? {} : { subtitle: t(
+          {...(takesInNothing ? {} : { subtitle: t(
             'plugins.channels.surface.enabledPolicyDescription',
             'Happier takes in messages here and answers them.',
           ) })}

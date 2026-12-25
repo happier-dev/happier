@@ -178,6 +178,11 @@ describe('a messaging connection whose machine is off', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Waiting for '));
         expect(screen.getTextContent()).toContain(t('runs.openMachine'));
         expect(home.requestsFor('/v1/plugins/webhooks/status')).toHaveLength(0);
+        // The row names the computer once; the opened connection says what follows, and claims no answers.
+        await screen.pressByTestIdAsync('channels-connection-connection-1');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('It doesn’t read new messages while that machine is off.'));
+        expect(screen.getTextContent().split('Waiting for ')).toHaveLength(2);
+        expect(screen.getTextContent()).not.toContain('takes in messages here');
     });
 
     it('names the page’s own computer while it is off, for what the page can’t do until it is back', async () => {
