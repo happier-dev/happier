@@ -590,6 +590,24 @@ describe('web shell Docked composer', () => {
     await act(async () => screen.unmount());
   });
 
+  it('says on Home that the draft is open below only while it is, and shows the folded draft itself', async () => {
+    const { t } = await import('@/text');
+    const { HubComposerSection } = await import('@/components/hub/composer/HubComposerSection');
+    const { screen, state } = await openDockedDraft('Tidy the release notes');
+    await screen.update(<Journey route={<HubComposerSection suggestions="none" />} />);
+    const { draftId } = state();
+    expect(screen.findAllHostsByTestId('hub-composer-held')).toHaveLength(1);
+    const held = () => screen.getTextContent();
+    expect(held()).toContain(t('homeComposer.draftOpenBelow'));
+    await act(async () => iconButton(screen, 'new-session-docked-collapse')[0]!.props.onPress());
+    await vi.waitFor(() => expect(held()).toContain('Tidy the release notes'));
+    expect(held()).not.toContain(t('homeComposer.draftOpenBelow'));
+    await screen.pressByTestIdAsync('hub-composer-held');
+    expect(held()).toContain(t('homeComposer.draftOpenBelow'));
+    expect(state().draftId).toBe(draftId);
+    await act(async () => screen.unmount());
+  });
+
   it('opens Docked for an Account that never chose a presentation', async () => {
     const { screen, input } = await openDockedDraft('First draft', {});
     expect(input()?.props.value).toBe('First draft');

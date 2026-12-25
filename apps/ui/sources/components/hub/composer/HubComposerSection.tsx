@@ -127,15 +127,18 @@ function HubComposerStack(props: HubComposerSectionProps & Readonly<{ composer: 
 }
 
 /**
- * While the draft is docked, Home's composer holds its place as a quiet line pointing at it: one draft, one
- * editor. Pressing it, or a suggestion, goes to the dock. It leaves the composer's outcome line empty beneath it, so
+ * While the draft is docked, Home's composer holds its place as a quiet line: one draft, one editor. The line points
+ * at the open dock; a folded dock shows nothing below, so it reads the draft itself, as Home's closed field does.
+ * Pressing it, or a suggestion, goes to the dock. It leaves the composer's outcome line empty beneath it, so
  * the suggestions stay where they were.
  */
 function HubComposerHeld(props: HubComposerSectionProps & Readonly<{ height: number | undefined }>) {
     const { theme } = useUnistyles();
     const boundary = useAtmosphereBandBoundary();
     const shell = useNewSessionShellHost()!;
-    const { open, host: { setParams } } = shell;
+    const { collapsed, open, host: { params, setParams } } = shell;
+    const scope = useActiveServerAccountScopeLifetime()?.scope ?? null;
+    const folded = useNewSessionDraftDockPresentation(scope, collapsed && typeof params.draftId === 'string' ? params.draftId : null, true);
     const outcomeRoom = resolveNewSessionOutcomeSlotStyle(theme).minHeight;
     const fill = React.useCallback((suggestion: HomeComposerSuggestionFill) => {
         setParams(suggestionParams(suggestion));
@@ -145,7 +148,9 @@ function HubComposerHeld(props: HubComposerSectionProps & Readonly<{ height: num
         <Pressable ref={boundary?.ref} onLayout={boundary?.onLayout} testID="hub-composer-held" accessibilityRole="button" onPress={() => open()}
             style={{ marginBottom: outcomeRoom }}>
             <GlassSurface surfaceGroup="card" finishRole="composer" style={[styles.held, { height: props.height === undefined ? undefined : props.height - outcomeRoom }]}>
-                <Text variant="body" style={{ color: theme.colors.text.secondary }}>{t('homeComposer.draftOpenBelow')}</Text>
+                {!collapsed ? <Text variant="body" style={{ color: theme.colors.text.secondary }}>{t('homeComposer.draftOpenBelow')}</Text>
+                    : folded.hasText ? <Text variant="body" numberOfLines={2} style={{ color: theme.colors.text.primary }}>{folded.text}</Text>
+                    : <Text variant="body" style={{ color: theme.colors.composer.chipTint }}>{folded.name ?? (folded.isBot ? t('bots.new') : t('session.inputPlaceholder'))}</Text>}
             </GlassSurface>
         </Pressable>
     )} />;
