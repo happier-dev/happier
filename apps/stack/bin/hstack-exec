@@ -447,20 +447,20 @@ run_there() {
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
   functions=$(declare -f say discard link_modules lock free_disk_mb memory_gb default_places needed_memory probe_worker list_files list_mirror names run_scoped build_native serve)
   while :; do
-    # name, ssh host, ssh config, places, PATH, and whether it takes part in the automatic choice. Read again at each
+    # name, ssh host, ssh config, places for large and for small runs, PATH, and whether it takes part in the automatic choice. Read again at each
     # try: a worker may be taken off the list while a run waits.
     node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), { targets, target } = c.commandExecution ?? {},
         auto = targets ?? (target && [target]),
         own = [process.env.HOME + "/.ssh/config", "/dev/null"].find(require("fs").existsSync);
       for (const t of c.targets ?? []) if (t.platform !== "windows") console.log([t.name, t.ssh, t.sshConfigFile || own,
-        t.places ?? "-", (t.remotePath ?? []).join(":") || "-", !auto || auto.includes(t.name)].join("\t"))' "$config" >"$own/workers" || exit 1
+        t.places ?? "-", t.smallPlaces ?? "-", (t.remotePath ?? []).join(":") || "-", !auto || auto.includes(t.name)].join("\t"))' "$config" >"$own/workers" || exit 1
     if [ -z "$target" ] && ! grep -q 'true$' "$own/workers"; then say "$config lists no worker for automatic runs"; exit 1; fi
     name=$target
     rm -f "$own"/probe.*
     if [ -z "$name" ]; then
-      while IFS=$'\t' read -r one host ssh_config places path auto; do
+      while IFS=$'\t' read -r one host ssh_config places small path auto; do
         [ "$auto" = true ] || continue
-        (name=$one; { prelude; [ "$size" = large ] || places=-; echo "probe_worker $(hostname) $size $needs ${places#-}"; } 2>/dev/null | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
+        (name=$one; { prelude; [ "$size" = large ] || places=$small; echo "probe_worker $(hostname) $size $needs ${places#-}"; } 2>/dev/null | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
           2>/dev/null >"$own/probe.$one") &
       done <"$own/workers"
       wait
@@ -470,9 +470,9 @@ run_there() {
         said=1; sleep 10; continue
       fi
     fi
-    IFS=$'\t' read -r _ host ssh_config places path _ < <(awk -F '\t' -v name="$name" '$1 == name' "$own/workers")
+    IFS=$'\t' read -r _ host ssh_config places small path _ < <(awk -F '\t' -v name="$name" '$1 == name' "$own/workers")
     [ -n "${host-}" ] || { say "no worker is called $name"; exit 1; }
-    [ "$size" = large ] || places=-
+    [ "$size" = large ] || places=$small
     # Commands for a phone or a simulator and the release tool need no files of the checkout.
     case "${1##*/}" in adb|xcrun|hmaint)
       ssh -F "$ssh_config" -o BatchMode=yes "$host" "PATH=$(printf %q "${path#-}"):\$PATH$(printf ' %q' "$@")"; status=$?; return "$status" ;;

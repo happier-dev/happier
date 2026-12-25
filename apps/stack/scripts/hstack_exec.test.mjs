@@ -367,6 +367,21 @@ test('of several workers that fit, the one with the most room for runs is taken,
   assert.equal(order(['e', 'f'], 'suites/a.slow.e2e.test.ts'), 'f');
 });
 
+test('a worker takes as many small runs at once as its list entry says', { skip }, async t => {
+  const { base, start, run } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
+  const marker = 400_000 + process.pid;
+  const first = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${marker}`, 'a.test.js');
+  await new Promise(resolve => first.stdout.once('data', resolve));
+  const second = start('--target=w', '--', 'sh', '-c', 'pwd', 'a.test.js');
+  const output = new Promise(resolve => { let text = ''; second.stdout.on('data', chunk => { text += chunk; }); second.once('close', () => resolve(text)); });
+  // A large run has a place of its own. It takes longer than the second one needs to find a free place.
+  assert.match(run('--target=w', '--', 'pwd').stdout, /\/runs\/large-1\n/);
+  first.kill('SIGKILL');
+  assert.match(await output, /\/runs\/small-1\n/);
+  await gone(marker);
+});
+
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
   const { base, repo, launcher: command, worker, env } = checkout(t);
   for (const [name, bytes] of [['disk', 17_400_000], ['taken', 500_000_000]]) {
