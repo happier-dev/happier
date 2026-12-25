@@ -525,7 +525,7 @@ describe('createActionExecutor (review comments)', () => {
     })]);
   });
 
-  it('asks about applying a Review only when it holds an accepted finding', async () => {
+  it('asks about applying a Review while a finding is accepted or undecided, and applies what is accepted at the answer', async () => {
     let comment = ReviewCommentV1Schema.parse({
       v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },
       runId: 'review-run', findingId: 'finding', findingIdentity: 'a'.repeat(64),
@@ -534,25 +534,50 @@ describe('createActionExecutor (review comments)', () => {
       author: { kind: 'workflow', runId: 'run' }, state: 'open', serverRevision: 1, createdAt: 1, updatedAt: 1,
     });
     const asked: string[] = [];
+    let stored: ApprovalRequest | null = null;
     const executor = createActionExecutor(createDeps({
       readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
-        actions: { 'review.apply': { approvalRequiredSurfaces: ['cli'] } } }),
+        actions: { 'review.apply': { approvalRequiredSurfaces: ['agent'] } } }),
       resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
-      approvalsCreate: async ({ request }) => { asked.push(request.actionId); return { artifactId: 'apply-approval' }; },
+      approvalsCreate: async ({ request }) => { asked.push(request.actionId); stored = request; return { artifactId: 'apply-approval' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,
       reviewCommentAction: async () => ({ items: [comment], cursor: null }),
-      sessionSendMessage: async () => { throw new Error('nothing may be sent before the answer'); },
+      sessionSendMessage: async () => ({ status: 'accepted', localId: 'answer' }),
     }));
-    const apply = () => executor.execute('review.apply', { sessionId: 'origin', reviewId: 'review' }, {
-      surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account',
-      actionRequestId: 'apply-request', actionCaller: { kind: 'host' } });
+    const apply = () => executor.execute('review.apply', { reviewId: 'review', destination: 'prompt' }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account',
+      defaultSessionId: 'origin', defaultSessionMachineId: 'machine', externalActionTarget: { kind: 'machine', machineId: 'machine' },
+      actionRequestId: 'apply-request', actionCaller: { kind: 'session', sessionId: 'origin', starterDepth: 0, turnDepth: 0 },
+      reviewCommentPrincipal: { actor: { kind: 'agent', agentId: 'codex', sessionId: 'origin' } } });
+    const approve = async () => {
+      const decided = await executor.execute('approval.request.decide', { artifactId: 'apply-approval', decision: 'approve' }, {
+        surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account',
+        actionCaller: { kind: 'host' } });
+      expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+      expect(stored?.status, JSON.stringify(stored?.execution)).toBe('executed');
+      return stored?.execution;
+    };
 
-    expect(await apply()).toMatchObject({ ok: true, result: { status: 'unchanged', commentIds: [] } });
+    const undecided = comment;
+    for (const settled of [{ reviewTriageStatus: 'reject' }, { state: 'dismissed' }, { reviewTriageStatus: 'accept', state: 'resolved' },
+      { tombstone: { deletedAt: 2, deletedBy: { kind: 'user', userId: 'account' }, redacted: true } }] as const) {
+      comment = { ...undecided, ...settled };
+      expect(await apply(), JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'unchanged', commentIds: [] } });
+    }
     expect(asked).toEqual([]);
 
-    comment = { ...comment, reviewTriageStatus: 'accept', serverRevision: 2 };
+    comment = undecided;
     expect(await apply()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(asked).toEqual(['review.apply']);
+    // Approving decides nothing for the person: what is still undecided stays out.
+    expect(await approve()).toMatchObject({ ok: true, result: { status: 'unchanged', commentIds: [] } });
+
+    // A finding accepted while the question waits is applied by the answer.
+    expect(await apply()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    comment = { ...undecided, reviewTriageStatus: 'accept', serverRevision: 2 };
+    expect(await approve()).toMatchObject({ ok: true, result: { status: 'prepared', commentIds: ['nit'] } });
   });
 
   it('returns claimed correlations to the awaiting plugin after human approval', async () => {

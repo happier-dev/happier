@@ -6,6 +6,7 @@ import { normalizeId } from '../inputReading.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import { publishesReviewDecisionV1, type ReviewCommentV1 } from '../../../reviews/comments/v1.js';
 import { reviewCommentFindingScopeV1 } from '../../../reviews/comments/findingIdentity.js';
+import { reviewTriageNeedsDecisionV1 } from '../../../reviews/reviewTriageStatus.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorThrownError.js';
 import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/actions.js';
@@ -78,6 +79,8 @@ async function readReviewTranscriptInput(sourceSession: NonNullable<ReviewStartI
 export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'ctx' | 'parsed' | 'data'> & Readonly<{
   executeHostChild: (childId: ActionId, childInput: unknown, childContext: ActionExecutorContext) => Promise<ActionExecuteResult>;
   workflowSessionScope: WorkflowSessionScopeV1 | null;
+  /** Read before a person is asked to apply a Review: `null` while a finding still waits for their choice. */
+  beforeApplyQuestion?: true;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, ctx, parsed, data, executeHostChild, workflowSessionScope } = inv;
   if (actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1) return await dispatchReviewSettlementAction({ deps, ctx, data: parsed.data });
@@ -248,6 +251,8 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
                 ...(comment.runId ? { runId: comment.runId } : {}) },
             }] })) : apply.reviews;
           const findings = buildAcceptedReviewFindingsForVerifyV1(reviews, comments, 'reviewId' in apply ? apply.commentIds : undefined);
+          if (findings.length === 0 && inv.beforeApplyQuestion && comments.some(comment => reviewCommentFindingScopeV1(comment) !== null
+            && reviewTriageNeedsDecisionV1(comment.reviewTriageStatus, comment.state, Boolean(comment.tombstone)))) return null;
           if (findings.length === 0) return { ok: true, result: { status: 'unchanged', commentIds: [] } };
           if ('reviewId' in apply && findings.some(finding => typeof comments.find(comment => comment.id === finding.comment?.id)?.body !== 'string')) {
             return { ok: false, errorCode: 'review_comment_encryption_material_unavailable', error: 'review_comment_encryption_material_unavailable' };

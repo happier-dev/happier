@@ -627,7 +627,9 @@ The `{ reviewId, destination: 'prompt' }` arm prepares that same fresh prompt
 without a Session or message delivery. Its result is `{ status: 'prepared',
 prompt, commentIds }`; no currently accepted findings returns `unchanged`.
 Where applying a Review would ask first, that selection is read before the
-question: without an accepted finding nobody is asked.
+question. Nobody is asked when no finding is accepted or undecided. Undecided
+findings keep the question, and approving applies what is accepted at that
+moment; it never accepts a finding itself.
 Clients copy the returned prompt through their existing clipboard owner or open
 an editable draft with `session.authoring.open({ seed: { prompt } })` and the
 ordinary authoring placement fields. Neither consumer formats findings again.

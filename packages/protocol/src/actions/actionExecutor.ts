@@ -5683,7 +5683,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       });
       if (failure) return failure;
     }
-    // Nothing accepted, nothing to ask about: the prompt form reads the same selection and sends nothing.
+    // Nothing left to fix, nothing to ask about: the prompt form reads the same selection and sends nothing. Findings
+    // nobody has decided keep the question, so a person can still accept them; its replay reads what is accepted then.
     // An unreadable Review keeps the ordinary question, whose replay reports the reason.
     if (actionId === 'review.apply' && approvalRouting.required
       && options?.approvalReplay !== true && !ctx.approvedActionReplay) {
@@ -5691,7 +5692,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (typeof apply.reviewId === 'string') {
         const input = { ...apply, destination: 'prompt' };
         const prepared = await dispatchReviewDispatch1({ actionId, deps, ctx, parsed: { ...parsed, data: input }, data: input, executeHostChild,
-          workflowSessionScope: workflowSessionScope ?? null }).catch(() => null);
+          workflowSessionScope: workflowSessionScope ?? null, beforeApplyQuestion: true }).catch(() => null);
         ctx.signal?.throwIfAborted();
         if (prepared?.ok && readRecord(prepared.result).status === 'unchanged') return prepared;
       }
