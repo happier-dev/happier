@@ -191,7 +191,8 @@ export function presentNewSessionManagedRun(
       busy: false,
       // What failed is the Delete, so that is what Retry repeats.
       ...(removalFailed ? { onRetry: draft.cancel, onChooseAnother: draft.changeMachine } : {
-        ...retryOf(retry),
+        // New hours come next month, so another try can't start it: another machine can.
+        ...(progress.kind === 'failed' && progress.code === 'insufficient_credits' ? {} : retryOf(retry)),
         ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
         ...forward,
       }),

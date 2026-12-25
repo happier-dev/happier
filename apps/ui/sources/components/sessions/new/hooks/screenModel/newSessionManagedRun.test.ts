@@ -380,6 +380,20 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     expect(run.failure.cause).not.toContain('action_failed');
   });
 
+  it('offers no Retry when no hours are left, only another machine and Cancel; any other reason keeps it', () => {
+    const changeMachine = () => {};
+    const cancel = () => {};
+    const show = (code: string, retryCreation: NewSessionManagedMachineDraftModel['retryCreation']) => {
+      const run = presentNewSessionManagedRun(draft({ progress: { kind: 'failed', code }, retryCreation, changeMachine, cancel }));
+      if (run?.kind !== 'run') throw new Error('Expected a failed run');
+      return { retries: Boolean(run.onRetry || run.retrySends), other: run.onChooseAnother, cancel: run.onCancel };
+    };
+    for (const retry of [() => {}, 'send'] as const) {
+      expect(show('insufficient_credits', retry)).toEqual({ retries: false, other: changeMachine, cancel });
+      expect(show('spend_limit_reached', retry)).toEqual({ retries: true, other: changeMachine, cancel });
+    }
+  });
+
   it('says the cause once as a sentence; its code shows only under Technical details', () => {
     const operation: ActionOperationSnapshotV1 = {
       version: 1, operationId: 'creation', revision: 1, actionId: 'machines.managed.acquire', state: 'failed',

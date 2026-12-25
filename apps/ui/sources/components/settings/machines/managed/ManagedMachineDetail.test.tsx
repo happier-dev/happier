@@ -83,6 +83,9 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveHref } from 'expo-router/build/link/href';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { MachineWorkSummaryReader } from '@/components/sharing/machines/MachineWorkSummaryReader';
+import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
+import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import sodium from 'libsodium-wrappers';
@@ -132,6 +135,11 @@ const operationRpcBoundary = vi.hoisted(() => ({ answer: null as unknown, regist
 let restoreActionExecutorModuleLoader: (() => void) | undefined;
 // The same physical browser storage must exist before Sync/profile consumers
 // capture their adapter, then be reactivated after the global Node reset.
+const device = vi.hoisted(() => ({ phone: false }));
+vi.mock('@/utils/platform/responsive', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/utils/platform/responsive')>();
+    return { ...actual, useDeviceType: () => device.phone ? 'phone' : actual.useDeviceType() };
+});
 const browserUrl = 'https://managed-detail-ui.test/';
 const browser = await installBrowserRuntimeForTests({ url: browserUrl });
 await sodium.ready;
@@ -154,6 +162,7 @@ function setRuntimeFetch(fetch: Parameters<typeof installRuntimeFetch>[0]) {
 await loadSyncSingletonForTests();
 beforeEach(async ({ onTestFailed }) => {
     httpFacts.length = 0;
+    device.phone = false;
     onTestFailed(() => console.error('managed_detail_http_facts', httpFacts));
     browser.activate();
     browser.storage.clear();
@@ -1910,6 +1919,19 @@ describe('managed Machine detail', () => {
             expect(screen.getTextContent()).not.toContain(t('managedMachines.receipt.paidByAccount', { provider: 'E2B' }));
             expect(screen.findByTestId('managed-machine.ssh')).toBeNull();
         } finally { await screen.unmount(); }
+        // A phone starts with who pays, what is left and Stop or Start, whatever the computer is doing.
+        device.phone = true;
+        const phone = await renderScreen(<ManagedMachineDetail managedId="included-hours" serverId={target.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                const shown = collectRenderedTestIds(phone.tree.toJSON());
+                const receipt = shown.indexOf('managed-machine.detail.receipt-aside');
+                const progress = shown.findIndex(id => id.startsWith('managed-machine.progress'));
+                expect([receipt >= 0, progress >= 0, receipt < progress]).toEqual([true, true, true]);
+            });
+        } finally { await phone.unmount(); }
     });
     it.each([null, 2222] as const)('shows a machine reached through a saved SSH host with its command to copy (port %s)', async port => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-ssh-host.test', scope: 'tab' });
@@ -3282,6 +3304,8 @@ describe('managed Machine detail', () => {
         let referenceInventoryReads = 0;
         let reviewingDelete = false;
         let confirmedDelete = false;
+        // Any other case can't read who has access.
+        const sharing = authority === 'controller-refusal' ? 'nobody' : authority === 'typed-controller-read-failure' ? 'somebody' : null;
         const plainControllerRow = createPlainMachineRowFixture({ id: controller.machineId, accountId: 'foreign-owner' });
         const controllerRow = { ...plainControllerRow,
             access: { custodian: { accountId: 'foreign-owner', displayName: 'Foreign owner' },
@@ -3300,6 +3324,12 @@ describe('managed Machine detail', () => {
                     throw Object.assign(new Error('Private transport text'), { code: 'MACHINE_RPC_TIMEOUT' });
                 }
                 return createMachineReadBatchResponseFixture(init?.body, id => id === controllerRow.id ? controllerRow : null);
+            }
+            if (sharing && machine.enrolledMachineId && url.pathname === bindMachineAccessActionHttpRequestV1('machines.access.grants.list',
+                { serverId: machine.homeId, machineId: machine.enrolledMachineId }).path) {
+                return Response.json({ machineId: machine.enrolledMachineId, custodian: controllerRow.access.custodian, access: controllerRow.access,
+                    canManage: true, ownDirectGrant: false, ownAccessSources: [], grants: sharing === 'nobody' ? [] : [{ machineId: machine.enrolledMachineId,
+                        principal: { kind: 'account', accountId: 'bob' }, level: 'view', display: { name: 'Bob' }, readiness: 'ready', audience: [], removal: { losesAccessAccountIds: [] } }] });
             }
             if (url.pathname === '/v1/machines/managed/actions/list') return Response.json({ machines: [machine] });
             if (url.pathname === '/v1/machines/managed/actions/get') {
@@ -3414,6 +3444,14 @@ describe('managed Machine detail', () => {
         const aside = screen.findByTestId('managed-machine.detail.receipt-aside');
         expect(aside?.findAll(node => node.props?.testID === 'managed-machine.delete-review').length).toBeGreaterThan(0);
         if (machine.enrolledMachineId) expect(aside?.findAll(node => node.props?.testID === 'managed-machine.delete-audience').length).toBeGreaterThan(0);
+        if (machine.enrolledMachineId) {
+            // Who else is using it is only a question where somebody else could be.
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect([screen.findByTestId('managed-machine.delete-audience.pending') !== null, screen.findAllByType(MachineWorkSummaryReader).length > 0])
+                    .toEqual([false, sharing !== 'nobody']);
+            });
+        }
         if (authority === 'controller') {
             expect(screen.getTextContent()).toContain('Preparing the build');
             expect(screen.getTextContent()).not.toContain('Working elsewhere');

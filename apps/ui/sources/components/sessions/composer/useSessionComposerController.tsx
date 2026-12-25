@@ -6178,7 +6178,7 @@ export function useSessionComposerController({
                     color: theme.colors.state.attention.textForeground };
             }
             const presentation = pendingActivationPresentation;
-            if (!presentation || presentation.managedWakeProjection) return null;
+            if (!presentation || presentation.managedWakeProjection && presentation.kind !== 'waking') return null;
             const action: SessionViewPendingQueueAction | null = presentation.primaryAction && presentation.row
                 ? presentation.primaryAction
                 : presentation.secondaryAction && presentation.row?.localId ? 'keep_queued' : null;

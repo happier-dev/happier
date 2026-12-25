@@ -100,7 +100,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
             secondaryAction: null, settingsAction: 'settings',
         };
         return {
-            kind: managedWakeProjection.kind === 'agentStartFailed' ? 'failed' : input.machineReachable === false ? 'waiting_offline' : 'waiting',
+            kind: managedWakeProjection.kind === 'agentStartFailed' ? 'failed'
+                : managedWakeProjection.kind === 'starting' || managedWakeProjection.kind === 'connecting' ? 'waking' : input.machineReachable === false ? 'waiting_offline' : 'waiting',
             managedWakeProjection, row,
             primaryAction: !row || !canStart ? null : managedWakeProjection.canRetryAgentStart ? 'retry'
                 : managedWakeProjection.canResumeRuntime ? 'resume' : null,

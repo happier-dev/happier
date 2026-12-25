@@ -1044,6 +1044,9 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             badge = (findAgentInput(screen).props.statusBadges as AgentInputStatusBadge[]).find(candidate => candidate.key === 'session-managedWake');
             expect(badge?.testID).toBe(`session.managedWake.${kind}.badge`);
         });
+        // On its way is never called offline: the line under the messages says the same as the one above them.
+        if (kind === 'starting' || kind === 'connecting') expect(queueLine(screen)?.text).toContain('session.pendingActivation.waking.title');
+        else expect(queueLine(screen)?.text ?? '').not.toContain('session.pendingActivation.waking.title');
         expect(badge?.renderPopover).toBeTypeOf('function');
         expect(screen.findAllByTestId('session-pendingActivation')).toHaveLength(0);
         expect(resumeCalls()).toHaveLength(0);

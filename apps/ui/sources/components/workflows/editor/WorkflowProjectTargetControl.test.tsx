@@ -552,7 +552,8 @@ describe('workflow project target control', () => {
         const menu = () => screen.findAllByType(DropdownMenu)
             .find(candidate => candidate.props.testID === 'session-placement-isolation-outcome.project-files');
         await vi.waitFor(() => expect(menu()).toBeDefined());
-        expect(screen.getTextContent()).toContain(t('machineDetailPage.projectFiles.intoNew', { name: t('machineDetailPage.isolation.summary.unnamed') }));
+        // The preset's name isn't read here; "saved" would stand there without what is saved.
+        expect(screen.getTextContent()).toContain(t('machineDetailPage.projectFiles.intoNew', { name: undefined }));
         await act(async () => { menu()!.props.onSelect('keep_both_in_sync'); });
         expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main',
             sessionPlacement: { ...sessionPlacement, projectFiles: { kind: 'sync', mode: 'keep_both_in_sync' } } });

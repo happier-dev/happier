@@ -1008,7 +1008,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             });
         })(), { tag: 'ManagedMachineSections.resize' })} /> : null;
     const resizeResultView = resizeResult ? <ManagedMachineResizeResult output={resizeResult} /> : null;
-    return <ManagedReceiptColumns receipt={pageReceipt} compact={compact} testID="managed-machine.detail"
+    return <ManagedReceiptColumns receipt={pageReceipt} compact={compact} compactReceipt={includedHours ? 'first' : 'last'} testID="managed-machine.detail"
         receiptFollowUp={<>{resizeReviewView}{resizeResultView}{deleteReviewView}</>}>
         {hoursGone ? <AttentionBanner testID="managed-machine.hours-gone" tone="warning"
             title={t(includedHours?.teamId ? 'cloudComputers.teamHoursGone' : 'cloudComputers.ownHoursGone')}

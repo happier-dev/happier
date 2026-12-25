@@ -140,12 +140,15 @@ export function MachineDeleteAudience(
           })
         )}
       </ItemGroup>
-      <MachineWorkSummaryReader
-        machineId={machineId}
-        machineName={props.machineName}
-        scope={scope}
-        online={props.online}
-      />
+      {/* Nobody else can be using it, and it says nothing while that is still being read. */}
+      {read.kind === 'unavailable' || grants.length > 0 ? (
+        <MachineWorkSummaryReader
+          machineId={machineId}
+          machineName={props.machineName}
+          scope={scope}
+          online={props.online}
+        />
+      ) : null}
     </>
   );
 }
