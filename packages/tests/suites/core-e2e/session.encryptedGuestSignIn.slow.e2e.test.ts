@@ -1,6 +1,6 @@
 // @happier-test-preparation host-native
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
@@ -29,7 +29,7 @@ import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
-import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -39,6 +39,8 @@ import { waitFor } from '../../src/testkit/timing';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+/** The variables of the Project folder below. The Agent notes a digest of each. */
+const SHOP_NAMES = ['SHOP_TOKEN', 'SHOP_LATER_GONE', 'SHOP_FROM_START', 'SHOP_OWNER_ONLY'] as const;
 const SERVICE = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
 type Person = Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
 type Execute = Parameters<Parameters<Person['withPersonActionClient']>[0]>[0];
@@ -83,12 +85,13 @@ async function giveProject(baseUrl: string, person: Person, target: Readonly<{ s
     source: { kind: 'folder', path }, materialization: { kind: 'attach' } }));
   if (opened.kind !== 'opened' || !opened.facts?.projectKey) throw new Error(`Project open: ${opened.kind}`);
   const projectRef = { serverId: opened.workspace.serverId, projectKey: opened.facts.projectKey };
-  const change = async (actionId: ActionId, input: Readonly<Record<string, unknown>>) => {
-    const changed = await accept(person, actionId, { projectRef, expectedRevision: await person.readProjectOrganizationRevision(projectRef), ...input });
+  type Act = (actionId: ActionId, input: unknown) => Promise<unknown>;
+  const change = async (actionId: ActionId, input: Readonly<Record<string, unknown>>, act: Act = (id, value) => accept(person, id, value)) => {
+    const changed = await act(actionId, { projectRef, expectedRevision: await person.readProjectOrganizationRevision(projectRef), ...input });
     expect(changed, `${actionId}: ${JSON.stringify(changed)}`).toMatchObject({ ok: true });
   };
-  const bind = (name: string, reference: Readonly<{ ref: string; revision: number }> | null) =>
-    change('projects.organization.update', { environmentBinding: { name, reference } });
+  const bind = (name: string, reference: Readonly<{ ref: string; revision: number }> | null, act?: Act) =>
+    change('projects.organization.update', { environmentBinding: { name, reference } }, act);
   await change('projects.setup.set', { workspace: opened.workspace, intent: { kind: 'personal', setupOverrides: { version: 1,
     environmentVariables: Object.keys(variables).map(name => ({ name, kind: 'secret', required: name !== 'SHOP_LATER_GONE' })) } } });
   for (const [name, value] of Object.entries(variables)) {
@@ -99,7 +102,8 @@ async function giveProject(baseUrl: string, person: Person, target: Readonly<{ s
         resourceId, displayName: name, kind: 'token', value, serverHttpBaseUrl: baseUrl })));
     await bind(name, { ref: formatSharedSavedSecretRefV1(resourceId), revision: secret.revision });
   }
-  return { remove: (name: string) => bind(name, null) };
+  /** `act` is the App that the person has open: this process holds one App, and opening another replaces its sign-in. */
+  return { remove: (name: string, act: Act) => bind(name, null, act) };
 }
 
 async function filesContaining(directory: string, values: readonly string[]) {
@@ -142,7 +146,7 @@ async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspa
   const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
   await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
-  const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true, scenario, keepLaunchConfigDir: true });
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: SHOP_NAMES, logFullStdin: true, scenario, keepLaunchConfigDir: true });
   const machine = await fixture.enrollDaemon(owner, { ...(workspaceDir ? { workspaceDir } : {}), env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
@@ -200,22 +204,29 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
       });
     };
 
-    // What the Agent of a Session was started with, in its own words.
-    const agentHas = async (sessionId: string, name: string, value: string | undefined) => {
-      let transcript = '';
-      const said = async () => (transcript = JSON.stringify(await act('session.transcript.get', { sessionId }))).split(`said ${value}`).length;
-      const before = await said();
-      await act('session.message.send', { sessionId, message: `say environment ${name}`, reply: 'none' });
-      await waitFor(async () => await said() > before, { timeoutMs: 60_000, context: `${name} of the Agent` }).catch(cause => {
-        throw new Error(`The Agent did not say ${name}: ${transcript}`, { cause });
-      });
+    // What the Agent that answers in a Session was started with.
+    const expectAgentHas = async (sessionId: string, values: Readonly<Partial<Record<typeof SHOP_NAMES[number], string>>>) => {
+      const text = `guest-shop-${randomUUID()}`;
+      await say(sessionId, text);
+      const events = await readFakeClaudeLogEvents(agent.logPath);
+      const received = events.find(event => event.type === 'sdk_stdin' && JSON.stringify(event).includes(text));
+      const launch = events.find(event => event.type === 'invocation' && event.invocationId === received?.invocationId);
+      expect(launch?.environmentAttestation).toEqual(Object.fromEntries(SHOP_NAMES.map(name => {
+        const value = values[name];
+        return [name, value === undefined ? { present: false }
+          : { present: true, byteLength: Buffer.byteLength(value), sha256: createHash('sha256').update(value).digest('hex') }];
+      })));
     };
     const inShop = await start({ directory: { kind: 'path', path: shop }, environmentVariables: { SHOP_FROM_START: 'typed-for-this-start' } });
-    await agentHas(inShop, 'SHOP_TOKEN', own.SHOP_TOKEN);
-    await agentHas(inShop, 'SHOP_LATER_GONE', own.SHOP_LATER_GONE);
-    await agentHas(inShop, 'SHOP_FROM_START', 'typed-for-this-start');
-    await agentHas(inShop, 'SHOP_OWNER_ONLY', undefined);
-    await guestProject.remove('SHOP_LATER_GONE');
+    await expectAgentHas(inShop, { ...own, SHOP_FROM_START: 'typed-for-this-start' });
+    // An Agent that repeats a secret of the Project doesn't put it into the conversation.
+    await act('session.message.send', { sessionId: inShop, message: 'say environment SHOP_TOKEN', reply: 'none' });
+    let conversation = '';
+    await waitFor(async () => (conversation = JSON.stringify(await act('session.transcript.get', { sessionId: inShop }))).includes('said '),
+      { timeoutMs: 90_000, intervalMs: 1_000, context: 'the answer about SHOP_TOKEN' });
+    expect(conversation).toContain('said [redacted]');
+    expect(conversation).not.toContain(own.SHOP_TOKEN);
+    await guestProject.remove('SHOP_LATER_GONE', act);
 
     const sessionId = await start();
     await say(sessionId, `guest-first-${randomUUID()}`);
@@ -224,9 +235,7 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
     await machine.restart();
     await say(sessionId, `guest-later-${randomUUID()}`);
     // The App brought their Project as it is now, so the variable they removed is gone and the others are there.
-    await agentHas(inShop, 'SHOP_LATER_GONE', undefined);
-    await agentHas(inShop, 'SHOP_TOKEN', own.SHOP_TOKEN);
-    await agentHas(inShop, 'SHOP_FROM_START', 'typed-for-this-start');
+    await expectAgentHas(inShop, { SHOP_TOKEN: own.SHOP_TOKEN, SHOP_FROM_START: 'typed-for-this-start' });
     // Their message opened the Session again with the account they lent, so its background Agents work again too.
     await delegate(sessionId);
 
