@@ -1331,7 +1331,7 @@ const sessionHandoffTranslationExtensions = {
     workspaceOutcome: {
       linked: 'この引き継ぎで、選択したリンク経路を移行先まで更新しました。',
         copied: 'ワークスペースのコピーがターゲットマシンに作成されました。',
-        relationshipCreated: 'ワークスペースは両方のマシン間で更新され続けます。',
+        relationshipCreated: '両方のマシンのフォルダーがリンクされました。',
         relationshipReused: 'この引き継ぎは既存のワークスペース同期を再利用しました。',
     },
     failure: {
@@ -1382,6 +1382,7 @@ const settingsSessionHandoffTranslationExtensions = {
       relationshipId: 'ワークスペースの同期関係 ID',
       relationshipPlaceholder: '同期を継続する既存の関係を選択してください。',
       relationshipSelected: 'このフォルダーはすでにこのワークスペースと同期しています。詳細を開いてください。',
+      linkedOtherDirection: 'そのフォルダーはすでにこちらのフォルダーを更新しているため、ここで作成したファイルはここに残ります。一緒に移すには、別のフォルダーを選んでください。',
     },
     targetBootstrap: {
       title: '移行先フォルダー',

@@ -1160,6 +1160,60 @@ describe('SessionHandoffPickerModal', () => {
         }));
     });
 
+    it('moves back to the first folder of a one-way link without files, says why, and takes them to another folder', async () => {
+        const policyFields = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const policy = { ...policyFields, policyDigest: computeWorkspaceSyncPolicyDigest(policyFields) };
+        settingsState.workspaceRefsV1 = [
+            { id: 'here', serverId: homeA.id, machineId: 'machine_source', rootPath: '/Users/tester/projects/happier', label: 'Here', createdAtMs: 1 },
+            { id: 'first', serverId: homeA.id, machineId: 'machine_target', rootPath: '/home/target/happier', label: 'First', createdAtMs: 1 },
+        ];
+        settingsState.workspaceSyncRelationshipsV1 = [
+            { v: 1, relationshipId: 'first-here', controllerMachineId: 'machine_target', alphaWorkspaceRefId: 'first', betaWorkspaceRefId: 'here', mode: 'keep_synced', contentPolicy: policy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
+        ];
+        settingsState.sessionHandoffDefaultsV1 = { v: 1, workspaceSyncMode: 'copy_once', workspaceSyncRelationshipId: null,
+            includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [], directTargetMode: 'convert_to_persisted' };
+        const onResolve = vi.fn();
+        let chrome: CustomModalChromeConfig | null = null;
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const screen = await renderScreen(<SessionHandoffPickerModal
+            onClose={vi.fn()}
+            setChrome={(next) => { chrome = next; }}
+            onResolve={onResolve}
+            sessionId="sess_1"
+            sourceMachineId="machine_source"
+            serverId={homeA.id}
+        />);
+        const choose = async (path: string) => {
+            await act(async () => {
+                invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', {
+                    id: 'machine_target', active: true, metadata: { displayName: 'Target machine', homeDir: '/home/target' },
+                });
+                screen.changeTextByTestId('path-selection-list:header:input', path);
+            });
+            return screen.tree.findAllByType(DropdownMenu)
+                .find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger')!;
+        };
+        const start = async () => {
+            const button = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start')!;
+            expect((button.props as { disabled?: boolean }).disabled).toBe(false);
+            await act(async () => { await (button.props as { onPress: () => unknown }).onPress(); });
+        };
+
+        const back = await choose('/home/target/happier');
+        expect(back.props.selectedId).toBe('none');
+        expect(back.props.itemTrigger).toMatchObject({ subtitle: 'settingsSession.handoff.workspaceMode.linkedOtherDirection', itemProps: { disabled: true } });
+        expect(screen.tree.findAll((node: any) => node.props?.testID === 'session-handoff-advanced')).toHaveLength(0);
+        await start();
+        expect(onResolve).toHaveBeenLastCalledWith(expect.objectContaining({ targetPath: '/home/target/happier',
+            stateTransfer: 'transfer', workspaceAction: { kind: 'none' } }));
+
+        const elsewhere = await choose('/home/target/other');
+        expect(elsewhere.props.selectedId).toBe('copy_once');
+        await start();
+        expect(onResolve).toHaveBeenLastCalledWith(expect.objectContaining({ targetPath: '/home/target/other',
+            workspaceAction: expect.objectContaining({ kind: 'copy_once' }) }));
+    });
+
     it('keeps persistent policy controls enabled and blocks an invalid target path before resolving', async () => {
         settingsState.sessionHandoffDefaultsV1 = {
             v: 1,

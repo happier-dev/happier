@@ -10227,7 +10227,7 @@ const enSessionHandoff = {
   workspaceOutcome: {
     copied: 'A copy of your workspace is now on the target machine.',
     relationshipCreated:
-      'Your workspace now stays updated between both machines.',
+      'The folders on both machines are now linked.',
     relationshipReused:
       'This handoff reused the workspace sync you already had.',
     linked: 'This handoff updated the selected linked route to the target.',
@@ -17171,6 +17171,8 @@ const enSettingsSession = {
         'Choose an existing relationship to continue syncing.',
       relationshipSelected:
         'This folder already syncs with this workspace. Open its details instead.',
+      linkedOtherDirection:
+        'That folder already keeps this one updated, so files made here stay here. To take them along, choose another folder.',
     },
     targetBootstrap: {
       title: 'Destination folder',

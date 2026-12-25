@@ -9723,7 +9723,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         workspaceOutcome: {
             copied: 'Eine Kopie deines Workspace liegt jetzt auf der Zielrechner.',
-            relationshipCreated: 'Dein Workspace bleibt jetzt auf beiden Rechnern aktuell.',
+            relationshipCreated: 'Die Ordner auf beiden Rechnern sind jetzt verknüpft.',
             relationshipReused: 'Dieser Handoff hat die vorhandene Workspace-Synchronisierung weiterverwendet.',
             linked: 'Dieser Handoff hat die ausgewählte verknüpfte Route zum Ziel aktualisiert.',
         },
@@ -15603,6 +15603,7 @@ settingsSession: {
                   relationshipId: 'ID der Workspace-Beziehung',
                   relationshipPlaceholder: 'Wähle eine bestehende Beziehung, um die Synchronisierung fortzusetzen.',
                   relationshipSelected: 'Dieser Ordner wird bereits mit diesem Workspace synchronisiert. Öffne stattdessen die Details.',
+                  linkedOtherDirection: 'Dieser Ordner hält den Ordner hier bereits aktuell, deshalb bleiben hier erstellte Dateien hier. Um sie mitzunehmen, wähle einen anderen Ordner.',
               },
               targetBootstrap: {
                   title: 'Zielordner',

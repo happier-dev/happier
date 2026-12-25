@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 /**
- * Where each open menu or panel stands, in window coordinates. The popover is the one reporter; the notice host, which
- * floats above every menu, moves aside for them instead of covering the rows a person is choosing from.
+ * Where each open menu or panel, and a centred dialog's actions, stand in window coordinates. The popover and the card
+ * frame report; the notice host, which floats above them, moves aside instead of covering what a person is choosing from.
  */
 export type OpenMenuRect = Readonly<{ x: number; y: number; width: number; height: number }>;
 

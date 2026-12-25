@@ -1325,7 +1325,7 @@ const sessionHandoffTranslationExtensions = {
     workspaceOutcome: {
         linked: 'Эта передача обновила выбранный связанный маршрут к месту назначения.',
         copied: 'Копия рабочего пространства теперь на целевой машине.',
-        relationshipCreated: 'Теперь рабочее пространство синхронизируется между обеими машинами.',
+        relationshipCreated: 'Папки на обеих машинах теперь связаны.',
         relationshipReused: 'Передача использовала уже существующую синхронизацию рабочего пространства.',
     },
     failure: {
@@ -1376,6 +1376,7 @@ const settingsSessionHandoffTranslationExtensions = {
       relationshipId: 'ID связи рабочих пространств',
       relationshipPlaceholder: 'Выберите существующую связь для продолжения синхронизации.',
       relationshipSelected: 'Эта папка уже синхронизируется с этим рабочим пространством. Откройте его подробности.',
+      linkedOtherDirection: 'Та папка уже обновляет эту, поэтому созданные здесь файлы останутся здесь. Чтобы взять их с собой, выберите другую папку.',
     },
     targetBootstrap: {
       title: 'Папка назначения',

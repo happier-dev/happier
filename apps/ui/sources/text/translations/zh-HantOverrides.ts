@@ -1322,7 +1322,7 @@ const sessionHandoffTranslationExtensions = {
     },
     workspaceOutcome: {
         copied: '工作區副本已複製到目標機器。',
-        relationshipCreated: '工作區現在會在兩台機器之間保持同步更新。',
+        relationshipCreated: '兩台機器上的資料夾現已連結。',
         relationshipReused: '本次交接沿用了既有的工作區同步。',
     },
     failure: {
@@ -1355,6 +1355,7 @@ const sessionHandoffTranslationExtensions = {
 
 const settingsSessionHandoffTranslationExtensions = {
   'zh-Hant': {
+    workspaceMode: { linkedOtherDirection: '那個資料夾已在更新此資料夾，因此在這裡建立的檔案會留在這裡。要帶走它們，請選擇其他資料夾。' },
     targetBootstrap: { materializeSubtitle: '同名檔案會被取代。' },
     title: '工作階段移交',
     groupTitle: '工作階段移交',

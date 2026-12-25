@@ -9,6 +9,7 @@ import {
     resolveWorkspaceSyncSetAttention,
     projectWorkspaceSyncSetAttentionByWorkspaceRefId,
     selectWorkspaceSyncRelationshipSummariesForHandoff,
+    isWorkspaceSyncHandoffAgainstOneWayLink,
     selectWorkspaceSyncLinkedHandoffChoice,
     selectWorkspaceSyncAddMachineHub,
 } from './workspaceSyncRelationshipModel';
@@ -354,6 +355,20 @@ describe('projectWorkspaceSyncRelationships', () => {
             'reverse-one-way',
             'reverse-two-way',
         ]);
+
+        // A one-way link brings files from its first folder; a move from its second folder back to the first goes against it.
+        const oneWay = summaries.filter((summary) => summary.relationshipId === 'reverse-one-way');
+        const toItsFirstFolder = {
+            source: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo/packages/app' },
+            target: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'c:/repos/target' },
+        };
+        expect(isWorkspaceSyncHandoffAgainstOneWayLink(oneWay, toItsFirstFolder)).toBe(true);
+        expect(isWorkspaceSyncHandoffAgainstOneWayLink(oneWay, { source: toItsFirstFolder.target, target: toItsFirstFolder.source })).toBe(false);
+        expect(isWorkspaceSyncHandoffAgainstOneWayLink(oneWay, { ...toItsFirstFolder,
+            target: { ...toItsFirstFolder.target, rootPath: 'c:/repos/another' } })).toBe(false);
+        expect(isWorkspaceSyncHandoffAgainstOneWayLink(oneWay.map((summary) => ({ ...summary,
+            relationship: { ...summary.relationship, enabled: false } })), toItsFirstFolder)).toBe(false);
+        expect(isWorkspaceSyncHandoffAgainstOneWayLink(summaries.filter((summary) => summary.relationshipId === 'reverse-two-way'), toItsFirstFolder)).toBe(false);
 
         const nonMatchingScopes = [
             {

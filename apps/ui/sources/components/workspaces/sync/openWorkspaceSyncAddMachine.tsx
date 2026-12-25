@@ -542,7 +542,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             <ItemGroup>
                 <WorkspaceActivationModeField
                     open={openMenu === 'mode'} onOpenChange={(open) => setOpenMenu(open ? 'mode' : null)}
-                    selectedId={mode} title={t('sessionHandoff.targetApproval.modeLabel')} subtitle={modeTitle(mode)}
+                    selectedId={mode} title={t('sessionHandoff.targetApproval.modeLabel')}
                     items={modes.map((value) => ({ id: value, title: modeTitle(value), subtitle: t(value === 'mirror_exactly' ? 'settingsSession.handoff.workspaceMode.mirrorExactlySubtitle' : value === 'keep_both_in_sync' ? 'settingsSession.handoff.workspaceMode.keepBothInSyncSubtitle' : 'settingsSession.handoff.workspaceMode.keepSyncedSubtitle') }))}
                     onSelect={(value) => { setMode(value as WorkspaceSyncPersistentModeV1); setOpenMenu(null); invalidateDraft(); }}
                 />
@@ -550,7 +550,6 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                 {replacement ? null : <WorkspaceActivationModeField
                     open={openMenu === 'destination'} onOpenChange={(open) => setOpenMenu(open ? 'destination' : null)}
                     selectedId={destinationIntent} title={t('workspaceSync.addMachine.folderSetup')}
-                    subtitle={t(destinationIntent === 'use_existing' ? 'settingsSession.handoff.targetBootstrap.useExistingSubtitle' : 'settingsSession.handoff.targetBootstrap.materializeSubtitle')}
                     items={[
                         { id: 'use_existing', title: t('settingsSession.handoff.targetBootstrap.useExistingTitle'),
                             subtitle: useExistingNeedsFiles ? t('settingsSession.handoff.targetBootstrap.useExistingUnavailable') : t('settingsSession.handoff.targetBootstrap.useExistingSubtitle'),

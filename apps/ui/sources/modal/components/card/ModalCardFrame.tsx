@@ -21,6 +21,7 @@ import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomShee
 import { resolveHappierFlowSheetGeometry } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
 import { useBottomFooterReport } from './bottomFooterExtent';
+import { useReportOpenMenuRect } from '@/components/ui/overlays/openMenuRects';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -416,9 +417,29 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     const [frameHeight, setFrameHeight] = React.useState(0);
     // A bottom-anchored card (a phone sheet, a fullscreen page) owns the window's bottom edge and its footer carries the
     // primary: the frame reports how far its footer reaches up, so what floats at the bottom stands above it.
-    const onFooterLayout = useBottomFooterReport(framed && props.footer != null
+    const reportBottomFooter = useBottomFooterReport(framed && props.footer != null
         ? sheet ? props.sheetBottomInset ?? 0 : fullscreen ? props.safeAreaInsets?.bottom ?? 0 : null
         : null);
+    // A centred card can reach as far down as the notice docks: its actions report where they stand, like an open menu.
+    const reportsFooterPlace = framed && !sheet && !fullscreen && props.footer != null;
+    const footerRef = React.useRef<React.ComponentRef<typeof View>>(null);
+    const reportFooterRect = useReportOpenMenuRect();
+    const measureFooterPlace = React.useCallback(() => {
+        if (!reportsFooterPlace) return;
+        footerRef.current?.measureInWindow((x, y, width, height) => {
+            if (footerRef.current && height > 0) reportFooterRect({ x, y, width, height });
+        });
+    }, [reportFooterRect, reportsFooterPlace]);
+    React.useLayoutEffect(() => {
+        if (!reportsFooterPlace) return;
+        // A resized window moves a centred card without changing its size.
+        measureFooterPlace();
+        return () => reportFooterRect(null);
+    }, [dimensions.maxHeight, dimensions.width, measureFooterPlace, reportFooterRect, reportsFooterPlace]);
+    const onFooterLayout = React.useCallback((event: LayoutChangeEvent) => {
+        reportBottomFooter(event);
+        measureFooterPlace();
+    }, [measureFooterPlace, reportBottomFooter]);
     const dragLayout = dismiss ? drag.onLayout : null;
     const reportFrameHeight = props.onFrameHeightChange;
     const onFrameLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -430,7 +451,8 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         }
         reportFrameHeight?.(rounded);
         dragLayout?.(event);
-    }, [bounded, dragLayout, reportFrameHeight]);
+        measureFooterPlace();
+    }, [bounded, dragLayout, measureFooterPlace, reportFrameHeight]);
     // A bounded body may grow by the room its card still has under its bound (a row that stacks its control,
     // a command's output); held to its first height, a phone sheet clipped the rest under its footer.
     const bodyCap = bounded && frameHeight > 0
@@ -602,7 +624,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     // (deploy-flow-final: every scene); a phone uses 12 above (after the body's own 16) / 24 below, with
                     // the home-indicator strip added under it by `SheetSafeAreaFoot`.
                     // Any phone sheet's footer keeps the flow footer's room under its actions (header or not).
-                    <View testID="modal-card-footer" onLayout={onFooterLayout} style={[styles.footer, props.header === 'question' ? flowSheetGeometry.footerPadding
+                    <View ref={footerRef} testID="modal-card-footer" onLayout={onFooterLayout} style={[styles.footer, props.header === 'question' ? flowSheetGeometry.footerPadding
                         : sheet ? { paddingBottom: flowSheetGeometry.footerPadding.paddingBottom } : null,
                         // A menu sheet's footer stands on the menu text edge with its band and rows (Visual Check p323).
                         props.headerInset === 'menu' ? MENU_FOOTER_EDGE : null, props.footerStyle]}>

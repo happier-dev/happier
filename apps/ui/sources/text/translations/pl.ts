@@ -1324,7 +1324,7 @@ const sessionHandoffTranslationExtensions = {
     workspaceOutcome: {
         linked: 'To przekazanie zaktualizowało wybraną połączoną trasę do miejsca docelowego.',
         copied: 'Kopia Twojego workspace jest teraz na maszynie docelowej.',
-        relationshipCreated: 'Twój workspace jest teraz aktualizowany między obiema maszynami.',
+        relationshipCreated: 'Foldery na obu maszynach są teraz połączone.',
         relationshipReused: 'To przeniesienie użyło istniejącej synchronizacji workspace.',
     },
     failure: {
@@ -1371,6 +1371,7 @@ const settingsSessionHandoffTranslationExtensions = {
       relationshipId: 'Identyfikator relacji obszarów roboczych',
       relationshipPlaceholder: 'Wybierz istniejącą relację, aby kontynuować synchronizację.',
       relationshipSelected: 'Ten folder jest już synchronizowany z tym obszarem roboczym. Otwórz jego szczegóły.',
+      linkedOtherDirection: 'Tamten folder już aktualizuje ten, więc pliki utworzone tutaj zostają tutaj. Aby je zabrać, wybierz inny folder.',
     },
     targetBootstrap: {
       title: 'Folder docelowy',

@@ -1328,7 +1328,7 @@ const sessionHandoffTranslationExtensions = {
     },
     workspaceOutcome: {
         copied: '工作区副本已复制到目标机器。',
-        relationshipCreated: '工作区现在会在两台机器之间保持同步更新。',
+        relationshipCreated: '两台机器上的文件夹现已关联。',
         relationshipReused: '本次接力沿用了已有的工作区同步。',
         linked: '本次移交更新了通往目标位置的所选关联路径。',
     },
@@ -1380,6 +1380,7 @@ const settingsSessionHandoffTranslationExtensions = {
       relationshipId: '工作区关联 ID',
       relationshipPlaceholder: '选择现有关联以继续同步。',
       relationshipSelected: '此文件夹已与此工作区同步。请打开其详情。',
+      linkedOtherDirection: '那个文件夹已在更新此文件夹，因此在这里创建的文件会留在这里。要带走它们，请选择其他文件夹。',
     },
     targetBootstrap: {
       title: '目标文件夹',

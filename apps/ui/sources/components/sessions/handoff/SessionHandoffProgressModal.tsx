@@ -674,6 +674,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                 : isFailureState
                     ? resumeFailureMessage ?? (operationFailureCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED
                         ? t('sessionHandoff.failure.targetRequiresSandboxPreset')
+                        : operationFailureCode === 'invalid_directory'
+                        ? t('errors.workspaceFolderMissing')
                         : operationFailureCode === SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED
                         ? t('sessionHandoff.failure.targetAgentVersion')
                         : failurePresentation?.message ?? t('sessionHandoff.failure.message'))

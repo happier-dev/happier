@@ -1324,7 +1324,7 @@ const sessionHandoffTranslationExtensions = {
     workspaceOutcome: {
         linked: 'Esta transferencia actualizó la ruta vinculada seleccionada para apuntar al destino.',
         copied: 'Ya hay una copia de tu workspace en la máquina de destino.',
-        relationshipCreated: 'Tu workspace ahora se mantiene actualizado entre ambas máquinas.',
+        relationshipCreated: 'Las carpetas de ambas máquinas ahora están vinculadas.',
         relationshipReused: 'Este traspaso reutilizó la sincronización de workspace que ya tenías.',
     },
     failure: {
@@ -1375,6 +1375,7 @@ const settingsSessionHandoffTranslationExtensions = {
       relationshipId: 'ID de la relación entre espacios de trabajo',
       relationshipPlaceholder: 'Elige una relación existente para continuar la sincronización.',
       relationshipSelected: 'Esta carpeta ya se sincroniza con este espacio de trabajo. Abre sus detalles.',
+      linkedOtherDirection: 'Esa carpeta ya mantiene esta actualizada, así que los archivos creados aquí se quedan aquí. Para llevártelos, elige otra carpeta.',
     },
     targetBootstrap: {
       title: 'Carpeta de destino',

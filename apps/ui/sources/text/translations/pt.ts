@@ -1359,7 +1359,7 @@ const sessionHandoffTranslationExtensions = {
     workspaceOutcome: {
         linked: 'Esta transferência atualizou o caminho vinculado selecionado para o destino.',
         copied: 'Já existe uma cópia do seu workspace na máquina de destino.',
-        relationshipCreated: 'O seu workspace agora fica atualizado entre as duas máquinas.',
+        relationshipCreated: 'As pastas nas duas máquinas estão agora ligadas.',
         relationshipReused: 'Este handoff reutilizou a sincronização de workspace que já existia.',
     },
     failure: {
@@ -1406,6 +1406,7 @@ const settingsSessionHandoffTranslationExtensions = {
       relationshipId: 'ID da relação de workspace',
       relationshipPlaceholder: 'Escolha uma relação existente para continuar sincronizando.',
       relationshipSelected: 'Esta pasta já sincroniza com este workspace. Abra os detalhes dessa relação.',
+      linkedOtherDirection: 'Essa pasta já mantém esta atualizada, por isso os ficheiros criados aqui ficam aqui. Para os levar, escolha outra pasta.',
     },
     targetBootstrap: {
       title: 'Pasta de destino',

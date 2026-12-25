@@ -217,6 +217,23 @@ export function selectWorkspaceSyncRelationshipSummariesForHandoff(
     });
 }
 
+/**
+ * The chosen folder is the first folder of a one-way link whose second folder is the Session's: that link brings files
+ * from there to here, so a move with files would work against it.
+ */
+export function isWorkspaceSyncHandoffAgainstOneWayLink(
+    summaries: readonly WorkspaceSyncRelationshipSummary[],
+    scopes: Readonly<{ source: WorkspaceScopeBase; target: WorkspaceScopeBase }>,
+): boolean {
+    const oneWay = summaries.filter((summary) => summary.relationship.mode !== 'keep_both_in_sync');
+    // Seen from the chosen folder it is an ordinary link; the Session may work below its folder in every selection.
+    const source = normalizeWorkspaceScopeBase(scopes.source);
+    const target = normalizeWorkspaceScopeBase(scopes.target);
+    return source !== null && target !== null && oneWay.some((summary) => summary.relationship.enabled
+        && endpointMatchesScope(summary.alpha, target)
+        && endpointMatchesScope(summary.beta, source, { allowScopeDescendantOfEndpointRoot: true }));
+}
+
 /** Uses the Protocol topology owner for the linked route; this UI projection
  * only maps the selected Machine/path scopes to exact current WorkspaceRefs. */
 export function selectWorkspaceSyncLinkedHandoffChoice(

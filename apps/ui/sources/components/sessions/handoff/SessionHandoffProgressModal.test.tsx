@@ -1345,6 +1345,13 @@ describe('SessionHandoffProgressModal', () => {
         expect(title()).not.toContain('movedNotStartedTitle');
     });
 
+    it('says that the chosen folder is missing instead of a general failure', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={() => {}}
+            requestFailure={{ ok: false, errorCode: 'invalid_directory', error: 'invalid_directory' }} />);
+        expect(String(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel)).toContain('errors.workspaceFolderMissing');
+    });
+
     it('distinguishes a reused relationship from a committed one-shot copy', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const reused = await renderScreen(

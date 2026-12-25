@@ -1324,7 +1324,7 @@ const sessionHandoffTranslationExtensions = {
     workspaceOutcome: {
         linked: 'Aquest traspàs ha actualitzat la ruta enllaçada seleccionada cap a la destinació.',
         copied: 'Ara hi ha una còpia del teu workspace a la màquina de destinació.',
-        relationshipCreated: 'El teu workspace ara es manté actualitzat entre les dues màquines.',
+        relationshipCreated: 'Les carpetes de les dues màquines ara estan enllaçades.',
         relationshipReused: 'Aquest traspàs ha reutilitzat la sincronització de workspace que ja tenies.',
     },
     failure: {
@@ -1362,7 +1362,7 @@ const settingsSessionHandoffTranslationExtensions = {
         title: 'Espai de treball', noneTitle: 'No moguis fitxers', noneSubtitle: 'Mou la sessió sense canviar l’espai de treball de destinació.',
         copyOnceSubtitle: 'Copia l’espai de treball a la destinació una vegada i després deixa de sincronitzar.', keepSyncedSubtitle: 'Reflecteix els canvis de l’origen conservant els fitxers segurs que només són a la destinació.', mirrorExactlySubtitle: 'Mantén una rèplica exacta; es poden eliminar els fitxers que només són a la destinació.', keepBothInSyncSubtitle: 'Reconcilia els canvis als dos extrems i mostra els conflictes.',
         relationshipTitle: 'Relació d’espais de treball', linkedTitle: ({ hub }: { hub: string }) => `Fes servir l’espai de treball enllaçat · via ${hub}`,
-        relationshipId: 'ID de la relació d’espais de treball', relationshipPlaceholder: 'Tria una relació existent per continuar sincronitzant.', relationshipSelected: 'Aquesta carpeta ja se sincronitza amb aquest espai de treball. Obre’n els detalls.',
+        relationshipId: 'ID de la relació d’espais de treball', relationshipPlaceholder: 'Tria una relació existent per continuar sincronitzant.', relationshipSelected: 'Aquesta carpeta ja se sincronitza amb aquest espai de treball. Obre’n els detalls.', linkedOtherDirection: 'Aquella carpeta ja manté aquesta actualitzada, així que els fitxers creats aquí es queden aquí. Per emportar-te’ls, tria una altra carpeta.',
     },
     targetBootstrap: { title: 'Carpeta de destinació', materializeTitle: 'Prepara-la des d’aquest espai de treball', materializeSubtitle: 'Els fitxers amb el mateix nom se substitueixen.', useExistingTitle: 'Fes servir la carpeta existent', useExistingSubtitle: 'Conserva el contingut actual de la carpeta i comença a sincronitzar-lo.', useExistingUnavailable: 'Aquesta carpeta és buida o encara no existeix.' },
     advanced: { title: 'Avançat', subtitle: 'Rèplica, sincronització bidireccional i selecció de contingut.', modeTitle: 'Comportament avançat de sincronització' },

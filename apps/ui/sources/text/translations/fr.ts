@@ -1305,7 +1305,7 @@ const sessionHandoffTranslationExtensions = {
     },
     workspaceOutcome: {
         copied: 'Une copie de ton workspace se trouve maintenant sur la machine cible.',
-        relationshipCreated: 'Ton workspace reste désormais à jour entre les deux machines.',
+        relationshipCreated: 'Les dossiers des deux machines sont maintenant liés.',
         relationshipReused: 'Ce transfert a réutilisé la synchronisation de workspace déjà en place.',
         linked: 'Ce transfert a mis à jour le chemin lié sélectionné vers la destination.',
     },
@@ -15577,6 +15577,7 @@ settingsSession: {
           relationshipId: 'Identifiant du lien entre workspaces',
           relationshipPlaceholder: 'Choisis un lien existant pour continuer la synchronisation.',
           relationshipSelected: 'Ce dossier est déjà synchronisé avec ce workspace. Ouvre plutôt ses détails.',
+          linkedOtherDirection: 'Ce dossier tient déjà celui-ci à jour : les fichiers créés ici restent donc ici. Pour les emporter, choisis un autre dossier.',
         },
         targetBootstrap: {
           title: 'Dossier de destination',

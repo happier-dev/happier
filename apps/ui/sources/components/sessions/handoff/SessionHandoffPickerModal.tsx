@@ -37,6 +37,7 @@ import {
 import { resolveSessionHandoffPickerSourceMachineId } from '@/sync/domains/sessionHandoff/resolveSessionHandoffPickerSourceMachineId';
 import { useSessionHandoffExistingStateAvailability } from '@/sync/domains/sessionHandoff/useSessionHandoffExistingStateAvailability';
 import {
+    isWorkspaceSyncHandoffAgainstOneWayLink,
     selectWorkspaceSyncRelationshipSummariesForHandoff,
     selectWorkspaceSyncLinkedHandoffChoice,
     type WorkspaceSyncRelationshipSummary,
@@ -424,7 +425,22 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
             ?? SESSION_HANDOFF_WORKSPACE_SYNC_MODE_OPTIONS[0],
         [workspaceSyncMode],
     );
-    const workspacePolicyControlsDisabled = existingStateRequested || workspaceSyncMode === 'none';
+    // Files keep coming here from that folder; without another way there, the Session goes back alone.
+    const againstOneWayLink = React.useMemo(() => !existingStateRequested && matchingRelationshipSummaries.length === 0 && !linkedWorkspaceChoice
+        && isWorkspaceSyncHandoffAgainstOneWayLink(relationshipSummaries, {
+            source: {
+                serverId: normalizeId(serverId),
+                machineId: resolvedSourceMachineId ?? '',
+                rootPath: resolvedSourceRootPath,
+            },
+            target: {
+                serverId: normalizeId(serverId),
+                machineId: normalizeId(selectedMachineId),
+                rootPath: resolvedTargetPath,
+            },
+        }), [existingStateRequested, linkedWorkspaceChoice, matchingRelationshipSummaries, relationshipSummaries, resolvedSourceMachineId, resolvedSourceRootPath, resolvedTargetPath, selectedMachineId, serverId]);
+    const filesStayHere = existingStateRequested || againstOneWayLink;
+    const workspacePolicyControlsDisabled = filesStayHere || workspaceSyncMode === 'none';
 
     const handleCancel = React.useCallback(() => {
         onResolve(null);
@@ -432,7 +448,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     }, [onClose, onResolve]);
 
     const parsedWorkspaceAction = React.useMemo(() => {
-        if (existingStateRequested || movesByRecap) return HandoffWorkspaceActionV1Schema.parse({ kind: 'none' });
+        if (filesStayHere || movesByRecap) return HandoffWorkspaceActionV1Schema.parse({ kind: 'none' });
         if (!sourceWithoutFolder && selectedLinkedWorkspace && linkedWorkspaceChoice) return HandoffWorkspaceActionV1Schema.parse({ kind: 'linked_workspace' });
         const candidate = buildSessionHandoffWorkspaceAction({
             workspaceSyncRelationshipId: sourceWithoutFolder ? undefined : selectedRelationshipSummary?.relationshipId,
@@ -444,9 +460,9 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         if (!candidate) return null;
         const parsed = HandoffWorkspaceActionV1Schema.safeParse(candidate);
         return parsed.success ? parsed.data : null;
-    }, [contentSelection, existingStateRequested, ignoredIncludeGlobs, includeIgnoredMode, linkedWorkspaceChoice, movesByRecap, selectedLinkedWorkspace, selectedRelationshipSummary?.relationshipId, sourceWithoutFolder, workspaceSyncMode]);
+    }, [contentSelection, filesStayHere, ignoredIncludeGlobs, includeIgnoredMode, linkedWorkspaceChoice, movesByRecap, selectedLinkedWorkspace, selectedRelationshipSummary?.relationshipId, sourceWithoutFolder, workspaceSyncMode]);
 
-    const workspaceEngineRequired = !movesByRecap && !sourceWithoutFolder && !existingStateRequested && Boolean(selectedRelationshipSummary || selectedLinkedWorkspace || workspaceSyncMode !== 'none');
+    const workspaceEngineRequired = !movesByRecap && !sourceWithoutFolder && !filesStayHere && Boolean(selectedRelationshipSummary || selectedLinkedWorkspace || workspaceSyncMode !== 'none');
     const sourceEngineReadiness = useWorkspaceSyncEngineReadiness(
         workspaceEngineRequired && resolvedSourceMachineId
             ? { serverId, machineId: resolvedSourceMachineId }
@@ -766,17 +782,18 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                         <WorkspaceActivationModeField
                             open={openWorkspaceSyncModeMenu}
                             onOpenChange={setOpenWorkspaceSyncModeMenu}
-                            selectedId={existingStateRequested ? 'none' : selectedLinkedWorkspace && linkedWorkspaceChoice ? 'linked_workspace' : selectedRelationshipChoice?.id ?? workspaceSyncMode}
-                            title={existingStateRequested ? t('settingsSession.handoff.workspaceMode.title') : selectedLinkedWorkspace && linkedWorkspaceChoice
+                            selectedId={filesStayHere ? 'none' : selectedLinkedWorkspace && linkedWorkspaceChoice ? 'linked_workspace' : selectedRelationshipChoice?.id ?? workspaceSyncMode}
+                            title={filesStayHere ? t('settingsSession.handoff.workspaceMode.title') : selectedLinkedWorkspace && linkedWorkspaceChoice
                                     ? t('settingsSession.handoff.workspaceMode.linkedTitle', { hub: linkedWorkspaceChoice.hubMachineName })
                                     : selectedRelationshipChoice?.title ?? t('settingsSession.handoff.workspaceMode.title')}
                             // The value beside the label names the mode (its menu says what each does); the row
                             // describes only what that value doesn't: why it is locked, or which route it takes.
-                            subtitle={existingStateRequested ? t('sessionHandoff.transferSessionData.workspaceRequiresTransfer') : selectedLinkedWorkspace && linkedWorkspaceChoice
+                            subtitle={existingStateRequested ? t('sessionHandoff.transferSessionData.workspaceRequiresTransfer')
+                                : againstOneWayLink ? t('settingsSession.handoff.workspaceMode.linkedOtherDirection') : selectedLinkedWorkspace && linkedWorkspaceChoice
                                     ? linkedWorkspaceChoice.routeLabel
                                     : selectedRelationshipChoice?.subtitle}
                             testID="session-handoff-workspace-sync-mode-trigger"
-                            disabled={awaitingAdmission || existingStateRequested}
+                            disabled={awaitingAdmission || filesStayHere}
                             items={[
                                 ...SESSION_HANDOFF_COMMON_WORKSPACE_SYNC_MODE_OPTIONS.map((item) => ({
                                     id: item.id,
@@ -791,7 +808,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                                 }] : []),
                             ]}
                             onSelect={(itemId) => {
-                                if (awaitingAdmission || existingStateRequested) return;
+                                if (awaitingAdmission || filesStayHere) return;
                                 const relationshipChoice = relationshipChoiceItems.find((item) => item.id === itemId);
                                 if (relationshipChoice) {
                                     setSelectedRelationshipId(relationshipChoice.relationshipId);
@@ -811,7 +828,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                                 setOpenWorkspaceSyncModeMenu(false);
                             }}
                         />
-                        {!selectedRelationshipSummary && !selectedLinkedWorkspace ? <ExpandableItem
+                        {!selectedRelationshipSummary && !selectedLinkedWorkspace && !againstOneWayLink ? <ExpandableItem
                             testID="session-handoff-advanced"
                             expanded={advancedExpanded}
                             onExpandedChange={(expanded) => { if (!awaitingAdmission) setAdvancedExpanded(expanded); }}

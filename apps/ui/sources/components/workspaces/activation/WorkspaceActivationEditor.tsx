@@ -73,7 +73,7 @@ export function WorkspaceActivationModeField(props: Readonly<{
         rowKind="item"
         itemTrigger={{
             title: props.title,
-            ...(props.subtitle ? { subtitle: props.subtitle } : {}),
+            ...(props.subtitle ? { subtitle: props.subtitle, showSelectedSubtitle: false } : {}),
             // A field select sits beside its label while there is room and moves beneath it on a phone.
             itemProps: { accessoryLayout: 'adaptive', subtitleLines: 0, disabled: props.disabled, ...(props.testID ? { testID: props.testID } : {}) },
         }}
@@ -120,7 +120,6 @@ export function WorkspaceActivationContentPolicyRows(props: WorkspaceActivationC
             open={openMenu === 'ignored'} onOpenChange={(open) => setOpenMenu(open ? 'ignored' : null)}
             selectedId={props.includeIgnoredMode}
             title={t('settingsSession.handoff.includeIgnoredMode.title')}
-            subtitle={t('settingsSession.handoff.includeIgnoredMode.subtitle')}
             testID={props.testIdPrefix ? `${props.testIdPrefix}-ignored-mode-trigger` : undefined}
             disabled={props.disabled}
             items={SESSION_HANDOFF_INCLUDE_IGNORED_MODE_OPTIONS.map((option) => ({ id: option.id, title: t(option.titleKey), subtitle: t(option.subtitleKey) }))}

@@ -6,9 +6,10 @@ import { View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 
+const windowSize = vi.hoisted(() => ({ width: 390, height: 844 }));
 vi.mock('react-native', async () => {
     const native = await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock();
-    const dimensions = () => ({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    const dimensions = () => ({ ...windowSize, scale: 1, fontScale: 1 });
     return { ...native, Dimensions: { get: dimensions,
         addEventListener: native.Dimensions.addEventListener.bind(native.Dimensions) }, useWindowDimensions: dimensions };
 });
@@ -40,7 +41,10 @@ const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { PresentationNoticeHost } = await import('./PresentationNoticeHost');
 const { publishPresentationNotice, retirePresentationNotice } = await import('./presentationNotices');
 
-afterEach(() => retirePresentationNotice());
+afterEach(() => {
+    retirePresentationNotice();
+    Object.assign(windowSize, { width: 390, height: 844 });
+});
 
 function Body() {
     return <View style={{ height: 240 }} />;
@@ -83,6 +87,37 @@ it('keeps a phone sheet footer clear of the notice and pressable', async () => {
         expect(notice.top, 'and stays inside the window').toBeGreaterThanOrEqual(0);
         expect(layout.rect('skip').receivesPointer).toBe(true);
         expect(layout.rect('next').receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+/** A dialog in the middle of a wide window can reach down to where the notice docks: its actions stay clear too. */
+it.each([{ body: 700, footer: 'where the notice docks' }, { body: 160, footer: 'above it' }])('keeps a centred dialog\'s actions clear of the notice when they stand $footer', async ({ body }) => {
+    const viewport = { width: 1440, height: 900 };
+    Object.assign(windowSize, viewport);
+    const wide = { ...options, viewport };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<ModalProvider><PresentationNoticeHost /></ModalProvider>));
+        await showNotice();
+        const docked = (await measureWebLayout(document.body, wide)).rect('current-session-presentation-notice');
+        await act(async () => {
+            Modal.show({ component: () => <View style={{ height: body }} />, chrome: {
+                kind: 'card', title: 'Hand off Session',
+                footer: <View testID="start" accessibilityRole="button" tabIndex={0} style={{ width: 420, height: 36 }} />,
+            } });
+        });
+        const layout = await measureWebLayout(document.body, wide);
+        const notice = layout.rect('current-session-presentation-notice');
+        const footer = layout.rect('modal-card-footer');
+        expect(notice.height, 'the notice is on screen').toBeGreaterThan(0);
+        expect(notice.bottom <= footer.top || notice.top >= footer.bottom, 'the notice and the actions stand apart').toBe(true);
+        if (body === 160) expect(notice.top, 'a notice nobody is in the way of stays docked').toBe(docked.top);
+        expect(layout.rect('start').receivesPointer).toBe(true);
     } finally {
         await act(async () => root.unmount());
         host.remove();
