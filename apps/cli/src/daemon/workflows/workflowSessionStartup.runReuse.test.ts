@@ -19,9 +19,13 @@ import {
   serializeWorkflowStoredContentEnvelopeV1,
   TeamSummaryV1Schema,
   WorkflowDefinitionV1Schema,
+  convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
+  createAccountScopedCryptoMaterialSnapshotV1,
+  prepareWorkflowRunDataKeyV1,
+  type AvailableAutomationAccountEncryptionV1,
 } from '@happier-dev/protocol';
 import { createProductionWorkflowRunCoordinator } from './production';
-import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import * as persistence from '@/persistence';
@@ -36,6 +40,7 @@ import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { configuration } from '@/configuration';
 import { resolveAccountSettingsCachePath, writeAccountSettingsCacheAtomic } from '@/settings/accountSettings/accountSettingsCache';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -857,12 +862,28 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     expect(createCliActionDepsSpy.mock.calls.filter(isRoleDepsCall).length).toBe(3);
   });
 
-  it('skips redundant per-step run-key.census during materializeConversation on a Team-visible multi-step fresh Session run and reuses teams.get once per claim (WR P1-1)', async () => {
+  it.each([
+    { name: 'a plain Run, for the Team Home names', mode: 'plain', sealedTeamId: undefined, sharedWith: 'team-visible-1' },
+    { name: 'an encrypted Run, for the Team sealed in its start', mode: 'e2ee', sealedTeamId: 'team-visible-1', sharedWith: 'team-visible-1' },
+    { name: 'an encrypted Run without a sealed Team, for its owner alone', mode: 'e2ee', sealedTeamId: undefined, sharedWith: null },
+  ] as const)('starts the Sessions of $name, with no run-key.census per step and at most one teams.get per claim (WR P1-1)', async ({ mode, sealedTeamId, sharedWith }) => {
     const accountId = 'workflow-account-wr-p1-census';
     const machineId = 'machine-1';
     const runId = '00000000-0000-4000-8000-000000009111';
     const token = makeToken(accountId);
-    const encryptionWitness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+    const secret = new Uint8Array(32).fill(7);
+    const randomBytes = (length: number) => new Uint8Array(length).fill(5);
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
+    const accountEncryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
+      ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
+      : { kind: 'available', witness: { mode, version: 1,
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
+    const encryptionWitness = accountEncryption.witness;
+    const census = mode === 'plain' ? createPlainWorkflowRunKeyCensusFixture({ runId, accountId })
+      : await createEncryptedWorkflowRunKeyCensusFixture({ runId, accountId, witness: encryptionWitness, recoverySecret: secret, randomBytes });
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, census, randomBytes });
+    const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
     const definition = WorkflowDefinitionV1Schema.parse({
       version: 1,
       inputs: [],
@@ -891,9 +912,9 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     });
     if (!materialized.ok) throw new Error(materialized.error.code);
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      mode: 'plain',
+      ...(prepared.runCrypto.mode === 'plain' ? prepared.runCrypto : { ...prepared.runCrypto, randomBytes }),
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
-      acceptedSnapshot: materialized.snapshot,
+      acceptedSnapshot: { ...materialized.snapshot, ...(sealedTeamId ? { visibleTeamId: sealedTeamId } : {}) },
     }));
     const storage = createWorkflowRunStorageTestkit({
       runId,
@@ -902,6 +923,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       origin: { kind: 'direct' },
       acceptedEnvelope,
       state: 'claimed',
+      keyCensus: { ...census, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope },
     });
     let censusCalls = 0;
     const wrappedStorage = {
@@ -922,11 +944,12 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       },
     };
     let createdSessions = 0;
+    const sharedWithTeams: unknown[] = [];
     const coordinate = createProductionWorkflowRunCoordinator({
       token,
       accountId,
       machineId,
-      resolveAccountEncryption: async () => ({ kind: 'available', witness: encryptionWitness }),
+      resolveAccountEncryption: async () => accountEncryption,
       isAcceptedAuthorizationCurrent: async () => true,
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
       storage: wrappedStorage,
@@ -940,7 +963,10 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
         serverId: 'server-1',
         machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'local-1' }),
         resolveExistingSessionConversation: async () => null,
-        sessionStartup: async () => ({ sessionId: `fresh-session-${++createdSessions}` }),
+        sessionStartup: async ({ request }) => {
+          sharedWithTeams.push(request.initialAccess?.grants.map(({ subject }) => subject) ?? null);
+          return { sessionId: `fresh-session-${++createdSessions}` };
+        },
         action: {
           executor: createActionExecutor({}),
           buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
@@ -1006,8 +1032,10 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     }));
     expect(outcome).toEqual({ state: 'succeeded' });
     expect(createdSessions).toBe(2);
+    const audience = sharedWith ? [{ kind: 'team', teamId: sharedWith }] : null;
+    expect(sharedWithTeams).toEqual([audience, audience]);
     expect(censusCalls).toBe(0);
-    expect(requestSpy).toHaveBeenCalledTimes(1);
+    expect(requestSpy).toHaveBeenCalledTimes(sharedWith ? 1 : 0);
   });
 
   it('omits the scoped savedSecretOperationContext proxy when credentials cannot read private session defaults (api_token + approvalProfileId) while keeping stored_session reuse intact (SECURITY-58 F1)', async () => {

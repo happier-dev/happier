@@ -3510,7 +3510,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       startedByOriginAgent: isWorkflowRunStartedByOriginAgentV1(accepted),
       ...(accepted.origin?.discussion ? { discussionOrigin: accepted.origin.discussion } : {}),
       machineAdmissionTransport: params.execution.machineAdmissionTransport,
-      visibleTeamId: initial.keyCensus.visibleTeamId,
+      // An encrypted Run carries its Team in its own content; its Sessions follow that, like its key.
+      visibleTeamId: encryption.runCrypto.mode === 'e2ee' ? accepted.visibleTeamId : initial.keyCensus.visibleTeamId,
       runStartupScope,
       ...(params.execution.action ? { action: params.execution.action } : {}),
       ...(sessionStartup ? { sessionStartup } : {}),
