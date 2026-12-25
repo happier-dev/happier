@@ -1,3 +1,4 @@
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/plugin-sdk/scm/hosting';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -364,8 +365,9 @@ describe('GitHub SCM manifest', () => {
       (PLUGIN_MANIFEST.contributes.actions ?? []).map((action) => [action.id, action]),
     );
     for (const id of Object.values(GITHUB_TRIAGE_ACTION_IDS_V1)) {
-      expect(actions.get(id)?.hostAccess)
-        .toEqual(['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE]);
+      // Discovery reads every account choice to learn whether the Machine's login is needed.
+      expect(actions.get(id)?.hostAccess).toEqual(['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+        ...(id === GITHUB_TRIAGE_ACTION_IDS_V1.listInstances ? [SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID] : [])]);
     }
     // Every operation after discovery receives the configured instance, so each
     // names the exact account leaf the host binds and revalidates — `scan` through every arm of its

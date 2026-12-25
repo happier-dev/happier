@@ -890,7 +890,8 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
     const machineId = 'optional-unavailable-machine';
     const machineOccurrenceId = 'github-current';
     await account.restore({ e2eeSecret, currentAccount: availableMachine,
-        machines: withMachine ? [createMachineFixture({ id: machineId, active: availableMachine || sessionGithub, activeAt: availableMachine || sessionGithub ? Date.now() : 0 })] : [], serverIdentityId: 'srv_triage_account_dispatch',
+        // Home asks for a computer in the widget's place until there is one, even a sleeping one.
+        machines: withMachine || homeWidgets ? [createMachineFixture({ id: machineId, active: availableMachine || sessionGithub, activeAt: availableMachine || sessionGithub ? Date.now() : 0 })] : [], serverIdentityId: 'srv_triage_account_dispatch',
         features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
             ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } } }) });
     const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -1001,8 +1002,9 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema,
         } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { DaemonPluginStructuredMessageActionExecuteRequestSchema } = await import('@happier-dev/protocol/plugins/actions/daemonInvocationV1');
+        const { resolvePluginLocalizedStringV2Text } = await import('@happier-dev/protocol/plugins/contributions/public-types');
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
-            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: manifest.displayName,
+            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: resolvePluginLocalizedStringV2Text(manifest.displayName),
                 version: manifest.version, enabled: true, source: { kind: 'local', locator: '/plugins/scm-github' },
                 occurrenceId, sourceCustody, executionOrigin, declaresContributionPoints: false } },
             // The daemon DTO is the genuine RPC boundary. The CLI projector's
@@ -1221,6 +1223,8 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
     account.home.answer(account.serverId, 'GET /v1/tasks', { select: () => ({ body: TaskResourcesListResponseV1Schema.parse({
         tasks: [...todoRows.keys()].filter(key => key !== 'todo.index').map(taskResource),
     }) }) });
+    // Nobody chose a GitHub account, so its reads use the Machine's own sign-in.
+    account.home.answer(account.serverId, '/v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
     account.home.answer(account.serverId, 'GET /v1/kv', { select: (_body, request) => {
         const prefix = new URL(request.url).searchParams.get('prefix') ?? '';
         return { body: { items: [...todoRows.values()].filter(row => row.key.startsWith(prefix)) } };
@@ -1372,7 +1376,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             const widgetBody = (id: string) => section(id)?.findAll(node =>
                 typeof node.props.testID === 'string' && node.props.testID.startsWith('triage-latest-widget.'))
                 .map(node => node.props.testID) ?? [];
-            // This Account has no Machine. The settled frame shares the owner's offline first-run state.
+            // This Account's Machine sleeps. The settled frame shares the owner's offline first-run state.
             const expectSettledBody = (id: string) => expect(widgetBody(id)).toContain('triage-latest-widget.offline');
             const renderStatus = (id: string) => section(id)?.findAll(node =>
                 typeof node.type === 'string' && typeof node.props.testID === 'string'
@@ -1711,14 +1715,9 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             const refreshExactEntry = () => host.executeAction({ pluginId: GITHUB_PLUGIN_ID,
                 localId: GITHUB_TRIAGE_ACTION_IDS_V1.get }, { v: 1, instance,
                 localRef: { kindId: row.entryRef.kindId, collisionScope: row.entryRef.collisionScope, entryId: row.entryRef.entryId } });
-            if (sessionGithub) {
-                // This mounted Session snapshot omits GitHub's callable declaration.
-                // Triage's declared Resource can still resolve its own Account child reads.
-                await expect(refreshExactEntry()).rejects.toMatchObject({ code: 'admission_unavailable' });
-            } else {
-                const get = TriageGetResultV1Schema.parse(await refreshExactEntry());
-                expect(get.kind, JSON.stringify({ get, githubHttpRequests })).toBe('present');
-            }
+            // A mounted Session snapshot omits GitHub's callable declaration; the Account's own runs it.
+            const get = TriageGetResultV1Schema.parse(await refreshExactEntry());
+            expect(get.kind, JSON.stringify({ get, githubHttpRequests })).toBe('present');
             const outcome = row.observation.outcome;
             const source = {
                 selection: { entryRef: row.entryRef, sourceInstanceId: row.observation.sourceInstanceId },
@@ -1881,7 +1880,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                     expect.objectContaining({ sourceInstanceId: '22222222-2222-4222-8222-222222222222' }),
                 ]), window: { lanes: expect.arrayContaining([
                     expect.objectContaining({ source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 },
-                        health: expect.objectContaining({ kind: 'unavailable', error: expect.objectContaining({ code: 'target_unavailable' }) }) }),
+                        health: expect.objectContaining({ kind: 'unavailable', error: expect.objectContaining({ code: 'plugin_action_machine_required' }) }) }),
                 ]) } });
                 if (availableMachine) {
                     expect(result, JSON.stringify(result)).toMatchObject({ window: { lanes: expect.arrayContaining([

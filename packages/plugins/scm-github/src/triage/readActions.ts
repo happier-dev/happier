@@ -6,6 +6,7 @@ import { GithubCapabilitiesInputV1Schema, GithubCapabilitiesResultV1Schema, Gith
 import { GITHUB_SECURITY_ALERT_ACTION_IDS_V1, GithubSecurityAlertReadInputV1Schema, GithubSecurityAlertReadResultV1Schema, GithubCodeScanningLocationsInputV1Schema, GithubCodeScanningLocationsResultV1Schema, GithubCodeScanningLocationInputV1Schema, GithubCodeScanningLocationResultV1Schema, GithubDependabotFixPullRequestInputV1Schema, GithubDependabotFixPullRequestResultV1Schema } from './securityAlerts/actionContracts.js';
 import { resolveTriageSourceSessionLinkSlicesV1, TriageSourceCredentialInputsV1, TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/plugin-sdk/scm/hosting';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionHandler, PluginAccountActionContext, PluginAccountActionHandler, PluginActionDeclaration, PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import { selectGithubHttpCredentialSource } from '../observations/githubHttpInvocation.js';
@@ -86,7 +87,8 @@ const definitions = {
       dangerLevel: sources.operations.listInstances.declaration.dangerLevel,
       inputSchema: sources.operations.listInstances.declaration.input.schema.jsonSchema,
       resultSchema: sources.operations.listInstances.declaration.resultSchema.jsonSchema,
-      hostAccess: TRIAGE_READ_HOST_ACCESS,
+      // Whether the Machine's login is needed depends on every account choice this plugin reads.
+      hostAccess: [...TRIAGE_READ_HOST_ACCESS, SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID],
       run: async (input, context) => (await import('./operations.js')).listGithubTriageInstancesOperation(input, context),
     },
 [GITHUB_TRIAGE_ACTION_IDS_V1.scan]: {
