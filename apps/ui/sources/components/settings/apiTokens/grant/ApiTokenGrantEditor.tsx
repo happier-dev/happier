@@ -36,6 +36,7 @@ import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
 import { useActiveServerAccountScope, useSetting, useSettingsSelector } from '@/sync/domains/state/storage';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -838,7 +839,10 @@ const ApiTokenGrantSelectedTargets = React.memo(function ApiTokenGrantSelectedTa
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { targets } = props;
-    const machines = useActiveMachineFacts();
+    const allMachines = useActiveMachineFacts();
+    // As in New Session, a removed computer is not offered. One already chosen stays, so it can be taken back.
+    const machines = React.useMemo(() => allMachines.filter(machine =>
+        isMachineVisibleForLaunchSelection(machine) || targets.machines.includes(machine.id)), [allMachines, targets.machines]);
     const scope = useActiveServerAccountScope();
     const presenceNowMs = useMachinePresenceNowMs(machines);
     useMachineReachabilityRevision(scope != null, scope ?? undefined);
@@ -848,7 +852,7 @@ const ApiTokenGrantSelectedTargets = React.memo(function ApiTokenGrantSelectedTa
     const normalized = query.trim().toLowerCase();
     // The shared machine identity: same-named computers are told apart by host or id, and each row
     // carries the same presence line as every other machine list, so a retired one reads as offline.
-    const machineNames = React.useMemo(() => resolveMachineDisplayNames(machines), [machines]);
+    const machineNames = React.useMemo(() => resolveMachineDisplayNames(allMachines), [allMachines]);
     const sessionRows = React.useMemo(() => {
         const selected = new Set(targets.sessions);
         return sessionFacts.flatMap(([id, name, machineId]) => {

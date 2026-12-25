@@ -170,6 +170,25 @@ describe('API token target subscription cost contracts', () => {
         expect(commits - before).toBe(0);
     });
 
+    it('offers no deleted cloud computer, and keeps one already chosen so it can be taken back', async () => {
+        await createApiTokenSettingsControllerHarness();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { ApiTokenGrantTargetsPicker } = await import('./grant/ApiTokenGrantEditor');
+        const cloud = (id: string, state: 'absent' | 'asleep') => createMachineFixture({ id, active: false,
+            managedInputRuntime: { nativeReady: false, wakeState: state === 'asleep' ? state : null, state } });
+        await React.act(async () => {
+            storage.getState().applyMachines([cloud('asleep', 'asleep'), cloud('deleted', 'absent'), cloud('deleted-chosen', 'absent')]);
+        });
+        const changes: string[][] = [];
+        const screen = await renderScreen(<ApiTokenGrantTargetsPicker
+            value={{ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: ['deleted-chosen'] } }}
+            onChange={next => changes.push(next.targets?.machines ?? [])} />);
+        expect(screen.findByTestId('api-token-grant-machine:asleep')).not.toBeNull();
+        expect(screen.findByTestId('api-token-grant-machine:deleted')).toBeNull();
+        await screen.pressByTestIdAsync('api-token-grant-machine:deleted-chosen');
+        expect(changes).toEqual([[]]);
+    });
+
     it('keeps ApiTokenGrantTargetsPicker quiet on Session streaming ticks when specific targets are selected', async () => {
         await createApiTokenSettingsControllerHarness();
         const { storage } = await import('@/sync/domains/state/storageStore');
