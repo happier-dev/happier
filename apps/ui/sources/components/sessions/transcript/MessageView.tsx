@@ -14,6 +14,7 @@ import { TranscriptPassageMarkdownView } from './messageSelection/TranscriptPass
 import { resolveTranscriptPassageSource } from './messageSelection/transcriptPassageSelection';
 import { TranscriptFindMessageProvider, useTranscriptFindActive, useTranscriptFindRow } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
+import { readBundledPluginName } from '@/sync/domains/plugins/ui/installedPluginText';
 import { t } from '@/text';
 import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage } from "@happier-dev/session-core/messages";
 import { Metadata } from '@happier-dev/session-core/state';
@@ -221,13 +222,14 @@ function RecoveredHistoryIndicator(props: Readonly<{ message: Message }>) {
  */
 function readPluginMessageAttributionLabel(
   provenance: Readonly<{
+    pluginId: string;
     displayNameSnapshot?: string;
     externalActor?: Readonly<{ kind: 'human' | 'bot'; displayNameSnapshot?: string }>;
     contentProvenance?: 'original' | 'forwarded' | 'viaBot';
   }>,
 ): string {
   const externalActor = provenance.externalActor;
-  const source = provenance.displayNameSnapshot ?? t('message.pluginAttributionSource');
+  const source = provenance.displayNameSnapshot ?? readBundledPluginName(provenance.pluginId) ?? t('message.pluginAttributionSource');
   if (!externalActor) {
     return t('message.pluginAttribution', { pluginId: source });
   }

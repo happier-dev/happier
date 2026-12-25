@@ -12,6 +12,7 @@ import { BrowserActionResultReference } from './BrowserActionResultReference';
 import { ComputerActionResultReference } from './ComputerActionResultReference';
 import { MemoryMutationActionResultReference } from './MemoryMutationActionResultReference';
 import { SessionBoardActionResultReference } from './SessionBoardActionResultReference';
+import { DesignPanelActionResultReference } from './DesignPanelActionResultReference';
 import { WorkflowDefinitionActionResultReference } from './WorkflowDefinitionActionResultReference';
 import { WorkflowRunActionResultReference } from './WorkflowRunActionResultReference';
 import { readTranscriptToolResultCardKind } from './transcriptToolResultCardModel';
@@ -48,6 +49,7 @@ export function TranscriptToolResultCard(props: Readonly<{
         case 'design-proposal': return <React.Suspense fallback={null}>
             <DesignProposalActionResultReference tool={props.tool} contentDemand={contentDemand} />
         </React.Suspense>;
+        case 'design-panel': return <DesignPanelActionResultReference tool={props.tool} sessionId={props.sessionId} serverId={props.serverId} />;
         case 'automation-draft': return <AutomationDraftActionResultReference tool={props.tool} serverId={props.serverId} />;
         case 'workflow-run': return <WorkflowRunActionResultReference tool={props.tool} serverId={props.serverId} />;
         case 'workflow-definition': return <WorkflowDefinitionActionResultReference tool={props.tool} serverId={props.serverId} />;

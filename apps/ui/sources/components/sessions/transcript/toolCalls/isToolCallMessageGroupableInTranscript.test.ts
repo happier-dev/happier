@@ -127,6 +127,7 @@ describe('transcript tool group admission', () => {
     it.each([
         { actionId: 'workflow.run.start', input: {}, result: null },
         { actionId: 'workflow.definition.edit', input: {}, result: null },
+        { actionId: 'happier.design/actions/panel/start', input: {}, result: null },
         { actionId: 'browser.context.captureScreenshot', input: { browserSessionId: 'browser', viewId: 'view' }, result: null },
         { actionId: 'computer.capture', input: { machineId: 'machine' }, result: {
             status: 'target_selection_required', approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: true } } },

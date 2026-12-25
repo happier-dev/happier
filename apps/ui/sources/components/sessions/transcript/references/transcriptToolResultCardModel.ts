@@ -10,7 +10,7 @@ import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/a
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isMemoryWriteActionV1, MemoryMutationResultV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
-import { isRecord, readHappierActionCallId, readHappierActionCallInput, readHappierActionExecuteActionId, readHappierActionToolResultCandidates } from './happierActionToolResult';
+import { isRecord, readHappierActionCallId, readHappierActionCallInput, readHappierActionExecuteActionId, readHappierActionToolPayload, readHappierActionToolResultCandidates } from './happierActionToolResult';
 import { readTranscriptBrowserActionIdentity } from './transcriptBrowserActionReference';
 import { resolveTranscriptComputerActionReference } from './transcriptComputerActionReference';
 import { isTranscriptWorkflowDefinitionWrite } from './transcriptWorkflowDefinitionReference';
@@ -30,6 +30,7 @@ export function readTranscriptToolResultCardKind(tool: ToolCall) {
     }
     if (actionId && isMemoryWriteActionV1(actionId)) return 'memory-mutation';
     if (isDesignProposalCall(tool, actionId)) return 'design-proposal';
+    if (readHappierActionExecuteActionId(tool.name, tool.input, isDesignPanelStartActionId)) return 'design-panel';
     if (isTranscriptWorkflowDefinitionWrite(tool)) return 'workflow-definition';
     if (isTranscriptDeploySuggestionCheckCall(tool)) return 'deploy-suggestion';
     if (readTranscriptBrowserActionIdentity({ toolName: tool.name, input: tool.input })) return 'browser';
@@ -68,6 +69,22 @@ function isDesignProposalCall(tool: ToolCall, actionId: string | null): boolean 
 function isDesignProposalCreateActionId(id: string): id is string {
     const action = parseQualifiedPluginActionId(id);
     return action?.pluginId === DESIGN_PLUGIN_ID && action.localId === DESIGN_ACTION_IDS.proposalsCreate;
+}
+
+function isDesignPanelStartActionId(id: string): id is string {
+    const action = parseQualifiedPluginActionId(id);
+    return action?.pluginId === DESIGN_PLUGIN_ID && action.localId === DESIGN_ACTION_IDS.panelStart;
+}
+
+/** The panel a start call drew: its Run is also its card on the Board. A refusal or a waiting approval has none. */
+export function readTranscriptDesignPanelReference(tool: ToolCall) {
+    for (const output of readTranscriptDesignProposalOutputs(tool)) {
+        if (!isRecord(output) || !isRecord(output.run) || typeof output.run.id !== 'string') continue;
+        const payload = readHappierActionToolPayload(tool.input);
+        const input = isRecord(payload) ? readHappierActionToolPayload(payload.input) : null;
+        return { itemId: output.run.id, brief: isRecord(input) && typeof input.brief === 'string' ? input.brief.trim() : '' };
+    }
+    return null;
 }
 
 /** What the call returned, out of the Action and page-command envelopes; the card parses it with Design's own schema. */

@@ -15,6 +15,11 @@ export function resolveInstalledPluginText<T extends string | null | undefined>(
         ? resolvePluginLocalizedText({ projection: null, pluginId, value: bundled }) : text;
 }
 
+/** The name of a plugin this App ships, for content that names only its id. */
+export function readBundledPluginName(pluginId: string): string | null {
+    return resolvePluginLocalizedText({ projection: null, pluginId, value: BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[pluginId]?.displayName }) || null;
+}
+
 /** A plugin's version when it says something: "0.0.0" is a raw placeholder, never a version. */
 export function readablePluginVersion(version: string): string | null {
     const text = version.trim();

@@ -241,6 +241,8 @@ export type SessionBoardTranslation = Readonly<{
             comfortable: string;
             openFull: string;
             openOnBoard: string;
+            /** What a Design panel put on the Board, named in the chat that asked for it. */
+            designExploration: string;
             collapse: string;
             expand: string;
             hide: string;
@@ -529,6 +531,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 comfortable: 'Comfortable size',
                 openFull: 'Open full companion',
                 openOnBoard: 'Open on the board',
+                designExploration: 'Design exploration',
                 collapse: 'Collapse companion',
                 expand: 'Expand companion',
                 hide: 'Hide companion',
@@ -566,7 +569,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 boardOpened: 'Board opened by the agent',
                 returnedToChat: 'Returned to Chat by the agent',
                 boardViewSelected: 'Board view selected by the agent',
-                boardItemRevealed: 'Widget opened by the agent',
+                boardItemRevealed: 'Opened a card on the board',
                 shownInChat: 'Shown in the chat by the agent',
                 fullOpened: 'Companion opened by the agent',
             },

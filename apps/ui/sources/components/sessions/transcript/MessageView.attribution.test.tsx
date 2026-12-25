@@ -545,6 +545,7 @@ describe('MessageView Account attribution', () => {
             displayNameSnapshot: 'Telegram · Release planning', externalActor: { kind: 'human', displayNameSnapshot: 'Ada' },
             contentProvenance: 'original' }, 'message.pluginAttributionExternal(sender=Ada,pluginId=Telegram · Release planning)'],
         [{ v: 1, kind: 'pluginSession', pluginId: 'acme.preview', contributionLocalId: 'inbound', surface: 'unspecified' }, 'message.pluginAttribution(pluginId=message.pluginAttributionSource)'],
+        [{ v: 1, kind: 'pluginSession', pluginId: 'happier.design', contributionLocalId: 'mix/handoff', surface: 'unspecified' }, 'message.pluginAttribution(pluginId=Design)'],
         [{ v: 1, kind: 'automation', automationId: 'automation-a', runId: 'run-a' }, 'message.provenanceFrom(source=message.provenanceAutomation)'],
         [{ v: 2, kind: 'workflow_invocation', runId: 'run-a', invocationRecordId: 'invocation-a' }, 'message.provenanceFrom(source=message.provenanceWorkflow)'],
     ] satisfies [SessionMessageProvenance, string][])('attributes %j to its producer', async (provenance, label) => {
