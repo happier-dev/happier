@@ -55,17 +55,20 @@ export function PluginAutomationSubjectPicker(props: PluginAutomationSubjectPick
         ...props.context,
     }), [props.context, targetKey, machineId]);
     const common = { lifetime: props.accountLifetime, demanded: demanded && (!plugin || projection.phase === 'ready'), context };
+    const kind = props.kind;
     let input: AutomationSubjectPickerInput;
-    if (props.kind.kind === 'plugin') {
+    if (kind.kind === 'plugin') {
         const demand = props as Extract<AutomationSubjectPickerProps, { kind: { kind: 'plugin' } }>;
         input = { ...common, kind: demand.kind, page: demand.page ?? {}, subjectKinds };
-    } else if (props.kind.kind === 'healthCheck') {
+    } else if (kind.kind === 'healthCheck') {
         const demand = props as Extract<AutomationSubjectPickerProps, { kind: { kind: 'healthCheck' } }>;
         input = { ...common, kind: demand.kind, page: demand.page ?? {} };
-    } else if (props.kind.kind === 'app') {
+    } else if (kind.kind === 'app') {
         const demand = props as Extract<AutomationSubjectPickerProps, { kind: { kind: 'app' } }>;
         input = { ...common, kind: demand.kind, ...demand.page };
-    } else input = { ...common, kind: props.kind };
+    } else if (kind.kind === 'database') {
+        input = { ...common, kind };
+    } else input = { ...common, kind };
     const read = useAutomationSubjectPicker(input);
     const current = React.useRef({ targetKey, machineId, lifetime: props.accountLifetime });
     current.current = { targetKey, machineId, lifetime: props.accountLifetime };

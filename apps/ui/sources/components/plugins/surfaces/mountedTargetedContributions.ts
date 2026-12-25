@@ -694,7 +694,7 @@ export function useMountedTargetedContributions(params: Readonly<{
         const admittedEmptyTarget = reacquireOccurrence ? null : emptyTargetedContributions;
         const read = admittedEmptyTarget
             ? Promise.resolve({ supported: true as const, targetedContributions: admittedEmptyTarget,
-                targetedSurfaceMounts: [] as readonly MountedPluginUiTargetedSurfaceMountV1[], resourceDeclarationsByPluginId: undefined })
+                targetedSurfaceMounts: [], resourceDeclarationsByPluginId: undefined })
             : accountOrigin
             ? readMountedAccountTargetedContributions({ pluginId, origin: accountOrigin, accountLifetime,
                 signal: abort.signal, isCurrent,

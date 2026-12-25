@@ -455,6 +455,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                 },
                                 onEvent(event) {
                                     if (signal.aborted || !isCurrent()) return;
+                                    // Only an observed Action read is told this, and it never follows a stream.
+                                    if (event.kind === 'readInvalidated') return;
                                     if (!admitted) {
                                         // The rolling trend supplies the current bytes on every admitted stream.
                                         if ((!opened || followsTrend) && acceptsBaseline && event.kind === 'pages' && event.pages.length === 1) {

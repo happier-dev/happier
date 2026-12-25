@@ -1941,10 +1941,12 @@ async function executeClientContributedAction(
     const invocationSurface = input.invocationSurface ?? 'ui';
     const originSurface = readActionOriginSurface(input);
     if (!originSurface) return clientActionFailure('plugin_action_origin_unavailable');
+    // A Machine admitted without a named Home is on the Home of the mounted Account.
+    const authorityServerId = authority.serverId ?? initial.registration.accountLifetime?.scope.serverId;
     const automationContext: { -readonly [Key in keyof ActionExecutorContext]: ActionExecutorContext[Key] } = { ...hostContext,
         surface: invocationSurface, authority: invocationAuthority, serverId: authority.serverId,
         ...('machineId' in authority && !readActionAutomationExecutionMachineV1(hostContext ?? {})
-            ? { admittedMachineTarget: { machineId: authority.machineId, serverId: authority.serverId } } : {}),
+            ? { admittedMachineTarget: { machineId: authority.machineId, serverId: authorityServerId } } : {}),
         actionRequestId: input.actionRequestId ?? hostContext?.actionRequestId ?? randomUUID() };
     let automationInvocation = automationContext.actionAutomationAdmission?.actionId === invocation.qualifiedId
         ? automationContext.actionAutomationAdmission : undefined;
@@ -1956,7 +1958,7 @@ async function executeClientContributedAction(
         const needsAutomationAdmission = !preparedInput.isReadOnly && !input.readObservation && !automationInvocation;
         const mountScope = initial.registration.accountLifetime?.scope;
         if ((activeOwnMountedUi || asksPersonOnly) && mountScope && (projectedAction.personOnly === true || needsAutomationAdmission)) {
-            const mounted = await captureOwnMountedDeclarationAuthority(authority.serverId, mountScope, input.signal);
+            const mounted = await captureOwnMountedDeclarationAuthority(authority.serverId ?? mountScope.serverId, mountScope, input.signal);
             automationAccount = mounted.account;
             declarationAuthority = mounted.authority;
         } else if (continuesPersonPress(input, projectedAction)) {
@@ -1965,7 +1967,10 @@ async function executeClientContributedAction(
         if (needsAutomationAdmission) {
             let port = automationContext.actionAutomationPort;
             if (!port) {
-                automationAccount ??= await captureLazyActionAccountContext(authority.serverId, input.signal);
+                if (!automationAccount) {
+                    if (!authorityServerId) return clientActionFailure('plugin_action_origin_unavailable');
+                    automationAccount = await captureLazyActionAccountContext(authorityServerId, input.signal);
+                }
                 port = createUiActionAutomationPortV1(automationAccount);
                 automationContext.serverIdentityId = automationAccount.serverIdentityId;
                 automationContext.runtimeAccountId = automationAccount.accountId;
@@ -2196,7 +2201,7 @@ async function executeClientContributedAction(
                         const hostActionChild = typeof action === 'string' && PluginInvocableActionIdSchema.safeParse(action).success;
                         const hostAction = nestedClientHostAction(nestedHostAction, hostActionChild,
                             options.sessionAddress === undefined ? undefined : accountLifetime.scope.accountId);
-                        const artifactBinaryTransfer = isArtifactLocalBinaryTransferActionIdV1(action)
+                        const artifactBinaryTransfer = typeof action === 'string' && isArtifactLocalBinaryTransferActionIdV1(action)
                             ? options.artifactBinaryTransfer : undefined;
                         const cloudSocialPost = typeof action === 'string' && isSocialScheduledPostActionIdV1(action)
                             ? options.cloudSocialPost : undefined;
@@ -2713,7 +2718,7 @@ function matchesTargetedOperationAction(
 export async function dispatchPluginSurfaceAction(
     input: DispatchPluginSurfaceActionInput,
 ): Promise<PluginSurfaceActionDispatchOutcome> {
-    if (input.actionRequestId === undefined && input.hostAction?.context?.actionRequestId !== undefined) {
+    if (input.actionRequestId === undefined && input.hostAction?.context?.actionRequestId != null) {
         input = { ...input, actionRequestId: input.hostAction.context.actionRequestId };
     }
     const preflight = preflightFailure(input);
@@ -3242,7 +3247,7 @@ async function executeContributedAction(
     // Connected-Account reconstruction that a daemon Action must satisfy.
     const settlement = settleSelectedTargetedOperation(input, identity, caller);
     if (!settlement.ok) return settlement;
-    async function runMachineAccountAction(
+    const runMachineAccountAction = async (
         dispatch: DispatchPluginSurfaceActionInput,
         action: PluginUiActionProjection,
         accountScope: ServerAccountScope,
@@ -3250,7 +3255,7 @@ async function executeContributedAction(
         readOnly: boolean,
         sourceMachineId?: string,
         portableMachinePlacement?: true,
-    ): Promise<PluginSurfaceActionDispatchOutcome> {
+    ): Promise<PluginSurfaceActionDispatchOutcome> => {
         if (action.execution.target !== 'account') return clientActionFailure('plugin_surface_account_action_unavailable');
         const execution = action.execution;
         const run = async (input: DispatchPluginSurfaceActionInput): Promise<PluginSurfaceActionDispatchOutcome> => {
@@ -3279,7 +3284,7 @@ async function executeContributedAction(
         return dispatch.spokenActionRequest && (dispatch.invocationSurface ?? 'ui') === 'voice'
             ? executePreparedPluginSurfaceAction({ input: dispatch, identity, action, normalizedInput: value, run })
             : run(dispatch);
-    }
+    };
     // Machine-hosted Account effects enter their existing whole-Action owner.
     // A selected file stays with the runtime that opened it until the admitted Machine child consumes it.
     const sourceMachineId = readPluginUiContributionMachineId(projectedAction);

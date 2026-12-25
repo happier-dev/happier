@@ -44,7 +44,7 @@ import {
     type PluginUiSelectActionInputResultV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { ActionOperationListV2RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginUiHostReadReferenceV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 
@@ -664,13 +664,15 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         messageText?: string,
         metadata?: Pick<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'requestId'>,
     ): PluginHostedWebBridgeResponseEnvelopeV1 {
+        const { diagnostics: errorDiagnostics, ...error } = createPluginSurfaceHostApiPluginErrorData(
+            code, diagnostics, messageText, { requestId: message.requestId, ...metadata });
         return canonicalBridgeResponse(envelope, {
             wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
             kind: 'error',
             identity: message.identity,
             requestId: message.requestId,
             method: message.method,
-            error: createPluginSurfaceHostApiPluginErrorData(code, diagnostics, messageText, { requestId: message.requestId, ...metadata }),
+            error: { ...error, ...(errorDiagnostics ? { diagnostics: [...errorDiagnostics] } : {}) },
         });
     }
 
@@ -805,7 +807,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                                 kind: 'subscription',
                                 identity: binding.identity,
                                 subscriptionId: message.subscriptionId,
-                                event: parsed,
+                                event: projectNativeJsonValueForTransport(parsed),
                             });
                         },
                     } } } : {}),

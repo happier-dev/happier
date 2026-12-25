@@ -1393,7 +1393,6 @@ export function createPluginContributedActionController(params: Readonly<{
                         },
                     }),
                 ...(invocation.invocation ? { invocation: invocation.invocation } : {}),
-                fieldCreationProjection: resolved.snapshot.pluginUiProjection,
                 ...(dispatchSignal ? { signal: dispatchSignal } : {}),
                 isCurrent,
             };

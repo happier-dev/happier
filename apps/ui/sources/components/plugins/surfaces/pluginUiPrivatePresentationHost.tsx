@@ -1008,7 +1008,7 @@ export function createPluginUiPrivatePresentationHost(
             },
         } satisfies Pick<PluginUiPresentationHost, 'subscribeProjectRepositoryCatalog'> : {}),
         ...(automations ? {
-            renderDeploymentInsights: input => <React.Suspense fallback={null}>
+            renderDeploymentInsights: (input: Parameters<NonNullable<PluginUiPresentationHost['renderDeploymentInsights']>>[0]) => <React.Suspense fallback={null}>
                 <LazyDeploymentInsights {...input} lifetime={automations.isCurrent() ? automations.accountLifetime : null} />
             </React.Suspense>,
             databaseWorkbench: {

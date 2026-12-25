@@ -160,9 +160,8 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
                 if (!admittedRequestId && (signal?.aborted || !isCurrent())) {
                     return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', 'open_new_session_aborted');
                 }
-                const { candidates: _preparedCandidates, ...seedWithoutCandidates } = parsed.data;
                 settledSeed = {
-                    ...seedWithoutCandidates,
+                    ...parsed.data,
                     // Materialization is complete. The incumbent New Session
                     // screen must reuse the exact path; asking it to prepare a
                     // second workspace would duplicate the mutation owner.

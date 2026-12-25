@@ -118,7 +118,8 @@ import {
     settlePluginSurfaceHostApiRequest,
     type PluginSurfaceHostApiRequestOptions,
 } from '../surfaces/createPluginSurfaceHostApi';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readActionFailureDetails } from '@/components/plugins/surfaces/actionFailure';
 import { decodeBase64 } from '@/encryption/base64';
 import { createSelectedActionInputCustody } from '../hostApi/selectedActionInputCustody';
 import { recordPluginActionControlPlacement } from '@/components/plugins/surfaces/pluginSurfaceActionControls';
@@ -1003,7 +1004,8 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             assertActive(options?.signal);
             assertInstalled('presentActionFailure');
             const payload = PluginUiPresentActionFailureRequestV1Schema.parse(failure);
-            return PluginUiActionFailurePresentationV1Schema.parse(await transport.request('presentActionFailure', payload, options));
+            return PluginUiActionFailurePresentationV1Schema.parse(await transport.request('presentActionFailure',
+                projectNativeJsonValueForTransport({ ...payload, details: readActionFailureDetails(payload.details) }), options));
         },
         actionControl: async (control, controller, options) => {
             assertActive(options?.signal);
@@ -1210,7 +1212,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 : undefined;
             await transport.request(
                 'openNewSession',
-                payload.data,
+                projectNativeJsonValueForTransport(payload.data),
                 requestOptions,
             );
             // No post-settlement `assertActive`: opening the New Session screen

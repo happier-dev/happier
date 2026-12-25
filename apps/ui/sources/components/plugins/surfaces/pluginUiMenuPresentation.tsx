@@ -70,7 +70,7 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
             ...(submenu.search ? { search: true, searchPlaceholder: submenu.search.placeholder } : {}),
             ...(submenu.emptyLabel === undefined ? {} : { emptyLabel: submenu.emptyLabel }),
             ...(submenu.onOpen ? { onOpen: submenu.onOpen } : {}),
-            ...(content ? { renderContent: (layout) => content({ close: layout.requestClose, maxHeight: layout.maxHeight }) } : {}),
+            ...(content ? { renderContent: (layout) => content({ close: () => layout.requestClose('selection'), maxHeight: layout.maxHeight }) } : {}),
         };
     };
     const items = [

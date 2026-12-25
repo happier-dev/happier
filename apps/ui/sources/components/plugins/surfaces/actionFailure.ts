@@ -26,7 +26,7 @@ import {
     readPluginSurfaceHostApiErrorPayload,
     readPluginSurfaceHostApiFailureMetadata,
 } from './createPluginSurfaceHostApi';
-import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 export type PluginSurfaceActionDispatchOutcome = Pick<ActionExecuteResult, 'automationNotices'> & (
     | Readonly<{ ok: true; result: PluginUiJsonValueV1 }>
@@ -99,16 +99,23 @@ export function createPluginSurfaceActionFailureError(outcome: Failure, requestI
         ? createPluginActionHandlerNotStartedError(data) : new PluginError(data);
 }
 
+/** An Action's details are opaque to its envelope; only what is plain data goes on to the person or the author. */
+export function readActionFailureDetails(details: unknown): JsonValue | undefined {
+    if (details === undefined) return undefined;
+    try { return projectNativeJsonValueForTransport(details); } catch { return undefined; }
+}
+
 /** One projection for typed host, daemon and client Action refusals. */
 export function projectPluginActionFailure(result: Readonly<{
     code: string; message?: string; retryable?: boolean; data?: PluginUiJsonValueV1;
-    details?: PluginUiJsonValueV1; failureCause?: ActionFailureCauseV1;
+    details?: unknown; failureCause?: ActionFailureCauseV1;
     remediation?: PluginDiagnosticRemediationV1; requestId?: string; effectAttempted?: boolean;
     actionHandlerInvocation?: 'notStarted';
 }>): Failure {
+    const details = readActionFailureDetails(result.details);
     const author = readPluginActionFailureAuthorPayload(result.data ?? {
-        ...(result.details && typeof result.details === 'object' && !Array.isArray(result.details) ? result.details : {}),
-        ...(result.details === undefined ? {} : { details: result.details }),
+        ...(isJsonObject(details) ? details : {}),
+        ...(details === undefined ? {} : { details }),
         ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }),
         ...(result.remediation === undefined ? {} : { remediation: result.remediation }),
     });

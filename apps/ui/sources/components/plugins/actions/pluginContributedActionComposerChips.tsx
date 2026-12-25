@@ -986,7 +986,7 @@ function renderComposerControlCollapsedPopover(params: Readonly<{
                     <AgentInputSelectionListPopover
                         open
                         anchorRef={context.anchorRef}
-                        rootStep={popover.rootStep}
+                        rootStep={popover.rootStep ?? popover.buildRootStep()}
                         selectedOptionId={popover.selectedOptionId ?? null}
                         onSelect={() => {
                             // Each list row carries the canonical choice effect.

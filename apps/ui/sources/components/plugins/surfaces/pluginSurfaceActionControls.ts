@@ -298,7 +298,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             // The bound Database Workbench can reach the Environment controller before its Action catalog arrives.
             const qualifiedId = carrierTarget && contributed ? formatQualifiedPluginActionId(contributed) : undefined;
             const behavior = declaration ?? (qualifiedId && isDatabaseActionIdV1(qualifiedId) ? databaseActionMetadata[qualifiedId] : undefined);
-            const cancellationTarget = scope && machineId && contributed && behavior?.operation?.cancellation === 'supported'
+            const cancellationTarget = scope && machineId && contributed && behavior && 'operation' in behavior && behavior.operation && 'cancellation' in behavior.operation && behavior.operation.cancellation === 'supported'
                 ? { ...scope, machineId, actionId: buildQualifiedPluginContributionKey(contributed) }
                 : null;
             let operationRequestId = requestId;
@@ -316,7 +316,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 ...(foreignContribution ? { externalActionTarget: undefined,
                     ...(declaration?.execution.target === 'account' ? {} : { executionRunTargetMachineId: machineId }) } : {}),
                 ...(machineId ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}) };
-            const isReview = !foreignContribution && reviewedInput !== undefined && behavior?.confirmation?.mountedReview === 'exact_input';
+            const isReview = !foreignContribution && reviewedInput !== undefined && behavior && 'confirmation' in behavior && behavior.confirmation && 'mountedReview' in behavior.confirmation && behavior.confirmation.mountedReview === 'exact_input';
             if (isReview && !sameStrictJsonValue(reviewedInput, preparation.input)) {
                 return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
             }

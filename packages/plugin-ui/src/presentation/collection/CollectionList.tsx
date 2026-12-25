@@ -1108,7 +1108,8 @@ function HappierColumnStickyHead(props: Readonly<{
 export function HappierCollectionListGroupLabel(props: Readonly<{
   host: HappierCollectionListHost;
   title: string;
-  count?: number;
+  /** A number, or the words a search answers with ("2 of 7"). */
+  count?: number | string;
   /** The first group sits closer to the header (a subgroup: closer to its section's label). */
   first?: boolean;
   /**

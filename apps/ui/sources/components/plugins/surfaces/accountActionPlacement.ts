@@ -1,6 +1,6 @@
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { randomUUID } from '@/platform/randomUUID';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readPluginActionFailureAuthorPayload, readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -20,6 +20,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
+import { readActionFailureDetails } from './actionFailure';
 
 type ContributedActionRuntimePlacement = Readonly<{
     accountScope: ServerAccountScope;
@@ -118,7 +119,7 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                 const response = await execute({ actionId: ACTION_INVOKE_ACTION_ID_V1, input, signal: params.signal, context });
                 const parsed = ActionExecuteResultSchema.safeParse(response);
                 if (parsed.success && !parsed.data.ok) {
-                    return { ...parsed.data, requestId: parsed.data.requestId ?? context.actionRequestId };
+                    return { ...parsed.data, requestId: parsed.data.requestId ?? context.actionRequestId ?? undefined };
                 }
                 return await resumeActionExecutionResult({ result: { ok: true, result: response },
                     actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput: input, requestId: context.actionRequestId ?? undefined,
@@ -138,12 +139,13 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                 : result;
             if (!settled.ok) {
                 const failure = settled;
-                const authored = readPluginActionFailureAuthorPayload(failure.details);
-                const details = authored.details === undefined ? failure.details : authored.details;
+                const failureDetails = readActionFailureDetails(failure.details);
+                const authored = readPluginActionFailureAuthorPayload(failureDetails);
+                const details = authored.details === undefined ? failureDetails : authored.details;
                 const failureCause = failure.failureCause ?? authored.failureCause;
                 const data = { code: failure.errorCode, message: failure.error, ...authored,
                     ...(details === undefined ? {} : { details }),
-                    ...(failure.requestId && (details === undefined || (details !== null && typeof details === 'object' && !Array.isArray(details)))
+                    ...(failure.requestId && (details === undefined || isJsonObject(details))
                         ? { details: { ...details, requestId: failure.requestId } } : {}),
                     ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
                     ...(failureCause === undefined ? {} : { failureCause }) };

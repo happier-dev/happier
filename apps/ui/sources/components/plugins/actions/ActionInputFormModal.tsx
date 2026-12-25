@@ -274,7 +274,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                     details: outcome.kind === 'settled' ? outcome.outcome.details : undefined }).body
                     : t('pluginRuntime.unavailableGeneric');
                 const presentation = presentActionExecutionFailure({
-                    ...(outcome.kind === 'settled' ? outcome.outcome : { ok: false }),
+                    ...(outcome.kind === 'settled' ? outcome.outcome : {}),
+                    ok: false,
                     errorCode: code ?? 'action_failed',
                 }, message, pluginId ? { pluginId } : undefined);
                 setError({ ...presentation, technicalDetails: [...presentation.technicalDetails,

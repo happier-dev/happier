@@ -80,7 +80,9 @@ function readMountedWorkspaceFileCheckout(input: Readonly<{
         || !areServerProfileIdentifiersEquivalent(workspace.serverId, account.serverId)
         || (fileTarget.serverId && !areServerProfileIdentifiersEquivalent(workspace.serverId, fileTarget.serverId))
         || normalizeWorkspaceRootPathV1(workspace.rootPath) !== normalizeWorkspaceRootPathV1(fileTarget.rootPath)) return undefined;
-    return { project, workspace, path: file.path, accountId: account.accountId,
+    return { project, path: file.path,
+        workspace: { serverId: workspace.serverId, workspaceId: workspace.workspaceId, machineId: workspace.machineId, rootPath: workspace.rootPath },
+        accountId: account.accountId,
         installationId: target.installationId ?? project.installationId };
 }
 

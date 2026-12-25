@@ -142,7 +142,7 @@ export async function acquirePluginSurfaceMachineAction(input: DispatchPluginSur
 
 async function acquireProjectedMachineAction(input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1, machine: PluginSurfaceContributedActionBinding,
-    accountLifetime: DispatchPluginSurfaceActionInput['actionAccountLifetime'],
+    accountLifetime: PluginSurfaceContributedActionBinding['accountLifetime'],
 ): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
     // Reuse this plugin's Actions at the current revision. The daemon still
     // checks the expected occurrence before execution.

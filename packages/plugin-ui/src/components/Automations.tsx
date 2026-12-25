@@ -25,7 +25,8 @@ export type AutomationSubjectPickerDemand =
   | Readonly<{ kind: Extract<AutomationSubjectKind, { kind: 'plugin' }>;
       page?: Omit<PluginSubjectKindListInputV1, 'cursor'> }>
   | Readonly<{ kind: Extract<AutomationSubjectKind, { kind: 'healthCheck' }>;
-      page?: Omit<PluginActionInputById['workflow.subjects.list'], 'kind' | 'cursor'> }>
+      page?: Omit<PluginActionInputById['workflow.subjects.list'], 'kind' | 'cursor' | 'limit'>
+        & Pick<PluginSubjectKindListInputV1, 'limit'> }>
   | Readonly<{ kind: Extract<AutomationSubjectKind, { kind: 'app' }>;
       page?: Pick<PluginSubjectKindListInputV1, 'query' | 'limit'> }>
   | Readonly<{ kind: Exclude<AutomationSubjectKind, { kind: 'plugin' | 'healthCheck' | 'app' }> }>;

@@ -641,7 +641,10 @@ function DeclarativeSettingSelect(props: Readonly<{
                 theme={props.theme}
                 isEqual={sameStrictJsonValue}
                 keyForOption={(_option, index) => `${props.nodePath}:${index}`}
-                onChange={props.onChange}
+                onChange={value => {
+                    const chosen = PluginJsonValueV2Schema.safeParse(value);
+                    if (chosen.success) props.onChange(chosen.data);
+                }}
             />
         )} />
     );

@@ -3,11 +3,12 @@ import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { DatabaseTargetsListResultV1Schema, type DatabaseTargetsListInputV1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import type { AutomationSubjectKind } from '@happier-dev/plugin-sdk/automations';
+import type { PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
 import { ProjectSourcesListOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SessionListActionResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
-import { WorkflowSubjectsListResultV1Schema, type WorkflowSubjectsListRequestV1 }
+import { WorkflowSubjectsListResultV1Schema }
     from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { PluginSubjectKindListInputV1Schema, PluginSubjectKindListResultV1Schema,
     type PluginSubjectKindListInputV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
@@ -47,7 +48,7 @@ export type AutomationSubjectPickerActionPageRequest =
     | Readonly<{ kind: Extract<AutomationSubjectKind, { kind: 'database' }>; databaseScope: DatabaseTargetsListInputV1['scope'] }>
     | Readonly<{ kind: Extract<AutomationSubjectKind, { kind: 'app' }>; cursor?: string; query?: string; limit?: number }>
     | Readonly<{ kind: Extract<AutomationSubjectKind, { kind: 'healthCheck' }>;
-        page: Omit<WorkflowSubjectsListRequestV1, 'kind' | 'limit'> & Partial<Pick<WorkflowSubjectsListRequestV1, 'limit'>> }>
+        page: Omit<PluginActionInputById['workflow.subjects.list'], 'kind' | 'limit'> & Readonly<{ limit?: number }> }>
     | Readonly<{ kind: Extract<AutomationSubjectKind, { kind: 'plugin' }>;
         page: PluginSubjectKindListInputV1; subjectKinds: readonly PluginAutomationSubjectKindDeclarationV1[] }>;
 
@@ -216,7 +217,7 @@ export function resolveAutomationSubjectPickerListRead(input: Readonly<{
     cursor?: string;
     query?: string;
     limit?: number;
-    sources?: WorkflowSubjectsListRequestV1['sources'];
+    sources?: PluginActionInputById['workflow.subjects.list']['sources'];
     databaseScope?: DatabaseTargetsListInputV1['scope'];
 }>): AutomationSubjectPickerListRead {
     const serverId = input.serverId;
