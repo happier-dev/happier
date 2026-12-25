@@ -94,17 +94,18 @@ function v2Response(pathAndQuery: string): unknown {
   throw new Error(`unexpected V2 request: ${pathAndQuery}`);
 }
 
+const V1_SESSION = {
+  id: 'ses_v1',
+  title: 'Stable session',
+  time: { created: 1_700_000_000_000, updated: 1_700_000_100_000 },
+  directory: '/tmp/project',
+};
+
 function v1Response(pathAndQuery: string): unknown {
   const path = pathAndQuery.split('?')[0] ?? '';
   if (path === '/global/health') return { healthy: true };
-  if (path === '/experimental/session') {
-    return [{
-      id: 'ses_v1',
-      title: 'Stable session',
-      time: { created: 1_700_000_000_000, updated: 1_700_000_100_000 },
-      directory: '/tmp/project',
-    }];
-  }
+  if (path === '/experimental/session') return [V1_SESSION];
+  if (path === `/session/${V1_SESSION.id}`) return V1_SESSION;
   throw new Error(`unexpected V1 request: ${pathAndQuery}`);
 }
 
@@ -197,14 +198,20 @@ describe('managed External Sessions dialect', () => {
       .toEqual([V2_SESSION.id]);
   });
 
-  // Without the folder a linked conversation can't be continued where it ran.
+  // Without the folder a linked conversation can't be continued where it ran, and
+  // the list can't tell that it is linked: a link names its folder in the source.
   it.each([['v2', V2_EXECUTABLE, v2Response], ['v1', STABLE_EXECUTABLE, v1Response]] as const)(
     'gives the folder of a listed %s conversation', async (_dialect, executable, respond) => {
       const { exec } = createExec(executable);
       const { read } = createManagedEndpointRead(respond);
-      const result = await createOpenCodeExternalSessionsContribution({ env: {} }).listCandidates({
-        ...invocation(read, exec), source: { kind: 'opencodeServer', managedEndpoint: true }, maxItems: 10 });
-      expect(result).toMatchObject({ ok: true, value: { candidates: [{ cwd: '/tmp/project' }] } });
+      const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
+      const request = { ...invocation(read, exec), source: { kind: 'opencodeServer', managedEndpoint: true } as const };
+      const listed = await contribution.listCandidates({ ...request, maxItems: 10 });
+      if (!listed.ok) throw new Error('Expected a list');
+      const [candidate] = listed.value.candidates;
+      const linked = await contribution.resolveLinkIdentity({ ...request, remoteSessionId: candidate!.remoteSessionId });
+      if (!linked.ok) throw new Error('Expected a link');
+      expect(candidate).toMatchObject({ cwd: '/tmp/project', resolvedSource: linked.value.source });
     });
 
   it('lists candidates over the V2 session route and envelope', async () => {

@@ -142,11 +142,16 @@ function validateSource(params: Readonly<{
     : failed('agent_error', 'OpenCode produced a source outside the public JSON contract.');
 }
 
-function mapCandidate(candidate: OpenCodeExternalSessionCandidate): AgentExternalSessionCandidate {
+function mapCandidate(
+  candidate: OpenCodeExternalSessionCandidate,
+  source: AgentExternalSessionSource,
+): AgentExternalSessionCandidate {
   return {
     remoteSessionId: candidate.remoteSessionId,
     ...(candidate.title ? { title: candidate.title } : {}),
     ...(candidate.cwd ? { cwd: candidate.cwd } : {}),
+    // The source a link of this conversation is stored with, so the list finds that link.
+    ...(candidate.cwd && !('directory' in source) ? { resolvedSource: { ...source, directory: candidate.cwd } } : {}),
     updatedAtMs: candidate.updatedAtMs,
     ...(candidate.match ? { match: candidate.match } : {}),
     ...(candidate.createdAtMs !== undefined ? { createdAtMs: candidate.createdAtMs } : {}),
@@ -444,7 +449,7 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
         });
         const after = invocationFailure(request);
         if (after) return after;
-        const candidates = listed.candidates.map(mapCandidate);
+        const candidates = listed.candidates.map(candidate => mapCandidate(candidate, validation.value.agentSource));
         const value = {
           candidates,
           nextCursor: listed.nextCursor,
