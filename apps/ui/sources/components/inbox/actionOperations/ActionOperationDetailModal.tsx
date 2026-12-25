@@ -44,6 +44,7 @@ import { useSessionListHomeObservations, useWorkspaceRefsSelector } from '@/sync
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
 import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useManagedMachineName } from '@/components/approvals/approvalReferenceReading';
+import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 
 import {
@@ -179,6 +180,7 @@ export const ActionOperationDetailModal = React.memo(
     const { theme } = useUnistyles();
     const router = useRouter();
     const openNewApp = useOpenNewApp();
+    const openRunDetails = useOpenExecutionRunDetails();
     useServerProfilesGeneration();
     const operation = useActionOperation(
       actionOperationAddress(props.serverId, props.operationId),
@@ -352,6 +354,8 @@ export const ActionOperationDetailModal = React.memo(
       detail.nextAction?.kind === 'open_session'
         ? detail.nextAction.sessionId
         : destinationSessionId;
+
+    const openRun = detail.nextAction?.kind === 'open_run' ? detail.nextAction : null;
 
     const requestHandoffResume = () => {
       if (detail.nextAction?.kind !== 'resume_handoff' || resumePending) return;
@@ -758,6 +762,17 @@ export const ActionOperationDetailModal = React.memo(
                       t('inbox.actionOperations.recovery.resumeRequested')
                   }
                   onPress={requestHandoffResume}
+                />
+              ) : null}
+              {openRun && operation.serverId ? (
+                <RoundButton
+                  title={t('runs.openRun')}
+                  testID="action-operation-open-run"
+                  onPress={() => {
+                    props.onClose();
+                    void openRunDetails({ serverId: operation.serverId, machineId: snapshot.scope.machineId,
+                      runId: openRun.runId, sessionId: openRun.sessionId });
+                  }}
                 />
               ) : null}
               {openSessionId &&

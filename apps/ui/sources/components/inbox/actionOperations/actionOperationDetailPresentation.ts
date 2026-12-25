@@ -112,6 +112,7 @@ export type ActionOperationDetailProjection = Readonly<{
     recovery: ActionOperationDetailRecovery | null;
     nextAction:
         | Readonly<{ kind: 'open_session'; sessionId: string }>
+        | Readonly<{ kind: 'open_run'; runId: string; sessionId: string | null }>
         | Readonly<{ kind: 'resume_handoff'; handoffId: string; sessionId: string; targetMachineId: string }>
         | Readonly<{ kind: 'open_output'; serverId: string; machineId: string; workspaceRefId?: string; cwd?: string; terminalId: string }>
         /** The Environment's Backups, where a completed backup run's snapshots now live. */
@@ -411,7 +412,7 @@ const DETAIL_PROJECTORS_BY_ACTION_ID: Readonly<Record<string, DetailProjector>> 
     'sessions.external.takeover.start': projectExternal,
     'execution.run.start': snapshot => ({
         ...projectPlugin(snapshot),
-        nextAction: snapshot.scope.sessionId ? { kind: 'open_session', sessionId: snapshot.scope.sessionId } : null,
+        nextAction: { kind: 'open_run', runId: snapshot.operationId, sessionId: snapshot.scope.sessionId ?? null },
     }),
     [DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1]: projectDeploymentBackupRun,
     [MANAGED_DELETE_ACTION_ID_V1]: snapshot => ({

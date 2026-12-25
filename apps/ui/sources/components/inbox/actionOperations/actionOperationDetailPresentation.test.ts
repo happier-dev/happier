@@ -114,7 +114,7 @@ describe('action operation detail presentation', () => {
         expect(detail.failure?.technicalLines).toContainEqual(expect.objectContaining({ value: 'ECONNREFUSED' }));
     });
 
-    it('says a failed Run in the words its own row uses, with the producer text under Technical details and the way to its Session', () => {
+    it('says a failed Run in the words its own row uses, with the producer text under Technical details and the way to the Run', () => {
         const run = (errorCode: string, sessionId?: string) => projectActionOperationDetail(operation({ actionId: 'execution.run.start',
             state: 'failed', settledAt: 2_000, scope: { accountId: 'account-1', machineId: 'machine-1', ...(sessionId ? { sessionId } : {}) },
             error: { errorCode, error: 'Provider session failed' } }), 'available');
@@ -122,9 +122,9 @@ describe('action operation detail presentation', () => {
         expect(unknown.failure?.reason).toBe(presentExecutionRunFailure({ code: 'agent_session_error' })?.message);
         expect(unknown.failure?.reason).not.toContain('Provider session failed');
         expect(unknown.failure?.technicalLines).toContainEqual(expect.objectContaining({ value: 'Provider session failed' }));
-        expect(unknown.nextAction).toEqual({ kind: 'open_session', sessionId: 'session-1' });
+        expect(unknown.nextAction).toEqual({ kind: 'open_run', runId: 'operation-1', sessionId: 'session-1' });
         expect(run('SOURCE_RUNTIME_RELOAD_REQUIRED').failure?.reason).toContain(t('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED'));
-        expect(run('agent_session_error').nextAction).toBeNull();
+        expect(run('agent_session_error').nextAction).toEqual({ kind: 'open_run', runId: 'operation-1', sessionId: null });
     });
 
     it('shows retained Setup command failure evidence through the shared failure presenter', () => {

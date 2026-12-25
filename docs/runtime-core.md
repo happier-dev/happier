@@ -5935,7 +5935,10 @@ runner or replay recent messages. Pi declares no-tools support as false and
 refuses an exclusive empty tool allowlist before native launch.
 A Run for a session title, dictation cleanup or memory hint has no Action
 operation of its own unless its Project needs preparing, so its failure stays
-with the task and never asks for attention.
+with the task and never asks for attention. Any other Run started outside a
+Session is an operation of the person who started it, so its failure reaches
+their Inbox. A Run inside a Session is shown by that Session, whose Agent is
+told how it ended.
 
 The commit message stores its choice in the Account setting
 `scmCommitMessageGeneratorRunnerV1` (null is Auto). The 0.2 Agent id
