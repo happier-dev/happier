@@ -670,6 +670,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
             }
             return await respondToPermission(requestId, approved);
         },
+        ...(currentOperations.explicitTurnCancellationSupported === false ? { explicitTurnCancellationSupported: false } : {}),
         async cancelTurn() {
             await currentOperations.cancelTurn();
         },

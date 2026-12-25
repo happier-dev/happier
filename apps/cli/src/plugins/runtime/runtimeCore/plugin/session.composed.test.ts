@@ -1677,6 +1677,19 @@ describe('plugin session runtime adapters', () => {
     });
   });
 
+  it("keeps an Agent's word that it can't stop a turn", async () => {
+    const plan = await createPublicPluginSessionRuntimePlan({
+      backend: createBackendFixture(),
+      agent: createAgentFixture(),
+      createSessionRuntime: async () => ({ ...createRuntimeTurnOperations(), explicitTurnCancellationSupported: false }),
+      sessionInput: buildPluginSessionBindingInput({ credentials: tokenOnlyCredentials }),
+    });
+    const created = await plan.config.createSessionRuntime?.(createHostFactoryParams());
+    const { nativeRuntime } = created as Readonly<{ nativeRuntime: RuntimeTurnOperations }>;
+
+    expect(nativeRuntime.explicitTurnCancellationSupported).toBe(false);
+  });
+
   it('stops only the exact child of the current native Session runtime', async () => {
     function nativeRuntimeFor(activeChild: string) {
       const controlNativeSubagent: NonNullable<PluginRuntimeHookOperations['controlNativeSubagent']> = async (request) => (
