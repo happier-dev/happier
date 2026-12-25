@@ -45,7 +45,7 @@ type MysqlFields = ReadonlyArray<{ name: string; columnType?: number; characterS
 
 /** A called procedure answers with the rows of each of its queries. As with several statements in one run, the last rows are its result. */
 function mysqlStatementResult(result: unknown, fields: MysqlFields | ReadonlyArray<MysqlFields | undefined> | undefined): MysqlNativeResult {
-    const last = fields?.findLastIndex(value => Array.isArray(value)) ?? -1;
+    const last = Array.from<unknown, boolean>(fields ?? [], value => Array.isArray(value)).lastIndexOf(true);
     return last >= 0 && Array.isArray(result) ? mysqlNativeResult(result[last], fields![last] as MysqlFields)
         : mysqlNativeResult(result, (fields ?? []) as MysqlFields);
 }
