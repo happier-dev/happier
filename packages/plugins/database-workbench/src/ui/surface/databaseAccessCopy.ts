@@ -33,3 +33,12 @@ export function databaseAgentAccessLabels(t: PluginTranslate): Readonly<Record<D
     readWriteNoApproval: t('plugins.database.access.level.write', 'Read and write (no approval)'),
   };
 }
+
+/** The level a Machine-held database has now. While nobody has chosen one, the person's own Action approvals decide. */
+export function databaseCurrentAgentAccessLabel(t: PluginTranslate, level: MachineAgentLevel): string {
+  return level.agentAccessIsDefault
+    ? t('plugins.database.access.level.default', 'Read and write (your approval rules)')
+    : databaseAgentAccessLabels(t)[level.agentAccess];
+}
+
+export type MachineAgentLevel = Readonly<{ agentAccess: DatabaseAgentAccessV1; agentAccessIsDefault?: true }>;

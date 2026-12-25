@@ -37,7 +37,7 @@ import { sameRelation } from '../location.js';
 import { workbenchTargetKey } from '../workbench.js';
 import { approxRowsLabel } from './sizes.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
-import { databaseAgentAccessLabels, databaseWriteAccessReason } from './databaseAccessCopy.js';
+import { databaseAgentAccessLabels, databaseCurrentAgentAccessLabel, databaseWriteAccessReason, type MachineAgentLevel } from './databaseAccessCopy.js';
 import { databaseFacts } from './engines.js';
 import { CataloguePagination } from './CataloguePagination.js';
 import { NavigationList } from '@happier-dev/plugin-ui/components';
@@ -103,7 +103,7 @@ export function AccessWord(
           <Text value={databaseAccessLine(translate, access, environmentTarget !== null)} />}
         {open && selected.status === 'loading' ? <LoadingState layout="line" rows={1} /> : null}
         {open && !unavailable && selected.value?.setBy === 'machine'
-          ? <MachineAgentAccess key={targetKey} targetKey={targetKey} level={selected.value.agentAccess} /> : null}
+          ? <MachineAgentAccess key={targetKey} targetKey={targetKey} current={selected.value} /> : null}
         {open && !unavailable && selected.value?.setBy === 'connectionOwner'
           ? <Stack gap="small">
             <Field label={translate('plugins.database.access.agents', 'Agents')}>
@@ -131,17 +131,20 @@ function databaseAccessLine(t: PluginTranslate, access: DatabaseAccessSummaryV1,
 
 const setAgentAccess = databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1);
 
-function MachineAgentAccess({ targetKey, level }: Readonly<{ targetKey: string; level: DatabaseAgentAccessV1 }>) {
+function MachineAgentAccess({ targetKey, current }: Readonly<{ targetKey: string; current: MachineAgentLevel }>) {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const [draft, setDraft] = React.useState<DatabaseAgentAccessV1 | null>(null);
   const [notice, setNotice] = React.useState<Readonly<{ text: string; error?: true; pending?: true; execution?: never }>
     | Readonly<{ execution: PluginActionExecution; pending?: never }>
     | null>(null);
+  // A starting level is its own choice until a level is saved, so "asks first" can be told from it and saved over it.
+  const level = current.agentAccessIsDefault ? 'default' : current.agentAccess;
   const selected = draft ?? level;
   const choices = databaseAgentAccessLabels(t);
+  const levels = Object.keys(choices) as DatabaseAgentAccessV1[];
   const input = projectNativeJsonValueForTransport({
-    target: instance.target(targetKey).target, agentAccess: selected,
+    target: instance.target(targetKey).target, agentAccess: draft ?? current.agentAccess,
   });
   function settle(execution: PluginUiActionControlExecution) {
     const result = projectPluginActionControlExecutionV1(execution, t);
@@ -155,8 +158,8 @@ function MachineAgentAccess({ targetKey, level }: Readonly<{ targetKey: string; 
       if (reply.success) {
         if (instance.target(targetKey).target.kind !== 'worktree') {
           const resource = instance.access(targetKey);
-          const current = resource.get().data;
-          if (current?.setBy === 'machine') resource.accept({ ...current, agentAccess: reply.data.agentAccess });
+          const read = resource.get().data;
+          if (read?.setBy === 'machine') resource.accept({ ...read, agentAccess: reply.data.agentAccess });
         }
         setDraft(previous => previous === selected ? null : previous);
         setNotice(null);
@@ -173,8 +176,9 @@ function MachineAgentAccess({ targetKey, level }: Readonly<{ targetKey: string; 
         the level, so no line under it repeats (or, before Save, contradicts) it. */}
     <Field label={agentsTitle}>
       <Select presentation="field" label={agentsTitle} value={selected} disabled={notice?.pending}
-        options={(Object.keys(choices) as DatabaseAgentAccessV1[]).map(agentAccess => ({ value: agentAccess, label: choices[agentAccess] }))}
-        onChange={value => { const next = (Object.keys(choices) as DatabaseAgentAccessV1[]).find(key => key === value); if (next) setDraft(next); }} />
+        options={[...(level === 'default' ? [{ value: level, label: databaseCurrentAgentAccessLabel(t, current) }] : []),
+          ...levels.map(agentAccess => ({ value: agentAccess, label: choices[agentAccess] }))]}
+        onChange={value => setDraft(levels.find(key => key === value) ?? null)} />
     </Field>
     {/* Save and Cancel appear once a level is chosen: a resting sheet shows no bare disabled button (review D-6b). */}
     {selected === level && !notice?.pending ? null : <ModalCardFooterActions

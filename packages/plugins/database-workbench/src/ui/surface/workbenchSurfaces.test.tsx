@@ -2242,6 +2242,62 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('tells a starting Agents level from a saved one, and can save "asks first" over it', async () => {
+    const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
+    const setAccess = databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1);
+    const daemon = daemonAnswers([descriptor]);
+    const write = vi.fn(async (_request: Parameters<Parameters<typeof createPluginUiActionControlTestHost>[0]>[0]) =>
+      ({ ok: true as const, result: { ok: true, agentAccess: 'readWriteAsk' } }));
+    const control = createPluginUiActionControlTestHost(write);
+    const watch = connectionResourceHandlers();
+    let readResource = watch.readResource;
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'default-access', mountNonce: 'default-access' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => (
+        <PluginUiHostPresentationScope
+          environment={projectHappierUiEnvironment(context.surface)}
+          presentationHost={{
+            renderCodeBlock: () => null,
+            renderIcon: () => null,
+            renderMarkdown: () => null,
+            renderActionControl: ({ control: bound, presentation }) =>
+              <Button title={presentation.title} disabled={!bound || presentation.disabled} onPress={() => control.press(presentation.title)} />,
+            renderPopover: input => phoneSheet(input, 240),
+          }}
+        >
+          {renderPage(context)}
+        </PluginUiHostPresentationScope>
+      ),
+      subPath: savedDatabasePath,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...watch, readResource: () => readResource(), actionControl: control.handler,
+        executeAction: async (request: PluginUiTestkitExecuteActionInput) => request.action === readAccess
+          ? projectNativeJsonValueForTransport({ setBy: 'machine', agentAccess: 'readWriteAsk', agentAccessIsDefault: true, access: descriptor.access })
+          : daemon(request) },
+    });
+    const agentsField = async () => (await fixture.getAllByRole('button')).find(target => target.name?.startsWith('Agents'))!;
+    try {
+      await settle(20);
+      await act(async () => fixture.press(await fixture.getByRole('button', { name: 'Read only' })));
+      await settle(20);
+      expect((await agentsField()).name).toBe('Agents: Read and write (your approval rules)');
+      await act(async () => fixture.press(await agentsField()));
+      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Read and write (asks first)' })));
+      await act(async () => fixture.press(await fixture.getByRole('button', { name: 'Save' })));
+      expect(write.mock.calls[0]?.[0]).toMatchObject({ action: setAccess, input: { target: descriptor.target, agentAccess: 'readWriteAsk' } });
+      const text = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [], worktreeAgentAccess: 'readWriteAsk' });
+      const digest = `sha256:${computeSha256HexDigest(text)}`;
+      readResource = async () => ({ digest, contentType: 'application/json', bytes: new TextEncoder().encode(text) });
+      await act(async () => fixture.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, digest));
+      await settle(20);
+      expect((await agentsField()).name).toBe('Agents: Read and write (asks first)');
+      expect(await fixture.queryByRole('button', { name: 'Save' })).toBeUndefined();
+    } finally { await fixture.dispose(); }
+  });
+
   it('displays the watched machine policy even when a Worktree Save returns an older level', async () => {
     const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
     const setAccess = databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1);

@@ -79,6 +79,7 @@
   "plugins.database.access.changeFailed": "Não foi possível confirmar a alteração de acesso.",
   "plugins.database.access.editingOff": "A edição do banco de dados está desativada neste ambiente.",
   "plugins.database.access.level.ask": "Leitura e gravação (com permissão prévia)",
+  "plugins.database.access.level.default": "Leitura e gravação (conforme suas regras de aprovação)",
   "plugins.database.access.level.none": "Sem acesso",
   "plugins.database.access.level.read": "Leitura",
   "plugins.database.access.level.write": "Leitura e gravação (sem aprovação)",

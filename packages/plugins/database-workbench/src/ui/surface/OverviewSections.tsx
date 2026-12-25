@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { Item, ItemGroup, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { useDatabaseAccess } from '../hooks.js';
-import { databaseAgentAccessLabels } from './databaseAccessCopy.js';
+import { databaseCurrentAgentAccessLabel } from './databaseAccessCopy.js';
 
 /**
  * Where Happier found a discovered database (lab dbFind-overview): the variable and the service or file that named it,
@@ -48,7 +48,7 @@ export function OverviewAccess(props: Readonly<{ targetKey: string }>) {
   const agents = access.environmentTarget !== null || access.value?.setBy === 'environment'
     ? t('plugins.database.access.byEnvironment', 'Set by the Environment')
     : access.value?.setBy === 'machine' && access.status !== 'unavailable' && access.status !== 'stale'
-      ? databaseAgentAccessLabels(t)[access.value.agentAccess]
+      ? databaseCurrentAgentAccessLabel(t, access.value)
       : undefined;
   return (
     <ItemGroup
