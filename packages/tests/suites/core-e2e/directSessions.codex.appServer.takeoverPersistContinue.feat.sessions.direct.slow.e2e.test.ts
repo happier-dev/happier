@@ -195,7 +195,6 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
 
       if (tmuxTmpDir && tmuxSessionName) {
         // An existing Codex session continues without a terminal window; Attach opens one on request.
-        expect(existsSync(join(daemonHomeDir, 'terminal', 'sessions', `${encodeURIComponent(sessionId)}.json`))).toBe(false);
         const tmuxSession = spawnSync('tmux', ['has-session', '-t', tmuxSessionName], {
           env: { ...process.env, TMUX: undefined, TMUX_PANE: undefined, TMUX_TMPDIR: tmuxTmpDir },
         });

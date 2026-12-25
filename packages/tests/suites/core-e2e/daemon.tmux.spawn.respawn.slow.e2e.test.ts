@@ -228,14 +228,14 @@ describe('core e2e: daemon tmux spawn respawn supervision', () => {
 
         // A Stop is refused until the replacement has reported its terminal, so ask again until then.
         await waitFor(async () => {
-          const stopRes = await daemonControlPostJson<{ success: boolean }>({
+          const stopRes = await daemonControlPostJson<{ status: string }>({
             port: daemonPort!,
             path: '/stop-session',
             body: { sessionId },
             controlToken,
           });
           expect(stopRes.status).toBe(200);
-          return stopRes.data.success === true;
+          return stopRes.data.status === 'stopped';
         }, { timeoutMs: 20_000, context: 'the replacement session stops' });
 
         await waitFor(async () => {
