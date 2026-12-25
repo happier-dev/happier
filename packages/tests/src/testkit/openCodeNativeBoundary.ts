@@ -140,33 +140,45 @@ createServer(async (request, response) => {
   if (operation !== 'message') return reply({}, 404);
   const prompt = await payload();
   const text = prompt.parts.filter(part => part.type === 'text').map(part => part.text).join('\n');
+  // As OpenCode does: the question and the still empty answer are in the conversation from the start.
+  const begin = (providerID, modelID) => {
+    const now = Date.now();
+    const userId = prompt.messageID ?? 'msg_' + randomUUID();
+    active.messages.push({ info: { id: userId, sessionID: sessionId, role: 'user',
+      time: { created: now }, agent: 'build', model: { providerID, modelID } },
+      parts: prompt.parts.map(part => ({ ...part, id: 'prt_' + randomUUID(), messageID: userId, sessionID: sessionId })) });
+    const opened = { info: { id: 'msg_' + randomUUID(), sessionID: sessionId, parentID: userId, role: 'assistant',
+      time: { created: now }, modelID, providerID, mode: 'build', path: { cwd: process.cwd(), root: process.cwd() }, cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }, parts: [] };
+    active.messages.push(opened);
+    return opened;
+  };
   try {
+    const opened = echo ? begin('fixture', 'echo') : null;
+    if (opened) save();
     const selectedModelId = prompt.model && prompt.model.providerID + '/' + prompt.model.modelID;
     const rateLimited = rateLimitedModelId !== null && selectedModelId === rateLimitedModelId
       && (rateLimitedPrompt === null || text.includes(rateLimitedPrompt));
     const answer = rateLimited
       ? { providerId: nativeProviderId, model: nativeModelId, text: '' }
       : await vendorReply(text, prompt.model);
+    const { info } = opened ?? begin(answer.providerId, answer.model);
+    const { id: messageId, parentID: userId } = info;
     const now = Date.now();
-    const userId = prompt.messageID ?? 'msg_' + randomUUID();
-    const messageId = 'msg_' + randomUUID();
-    active.messages.push({ info: { id: userId, sessionID: sessionId, role: 'user',
-      time: { created: now }, agent: 'build', model: { providerID: answer.providerId, modelID: answer.model } },
-      parts: prompt.parts.map(part => ({ ...part, id: 'prt_' + randomUUID(), messageID: userId, sessionID: sessionId })) });
     const error = { name: 'APIError', data: { statusCode: 429, isRetryable: true } };
     const assistant = { info: { id: messageId, sessionID: sessionId, parentID: userId, role: 'assistant',
-      time: { created: now, completed: now }, modelID: answer.model, providerID: answer.providerId,
+      time: { created: info.time.created, completed: now }, modelID: answer.model, providerID: answer.providerId,
       mode: 'build', path: { cwd: process.cwd(), root: process.cwd() }, cost: 0,
       tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
       ...(rateLimited ? { error } : { finish: 'stop' }) },
       parts: rateLimited ? [] : [{ id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: messageId, type: 'text', text: answer.text }] };
-    active.messages.push(assistant);
+    active.messages[active.messages.findIndex(message => message.info.id === messageId)] = assistant;
     save();
     if (echo) {
       appendFileSync(new URL('./native-opencode-prompts.log', import.meta.url), JSON.stringify({ sessionId, text }) + '\n');
       save();
-      publish('message.updated', { info: active.messages.at(-2).info });
-      publish('message.updated', { info: { ...assistant.info, finish: undefined, time: { created: now } } });
+      publish('message.updated', { info: active.messages.find(message => message.info.id === userId).info });
+      publish('message.updated', { info: { ...assistant.info, finish: undefined, time: { created: info.time.created } } });
       publish('message.part.updated', { part: assistant.parts[0] });
       publish('message.updated', { info: assistant.info });
       publish('session.idle', { sessionID: sessionId });

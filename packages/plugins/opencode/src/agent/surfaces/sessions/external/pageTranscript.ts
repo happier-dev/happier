@@ -20,6 +20,7 @@ import {
 import {
   encodeOpenCodeExternalAfterCursor,
   readOpenCodeSessionCreatedAtMs,
+  countSettledOpenCodeMessages,
 } from './readAfterTranscript.js';
 
 type OpenCodeTranscriptPageCursorV1 = Readonly<{
@@ -170,7 +171,7 @@ export async function pageOpenCodeTranscript(params: Readonly<{
     ) {
       return sourceChangedPage();
     }
-    let newestMessageId = params.cursor ? null : readOpenCodeMessageId(rawMessages.at(-1));
+    let newestMessageId = params.cursor ? null : readOpenCodeMessageId(rawMessages[countSettledOpenCodeMessages(rawMessages) - 1]);
 
     let unsupportedPositions: number[] = [];
     const readPage = (
@@ -221,7 +222,7 @@ export async function pageOpenCodeTranscript(params: Readonly<{
         page = readPage(rawMessages, 1);
       }
       if (!params.cursor) {
-        newestMessageId = readOpenCodeMessageId(rawMessages.at(-1));
+        newestMessageId = readOpenCodeMessageId(rawMessages[countSettledOpenCodeMessages(rawMessages) - 1]) ?? newestMessageId;
       }
     }
     const confirmedSessionCreatedAtMs = readOpenCodeSessionCreatedAtMs(

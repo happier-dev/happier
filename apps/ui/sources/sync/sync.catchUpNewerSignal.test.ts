@@ -416,6 +416,31 @@ describe('§13 catch-up-newer signal brackets the on-open catch-up', () => {
         expect(catchUpInFlight()).toBe(0);
     });
 
+    it('puts the finished answer where the page showed its beginning', async () => {
+        const { sync } = await import('./sync');
+        const t = sync as unknown as SyncCatchUpTestAccess;
+        storage.getState().applyMachines([createMachineFixture({
+            id: 'machine-1', active: true, activeAt: Date.now(), storageMode: 'plain',
+        })]);
+        observeMachinePresenceForTest({ serverId: account!.serverId, accountId: 'transcript-account' }, ['machine-1']);
+        storage.getState().applySessions([createExternalSession('machine_only')]);
+        t.activeServerSessionIds = new Set([SESSION_ID]);
+        t.hasFetchedSessionsSnapshotForActiveServer = true;
+        t.isForeground = true;
+        markSessionSurfaceVisible(SESSION_ID);
+        const answer = (message: string) => ({ id: 'native:answer', localId: 'native:answer', createdAtMs: 2, messageRole: 'agent',
+            raw: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message } } } });
+        externalTranscriptPageMock.mockResolvedValue({ ok: true, items: [answer('Beca')], nextCursor: null, tailCursor: 'before-answer', hasMore: false });
+        externalTranscriptReadAfterMock.mockResolvedValue({ ok: true, items: [answer('Because.')], nextCursor: 'after-answer', truncated: false });
+        const texts = () => Object.values(storage.getState().sessionMessages[SESSION_ID]?.messagesMap ?? {})
+            .flatMap(message => message.kind === 'agent-text' ? [message.text] : []);
+
+        await sync.refreshSessionMessages(SESSION_ID);
+        expect(texts()).toEqual(['Beca']);
+        await sync.refreshSessionMessages(SESSION_ID);
+        expect(texts()).toEqual(['Because.']);
+    });
+
     it('flips the signal while a loaded empty external transcript recovers from its server snapshot', async () => {
         const { sync } = await import('./sync');
         const t = sync as unknown as SyncCatchUpTestAccess;

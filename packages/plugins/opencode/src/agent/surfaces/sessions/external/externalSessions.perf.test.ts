@@ -20,7 +20,7 @@ function makeToolMessage(index: number, sessionId = 'sess-perf', bigToolPayload 
       id,
       role: 'assistant',
       sessionID: sessionId,
-      time: { created: 1_000 + index },
+      time: { created: 1_000 + index, completed: 1_000 + index },
     },
     parts: [
       { type: 'text', text: index === 5 ? 'needle phrase inside content' : `assistant text ${index}` },
@@ -128,7 +128,7 @@ describe('OpenCode external sessions performance contracts', () => {
   it('probes live tail with small limit=4 before falling back to maxItems+1, and returns already_current with non-null nextCursor', async () => {
     const sessionId = 'sess-tail';
     const allMessages = Array.from({ length: 100 }, (_, i) => ({
-      info: { id: `msg-${i}`, role: 'assistant', sessionID: sessionId, time: { created: 1_000 + i } },
+      info: { id: `msg-${i}`, role: 'assistant', sessionID: sessionId, time: { created: 1_000 + i, completed: 1_000 + i } },
       parts: [{ type: 'text', text: `body ${i}` }],
     }));
     const requestedLimits: number[] = [];

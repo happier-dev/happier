@@ -77,7 +77,7 @@ describe('OpenCode public External Sessions contribution', () => {
   it('preserves literal whitespace in a content query', async () => {
     stubV1ServerFetch(async (input) => new Response(JSON.stringify(new URL(input).pathname === '/experimental/session'
       ? [{ id: 'content-session', title: 'Unrelated', time: { updated: 3 } }]
-      : [{ info: { id: 'answer', role: 'assistant', time: { created: 2 } }, parts: [{ type: 'text', text: 'before phrase after' }] }])));
+      : [{ info: { id: 'answer', role: 'assistant', time: { created: 2, completed: 2 } }, parts: [{ type: 'text', text: 'before phrase after' }] }])));
     const result = await createOpenCodeExternalSessionsContribution({ env }).listCandidates({ ...invocation(), source, maxItems: 10, searchTarget: 'content', searchTerm: '  phrase  ' });
     expect(result).toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'complete' } });
   });
@@ -87,7 +87,7 @@ describe('OpenCode public External Sessions contribution', () => {
       const body = path === '/experimental/session'
         ? [{ id: 'content-session', title: 'Unrelated', time: { updated: 3 } }]
         : [{ info: { id: 'first', role: 'user', time: { created: 1 } }, parts: [{ type: 'text', text: 'Unrelated title' }] },
-          { info: { id: 'answer', role: 'assistant', time: { created: 2 } }, parts: [{ type: 'text', text: `Before ${query} after` }, { type: 'reasoning', text: 'secret metadata' }] }];
+          { info: { id: 'answer', role: 'assistant', time: { created: 2, completed: 2 } }, parts: [{ type: 'text', text: `Before ${query} after` }, { type: 'reasoning', text: 'secret metadata' }] }];
       return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
     });
     const contribution = createOpenCodeExternalSessionsContribution({ env });
@@ -105,7 +105,7 @@ describe('OpenCode public External Sessions contribution', () => {
       const path = new URL(input).pathname;
       if (path === '/experimental/session') return new Response(JSON.stringify([{ id: 'content-session', title: 'Unrelated', time: { updated: 3 } }]));
       if (yieldRead) now += 100;
-      return new Response(JSON.stringify([{ info: { id: 'answer', role: 'assistant', time: { created: 2 } }, parts: [{ type: 'text', text: 'body-only phrase' }] }]));
+      return new Response(JSON.stringify([{ info: { id: 'answer', role: 'assistant', time: { created: 2, completed: 2 } }, parts: [{ type: 'text', text: 'body-only phrase' }] }]));
     });
     const contribution = createOpenCodeExternalSessionsContribution({ env });
     const bounds = { ...invocation(), scanDeadlineAtMs: now + 100 };
@@ -313,7 +313,7 @@ describe('OpenCode public External Sessions contribution', () => {
             time: { created: 1 },
           }
         : [{
-            info: { id: 'message-tools', role: 'assistant', time: { created: 1 } },
+            info: { id: 'message-tools', role: 'assistant', time: { created: 1, completed: 1 } },
             parts: [{
               type: 'tool',
               sessionID: 'session-1',
@@ -728,7 +728,7 @@ describe('OpenCode public External Sessions contribution', () => {
         : url.searchParams.get('limit') === '3'
           ? [
             {
-              info: { id: 'message-2', role: 'assistant', time: { created: 2 } },
+              info: { id: 'message-2', role: 'assistant', time: { created: 2, completed: 2 } },
               parts: [{ type: 'text', text: 'answer' }],
             },
             {
@@ -742,7 +742,7 @@ describe('OpenCode public External Sessions contribution', () => {
               parts: [{ type: 'text', text: 'question' }],
             },
             {
-              info: { id: 'message-2', role: 'assistant', time: { created: 2 } },
+              info: { id: 'message-2', role: 'assistant', time: { created: 2, completed: 2 } },
               parts: [{ type: 'text', text: 'answer' }],
             },
           ];

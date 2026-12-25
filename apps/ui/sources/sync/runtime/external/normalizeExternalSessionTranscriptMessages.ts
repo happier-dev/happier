@@ -36,6 +36,8 @@ export function normalizeExternalSessionTranscriptMessages(
             raw: item.raw,
         };
     })).map(message => {
+        // The Agent's own conversation decides: a running answer read again takes the place of its beginning.
+        if (message.role === 'agent' && message.content.length === 1 && message.content[0]?.type === 'text') message = { ...message, isAuthoritativeUpdate: true };
         const media = mediaById.get(message.id);
         // Source-only bytes stay in this transient projection, never in the
         // durable session_media.v1 envelope or a second media store. The

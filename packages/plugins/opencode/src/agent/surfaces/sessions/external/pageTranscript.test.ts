@@ -40,7 +40,7 @@ describe('pageOpenCodeTranscript', () => {
       })
       .mockResolvedValueOnce({
         items: [{
-          info: { id: 'msg-visible', role: 'assistant', time: { created: 1 } },
+          info: { id: 'msg-visible', role: 'assistant', time: { created: 1, completed: 1 } },
           parts: [{ type: 'text', text: 'visible' }],
         }],
         nextCursor: null,
@@ -82,10 +82,21 @@ describe('pageOpenCodeTranscript', () => {
     }));
   });
 
+  it('shows the beginning of a running answer and reads on from before it', async () => {
+    sessionMessagesList.mockResolvedValue({ items: [
+      { info: { id: 'msg-question', role: 'user', time: { created: 1 } }, parts: [{ type: 'text', text: 'Why?' }] },
+      { info: { id: 'msg-answer', role: 'assistant', time: { created: 2 } }, parts: [{ type: 'text', text: 'Beca' }] },
+    ], nextCursor: null });
+    const page = await pageOpenCodeTranscript({ source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4099' }, dialect: 'v1',
+      providerSessionId: 'sess-1', direction: 'older', maxBytes: 100_000, maxItems: 10 });
+    expect(page.items.map(item => item.id)).toEqual(['opencode:sess-1:msg-question', 'opencode:sess-1:msg-answer']);
+    expect(JSON.parse(Buffer.from(page.tailCursor!, 'base64url').toString('utf8'))).toMatchObject({ messageId: 'msg-question' });
+  });
+
   it('marks an oversized first visible item as truncated while advancing backward pagination', async () => {
     sessionMessagesList.mockResolvedValueOnce({
       items: [{
-        info: { id: 'msg-long', role: 'assistant', time: { created: 1 } },
+        info: { id: 'msg-long', role: 'assistant', time: { created: 1, completed: 1 } },
         parts: [{ type: 'text', text: 'x'.repeat(10_000) }],
       }],
       nextCursor: null,
@@ -109,7 +120,7 @@ describe('pageOpenCodeTranscript', () => {
   it('preserves every supported tool call and terminal result from one OpenCode message', async () => {
     sessionMessagesList.mockResolvedValueOnce({
       items: [{
-        info: { id: 'msg-tools', role: 'assistant', time: { created: 1 } },
+        info: { id: 'msg-tools', role: 'assistant', time: { created: 1, completed: 1 } },
         parts: [
           {
             id: 'part-tools',
@@ -172,7 +183,7 @@ describe('pageOpenCodeTranscript', () => {
           parts: [{ type: 'text', text: 'older' }],
         },
         {
-          info: { id: 'msg-newer', role: 'assistant', time: { created: 2 } },
+          info: { id: 'msg-newer', role: 'assistant', time: { created: 2, completed: 2 } },
           parts: [{ type: 'text', text: 'newer' }],
         },
       ],
@@ -225,7 +236,7 @@ describe('pageOpenCodeTranscript', () => {
 
   it('serves one semantic item per page inside one message with maxItems=1 and continues without loss', async () => {
     const toolsMessage = {
-      info: { id: 'msg-tools', role: 'assistant', time: { created: 2 } },
+      info: { id: 'msg-tools', role: 'assistant', time: { created: 2, completed: 2 } },
       parts: [
         { type: 'text', text: 'hello' },
         {
@@ -303,7 +314,7 @@ describe('pageOpenCodeTranscript', () => {
     sessionMessagesList
       .mockResolvedValueOnce({
         items: [{
-          info: { id: 'msg-newer', role: 'assistant', time: { created: 2 } },
+          info: { id: 'msg-newer', role: 'assistant', time: { created: 2, completed: 2 } },
           parts: [{ type: 'text', text: 'newer source generation' }],
         }],
         nextCursor: 'official-before-cursor',
@@ -358,7 +369,7 @@ describe('pageOpenCodeTranscript', () => {
       });
     sessionMessagesList.mockResolvedValueOnce({
       items: [{
-        info: { id: 'msg-untrusted', role: 'assistant', time: { created: 2 } },
+        info: { id: 'msg-untrusted', role: 'assistant', time: { created: 2, completed: 2 } },
         parts: [{ type: 'text', text: 'must not escape the changed generation' }],
       }],
       nextCursor: null,

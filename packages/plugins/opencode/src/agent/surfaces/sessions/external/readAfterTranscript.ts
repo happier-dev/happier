@@ -9,6 +9,8 @@ import {
   readOpenCodeTranscriptForwardWindow,
 } from '../../../runtime/server/transcript/indexedTranscript.js';
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
+import { classifyOpenCodeMessageForProjection } from '../../../runtime/server/transcript/projection/index.js';
+import { readOpenCodeNestedRecord, readOpenCodeTimestampMs } from '../../../runtime/server/transcript/projection/parsing.js';
 import {
   createOpenCodeExternalSessionClient,
   type OpenCodeExternalSessionSource,
@@ -75,6 +77,21 @@ function readOpenCodeMessageId(raw: unknown): string | null {
   if (!info || typeof info !== 'object' || Array.isArray(info)) return null;
   const id = Reflect.get(info, 'id');
   return typeof id === 'string' && id.length > 0 ? id : null;
+}
+
+/**
+ * How many messages, oldest first, no longer change. OpenCode keeps an answer from its first moment, so a position
+ * behind a running one would never give the rest. One that an ended process left open counts once a later answer ended.
+ */
+export function countSettledOpenCodeMessages(messages: readonly unknown[]): number {
+  let settled = messages.length;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const { kind, info } = classifyOpenCodeMessageForProjection(messages[index]);
+    if (kind !== 'assistant_transcript') continue;
+    if (info?.error || readOpenCodeTimestampMs(readOpenCodeNestedRecord(info, 'time')?.completed, { allowSecondsNumber: false }) !== null) break;
+    settled = index;
+  }
+  return settled;
 }
 
 export function readOpenCodeSessionCreatedAtMs(
@@ -201,13 +218,14 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
       params.providerSessionId,
     );
     if (confirmedSessionCreatedAtMs !== decoded.sessionCreatedAtMs) return { outcome: 'source_replaced' };
-    const rawMessages = latest.items;
+    const rawMessages = latest.items.slice(0, countSettledOpenCodeMessages(latest.items));
     // A subIndex > 0 anchors INSIDE the exact native message: resume at that
     // semantic item; the legacy whole-message anchor resumes after it.
     const resumeSubIndex = Math.max(0, Math.trunc(decoded.subIndex ?? 0));
     if (decoded.messageId !== null && anchorIndex === -1) {
       return gap();
     }
+    if (anchorIndex >= rawMessages.length) return { outcome: 'already_current' };
     const startIndex = decoded.messageId === null
       ? 0
       : resumeSubIndex > 0

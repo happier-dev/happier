@@ -42,7 +42,7 @@ describe('readAfterOpenCodeTranscript', () => {
         parts: [{ type: 'text', text: 'future server record' }],
       },
       {
-        info: { id: 'msg-agent', role: 'assistant', time: { created: 3 } },
+        info: { id: 'msg-agent', role: 'assistant', time: { created: 3, completed: 3 } },
         parts: [{ type: 'text', text: 'visible answer' }],
       }],
       nextCursor: null,
@@ -94,10 +94,35 @@ describe('readAfterOpenCodeTranscript', () => {
     }));
   });
 
+  it('gives a running answer once it is finished, also when another message was queued behind it', async () => {
+    const question = { info: { id: 'msg-question', role: 'user', time: { created: 1 } }, parts: [{ type: 'text', text: 'Why?' }] };
+    const answer = (text: string, completed?: number) => ({
+      info: { id: 'msg-answer', role: 'assistant', time: { created: 2, ...(completed ? { completed } : {}) } },
+      parts: text ? [{ type: 'text', text }] : [],
+    });
+    const queued = { info: { id: 'msg-queued', role: 'user', time: { created: 3 } }, parts: [{ type: 'text', text: 'And?' }] };
+    const read = async (cursor: string, items: readonly unknown[]) => {
+      sessionMessagesList.mockResolvedValue({ items, nextCursor: null });
+      return await readAfterOpenCodeTranscript({ source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4099' }, dialect: 'v1',
+        providerSessionId: 'sess-1', cursor, maxBytes: 100_000, maxItems: 10 });
+    };
+    const start = encodeOpenCodeExternalAfterCursor({ v: 3, kind: 'opencodeAfter', messageId: null, sessionCreatedAtMs: 100 });
+    const asked = await read(start, [question, answer('')]);
+    if (asked.outcome !== 'advanced') throw new Error(asked.outcome);
+    expect(asked.items.map(item => item.id)).toEqual(['opencode:sess-1:msg-question']);
+    expect(await read(asked.nextCursor, [question, answer('Beca')])).toEqual({ outcome: 'already_current' });
+    expect(await read(asked.nextCursor, [question, answer('Beca'), queued])).toEqual({ outcome: 'already_current' });
+
+    const answered = await read(asked.nextCursor, [question, answer('Because.', 4), queued]);
+    if (answered.outcome !== 'advanced') throw new Error(answered.outcome);
+    expect(JSON.stringify(answered.items)).toContain('Because.');
+    expect(answered.items.map(item => item.id)).toEqual(['opencode:sess-1:msg-answer', 'opencode:sess-1:msg-queued']);
+  });
+
   it('advances through every supported tool call and terminal result without exposing reasoning', async () => {
     sessionMessagesList.mockResolvedValueOnce({
       items: [{
-        info: { id: 'msg-tools', role: 'assistant', time: { created: 1 } },
+        info: { id: 'msg-tools', role: 'assistant', time: { created: 1, completed: 1 } },
         parts: [
           { type: 'reasoning', text: 'do not disclose this' },
           {
@@ -155,7 +180,7 @@ describe('readAfterOpenCodeTranscript', () => {
   it('walks one semantic item per call through a single OpenCode message with maxItems=1', async () => {
     sessionMessagesList.mockResolvedValue({
       items: [{
-        info: { id: 'msg-1', role: 'assistant', time: { created: 1 } },
+        info: { id: 'msg-1', role: 'assistant', time: { created: 1, completed: 1 } },
         parts: [
           { type: 'text', text: 'hello' },
           {
@@ -241,7 +266,7 @@ describe('readAfterOpenCodeTranscript', () => {
     sessionMessagesList.mockResolvedValue({
       items: [
         {
-          info: { id: 'msg-1', role: 'assistant', time: { created: 1 } },
+          info: { id: 'msg-1', role: 'assistant', time: { created: 1, completed: 1 } },
           parts: [
             { type: 'text', text: 'hello' },
             {
@@ -260,7 +285,7 @@ describe('readAfterOpenCodeTranscript', () => {
           ],
         },
         {
-          info: { id: 'msg-2', role: 'assistant', time: { created: 2 } },
+          info: { id: 'msg-2', role: 'assistant', time: { created: 2, completed: 2 } },
           parts: [{ type: 'text', text: 'answer' }],
         },
       ],
@@ -376,11 +401,11 @@ describe('readAfterOpenCodeTranscript', () => {
     sessionMessagesList.mockResolvedValueOnce({
       items: [
         {
-          info: { id: 'msg-shared', role: 'assistant', time: { created: 10 } },
+          info: { id: 'msg-shared', role: 'assistant', time: { created: 10, completed: 10 } },
           parts: [{ type: 'text', text: 'old boundary' }],
         },
         {
-          info: { id: 'msg-new', role: 'assistant', time: { created: 20 } },
+          info: { id: 'msg-new', role: 'assistant', time: { created: 20, completed: 20 } },
           parts: [{ type: 'text', text: 'untrusted after replacement' }],
         },
       ],
