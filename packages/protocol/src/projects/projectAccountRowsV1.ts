@@ -10,6 +10,7 @@ import { ProjectAtmosphereSchema } from '../account/settings/homeAtmosphere.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
 import { ProjectSetupSelectionV1Schema, ProjectSetupContentRefV1Schema, ProjectSetupContentV1Schema } from './projectSetupV1.js';
 import { ProjectSessionDefaultsV1Schema } from './projectSessionDefaultsV1.js';
+import { WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema } from '../workflows/workflowDefinitionRefV1.js';
 export { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
 
 export const PROJECT_ACCOUNT_ROWS_ROUTE_V1 = '/v1/account/project-rows' as const;
@@ -90,6 +91,8 @@ export const ProjectRequestRowsV1Schema = lazyDefinition(() => z.strictObject({
             openedSetup: z.optional(z.omit(ProjectSetupContentV1Schema, { kind: true })),
             /** The digest of the setup steps the person agreed to. That computer computes the digest of the steps it finds and compares. */
             trustedSetup: z.optional(z.string().check(z.minLength(1))),
+            /** The digests, by path, of the Workflow files this request uses, as the person agreed to them. That computer compares them with the files it runs. */
+            trustedWorkflows: z.optional(z.record(WorkflowRepositoryPathV1Schema, WorkflowRepositoryDigestV1Schema)),
         }) }))),
 }));
 export type ProjectRequestRowsV1 = z.infer<typeof ProjectRequestRowsV1Schema>;

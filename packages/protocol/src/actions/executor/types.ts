@@ -1059,6 +1059,8 @@ export type ActionExecutorContext = Readonly<{
     target?: ExternalActionTargetV1 | null;
     /** The requester disclosure this confirmation answered on another person's Machine, from the confirmed review itself. */
     requesterDisclosure?: NonNullable<import('../externalActionApi.js').ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation']>['requesterDisclosure'];
+    /** The Workflow files the person agreed to in that review, by path. Their device sends these digests with the start. */
+    agreedWorkflowFiles?: Readonly<Record<string, string>>;
   }>;
 
   /**
@@ -1867,6 +1869,8 @@ export type HostReviewedChildrenPreparationV1 = HostReviewedChildrenPlanV1 & Rea
   newComputerRole?: string;
   /** This preparation requires the existing durable person decision. */
   deciderRequirement?: 'person';
+  /** The person's own device keeps the answer and sends it with the start, so no other confirmation of the start answers this review. */
+  answeredByRequesterDevice?: true;
   /** Host-resolved operands retained in the existing approval input for replay. */
   input?: unknown;
   /** Admitted domain content disclosed with the parent review, never an effect operand. */

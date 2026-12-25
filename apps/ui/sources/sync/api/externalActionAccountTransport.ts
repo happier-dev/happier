@@ -706,6 +706,8 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     reviewedChild?: ReviewedActionChildHttpProofV1;
     /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
     workflowRequesterDisclosure?: NonNullable<ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation']>['requesterDisclosure'];
+    /** The Workflow files the person has just agreed to for this start, by path. */
+    agreedWorkflowFiles?: Readonly<Record<string, string>>;
     onTransportIssued?: () => void;
     onHostResourceFrame?: HostResourceFrameReceiver;
 }>;
@@ -1142,7 +1144,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const runs = params.approvedAction ?? { actionId: binding.actionId, input };
             const projectRows = recipientTransport && foreignGuest && binding.target.kind === 'machine'
                 && readsProjectRequestRowsV1(runs.actionId, runs.input)
-                ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, runs.actionId, params.signal) : undefined;
+                ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, { ...runs, workspaceRefId: binding.target.project?.workspaceRefId,
+                    agreedWorkflowFiles: params.agreedWorkflowFiles }, params.signal) : undefined;
             const pluginWork = pluginData && recipientTransport && foreignGuest && binding.target.kind === 'machine'
                 ? readRequestPluginWorkV1({ actionId: binding.actionId, input, resource: params.resourceContinuation?.params.resource }) : null;
             if (pluginData && pluginWork && binding.target.kind === 'machine') {
@@ -1882,6 +1885,8 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & Readonly<{
     registryThemeContent?: Parameters<typeof sealExternalActionRequestV2>[0]['registryThemeContent'];
     /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
     workflowRequesterDisclosure?: NonNullable<ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation']>['requesterDisclosure'];
+    /** The Workflow files the person has just agreed to for this start, by path. */
+    agreedWorkflowFiles?: Readonly<Record<string, string>>;
     onTransportIssued?: () => void;
     onHostResourceFrame?: HostResourceFrameReceiver;
 }>;
@@ -2133,6 +2138,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.requesterContext ? { requesterContext: params.requesterContext } : {}),
         ...(params.reviewedChild ? { reviewedChild: params.reviewedChild } : {}),
         ...(params.workflowRequesterDisclosure ? { workflowRequesterDisclosure: params.workflowRequesterDisclosure } : {}),
+        ...(params.agreedWorkflowFiles ? { agreedWorkflowFiles: params.agreedWorkflowFiles } : {}),
         ...(params.reviewDiscussionId ? { reviewDiscussionId: params.reviewDiscussionId } : {}),
         ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),

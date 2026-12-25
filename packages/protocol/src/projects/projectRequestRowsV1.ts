@@ -1,3 +1,4 @@
+import * as z from '../zodRuntimePolicy.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isWorkflowProjectTrustReadActionIdV1 } from '../actions/actionIds.js';
 import { ActionInvokeInputSchema } from '../actions/actionInvokeInput.js';
 import { readDatabaseActionMachineAdmissionV1 } from '../actions/databaseActionMetadata.js';
@@ -13,6 +14,9 @@ import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../workspaces/workspac
 import { OpenProjectResultV1Schema, type OpenProjectResultV1 } from './openProjectV1.js';
 import { ProjectAccountWorkspaceRefV1Schema, type ProjectAccountOrganizationV1, type ProjectAccountRowKeyV1, type ProjectAccountWorkspaceRefV1, type ProjectRequestRowsV1, type StartProjectV1 } from './projectAccountRowsV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { WorkflowRepositoryRunReviewV1Schema } from '../workflows/actionsV1.js';
+import { parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, readAcceptedProjectSetupV1, type ProjectSetupArtifactV1 } from './projectSetupV1.js';
 
@@ -48,26 +52,58 @@ export function selectProjectRequestRowsV1(rows: Readonly<{
     ...(setups.length ? { setups } : {}) };
 }
 
+type RequestSetup = NonNullable<ProjectRequestRowsV1['setups']>[number];
+
+function withSetupValue(setups: readonly RequestSetup[], { serverId, projectKey }: Readonly<{ serverId: string; projectKey: string }>,
+  value: RequestSetup['value']): RequestSetup[] {
+  const saved = setups.findIndex(({ key }) => key.serverId === serverId && key.projectKey === projectKey);
+  return saved === -1 ? [...setups, { key: { kind: 'project-organization', serverId, projectKey }, value }]
+    : setups.map((setup, index) => index === saved ? { ...setup, value: { ...setup.value, ...value } } : setup);
+}
+
+/** What the person asks for: the Action, its input and the folder of theirs it runs in. */
+export type ProjectRequestV1 = Readonly<{ actionId: string; input: unknown; workspaceRefId?: string | undefined;
+  /** The digests of the Workflow files the person has just agreed to for this start. */
+  agreedWorkflowFiles?: Readonly<Record<string, string>> | undefined }>;
+
+/** The Workflow files another computer shows the person before it starts them, each with the digest of the text they see. */
+export function readReviewedWorkflowFilesV1(refused: ActionExecuteResult): Readonly<Record<string, string>> | null {
+  const review = z.object({ review: z.object({ preview: z.object({ hostReviewedContent: z.object({ repositoryWorkflowReview: z.object({
+    files: WorkflowRepositoryRunReviewV1Schema.shape.files }) }) }) }) }).safeParse(refused.ok ? null : refused.details);
+  return review.success ? Object.fromEntries(review.data.review.preview.hostReviewedContent.repositoryWorkflowReview.files
+    .map(({ path, yaml }) => [path, computeSha256HexDigest(yaml)])) : null;
+}
+
+/** Adds the person's yes to the Workflow files of this start, or else their saved yes to the one file this request names. Without it that computer asks them. */
+export async function addWorkflowFileConsentV1({ actionId, input, workspaceRefId, agreedWorkflowFiles }: ProjectRequestV1, rows: ProjectRequestRowsV1,
+  readDigestsByPath: (project: Readonly<{ serverId: string; projectId: string }>) => Promise<Readonly<Record<string, string>>>): Promise<ProjectRequestRowsV1> {
+  const folder = isWorkflowProjectTrustReadActionIdV1(actionId) ? rows.workspaceRefs.find(({ id }) => id === workspaceRefId) : undefined;
+  const named = z.object({ workflow: z.optional(z.string()), source: z.optional(z.object({ workflow: z.optional(z.string()) })) }).safeParse(input);
+  const workflow = named.success ? parseWorkflowDefinitionRefV1(named.data.source?.workflow ?? named.data.workflow) : null;
+  if (!folder || workflow?.kind !== 'repo') return rows;
+  const project = projectWorkspaceRefV1(folder);
+  const digest = agreedWorkflowFiles ? undefined
+    : (await readDigestsByPath({ serverId: project.serverId, projectId: project.projectKey }).catch(() => null))?.[workflow.path];
+  const trustedWorkflows = agreedWorkflowFiles ?? (digest ? { [workflow.path]: digest } : null);
+  return trustedWorkflows ? { ...rows, setups: withSetupValue(rows.setups ?? [], project, { trustedWorkflows }) } : rows;
+}
+
 /** Adds which setup steps the person agreed to, as their own device saved it. Without it that computer asks them. */
 export async function addProjectSetupConsentsV1(actionId: string, rows: ProjectRequestRowsV1,
   readConsents: () => Promise<readonly Readonly<{ project: Readonly<{ projectId: string }>; value: Readonly<{ reviewedEffectDigest: string }> }>[]>): Promise<ProjectRequestRowsV1> {
   // Terminals and databases are only listed: that starts nothing.
   if (rows.workspaceRefs.length === 0 || actionId === 'machines.terminal.list' || actionId === ACTION_INVOKE_ACTION_ID_V1) return rows;
   const consents = await readConsents().catch(() => []);
-  const setups = [...rows.setups ?? []];
-  for (const { serverId, projectKey } of rows.workspaceRefs.map(projectWorkspaceRefV1)) {
+  let setups = rows.setups ?? [];
+  for (const project of rows.workspaceRefs.map(projectWorkspaceRefV1)) {
     // Both are of one Home, whatever name each has for it.
-    const trustedSetup = consents.find(({ project }) => project.projectId === projectKey)?.value.reviewedEffectDigest;
-    if (!trustedSetup) continue;
-    const saved = setups.findIndex(({ key }) => key.serverId === serverId && key.projectKey === projectKey);
-    if (saved === -1) setups.push({ key: { kind: 'project-organization', serverId, projectKey }, value: { trustedSetup } });
-    else setups[saved] = { ...setups[saved]!, value: { ...setups[saved]!.value, trustedSetup } };
+    const trustedSetup = consents.find(consent => consent.project.projectId === project.projectKey)?.value.reviewedEffectDigest;
+    if (trustedSetup) setups = withSetupValue(setups, project, { trustedSetup });
   }
   return { ...rows, ...(setups.length ? { setups } : {}) };
 }
 
 type SetupPorts = Readonly<{ readArtifact(artifactId: string): Promise<ProjectSetupArtifactV1 | null>; signal?: AbortSignal | undefined }>;
-type RequestSetup = NonNullable<ProjectRequestRowsV1['setups']>[number];
 
 async function openSetup(setup: RequestSetup, ports: SetupPorts): Promise<RequestSetup> {
   if (!setup.value.setupContent) return setup;

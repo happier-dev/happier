@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
 import type { ProjectAccountWorkspaceRefV1 } from './projectAccountRowsV1.js';
-import { addProjectSetupConsentsV1, openProjectRequestSetupsV1, prepareStartProjectV1, readsProjectRequestRowsV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
+import { addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, readReviewedWorkflowFilesV1, readsProjectRequestRowsV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { ProjectRequestRowsV1Schema } from './projectAccountRowsV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, type ProjectSetupArtifactV1 } from './projectSetupV1.js';
@@ -104,6 +105,34 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
     const started = await prepareStartProjectV1({ rows: added, directory: '/b', machineId: 'machine', readArtifact: async () => null,
       readSavedSecrets: async () => new Map() });
     expect(started.project.rows).toEqual({ workspaceRefs: [folder('b', 'machine', '/b')], setups: [{ key: key('b'), value: { trustedSetup: 'steps-of-b' } }] });
+  });
+
+  it('reads the digest of the text the person saw, and nothing from a review they couldn\'t see', () => {
+    const path = '.happier/workflows/release.yaml';
+    const seen = { workflow: `repo:${path}`, path, digest: 'b'.repeat(64), consent: 'review_required', yaml: '\uFEFFkind: happier.workflow # é\n',
+      document: { kind: 'happier.workflow', version: 1, definition: { version: 1, blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check' } }] } } };
+    const refused = (file: object) => ({ ok: false as const, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+      details: { review: { preview: { hostReviewedContent: { repositoryWorkflowReview: { files: [file] } } } } } });
+    expect(readReviewedWorkflowFilesV1(refused(seen))).toEqual({ [path]: computeSha256HexDigest(seen.yaml) });
+    const { yaml: _text, ...unseen } = seen;
+    expect(readReviewedWorkflowFilesV1(refused(unseen))).toBeNull();
+  });
+
+  it('says that the person agreed to the one Workflow file the request names, and names no other', async () => {
+    const rows = selectProjectRequestRowsV1({ workspaceRefs: [folder('a', 'machine', '/a'), folder('b', 'machine', '/b')], organizations: [] }, 'machine');
+    const [path, other] = ['.happier/workflows/release.yaml', '.happier/workflows/other.yaml'] as const;
+    const read = async ({ projectId }: Readonly<{ projectId: string }>) => ({ ...(projectId === 'a' ? { [path]: 'a'.repeat(64) } : {}), [other]: 'b'.repeat(64) });
+    const start = { actionId: 'workflow.run.start', input: { source: { kind: 'repo', workflow: `repo:${path}` } }, workspaceRefId: 'a' };
+    const setups = [{ key: { kind: 'project-organization', serverId: 'home', projectKey: 'a' }, value: { trustedWorkflows: { [path]: 'a'.repeat(64) } } }];
+    expect(ProjectRequestRowsV1Schema.parse(await addWorkflowFileConsentV1(start, rows, read))).toEqual({ ...rows, setups });
+    expect(await addWorkflowFileConsentV1({ ...start, actionId: 'workflow.definition.get', input: { workflow: `repo:${path}` } }, rows, read)).toEqual({ ...rows, setups });
+    // What they have just agreed to for this start goes instead, a file started by the first one included.
+    const agreedWorkflowFiles = { [path]: 'c'.repeat(64), '.happier/workflows/child.yaml': 'd'.repeat(64) };
+    expect((await addWorkflowFileConsentV1({ ...start, agreedWorkflowFiles }, rows, read)).setups?.[0]?.value).toEqual({ trustedWorkflows: agreedWorkflowFiles });
+    // Nothing saved, nothing named, or nothing readable: that computer asks.
+    expect(await addWorkflowFileConsentV1({ ...start, workspaceRefId: 'b' }, rows, read)).toBe(rows);
+    expect(await addWorkflowFileConsentV1({ ...start, actionId: 'workflow.definition.list', input: {} }, rows, read)).toBe(rows);
+    expect(await addWorkflowFileConsentV1(start, rows, async () => { throw new Error('offline'); })).toBe(rows);
   });
 
   it.each(['projects.prepare', 'projects.script.run', 'projects.compute.exec', 'workflow.run.start'])('goes along with %s', actionId => {

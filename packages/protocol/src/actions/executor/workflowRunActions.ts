@@ -43,7 +43,7 @@ import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from 
 import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
-import { isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { isExternalRestrictedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { readPersonsYesV1 } from '../actionApprovalPolicy.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
@@ -4751,8 +4751,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       return action.success && !step.binding && hasDurableWorkflowApprovalInput(step)
         ? [{ action: action.data, role: leaf.blockId, input: step.input }] : [];
     });
+    // An encrypted guest's own device sent their folders. It keeps their yes and starts the Run, so it asks them.
+    const asksRequesterDevice = args.context.externalActionExecutionAuthorization?.requesterAccountProjection?.projectRequestRows?.sent !== undefined
+      && isHomeAdmittedPresentUserHostInvocation(args.context, args.actionId);
     return { children, ...(approvalPreview ? { approvalPreview } : {}),
-    ...(prepared.repositoryReview ? { requiredByPolicy: true, deciderRequirement: 'person' } as const : {}),
+    ...(prepared.repositoryReview ? { requiredByPolicy: true,
+      ...(asksRequesterDevice ? { answeredByRequesterDevice: true } : { deciderRequirement: 'person' }) } as const : {}),
     executeAdmittedAction: async request => {
       deps.assertCurrent?.();
       try {

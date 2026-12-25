@@ -306,7 +306,8 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
     if ('personDecisionRequired' in policy && policy.personDecisionRequired) childRequiresPerson = true;
     policies.push(child.input !== undefined ? retainHostReviewedChildCredentialScopeAdmissionV1(policy, context) : policy);
   }
-  const personReviewRequired = prepared?.requiredByPolicy === true && !reviewAccepted && params.reviewAdmitted !== true;
+  const personReviewRequired = prepared?.requiredByPolicy === true && !reviewAccepted
+    && (params.reviewAdmitted !== true || prepared.answeredByRequesterDevice === true);
   const prepareProjectFilesExecution = projectFiles?.prepareExecutionContext;
   const prepareExecutionContext = prepareProjectFilesExecution ? async (execution: ActionExecutorContext) =>
     prepareProjectFilesExecution(await prepared?.prepareExecutionContext?.(execution) ?? execution) : prepared?.prepareExecutionContext;

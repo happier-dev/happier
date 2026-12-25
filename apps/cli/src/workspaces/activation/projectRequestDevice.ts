@@ -1,5 +1,5 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
-import { addProjectSetupConsentsV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
@@ -12,14 +12,17 @@ type Device = Readonly<{ credentials: StoredCredentials; serverId: string; serve
 async function readRows({ credentials, serverId, serverHttpBaseUrl, machineId, signal }: Device, actionId: string) {
   const rows = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({ credentials, serverId,
     ...(signal ? { signal } : {}), selection: { kinds: ['workspace-ref', 'project-organization'] } }));
-  return await addProjectSetupConsentsV1(actionId, selectProjectRequestRowsV1(rows, machineId), () => createProjectSetupTrustClient({ credentials,
-    serverHttpBaseUrl, ...(signal ? { signal } : {}) }).list());
+  return await addProjectSetupConsentsV1(actionId, selectProjectRequestRowsV1(rows, machineId), () => trustOf({ credentials, serverHttpBaseUrl, signal }).list());
 }
+const trustOf = ({ credentials, serverHttpBaseUrl, signal }: Pick<Device, 'credentials' | 'serverHttpBaseUrl' | 'signal'>) =>
+  createProjectSetupTrustClient({ credentials, serverHttpBaseUrl, ...(signal ? { signal } : {}) });
 const readArtifactOf = ({ credentials, serverHttpBaseUrl, signal }: Device) => (artifactId: string) => runWithServerHttpBaseUrl(serverHttpBaseUrl,
   () => createCredentialedAccountArtifactStore(credentials).read(artifactId, { ...(signal ? { signal } : {}) }));
 
-export async function readProjectRequestRowsOnDevice(device: Device, actionId: string) {
-  return await openProjectRequestSetupsV1(actionId, await readRows(device, actionId), readArtifactOf(device), device.signal);
+export async function readProjectRequestRowsOnDevice(device: Device, request: ProjectRequestV1) {
+  const rows = await addWorkflowFileConsentV1(request, await readRows(device, request.actionId),
+    async project => (await trustOf(device).readWorkflowTrust(project)).digestsByPath);
+  return await openProjectRequestSetupsV1(request.actionId, rows, readArtifactOf(device), device.signal);
 }
 
 /** The person's own Project in the folder where their Session on another person's computer starts. */

@@ -189,6 +189,8 @@ type WorkflowStartConfirmation = Readonly<{
     reviewDigest?: string;
     /** On another person's Machine, what the person confirmed about their sign-in there. */
     requesterDisclosure?: NonNullable<WorkflowActionExecuteArgs['context']['presentUserConfirmation']>['requesterDisclosure'];
+    /** The Workflow files the person agreed to in that Machine's review, by path. */
+    agreedWorkflowFiles?: Readonly<Record<string, string>>;
 }>;
 
 /** Compose Account content owners and the existing exact-Machine effect relay. */
@@ -1004,7 +1006,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 if (confirmation) {
                     startContext = bindPresentUserActionConfirmation(args.actionId, args.input, startContext, confirmation.reviewDigest);
                     if (startContext.presentUserConfirmation && confirmation.requesterDisclosure) startContext = { ...startContext,
-                        presentUserConfirmation: { ...startContext.presentUserConfirmation, requesterDisclosure: confirmation.requesterDisclosure } };
+                        presentUserConfirmation: { ...startContext.presentUserConfirmation, requesterDisclosure: confirmation.requesterDisclosure,
+                            ...(confirmation.agreedWorkflowFiles ? { agreedWorkflowFiles: confirmation.agreedWorkflowFiles } : {}) } };
                 }
                 if (startContext !== args.context) relayArgs = { ...args, context: startContext };
             }

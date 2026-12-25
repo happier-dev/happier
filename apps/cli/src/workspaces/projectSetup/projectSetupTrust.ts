@@ -216,17 +216,19 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
         const row = await read(project, proof);
         return row.status === 'present' ? row.value : null;
     }
+    /** What an encrypted guest's own device sent for this Project: this computer can't open their saved yes. Undefined for everybody else. */
+    async function readSentSetup(project: QualifiedProjectTrustProjectV1) {
+        const sent = input.authorization?.requesterAccountProjection?.projectRequestRows?.sent;
+        if (!sent) return undefined;
+        await assertCurrent();
+        return sent.setups?.find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectId)?.value ?? {};
+    }
     return {
         read: (project: QualifiedProjectTrustProjectV1) => read(project),
         async resolveConsent(project: QualifiedProjectTrustProjectV1, reviewedEffectDigest: string): Promise<ProjectSetupRememberedConsent> {
             if (!reviewedEffectDigest) return fail('project_setup_effect_unavailable');
-            const sent = input.authorization?.requesterAccountProjection?.projectRequestRows?.sent;
-            if (sent) {
-                // This computer can't open the person's saved yes, so their own device sent it for this Project.
-                await assertCurrent();
-                const trusted = sent.setups?.find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectId)?.value.trustedSetup;
-                return resolveProjectTeardownConsent(trusted ? { reviewedEffectDigest: trusted } : null, reviewedEffectDigest);
-            }
+            const sent = await readSentSetup(project);
+            if (sent) return resolveProjectTeardownConsent(sent.trustedSetup ? { reviewedEffectDigest: sent.trustedSetup } : null, reviewedEffectDigest);
             const row = await read(project);
             return resolveProjectTeardownConsent(row.status === 'present' ? row.value : null, reviewedEffectDigest);
         },
@@ -277,6 +279,9 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
         },
         async readWorkflowTrust(projectInput: QualifiedProjectTrustProjectV1): Promise<ProjectWorkflowTrustSnapshot> {
             const project = await qualifyProject(projectInput);
+            const sent = await readSentSetup(project);
+            if (sent) return { project, expectedRevision: 'absent',
+                digestsByPath: sent.trustedWorkflows ?? {} };
             const { cipher } = await modeContext();
             const parsed = StoredWorkflowTrustReadResponseSchema.safeParse(await request('read', { project, purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1 }));
             if (!parsed.success) return fail('project_trust_storage_unavailable');

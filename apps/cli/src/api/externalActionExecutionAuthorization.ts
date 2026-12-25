@@ -2005,7 +2005,7 @@ async function prepareOriginalAccountAction(
       const projectRows = transportMaterial && foreign && input.target.kind === 'machine' && readsProjectRequestRowsV1(runs.actionId, runs.input)
         ? await (await import('@/workspaces/activation/projectRequestDevice')).readProjectRequestRowsOnDevice({ credentials: input.credentials,
           serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, machineId: input.target.machineId, ...(input.signal ? { signal: input.signal } : {}) },
-          runs.actionId) : undefined;
+          { ...runs, workspaceRefId: input.target.project?.workspaceRefId }) : undefined;
       if (!await isCurrent()) return fail('requester_account_material_unavailable');
       const projected = projectExternalActionRequesterInvocationV1({ actionId,
         account: { accountId, serverId: input.serverIdentityId! }, target: input.target, authentication: authentication.data,

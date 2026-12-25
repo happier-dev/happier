@@ -200,6 +200,9 @@ import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from 
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
+import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
+import { readReviewedWorkflowFilesV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { openWorkflowFileConsent } from '@/sync/api/projects/projectRequestDevice';
 import { resolveActionBackendTargetSelection } from '@happier-dev/protocol/actions/resolveActionBackendTargetSelection';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { refreshMachineAgentsAfterLaunchRefusal } from '@/agents/machineAgents/useMachineAgents';
@@ -1352,6 +1355,7 @@ function deferActionPort<T>(create: () => T): () => T {
     actionId: string; input: unknown; context: UiActionExecutorContext; confirmInFlow?: boolean; reviewDigest?: string;
     reviewedDeploymentInput?: unknown;
     requesterDisclosure?: ReturnType<typeof readConfirmedRequesterDisclosureV1>;
+    agreedWorkflowFiles?: Readonly<Record<string, string>>;
     deploymentReview?: Parameters<typeof executeOriginalAccountMachineAction>[0]['deploymentReview'];
     responseRecovery?: UiActionResponseRecovery;
     onDeploymentCandidateAuthorized?: (token: string) => void;
@@ -1377,7 +1381,7 @@ function deferActionPort<T>(create: () => T): () => T {
         ...(args.context.signal ? { signal: args.context.signal } : {}) } as const;
       if (!args.confirmInFlow) return workflowAction(start);
       if (!opts?.workflowAction && readOwnedWorkflowAction) return readOwnedWorkflowAction()(start, { reviewDigest: args.reviewDigest,
-        requesterDisclosure: args.requesterDisclosure });
+        requesterDisclosure: args.requesterDisclosure, ...(args.agreedWorkflowFiles ? { agreedWorkflowFiles: args.agreedWorkflowFiles } : {}) });
       return workflowAction({ ...start, context: bindPresentUserActionConfirmation(args.actionId, start.input, args.context, args.reviewDigest) });
     }
     const recovery = args.responseRecovery;
@@ -6867,18 +6871,34 @@ function deferActionPort<T>(create: () => T): () => T {
   };
 
   /** Shows the review a receiving executor carried back, and sends it the person's answer. */
-  const confirmCarriedReview = (actionId: ActionId, input: unknown, context: ActionExecutorContext, refused: ActionExecuteResult) =>
-    confirmOwnUiRefusal(actionId, input, context, refused, deps.presentUserActionConfirmation,
+  const confirmCarriedReview = async (actionId: ActionId, input: unknown, context: ActionExecutorContext, refused: ActionExecuteResult,
+    askAgain = false): Promise<ActionExecuteResult> => {
+    // An encrypted person's yes to Workflow files is saved here: the other computer can neither read nor write it.
+    const files = actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && context.requesterReviewRequired ? readReviewedWorkflowFilesV1(refused) : null;
+    const workspaceRefId = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.project?.workspaceRefId : undefined;
+    const consent = files && accountContext && workspaceRefId
+      ? await openWorkflowFileConsent(accountContext, workspaceRefId, files, context.signal).catch(() => null) : null;
+    // A file started by the named one is known only from this review. They aren't asked again about what they agreed to before;
+    // a Team sign-in the Run uses is still shown.
+    const agreedBefore = consent?.agreed === true && !askAgain
+      && readTeamCredentialApprovalSources(readRecord(readRecord(refused.ok ? null : refused.details).review).preview).length === 0;
+    return confirmOwnUiRefusal(actionId, input, context, refused,
+      agreedBefore && deps.presentUserActionConfirmation ? async () => true : deps.presentUserActionConfirmation,
       async (confirmedInput, reviewDigest, _reviewedDeploymentInput, preview) => {
         if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !context.requesterReviewRequired) {
           return executor.execute(actionId, confirmedInput, bindPresentUserActionConfirmation(actionId, confirmedInput, confirmationRequest(actionId, context), reviewDigest));
         }
+        // Not saved, they are asked again at the next start.
+        if (consent && !consent.agreed) await consent.remember().catch(() => undefined);
         // This review belongs to the other person's Machine, which found something the first one here couldn't list.
         const started = completeActionResult(await executeMachineOwnedAction({ actionId, input: confirmedInput,
-          context: confirmationRequest(actionId, context), confirmInFlow: true, reviewDigest,
+          context: confirmationRequest(actionId, context), confirmInFlow: true, ...(files ? { agreedWorkflowFiles: files } : { reviewDigest }),
           requesterDisclosure: readConfirmedRequesterDisclosureV1(preview) }));
-        return started.ok ? settleActionOutput(actionId, started) : started;
+        if (started.ok) return settleActionOutput(actionId, started);
+        // A file changed meanwhile, so that Machine asks about it once more.
+        return files ? confirmCarriedReview(actionId, input, context, started, true) : started;
       }, deps.buildApprovalPreview);
+  };
 
   /** That Machine may run the Session without the person's sign-in. What the Session itself serves is then asked of the Session, and a Review is started from here. */
   const executeAtMachineOrSession = async (actionId: ActionId, input: unknown, machineContext: ActionExecutorContext,

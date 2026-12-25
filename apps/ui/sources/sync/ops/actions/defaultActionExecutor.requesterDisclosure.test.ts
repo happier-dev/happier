@@ -36,6 +36,11 @@ import { storage } from '@/sync/domains/state/storage';
 import type { ActionConfirmationReviewInput } from '@/components/approvals/ActionConfirmationReview';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { PROJECT_TRUST_ROUTE_V1, ProjectWorkflowTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 
 const harness = createHomeGovernanceHarness();
@@ -1195,6 +1200,132 @@ describe('requester credential disclosure at the human Action front door', () =>
             .toBe(scenario === 'answers-restrict');
         expect(sent, JSON.stringify(result)).toEqual([[]]);
         expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    });
+
+    // That computer can't read or keep an encrypted person's yes to Workflow files, so their App asks, saves and sends it.
+    it.each(['one file', 'and a Team sign-in', 'declined', 'the digest of the text they saw'] as const)('asks once about Workflow files on another person\'s Machine and starts with that yes (%s)', async scenario => {
+        await loadSyncSingletonForTests();
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { computeSha256HexDigest } = await import('@happier-dev/protocol/crypto/canonicalDigest');
+        const actionId = 'workflow.run.start';
+        const homeId = `srv_workflow_files_${scenario.replaceAll(/\W/gu, '_')}`;
+        const secret = new Uint8Array(32).fill(7);
+        const credentials = { token: createAccountTokenForTests('bob', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow file Home', serverUrl: `https://${homeId.replaceAll('_', '-')}.test`,
+            serverIdentityId: homeId, accountId: 'bob', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+            accountScopedWriteV2At: 1 } });
+        const sealing = { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: getRandomBytes,
+            material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) } };
+        const folder = { id: 'own-folder', serverId: homeId, machineId: 'alice-machine', rootPath: '/project', projectKey: 'own-project', createdAtMs: 1 };
+        const key = { kind: 'workspace-ref' as const, serverId: homeId, id: folder.id };
+        harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
+            rows: [{ key, revision: 0, content: createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing }).seal({ key, value: folder }) }] } });
+        harness.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [] } });
+        const project = { serverId: homeId, projectId: 'own-project' };
+        let saved: Readonly<{ status: 'absent' } | { status: 'present'; revision: number; content: unknown }> = { status: 'absent' };
+        harness.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/read`, { select: body =>
+            ({ body: (body as { purpose?: string }).purpose === 'workflows' ? saved : { status: 'absent' } }) });
+        const written: unknown[] = [];
+        harness.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/mutate`, { select: body => {
+            const { content, ...write } = ProjectWorkflowTrustMutationRequestV1Schema.parse(body);
+            written.push(write);
+            saved = { status: 'present', revision: written.length, content };
+            return { body: { status: 'updated', revision: written.length, cursor: 1 } };
+        } });
+        const [path, child] = ['.happier/workflows/review.yaml', '.happier/workflows/child.yaml'];
+        const files: Record<string, string> = { [path]: computeSha256HexDigest('review'), [child]: computeSha256HexDigest('child') };
+        const otherText = scenario === 'the digest of the text they saw';
+        const shown: Record<string, string> = { [path]: otherText ? 'other' : 'review', [child]: 'child' };
+        const document = { kind: 'happier.workflow', version: 1, definition: { version: 1, blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check' } }] } };
+        const teamCredentialSources = [{ teamId: 'team-a', resourceId: 'resource-a', teamName: 'Team A', accountName: 'Build account' }];
+        const sent: unknown[] = [];
+        const started: string[] = [];
+        const boundary = await answerExternalActionAccountForHome(harness, serverId, { custodian: { accountId: 'alice', displayName: 'Alice' }, accessClass: 'full',
+            sessionStart: 'scoped', machineId: 'alice-machine', installationId: 'alice-installation', actionId, tokenEpoch: 0,
+            failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+            async execute(input, { target, invocation, authorization, requestId }) {
+                const agreed = invocation.requesterPolicy?.projectRows?.setups?.[0]?.value.trustedWorkflows ?? {};
+                sent.push(agreed);
+                const open = Object.entries(files).filter(([name, digest]) => agreed[name] !== digest);
+                const receiver = createActionExecutor({ actionAutomations: createEmptyActionAutomationPortV1('bob'),
+                    prepareHostReviewedChildren: async () => ({ children: [], ...(open.length > 0 ? { requiredByPolicy: true, answeredByRequesterDevice: true } : {}),
+                        approvalPreview: { ...(open.length > 0 ? { repositoryWorkflowReview: { files: Object.entries(files).map(([name, digest]) =>
+                            ({ workflow: `repo:${name}`, path: name, digest, consent: 'review_required', document, yaml: shown[name] })) } } : {}),
+                            ...(scenario === 'and a Team sign-in' ? { teamCredentialSources } : {}) } }),
+                    workflowAction: async (args: { input: unknown }) => {
+                        const { runId } = WorkflowRunStartRequestV1Schema.parse(args.input);
+                        started.push(runId);
+                        return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: runId, machineId: 'alice-machine' }) };
+                    } } as unknown as ActionExecutorDeps);
+                const result = await receiver.execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: invocation.caller,
+                    presentUserConfirmation: invocation.presentUserConfirmation, interactivePresentation: 'unavailable', serverId: homeId,
+                    serverIdentityId: homeId, runtimeAccountId: 'bob', actionRequestId: requestId, externalActionTarget: target,
+                    actionsSettings: { v: 1, actions: {} }, externalActionExecutionAuthorization: authorization });
+                return result.ok ? result.result : result;
+            } });
+        answerMachineAccessClass(serverId, boundary.machine, () => 'full', () => true);
+        harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { body: { machineId: 'alice-machine', custodian: boundary.machine.access.custodian,
+            access: { ...boundary.machine.access, effectiveAccessClass: 'full' }, canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [] } });
+        const { t } = await import('@/text');
+        choiceAnswer.text = [t('machines.sharing.accessClass.scopedStartContinue'), t('machines.sharing.accessClass.firstUseContinue')];
+        answerAccountKvRows(serverId);
+        const reviewed: unknown[] = [];
+        let agrees = scenario !== 'declined';
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async ({ preview }) => {
+            const review = (preview as { hostReviewedContent?: { repositoryWorkflowReview?: { files: unknown }; teamCredentialSources?: unknown } }).hostReviewedContent;
+            reviewed.push(review?.repositoryWorkflowReview ? review.teamCredentialSources ? 'files and Team sign-in' : 'files' : 'sign-in');
+            if (!review?.repositoryWorkflowReview) return true;
+            const answer = agrees;
+            if (otherText) agrees = false;
+            return answer;
+        } });
+        const press = (runId: string) => createFrontDoorActionExecute(executor)(actionId, { runId, source: { kind: 'repo', workflow: `repo:${path}` } }, {
+            surface: 'ui', serverId, actionRequestId: `press-${runId}`, externalActionTarget: { kind: 'machine', machineId: 'alice-machine',
+                project: { machineId: 'alice-machine', directory: '/project', workspaceRefId: folder.id } } });
+        const [first, second] = ['44444444-4444-4444-8444-444444444451', '44444444-4444-4444-8444-444444444452'] as const;
+        const result = await press(first);
+        const team = scenario === 'and a Team sign-in';
+        const asked = ['sign-in', team ? 'files and Team sign-in' : 'files'];
+        expect(reviewed, JSON.stringify({ result, sent })).toEqual(otherText ? [...asked, 'files'] : asked);
+        if (otherText) {
+            // Their yes is to the text they saw. That Machine would run another one, so it asks again, and nothing starts.
+            const saw = computeSha256HexDigest('other');
+            expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            expect(sent).toEqual([{}, { ...files, [path]: saw }]);
+            sent.length = 0;
+            await press(second);
+            expect(sent[0]).toEqual({ [path]: saw });
+            expect(started).toEqual([]);
+            return;
+        }
+        if (scenario === 'declined') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            expect([written, started]).toEqual([[], []]);
+            return;
+        }
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created', run: { id: first } } });
+        expect(sent).toEqual([{}, files]);
+        expect(written).toEqual([{ purpose: 'workflows', project, expectedRevision: 'absent' }]);
+        expect(JSON.stringify(saved)).not.toContain('child.yaml');
+
+        // The next start brings the yes to the named file; the App answers for the one it starts, without asking again.
+        reviewed.length = 0; sent.length = 0;
+        expect(await press(second)).toMatchObject({ ok: true, result: { run: { id: second } } });
+        // A Team sign-in is shown at every start.
+        expect(reviewed).toEqual(team ? asked : ['sign-in']);
+        expect(sent).toEqual([{ [path]: files[path] }, files]);
+        expect(started).toEqual([first, second]);
+        expect(written).toHaveLength(1);
+
+        // A changed file is asked about again.
+        files[child] = computeSha256HexDigest('changed');
+        shown[child] = 'changed';
+        reviewed.length = 0;
+        expect(await press('44444444-4444-4444-8444-444444444453')).toMatchObject({ ok: true });
+        expect(reviewed).toEqual(asked);
     });
 
     // Without encryption nothing is sealed either, and that Machine reads neither this person's rules nor their Action

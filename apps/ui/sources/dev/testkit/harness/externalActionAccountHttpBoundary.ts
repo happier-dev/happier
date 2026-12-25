@@ -44,7 +44,7 @@ import { openExternalActionInvocationTransportKeyV1, openExternalActionRequester
     type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { joinExternalActionInvocationContentV1, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -221,6 +221,9 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             resourceMode: codec ? 'e2ee' as const : 'plain' as const, accessState: 'ready' as const,
             ...(params.sessionStart ? { sessionStart: params.sessionStart } : {}) } } : {}),
     };
+    // As the Home does, an encrypted person's Workflow on another person's Full Machine is sealed to that installation.
+    const encryptedForeignWorkflow = params.encryption !== undefined && params.custodian !== undefined && params.custodian.accountId !== params.accountId
+        && params.accessClass === 'full' && params.actionId === 'workflow.run.start';
     const roots = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
     const projectMachineRow = (init?: RequestInit) =>
         !params.custodian && params.accessClass === undefined
@@ -335,7 +338,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 const restrictedForeignCustody = params.accessClass === 'restricted'
                     && params.custodian !== undefined && params.custodian.accountId !== params.accountId;
                 const restrictedForeignSpawn = restrictedForeignCustody && params.actionId === 'session.spawn_new';
-                const spawnInstallationXWing = restrictedForeignSpawn
+                const spawnInstallationXWing = restrictedForeignSpawn || encryptedForeignWorkflow
                     ? await createXWingDraft11Recipient(new Uint8Array(32).fill(73)) : null;
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
                     v: 1, token: `test-external-action-authorization:${envelope.requestId}`,
@@ -368,9 +371,11 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                         ...(deploymentCandidatePublication ? { deploymentCandidatePublication } : {}),
                         ...(restrictedForeignCustody ? { restrictedTarget: true as const } : {}),
+                        ...(encryptedForeignWorkflow ? { fullRequesterStart: true as const, workflowRequesterConfirmation: request.workflowRequesterConfirmation } : {}),
                         requestEnvelopeDigest,
                     },
                     ...(spawnInstallationXWing ? { sessionSpawnInstallation: { installationId: machine.installationId,
+                        ...(encryptedForeignWorkflow ? { accessClass: 'full' as const } : {}),
                         installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
                         installationXWingPublicKey: encodeBase64(spawnInstallationXWing.publicKey, 'base64url') } } : {}),
                 });
@@ -415,7 +420,9 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 if (!request?.executionAuthorization) throw new Error('Expected an authorized private requester Account carrier');
                 const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId!,
-                    serverIdentityId: params.serverIdentityId, installationPrivateKey: installation.privateKey, includeInvocation: true });
+                    serverIdentityId: params.serverIdentityId, installationPrivateKey: installation.privateKey, includeInvocation: true,
+                    ...(encryptedForeignWorkflow ? { installationXWing: { recipient: await createXWingDraft11Recipient(new Uint8Array(32).fill(73)),
+                        kem: await loadXWingDraft11() } } : {}) });
                 if (!opened) throw new Error('Invalid private requester Account carrier');
                 const invocation = opened.invocation && openedRequest?.invocationContent
                     ? joinExternalActionInvocationContentV1(opened.invocation, openedRequest.invocationContent) : opened.invocation;

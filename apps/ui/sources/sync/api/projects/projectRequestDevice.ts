@@ -1,5 +1,6 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
-import { addProjectSetupConsentsV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { SavedSecretComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import { createProjectTrustClientForAccount } from '@/sync/api/account/apiProjectTrust';
 import { readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -13,10 +14,24 @@ const readArtifactOf = (account: ReadingAccount, signal?: AbortSignal) => (artif
     account.workflowArtifacts.read(artifactId, { signal, prepareRecipientKeys: false });
 
 /** This device holds the person's keys, so it opens their rows for work on another person's computer. */
-export async function readProjectRequestRowsOnDevice(account: ReadingAccount, machineId: string, actionId: string, signal?: AbortSignal) {
-    const rows = await addProjectSetupConsentsV1(actionId, selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId),
-        () => createProjectTrustClientForAccount(account).list(undefined, signal));
-    return await openProjectRequestSetupsV1(actionId, rows, readArtifactOf(account, signal), signal);
+export async function readProjectRequestRowsOnDevice(account: ReadingAccount, machineId: string, request: ProjectRequestV1, signal?: AbortSignal) {
+    const trust = createProjectTrustClientForAccount(account);
+    const rows = await addWorkflowFileConsentV1(request, await addProjectSetupConsentsV1(request.actionId,
+        selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId), () => trust.list(undefined, signal)),
+        async project => (await trust.readWorkflowFiles(project, signal)).digestsByPath);
+    return await openProjectRequestSetupsV1(request.actionId, rows, readArtifactOf(account, signal), signal);
+}
+
+/** Whether the person agreed to these Workflow files of their Project before, and the way to save that they do now. */
+export async function openWorkflowFileConsent(account: Account & Parameters<typeof createProjectTrustClientForAccount>[0], workspaceRefId: string,
+    files: Readonly<Record<string, string>>, signal?: AbortSignal) {
+    const folder = (await createUiProjectAccountRowsClient(account).read(signal)).workspaceRefs.find(({ id }) => id === workspaceRefId);
+    if (!folder) return null;
+    const { serverId, projectKey } = projectWorkspaceRefV1(folder);
+    const trust = createProjectTrustClientForAccount(account);
+    const saved = await trust.readWorkflowFiles({ serverId, projectId: projectKey }, signal);
+    return { agreed: Object.entries(files).every(([path, digest]) => saved.digestsByPath[path] === digest),
+        remember: () => trust.rememberWorkflowFiles({ ...saved, digestsByPath: { ...saved.digestsByPath, ...files } }, signal) };
 }
 
 /** The person's own Project in the folder where their Session on another person's computer, or on their own Restricted one, starts. */
