@@ -241,14 +241,13 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
 
     const delegateComment = React.useCallback(async (original: ReviewCommentV1): Promise<void | CommentMutationProblem> => {
         if (!props.sessionId) return;
-        const operation = { sessionMessageDisplayText: t('files.reviewComments.durable.headerTitle') };
         if (original.finding && (original.reviewId || original.runId)) {
             if (!await comments.decide(original.id, 'accept')) throw new Error(t('runPage.review.couldNotSaveChoice'));
             await props.execute('review.apply', original.reviewId
                 ? { sessionId: props.sessionId, reviewId: original.reviewId, commentIds: [original.id] }
                 : { sessionId: props.sessionId, reviews: [{ runId: original.runId!, findings: [{ ...original.finding,
                     comment: { id: original.id, state: original.state, serverRevision: original.serverRevision,
-                        projectId: original.projectId, workspace: original.workspace, sessionId: original.sessionId, runId: original.runId } }] }] }, operation);
+                        projectId: original.projectId, workspace: original.workspace, sessionId: original.sessionId, runId: original.runId } }] }] });
             return;
         }
         const body = resolveReviewCommentBodyPromptDefault(original.body);
@@ -264,7 +263,8 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         }])}`;
         let sent: unknown;
         try {
-            sent = await props.execute('session.message.send', { sessionId: props.sessionId, message: text }, operation);
+            sent = await props.execute('session.message.send', { sessionId: props.sessionId, message: text },
+                { sessionMessageDisplayText: t('files.reviewComments.durable.headerTitle') });
         } catch (error) {
             const failure = readCommentMutationFailure(error);
             if (failure && isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) {

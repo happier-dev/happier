@@ -151,13 +151,17 @@ export function createSessionMessageDelivery(params: Readonly<{
         }
         throw error;
       }
+      // The Session's own host stores the message, so what the person reads travels with it.
+      const authoredInput = args.displayText !== undefined && 'message' in args.authoredInput
+        ? { ...args.authoredInput, messageMeta: { ...args.authoredInput.messageMeta, displayText: args.displayText } }
+        : args.authoredInput;
       if (target.archived) return { ok: false, errorCode: 'session_input_archived', error: 'session_input_archived', effectAttempted: false };
       if (target.runtimePlacement?.kind === 'home') {
         if (args.sessionInputSource || composerSubmission?.legacyAttachments) {
           return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };
         }
         const execution = await executeAccountHomeCloudAction({
-          account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...args.authoredInput, sessionId },
+          account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...authoredInput, sessionId },
           sessionEncryptionMode: target.encryptionMode, requestId: actionContext.actionRequestId ?? randomUUID(),
           context: { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal,
         });
@@ -313,7 +317,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       // The Home didn't take it, and the transport would refuse it. Say so before anything is read or uploaded there.
       if (isMachineStartedByWaitingInput(machine)) return refuseActionOnSessionWithoutRequesterSignInV1();
       // Relay the validated authored variant, not its local text/metadata projection.
-      const authoredTargetInput = { ...args.authoredInput, sessionId };
+      const authoredTargetInput = { ...authoredInput, sessionId };
       let input = authoredTargetInput;
       const context: ActionExecutorContext = { ...actionContext, actionCaller: args.actionCaller ?? args.context.actionCaller,
         serverId: account.serverId, runtimeAccountId: account.accountId,

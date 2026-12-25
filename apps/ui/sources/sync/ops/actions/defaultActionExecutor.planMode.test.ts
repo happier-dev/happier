@@ -568,6 +568,31 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(1);
     expect(homes.requestsFor('/v2/sessions/cold-session/pending')).toHaveLength(0);
   });
+  it('hands a pressed review fix to the Machine with the text a person reads beside the complete findings', async () => {
+    installSession('fix-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
+    await answerSessionSendInputSchema();
+    const { buildReviewCommentFixture, storePlainReviewCommentFixture } = await import('@/dev/testkit/fixtures/reviewComments');
+    const comment = buildReviewCommentFixture({ id: 'accepted-comment', reviewId: 'pressed-review', accountId: 'alice', findingId: 'finding', findingIdentity: 'a'.repeat(64),
+      reviewTriageStatus: 'accept', body: 'The owner check is inverted.', finding: { id: 'finding', title: 'Inverted owner check',
+        summary: 'The owner check is inverted.', severity: 'high', category: 'correctness', filePath: 'access.py', startLine: 8 } });
+    homes.answer(serverId, 'GET /v1/reviews/comments', { body: { items: [storePlainReviewCommentFixture(comment)], cursor: null } });
+    const { createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id: 'pressed-review', title: 'Review', isDecrypted: true,
+      header: { kind: 'review.v1', v: 1, reviewId: 'pressed-review', title: 'Review' }, body: JSON.stringify({ v: 1, rounds: [] }),
+      ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'alice'));
+    const received: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'session.message.send', tokenEpoch: 0,
+      execute(input) { received.push(input); return { status: 'accepted', localId: 'fix-input' }; },
+    });
+    const result = await createDefaultActionExecutor().execute('review.apply',
+      { sessionId: 'fix-session', reviewId: 'pressed-review' }, context());
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+    expect(received).toEqual([expect.objectContaining({
+      message: expect.stringContaining('"commentId": "accepted-comment"'),
+      messageMeta: { displayText: 'Fix review findings (1)\n\n- Inverted owner check (access.py:8)' },
+    })]);
+  });
   it('seals the bearer renewed on mint through the confirmed App Agent Send', async () => {
     const sessionId = 'agent-prompt-session';
     const localId = 'agent-prompt-after-expiry';

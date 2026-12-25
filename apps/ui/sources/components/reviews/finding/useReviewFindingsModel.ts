@@ -480,8 +480,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 .map(comment => comment.reviewId).filter((reviewId): reviewId is string => Boolean(reviewId))))];
             if (reviewIds.length > 0) {
                 results = await Promise.all(reviewIds.map(reviewId => followUpExecution.executeValue('review.apply',
-                    { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }) },
-                    { sessionMessageDisplayText: t('session.reviewFindings.actions.applyAcceptedFindings') })));
+                    { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }) })));
             } else {
                 // Legacy unbound runs have no Review resource yet; retain their admitted
                 // run-scoped input until the producer materializes a Review identity.
@@ -499,7 +498,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                             threadRefs: member.threadRefsByFindingId[finding.id] ?? [],
                         };
                     }),
-                })) }, { sessionMessageDisplayText: t('session.reviewFindings.actions.applyAcceptedFindings') })];
+                })) })];
             }
             // The Session can refuse the message although the Action itself settled.
             const parsed = results.map(value => ReviewFindingsApplyResultV1Schema.parse(value));
