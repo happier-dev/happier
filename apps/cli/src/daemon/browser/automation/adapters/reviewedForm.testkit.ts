@@ -16,7 +16,8 @@ const view = { browserSessionId: 'browser', viewId: 'draft' } as const;
  */
 export async function createReviewedFormPage() {
   // jsdom has no layout: a connected element that is not inside a hidden one is on screen.
-  const page = globalThis as unknown as { Element: { prototype: { getClientRects: unknown; scrollIntoView: unknown } } };
+  const page = globalThis as unknown as { Element: { prototype: { getClientRects: unknown; scrollIntoView: unknown } };
+    document: { body: { innerHTML: string } } };
   page.Element.prototype.getClientRects = function (this: { isConnected: boolean; closest(selector: string): unknown }) {
     return this.isConnected && !this.closest('[hidden]') ? [{ left: 0, top: 0, width: 1, height: 1 }] : [];
   };
@@ -56,7 +57,7 @@ export async function createReviewedFormPage() {
     timeline,
     /** Chromium commits another document in this tab, and reports it whenever it is ready. */
     async commitPage(url: string, html: string) {
-      document.body.innerHTML = html;
+      page.document.body.innerHTML = html;
       await emit({ sessionId: 'cdp', method: 'Page.frameNavigated', params: { frame: { id: 'main-frame', loaderId: url, url } } });
       await emit({ sessionId: 'cdp', method: 'Page.frameStoppedLoading', params: { frameId: 'main-frame' } });
     },

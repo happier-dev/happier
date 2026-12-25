@@ -175,7 +175,7 @@ describe('#67b: ApiMachineClient concurrent per-scope reply recovery', () => {
       ['req-failing', createFakeRequesterRuntime({ sessionId: 'req-failing', accountId: 'acc-fail', token: 'failing-token', machineId, installationId })],
       ['req-same', createFakeRequesterRuntime({ sessionId: 'req-same', accountId: 'acc-same', token: 'same-token', machineId, installationId })],
     ]);
-    const releasedSessionIds: string[] = [];
+    const releasedSessionIds: (string | null)[] = [];
 
     const socket = createApiSessionSocketStub({
       emit: acknowledgeRegistration,

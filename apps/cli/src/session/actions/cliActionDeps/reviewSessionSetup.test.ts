@@ -28,7 +28,7 @@ function createSessionHost(options: Readonly<{ active?: boolean; level?: 'owner'
   const resolveTransportForSession = vi.fn(async () => ({ ok: true, sessionId, mode: 'plain', ctx: null, homeServerIdentityId: 'home',
     accountEncryptionCurrentness: { mode: 'plain' }, rawSession: { ...rawSession, effectiveAccess: { level: options.level ?? 'owner' } },
   }) as unknown as Awaited<ReturnType<CliSessionActionTransport['resolveTransportForSession']>>);
-  const read = createCliReviewSessionSetupReader({}, {
+  const read = createCliReviewSessionSetupReader({ sessionId: 'caller-session' }, {
     resolveTransportForSession,
     readTransportSessionOwnerMetadata: () => ({ flavor: 'codex', work: { sessionRolesV1: { notes: '',
       sessionRoles: options.frozenRole ? { [options.frozenRole]: { ...role('session-model'), roleId: options.frozenRole } } : {},

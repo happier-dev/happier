@@ -32,7 +32,7 @@ export async function createHeldBackgroundRemovalBoundary() {
     const release = Promise.withResolvers<void>();
     const exited = Promise.withResolvers<void>();
     let executionSignal: AbortSignal | undefined;
-    const files = new Map([
+    const files = new Map<string, Buffer>([
         [BACKGROUND_REMOVAL_TRANSFORMERS_LAYOUT_V1.model, Buffer.from('external-engine-fixture-model')],
         [BACKGROUND_REMOVAL_TRANSFORMERS_LAYOUT_V1.config, Buffer.from('{}')],
         [BACKGROUND_REMOVAL_TRANSFORMERS_LAYOUT_V1.processor, Buffer.from('{}')],

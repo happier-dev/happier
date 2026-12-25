@@ -567,9 +567,6 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       const serverId = options.serverId ?? configuration.activeServerId;
       const attribution = { serverId, accountId, machineId, installationId: installation.installationId };
       const requesterTransport = nativeConfirmed ? createWorkflowRunMachineTransport({ runId: claim.runId,
-        machineAdmissionBoundary: { machineId, daemonToken: credentials.token,
-          isHomeCurrent: () => !workflowLifetime.signal.aborted && configuration.activeServerId === serverId,
-          readInstallation: () => osStore.identity, getObservedServerIdentityId: () => homeId },
         credentials, requesterWorkAttributionV1: attribution,
         isCurrent: async () => !workflowLifetime.signal.aborted && configuration.activeServerId === serverId
           && osStore.identity?.installationId === installation.installationId

@@ -50,10 +50,10 @@ describe('ended-runner execution run marker gc', () => {
       isExecutionRunsEnabled: () => true,
     });
     let heartbeat: (() => Promise<void>) | undefined;
-    vi.spyOn(global, 'setInterval').mockImplementation(((tick: () => Promise<void>) => {
-      heartbeat = tick;
-      return 1;
-    }) as typeof setInterval);
+    vi.spyOn(global, 'setInterval').mockImplementation((tick) => {
+      heartbeat = async () => { await tick(); };
+      return setTimeout(() => {}, 0);
+    });
     const trackedSessionsByKey = new Map();
     let retirement: Promise<void> | undefined;
     const currentCliVersion = resolveComparableCliVersion({ fallbackVersion: '1.0.0' });

@@ -196,7 +196,7 @@ describe('happier auth status --json', () => {
             startedAt: Date.now(),
             startedWithCliVersion: 'test',
             controlToken: 'status-fixture-daemon',
-          }, 120_000);
+          });
 
           await import('@/daemon/controlClient');
           const command = handleAuthCommand(['status', '--json']);
@@ -483,7 +483,7 @@ describe('happier auth status --json', () => {
             startedAt: Date.now(),
             startedWithCliVersion: 'test',
             controlToken: 'status-fixture-daemon',
-          }, 120_000);
+          });
 
           await import('@/daemon/controlClient');
           const command = handleAuthCommand(['status', '--json']);

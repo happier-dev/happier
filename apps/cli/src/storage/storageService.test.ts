@@ -897,7 +897,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         let blocks = 1000;
         let sampledAt = Date.UTC(2026, 9, 24);
         let nextSample = () => {};
-        const readers = createLinuxMachineVitalsReader({ root: os.root, homePath: home,
+        const readers = createLinuxMachineVitalsReader({ root: os.root, dataPath: home,
             statfs: async () => ({ bsize: 4096, blocks, bfree: available, bavail: available, files: 100, ffree: 50 }) });
         const sampler = createMachineVitalsSampler({
             readers,

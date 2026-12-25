@@ -111,7 +111,7 @@ it.skipIf(process.platform !== 'linux')('admits a member-private cwd through req
         } },
     });
     const request = { executable: { kind: 'systemTool' as const, id: 'pwd' }, cwd };
-    const launch = await authorizePluginExecLaunchForHost(service, request);
+    const launch = await authorizePluginExecLaunchForHost(service, request, { agentIsolation: null });
     try {
         expect(launch).toMatchObject({ command: 'sudo', cwd: canonicalCwd, launcherCwd: process.cwd() });
         const frame = await readAgentLaunchFrame(Readable.from([Buffer.from(launch.stdinPreamble!)], { objectMode: false }));
@@ -119,7 +119,7 @@ it.skipIf(process.platform !== 'linux')('admits a member-private cwd through req
     } finally { await launch.release(); }
     for (const reason of ['agent_launch_frame_invalid', 'agent_launch_identity_unavailable']) {
         helperRefusal = reason;
-        await expect(authorizePluginExecLaunchForHost(service, request)).rejects.toMatchObject({
+        await expect(authorizePluginExecLaunchForHost(service, request, { agentIsolation: null })).rejects.toMatchObject({
             code: 'agent_isolation_unavailable', details: { reason: 'launch_probe_failed' },
         });
     }

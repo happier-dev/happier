@@ -378,7 +378,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
     await os.put('/sys/class/power_supply/AC/online', '1\n');
     let available = 500;
     let sampled = createDeferred<void>();
-    const readers = createLinuxMachineVitalsReader({ root: os.root, homePath: f.home,
+    const readers = createLinuxMachineVitalsReader({ root: os.root, dataPath: f.home,
       statfs: async () => ({ bsize: 4096, blocks: 1000, bfree: available, bavail: available, files: 100, ffree: 50 }) });
     const sampler = createMachineVitalsSampler({
       readers,
@@ -481,7 +481,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
     await fs.mkdir(path);
     await fs.writeFile(join(path, 'kept'), 'retained');
     let samples = 0;
-    const readers = createLinuxMachineVitalsReader({ root: os.root, homePath: f.home,
+    const readers = createLinuxMachineVitalsReader({ root: os.root, dataPath: f.home,
       statfs: async () => ({ bsize: 4096, blocks: 1000, bfree: 500, bavail: 500, files: 100, ffree: 50 }) });
     const start = async (mode: 'always' | 'off') => {
       const sampler = createMachineVitalsSampler({ readers,
@@ -598,7 +598,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
     await fs.mkdir(join(os.root, f.home), { recursive: true });
     await os.put('/proc/self/mountinfo', '');
     await os.put('/sys/class/power_supply/AC/type', 'Mains\n');
-    const readers = createLinuxMachineVitalsReader({ root: os.root, homePath: f.home,
+    const readers = createLinuxMachineVitalsReader({ root: os.root, dataPath: f.home,
       statfs: async () => ({ bsize: 4096, blocks: 1000, bfree: 500, bavail: 500, files: 100, ffree: 50 }) });
     const sampler = createMachineVitalsSampler({ readers,
       historyStore: await createMinuteHistoryStore({ directory: join(f.home, 'vitals') }),

@@ -400,9 +400,9 @@ export function createApiSessionSocketStub(options: {
             handlers.clear();
             return socket;
         }),
-        emit: vi.fn((event: string, ...args: unknown[]) => options.emit?.(event, args, socket)),
+        emit: vi.fn((event: string, ...args: unknown[]): unknown => options.emit?.(event, args, socket)),
         timeout: vi.fn(() => socket),
-        emitWithAck: vi.fn(async (event: string, payload: unknown) => {
+        emitWithAck: vi.fn(async (event: string, payload: unknown): Promise<unknown> => {
             if (options.emitWithAck) {
                 return options.emitWithAck(event, payload, socket);
             }

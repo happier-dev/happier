@@ -579,9 +579,6 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       const runtime = createProductionDaemonWorkflowRuntime({ credentials: selectedCredentials,
         accountId: attribution.accountId, serverId });
       const requesterTransport = nativeConfirmed ? createWorkflowRunMachineTransport({ runId: claim.runId,
-        machineAdmissionBoundary: { machineId, daemonToken: credentials.token,
-          isHomeCurrent: () => !workflowLifetime.signal.aborted && configuration.activeServerId === serverId,
-          readInstallation: () => osStore.identity, getObservedServerIdentityId: () => homeId },
         credentials: selectedCredentials, requesterWorkAttributionV1: attribution,
         isCurrent: async () => !workflowLifetime.signal.aborted && configuration.activeServerId === serverId
           && osStore.identity?.installationId === installation.installationId

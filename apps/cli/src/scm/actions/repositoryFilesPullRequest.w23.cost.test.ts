@@ -296,7 +296,7 @@ describe('openRepositoryFilesPullRequest W23-5 bounded parallel file writes cost
       errorCode: 'INDEX_2_FAILED',
     });
     if (result.kind !== 'partial') throw new Error('Expected partial result');
-    expect([...result.writtenPaths].sort()).toEqual(['file-0.txt', 'file-1.txt', 'file-3.txt']);
+    expect([...(result.writtenPaths ?? [])].sort()).toEqual(['file-0.txt', 'file-1.txt', 'file-3.txt']);
     expect(startedPaths).toEqual(['file-0.txt', 'file-1.txt', 'file-2.txt', 'file-3.txt']);
   });
 

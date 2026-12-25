@@ -55,7 +55,7 @@ async function leaveDaemonTaggedRemainder(happierHomeDir: string) {
 }
 
 function runSourceCli(args: readonly string[], happierHomeDir: string) {
-    const env = { ...process.env, HAPPIER_HOME_DIR: happierHomeDir };
+    const env: NodeJS.ProcessEnv = { ...process.env, HAPPIER_HOME_DIR: happierHomeDir };
     delete env[PROCESS_OWNER_ENV_KEY];
     const child = spawn(process.execPath, [
         '--conditions=happier-source', '--import', join(projectPath(), '..', '..', 'packages', 'cli-common', 'registerSourceRuntime.mjs'),

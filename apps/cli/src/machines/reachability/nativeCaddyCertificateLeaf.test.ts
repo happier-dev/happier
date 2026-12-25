@@ -19,7 +19,7 @@ it('reports the validated listener leaf independently of the completed Caddy ren
         const leaf = new X509Certificate(await readFile(fixture.leafCertificatePath));
         const lastAttemptAt = 1797421210213;
         const input = {
-            endpoint: { hostAddress: '127.0.0.1', hostPort: address.port },
+            endpoint: { hostAddress: '127.0.0.1', hostPort: address.port, containerPort: 443 },
             signal: new AbortController().signal,
             async readLogs() {
                 return { text: `${JSON.stringify({ logger: 'tls.renew', ts: lastAttemptAt / 1000,

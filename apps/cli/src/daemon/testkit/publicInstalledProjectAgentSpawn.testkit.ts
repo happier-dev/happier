@@ -227,7 +227,9 @@ export async function spawnPublicInstalledProjectAgentSession(input: Readonly<{
       scopedMethodsReceived: [...scopedMethodsReceived] } : null).toBeNull();
   const result = SessionSpawnNewResultV1Schema.parse(response);
   expect({ type: result.type, code: result.type === 'error' ? result.code : null },
-    JSON.stringify(result.type === 'error' ? { failureCause: result.failureCause, launchError: result.launchError?.code } : null))
+    JSON.stringify(result.type === 'error' ? {
+      failureCause: 'failureCause' in result ? result.failureCause : undefined,
+      launchError: 'launchError' in result ? result.launchError?.code : undefined } : null))
     .toEqual({ type: 'success', code: null });
   expect(launched?.requesterWorkAttributionV1?.accountId).toBe('requester');
   expect(h.tracked.requesterSessionRuntimeContext).toBeUndefined();

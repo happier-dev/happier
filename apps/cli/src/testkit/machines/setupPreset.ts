@@ -14,7 +14,7 @@ export async function createPlainSetupPresetFixture(params: Readonly<{
     revision: params.presetRevision, contentEncryptionMode: 'plain' }, setup: params.setup });
   const source = sources[0];
   const direct = sources[1];
-  if (!source || source.kind !== 'accountPresetOpaque' || !direct) throw new Error('Preset fixture must project its creation sources');
+  if (!source || source.kind !== 'accountPresetOpaque' || !direct || direct.kind === 'accountPresetOpaque') throw new Error('Preset fixture must project its creation sources');
   const resolved = { ...source, presetContent: projectManagedMachinePresetForRecipientV1({ ...sealed,
     recipientAccountId: 'alice' }) };
   const opened = await hydrateManagedOpaqueSetupSourcesV1({ sources: [source, direct], resolvedSources: [resolved, direct],

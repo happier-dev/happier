@@ -56,8 +56,8 @@ describe('sessionHandoffPrepareTargetJobStore', () => {
     const status = { handoffId: 'handoff', jobId: 'prepare_handoff', status: 'pending' as const,
       phase: 'staging_target' as const, recoveryActions: [] };
     const record = { jobId: status.jobId, handoffId: status.handoffId, createdAtMs: 1, updatedAtMs: 1, status };
-    const diagnostics = [{ code: 'not_directory', details: { pathKind: 'session_dir' } }];
-    const unsafe = { code: 'not_directory', details: { pathKind: 'session_dir', path: '/private/member' } };
+    const diagnostics = [{ code: 'not_directory' as const, details: { pathKind: 'session_dir' as const } }];
+    const unsafe = { code: 'not_directory' as const, details: { pathKind: 'session_dir' as const, path: '/private/member' } };
     try {
       await store.write(record);
       expect(await store.read(record.jobId)).toMatchObject(record);

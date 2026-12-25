@@ -20,7 +20,7 @@ export function createOtherComputerSignInToken(accountId: string, machineId: str
 export function answerOtherComputerSignIn(url: string, body: unknown,
   config?: Readonly<{ headers?: unknown }>): Readonly<{ status: 200; data: unknown }> | undefined {
   if (!URL.canParse(url) || new URL(url).pathname !== ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) return undefined;
-  const bearer = new Headers(config?.headers as HeadersInit | undefined).get('authorization')?.replace(/^Bearer /, '') ?? '';
+  const bearer = new Headers(config?.headers as ConstructorParameters<typeof Headers>[0]).get('authorization')?.replace(/^Bearer /, '') ?? '';
   const { machineId } = AccountSignInForOtherComputerInputSchema.parse(typeof body === 'string' ? JSON.parse(body) : body);
   // A fixture bearer that names no Account still gets the sign-in of the one requester it stands for.
   return { status: 200, data: AccountSignInForOtherComputerOutputSchema.parse({

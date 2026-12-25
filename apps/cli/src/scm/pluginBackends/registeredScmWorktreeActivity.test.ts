@@ -167,7 +167,7 @@ describe('registered worktree mutation activity', () => {
                     handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!(
                         { machineId: target.machineId, sinceRevision }, { ...context, signal }));
                 for (const watcher of watchControllers.slice(0, 2)) {
-                    watches.push(watch(watcher.signal, first.revision).catch(error => error));
+                    watches.push(watch(watcher.signal, first.revision).catch((error: unknown) => error));
                 }
                 await vi.waitFor(() => expect(watcherCount()).toBe(2));
                 expect((await service.summary()).measurement).toEqual({ status: 'measuring', hasMeasured: false });
@@ -184,7 +184,7 @@ describe('registered worktree mutation activity', () => {
                     expect(reply.summary.measurement?.status).toBe('measuring');
                     expect(children.size).toBeGreaterThanOrEqual(2);
                     const rearmed = watch(watchControllers[2]!.signal, reply.summary.revision);
-                    watches.push(rearmed.catch(error => error));
+                    watches.push(rearmed.catch((error: unknown) => error));
                     await vi.waitFor(() => expect(watcherCount()).toBe(1));
                     watchControllers[2]!.abort();
                     await expect(rearmed).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
@@ -197,7 +197,7 @@ describe('registered worktree mutation activity', () => {
                     const snapshot = await runWithWorkspaceSource(source, () => service.summary());
                     let revision = snapshot.revision;
                     let replyPromise = watch(returning.signal, revision).then(MachineStorageWatchResultV1Schema.parse);
-                    watches.push(replyPromise.catch(error => error));
+                    watches.push(replyPromise.catch((error: unknown) => error));
                     await vi.waitFor(() => expect(service.revision()).toBeGreaterThan(snapshot.revision));
                     expect([...retiring].some(child => children.has(child))).toBe(true);
                     allowTermination.resolve();
