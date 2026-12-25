@@ -19,7 +19,8 @@ import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schem
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
@@ -322,4 +323,96 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
     }
   });
   if (failed.length > 0) throw new AggregateError(failed, failed.map(error => error.message).join('\n'));
+});
+
+it("runs an encrypted guest's schedule on a computer shared with them, also after a restart, until they switch it off", async () => {
+  const { owner, guest } = people.encrypted;
+  const machine = await fixture.enrollDaemon(owner, { env: FEATURES });
+  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  const { machineId } = machine.target;
+  const onMachine = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+  const act = async (execute: Execute, actionId: ActionId, input: unknown) => {
+    const settled = await execute(actionId, input, onMachine);
+    if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
+    return settled.result;
+  };
+  const words = `guest-scheduled-${randomUUID()}`;
+  // Once a year, so only the test makes it due.
+  const schedule = async (execute: Execute, blocks: readonly unknown[]) => {
+    const saved = WorkflowTriggerWriteResultV1Schema.parse(await act(execute, 'workflow.trigger.add', {
+      project: { machineId, directory: machine.workspaceDir },
+      target: { kind: 'inline', definition: { version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks } },
+      trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 0 1 1 *', everyMs: null, timezone: 'UTC' } } }));
+    if (!saved.triggerId) throw new Error('The saved schedule has no identity');
+    return { triggerId: saved.triggerId, automationId: saved.set.automationId, revision: saved.set.revision };
+  };
+  const pause = { kind: 'wait', id: 'pause', document: document(words) };
+  const database = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'));
+  try {
+    database.exec('PRAGMA busy_timeout = 30000');
+    /** Makes the schedules due and wakes the Home, which reads its schedules again whenever somebody saves one. */
+    const makeDue = async (...triggerIds: readonly string[]) => {
+      const due = Date.now() - 60_000;
+      triggerIds.forEach((id, index) => {
+        expect(database.prepare('UPDATE "AutomationTrigger" SET "nextRunAt" = ? WHERE "id" = ?').run(due + index, id).changes).toBe(1);
+      });
+      return await owner.withPersonActionClient(async execute => await schedule(execute, [pause]));
+    };
+    const stillDue = (triggerId: string) => {
+      const next = database.prepare('SELECT "nextRunAt" AS next FROM "AutomationTrigger" WHERE "id" = ?').get(triggerId)?.next;
+      return typeof next === 'number' && next < Date.now();
+    };
+    const runIds = async (execute: Execute, automationId: string) => WorkflowRunListResultV1Schema.parse(
+      await act(execute, 'workflow.run.list', { automationId })).runs.map(run => run.id);
+
+    const saved = await guest.withPersonActionClient(async execute => await schedule(execute, [pause]));
+    /** The guest's App was closed when it started; they open it, go on and read the result. */
+    const dueRun = async (earlier: readonly string[]) => {
+      const ownerSchedule = await makeDue(saved.triggerId);
+      const runId = await guest.withPersonActionClient(async execute => {
+        let started: string | undefined;
+        await waitFor(async () => {
+          started = (await runIds(execute, saved.automationId)).find(id => !earlier.includes(id));
+          return started !== undefined;
+        }, { timeoutMs: 60_000, intervalMs: 1_000, failFast: true, context: 'the due start shows in the App' });
+        const runId = started!;
+        const invocations = async () => WorkflowInvocationListResultV1Schema.parse(
+          await act(execute, 'workflow.run.invocations.list', { runId, includeContent: true })).invocationDetails ?? [];
+        const settle = async (conditions: readonly string[]) => {
+          const observed = await act(execute, 'workflow.run.wait', { runId, conditions, timeoutSeconds: 180 });
+          return { observed, rows: await invocations() };
+        };
+        const paused = await settle(['attention', 'terminal']);
+        expect(paused.observed, JSON.stringify(paused)).toMatchObject({ observation: 'needs_attention' });
+        const gate = paused.rows.find(row => row.progress.invocationPath.blockId === 'pause');
+        if (!gate) throw new Error(`The Workflow never reached its pause: ${JSON.stringify(paused)}`);
+        await act(execute, 'workflow.run.invocations.complete_review', { runId, invocation: { recordId: gate.index.id },
+          expectedContentRevision: gate.index.contentRevision, mode: 'use_result' });
+        const finished = await settle(['terminal', 'attention']);
+        expect(finished.observed, JSON.stringify(finished)).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+        // The computer made this Run's key while the App was closed, and the App opens it.
+        expect(JSON.stringify(WorkflowRunGetResultV1Schema.parse(await act(execute, 'workflow.run.get', { runId })).authoredDefinition)).toContain(words);
+        return runId;
+      });
+      return { runId, ownerSchedule };
+    };
+
+    const first = await dueRun([]);
+    await machine.restart();
+    const second = await dueRun([first.runId]);
+
+    await guest.withPersonActionClient(async execute => {
+      await act(execute, 'workflow.trigger.update', { automationId: saved.automationId, triggerId: saved.triggerId,
+        expectedRevision: saved.revision, patch: { enabled: false } });
+    });
+    // The same pass of the Home starts the owner's schedule, which is due a moment later, and leaves the guest's alone.
+    await makeDue(saved.triggerId, second.ownerSchedule.triggerId);
+    await waitFor(() => !stillDue(second.ownerSchedule.triggerId), { timeoutMs: 60_000, intervalMs: 1_000, context: "the owner's schedule started" });
+    await guest.withPersonActionClient(async execute => {
+      expect((await runIds(execute, saved.automationId)).sort()).toEqual([first.runId, second.runId].sort());
+    });
+  } finally { database.close(); }
 });

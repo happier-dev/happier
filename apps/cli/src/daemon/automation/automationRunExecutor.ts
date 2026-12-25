@@ -1,4 +1,4 @@
-import { readWorkflowOperationProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowOperationProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, type WorkflowSessionContentPlacementRefusalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
@@ -16,7 +16,7 @@ import { startAutomationLeaseHeartbeat } from './automationLeaseHeartbeat';
 import type { AutomationClaimClient, AutomationLeaseRenewalProgress } from './automationClaimClient';
 import { logAutomationWarn } from './automationTelemetry';
 import type { AutomationClaimedRunPayload, AutomationV3ClaimedAutomation } from './automationTypes';
-import type { createProductionWorkflowRunCoordinator, WorkflowClaimCoordinationResult } from '@/daemon/workflows/production';
+import type { createProductionWorkflowRunCoordinator, WorkflowClaimCoordinationResult, WorkflowTriggerAdmissionRefusal } from '@/daemon/workflows/production';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
 import { readWorkflowPaidWorkAction } from '@/daemon/workflows/paidWorkAction';
@@ -147,6 +147,16 @@ function createV3RunFailureSettlement(params: Readonly<{
   };
 }
 
+const FINAL_START_REFUSALS: ReadonlySet<string> = new Set([
+  'placement_requires_session_machine', 'placement_cannot_read_private_session_preset', 'placement_cannot_run_step', 'invalid_input',
+] satisfies (WorkflowSessionContentPlacementRefusalV1['code'] | 'invalid_input')[]);
+
+/** Waiting can't change these. Any other reason may only mean that the Home, a key or the Machine is away for a moment. */
+function isFinalStartRefusal(refusal: WorkflowTriggerAdmissionRefusal): boolean {
+  return refusal.state === 'skipped' || FINAL_START_REFUSALS.has(refusal.reason)
+    || refusal.targetUnavailableReason === 'agent_not_installed' || refusal.targetUnavailableReason === 'platform_unsupported';
+}
+
 async function failV3ClaimedRunBeforeStart(params: Readonly<{
   machineId: string;
   claimed: ClaimableV3AutomationRunPayload;
@@ -154,6 +164,8 @@ async function failV3ClaimedRunBeforeStart(params: Readonly<{
   signal: AbortSignal;
   isCurrent: () => boolean;
   resolveAutomationAccountEncryption?: ResolveAutomationAccountEncryption;
+  /** Reports the code alone when this computer can't seal the detail, instead of leaving the Run to be claimed again. */
+  endsWithoutKey?: boolean;
   errorCode: string;
   terminalState?: 'skipped';
   errorMessage: string;
@@ -165,16 +177,20 @@ async function failV3ClaimedRunBeforeStart(params: Readonly<{
     expected: params.claimed.accountCurrentness,
     resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
   });
-  if (!currentness || !params.isCurrent()) return;
+  if (!params.isCurrent()) return;
+  if (!currentness && !params.endsWithoutKey) return;
   await params.claimClient.failRun({
-    ...createV3RunFailureSettlement({
+    ...(!currentness ? {
+      protocol: 'v3' as const, runId: params.claimed.run.id, machineId: params.machineId, attempt: params.claimed.run.attempt,
+      accountCurrentness: params.claimed.accountCurrentness, errorCode: params.errorCode, errorDetailEnvelope: null,
+    } : createV3RunFailureSettlement({
       machineId: params.machineId,
       claimed: params.claimed,
       accountEncryption: currentness,
       errorCode: params.errorCode,
       errorMessage: params.errorMessage,
       ...(params.failureCause === undefined ? {} : { failureCause: params.failureCause }),
-    }),
+    })),
     ...(params.terminalState !== undefined ? { terminalState: params.terminalState } : {}),
   });
 }
@@ -201,6 +217,8 @@ export async function executeClaimedRun(params: {
   leaseDurationMs: number;
   /** Canonical Account-currentness/material owner for private admission diagnostics. */
   resolveAutomationAccountEncryption?: ResolveAutomationAccountEncryption;
+  /** The Run is another person's, whose Account key never comes to this computer. */
+  requesterRun?: boolean;
   /** The daemon's canonical contributed Action executor, shared with interactive callers. */
   actionExecutor?: Readonly<{ execute: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult> }>;
   /** Worker-owned currentness signal for this exact claimed Run attempt. */
@@ -405,6 +423,7 @@ export async function executeClaimedRun(params: {
           await failV3ClaimedRunBeforeStart({
             machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
             resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
+            endsWithoutKey: params.requesterRun && isFinalStartRefusal(result),
             errorCode: result.reason,
             ...(failureCause === undefined ? {} : { failureCause }),
             ...(result.state === 'skipped' ? { terminalState: 'skipped' as const } : {}),
@@ -500,6 +519,7 @@ export async function executeClaimedRun(params: {
       await failV3ClaimedRunBeforeStart({
         machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
         resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
+        endsWithoutKey: params.requesterRun,
         errorCode: 'invalid_template',
         errorMessage: 'Automation Run requires a Workflow execution recipe',
       });

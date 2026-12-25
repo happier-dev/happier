@@ -223,4 +223,36 @@ describe('Automation Run failure detail sealing', () => {
       material: material.material })).toMatchObject({ kind: 'available', detail: expect.stringContaining('Previews setting'),
       failureCause: { phase: 'workflow.trigger_admission.preview_source', errorCode: 'workflow_trigger_target_save_required' } });
   });
+
+  it.each([
+    ['guest', { reason: 'placement_cannot_run_step', blockId: 'answer' }, true],
+    ['guest', { reason: 'placement_requires_session_machine', blockId: 'answer' }, true],
+    ['guest', { reason: 'placement_cannot_read_private_session_preset', blockId: 'answer' }, true],
+    ['guest', { reason: 'invalid_input' }, true],
+    ['guest', { reason: 'target_unavailable', targetUnavailableReason: 'agent_not_installed' }, true],
+    ['guest', { reason: 'target_unavailable', targetUnavailableReason: 'platform_unsupported' }, true],
+    ['guest', { reason: 'diff_unchanged', state: 'skipped' }, true],
+    // The Home, the key or the Machine may only be away for a moment: the Run stays to be claimed again.
+    ['guest', { reason: 'content_unavailable' }, false],
+    ['guest', { reason: 'source_unavailable' }, false],
+    ['guest', { reason: 'admission_unavailable' }, false],
+    ['guest', { reason: 'target_unavailable' }, false],
+    ['guest', { reason: 'target_unavailable', targetUnavailableReason: 'machine_check_failed' }, false],
+    ["computer's own person", { reason: 'placement_cannot_run_step', blockId: 'answer' }, false],
+  ] as const)('without the Account key, ends a refused start of the %s only for a final reason (%o)', async (who, refusal, ends) => {
+    const witness = { mode: 'e2ee' as const, version: 41, contentKeyFingerprint: 'content-key-41' };
+    const failRun = vi.fn(async (_failure: Parameters<Parameters<typeof executeClaimedRun>[0]['claimClient']['failRun']>[0]) => {});
+    await executeClaimedRun({ machineId: 'machine-1', heartbeatMs: 60_000, leaseDurationMs: 120_000, requesterRun: who === 'guest',
+      claimClient: { heartbeatRun: async (request: { leaseDurationMs: number }) => Date.now() + request.leaseDurationMs, failRun },
+      coordinateWorkflowRun: async () => ({ state: 'failed', ...refusal, admission: 'refused' }),
+      // What the Account reader answers where the key is missing, for good or only while it changes.
+      resolveAutomationAccountEncryption: async () => ({ kind: 'retry', witness }),
+      claimed: { protocol: 'v3', accountCurrentness: witness, automation: { id: 'automation-1', name: 'Schedule', enabled: true },
+        run: { id: 'run-keyless', automationId: 'automation-1', revision: 0, attempt: 1, leaseExpiresAt: Date.now() + 120_000,
+          recipeKind: 'workflow-v2', triggerId: null, cause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
+          executionInputEnvelope: JSON.stringify({ t: 'encrypted', c: 'sealed' }), resultDelivery: { kind: 'none' } } } });
+    expect(failRun.mock.calls.map(([failure]) => failure)).toEqual(ends ? [{ protocol: 'v3', runId: 'run-keyless',
+      machineId: 'machine-1', attempt: 1, accountCurrentness: witness, errorCode: refusal.reason, errorDetailEnvelope: null,
+      ...('state' in refusal ? { terminalState: 'skipped' } : {}) }] : []);
+  });
 });

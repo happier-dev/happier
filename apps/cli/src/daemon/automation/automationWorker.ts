@@ -1053,6 +1053,7 @@ export function startAutomationWorker(params: {
               credentials: executionCredentials,
               signal,
             }),
+            requesterRun: runCredentials.kind === 'requester',
             ...(params.finishOwnCreationSetup ? { finishOwnCreationSetup: params.finishOwnCreationSetup } : {}),
             signal: executionController.signal,
             onLeaseRenewed: renewedUntil => { leaseExpiresAt = renewedUntil; },
