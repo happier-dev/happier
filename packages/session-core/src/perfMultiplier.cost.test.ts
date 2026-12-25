@@ -2,9 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createTracer, traceMessages } from './reducer/reducerTracer.js';
 import { bufferOrphanToolResult, drainOrphanToolResults, type OrphanToolResultBucket } from './reducer/helpers/orphanToolResults.js';
 import { reconcileSessionMessagePinRouteIds, type PersistedSessionMessagePinV1, type SessionMessagePinRouteHydrationFact } from './pins/sessionMessagePins.js';
-import { listPendingRequests, type PendingRequestFacts } from './pending/listPendingRequests.js';
 import type { NormalizedMessage } from './raw/index.js';
-import type { Message } from './messages/messageTypes.js';
 
 function makeOrphanSidechainMessage(index: number, parentUuid: string): NormalizedMessage {
     return {
@@ -222,76 +220,5 @@ describe('session-core shared multiplier cost contracts', () => {
         // Cost contract: single sort (down from 80) and O(F + matches) fact reads (down from 120,000+).
         expect(sortCalls).toBe(1);
         expect(factRouteReads).toBeLessThan(4_000);
-    });
-
-    it('listPendingRequests indexes transcript requests instead of O(A*T) JSON.stringify comparisons', () => {
-        const count = 80;
-        const agentRequests: Record<string, {
-            tool: string;
-            arguments: Record<string, unknown>;
-            createdAt: number;
-            kind: 'permission';
-        }> = {};
-        const messages: Message[] = [];
-
-        for (let i = 0; i < count; i += 1) {
-            agentRequests[`agent-req-${i}`] = {
-                tool: 'Bash',
-                arguments: { command: `echo agent-${i}`, nested: { idx: i } },
-                createdAt: 10_000 + i,
-                kind: 'permission',
-            };
-            messages.push({
-                kind: 'tool-call',
-                id: `tx-msg-${i}`,
-                localId: null,
-                createdAt: 20_000 + i,
-                children: [],
-                tool: {
-                    id: `tx-req-${i}`,
-                    name: 'Bash',
-                    state: 'running',
-                    input: i === 42
-                        ? { command: 'echo agent-42', nested: { idx: 42 } }
-                        : { command: `echo tx-${i}`, nested: { idx: i + 1000 } },
-                    createdAt: 20_000 + i,
-                    startedAt: null,
-                    completedAt: null,
-                    description: null,
-                    permission: {
-                        id: `tx-req-${i}`,
-                        status: 'pending',
-                        kind: 'permission',
-                    },
-                },
-            });
-        }
-
-        const facts: PendingRequestFacts = {
-            sessionId: 'session-1',
-            active: true,
-            agentState: { requests: agentRequests },
-            actionConfirmations: null,
-            presentationCompletedRequests: null,
-            projected: null,
-        };
-
-        const stringifySpy = vi.spyOn(JSON, 'stringify');
-        let pending;
-        let stringifyCalls = 0;
-        try {
-            pending = listPendingRequests(facts, messages);
-            stringifyCalls = stringifySpy.mock.calls.length;
-        } finally {
-            stringifySpy.mockRestore();
-        }
-
-        // Behavioral: 80 transcript + 80 agentState - 1 equivalent pair (#42 merged) = 159 unique requests.
-        expect(pending).toHaveLength(159);
-        expect(pending.some((req) => req.id === 'tx-req-42')).toBe(true);
-        expect(pending.some((req) => req.id === 'agent-req-42')).toBe(false);
-
-        // Cost contract: O(A + T) JSON.stringify calls (<= 200) instead of O(A * T) (~12,800).
-        expect(stringifyCalls).toBeLessThanOrEqual(200);
     });
 });

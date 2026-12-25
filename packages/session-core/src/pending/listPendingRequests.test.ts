@@ -136,6 +136,28 @@ describe('public status pending request projection', () => {
         ]);
     });
 
+    it('keeps the choices of two waiting questions apart when tool, input and time are the same', () => {
+        const ask = (requirementId: string) => ({ tool: 'mcp__files__read', kind: 'permission' as const, arguments: {}, createdAt: 100,
+            nativeChoices: { requirementId, source: 'native', choices: [
+                { id: `${requirementId}-allow`, label: 'Allow', decision: 'approved' as const, scope: 'once' as const, response: { approved: true as const } },
+            ] } });
+        const row = (id: string): Message => ({ id: `${id}-message`, kind: 'tool-call', localId: null, createdAt: 100,
+            tool: { id, name: 'mcp__files__read', input: {}, state: 'running', createdAt: 100,
+                startedAt: null, completedAt: null, description: null, permission: { id, status: 'pending' } }, children: [] });
+        const choicesById = (requests: NonNullable<PendingRequestFacts['agentState']>['requests'], rows: Message[]) =>
+            Object.fromEntries(listPendingRequests(createPendingFacts({ active: true, agentState: { requests } }), rows)
+                .map(request => [request.id, request.nativeChoices?.requirementId]));
+
+        const both = { first: ask('first-choice'), second: ask('second-choice') };
+        expect(choicesById(both, [row('first'), row('second')])).toEqual({ first: 'first-choice', second: 'second-choice' });
+        expect(choicesById(both, [row('second'), row('first')])).toEqual({ first: 'first-choice', second: 'second-choice' });
+        // The second question's row has not arrived yet.
+        expect(choicesById(both, [row('first')])).toEqual({ first: 'first-choice', second: 'second-choice' });
+        // Either one can be answered first; the other keeps its own choices.
+        expect(choicesById({ second: both.second }, [row('second')])).toEqual({ second: 'second-choice' });
+        expect(choicesById({ first: both.first }, [row('first')])).toEqual({ first: 'first-choice' });
+    });
+
     it('carries the authorized owner label with a disabled native choice through public status', () => {
         const nativeChoices = { requirementId: 'owner-label', source: 'native', choices: [
             { id: 'remember', label: 'Remember', decision: 'approved' as const, scope: 'localPersistent' as const,
