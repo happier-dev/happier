@@ -1,3 +1,4 @@
+import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { describe, expect, it, vi } from 'vitest';
 import { admitCheckpointedPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -349,7 +350,9 @@ describe('Automation Event adopted-definition host factory', () => {
         }
       },
     });
-    const kit = await createPluginTestkit({ manifest: declared.module.manifest, module: declared.module });
+    const declaredManifest = parsePluginManifest(declared.module.manifest);
+    if (!declaredManifest.ok) throw new Error('Expected the declared MCP event manifest to parse');
+    const kit = await createPluginTestkit({ manifest: declaredManifest.manifest, module: declared.module });
     const sent: AutomationEventAdmitHttpRequestV1[] = [];
     try {
       const handle = kit.registration('actions', SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1);

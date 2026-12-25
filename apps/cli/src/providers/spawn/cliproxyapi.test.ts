@@ -25,7 +25,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { resolveProviderConnectionForMachine } from '../registry';
 import { createProviderSpawnAuthorizationAttempt } from './authorize';
 import { resolveProviderCredentialPlaintext } from './credentials';
-import { resolveProviderSpawnAuthorization, selectProviderSpawnRoleModels } from './resolve';
+import { resolveProviderSpawnAuthorization, selectProviderSpawnRoleModels, type ProviderSpawnAuthorization } from './resolve';
 import { projectProviderRuntimeBindingBasis } from './runtimeBindingBasis';
 import { materializeRunnerManagedProviderAgentBinding } from '@/daemon/agentRuntime/materializeRunnerManagedProviderAgentBinding';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
@@ -128,6 +128,13 @@ function lease(input: Readonly<{
     durableRevision: -1,
     release: vi.fn(async () => undefined),
   };
+}
+
+function isExternalAuthorization(authorization: ProviderSpawnAuthorization): authorization is Extract<
+  ProviderSpawnAuthorization,
+  { deployment: { kind: 'external' } }
+> {
+  return authorization.deployment.kind === 'external';
 }
 
 function claudeLease(): PluginRuntimeRegistryLease {
@@ -400,7 +407,7 @@ describe('CLIProxyAPI ordinary Provider binding', () => {
       dnsEvidenceByEndpointUrl,
       lease: runtimeLease,
     }));
-    if (!result.ok || result.authorization.deployment.kind !== 'external') {
+    if (!result.ok || !isExternalAuthorization(result.authorization)) {
       throw new Error('Expected ordinary external Provider authorization');
     }
     expect(result.authorization).toMatchObject({
