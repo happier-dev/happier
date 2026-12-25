@@ -1217,6 +1217,18 @@ describe('MessageView Account attribution', () => {
             expect(screen.findHostByTestId('transcript-account-attribution:agent-sent')?.props.accessibilityLabel).toBe(sentBy);
         });
 
+        it('shows a message written in the App as its sender\u2019s own, also when a computer passed it on', async () => {
+            const { UserMessageBubble } = await import('./UserMessageBubble');
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: false });
+            // An Embed visitor's message to a stopped Session reaches it as an Action through the computer.
+            const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('rpc');
+            const screen = await renderScreen(<MessageView sessionId="transcript" serverId={home.id} metadata={null}
+                message={{ ...authoredMessage(home.id, 'visitor', { accountId: 'viewer-a', firstName: 'Ana' }), localId: 'composer-input',
+                    meta: { ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }),
+                        [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance, sentFrom: 'web' } }} />);
+            expect(screen.findAllByType(UserMessageBubble)).toHaveLength(1);
+        });
+
         it('uses the exact Home audience signal when raw Session ids collide', async () => {
             const homeA = await upsertServerProfile({ serverUrl: 'https://attribution-home-a.example.test' });
             const homeB = await upsertServerProfile({ serverUrl: 'https://attribution-home-b.example.test' });

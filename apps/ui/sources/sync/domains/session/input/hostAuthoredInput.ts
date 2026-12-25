@@ -5,6 +5,7 @@ import {
 import { readActionRequestIdFromPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
+import type { SentFrom } from '@happier-dev/protocol/sentFrom';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { readReturnedAnswerInputMeta } from './returnedAnswer';
 
@@ -51,10 +52,22 @@ export function isHostOnboardingInputMeta(meta: unknown): boolean {
     return provenance?.kind === 'host' && provenance.producer === 'hostOnboarding';
 }
 
+const APP_SENT_FROM: ReadonlySet<unknown> = new Set<SentFrom>(['web', 'ios', 'android', 'mac']);
+
+/**
+ * A message written in the App that a computer passed on as an Action, as for an Embed's visitor whose Session had
+ * stopped. The Action keeps where it was written; the host's own lines never name the App, and an Agent can't.
+ */
+function isWrittenInApp(meta: unknown): boolean {
+    const provenance = readSessionMessageProvenance(meta, 'stored');
+    return provenance?.kind === 'host' && provenance.producer === 'sessionAction' && readHostFollowInputMeta(meta) === null
+        && APP_SENT_FROM.has((meta as { sentFrom?: unknown }).sentFrom);
+}
+
 /** Pending identity comes only from Home's separate admission projection, never authored metadata. */
 export function isHostAuthoredInputMeta(meta: unknown, admittedPendingFollowInput?: SessionFollowInputV1 | null): boolean {
     return admittedPendingFollowInput != null
-        || (readHostInputAuthority(meta) !== null && readHostDiscussionInputMeta(meta) === null);
+        || (readHostInputAuthority(meta) !== null && readHostDiscussionInputMeta(meta) === null && !isWrittenInApp(meta));
 }
 
 /**

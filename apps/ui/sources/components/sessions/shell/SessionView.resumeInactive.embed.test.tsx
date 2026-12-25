@@ -269,6 +269,8 @@ describe('inactive Session in the admitted frame realm', () => {
                 ? ['/v1/actions/session.open'] : ['/v1/actions/session.open', '/v1/actions/session.message.send']));
             await vi.waitFor(() => expect(inputs()[0]!.props.isSending).toBe(false));
             expect(resumeAndSendActions()[0]?.body).toMatchObject({ target: { kind: 'session', sessionId: 's1' }, input: { sessionId: 's1', intent: 'resume' } });
+            // The computer that passes it on keeps this, so the visitor's message still reads as their own.
+            if (!refusalCode) expect(resumeAndSendActions()[1]?.body).toMatchObject({ input: { messageMeta: { sentFrom: 'web' } } });
             expect(readComposerText(inputs()[0]!)).toBe(refusalCode ? 'Continue this conversation' : '');
             if (reconnectRequired) {
                 const modal = modalState.current?.spies.alert.mock.calls.at(-1);
