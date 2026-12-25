@@ -5,7 +5,7 @@ import type { SeoWords } from './words.js';
 /** What a screen hands to `ActionFailure`: the App says the code in the person's language. */
 export type SeoFailure = Extract<PluginActionExecution, { status: 'error' | 'outcomeUnknown' }>;
 
-type Read<T> =
+export type Read<T> =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'ready'; value: T }>
   | Readonly<{ kind: 'failed'; code: string; failure: SeoFailure }>;
