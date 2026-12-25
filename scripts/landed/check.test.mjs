@@ -254,6 +254,18 @@ async function repositoryWithTests(t, change = source => source) {
   return { ...made, file, tests };
 }
 
+test('integration tests run with the setups the package names for them, and what none of them takes is named', async t => {
+  const { write, commit, file, tests } = await repositoryWithTests(t);
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts && vitest run --isolate --config two.config.ts' } }));
+  for (const name of ['one', 'two']) write(`packages/a/${name}.config.ts`, `export default { test: { include: ['src/${name}.*'] } };\n`);
+  for (const name of ['one', 'two', 'three']) file(`${name}.integration`, `it('is ${name}', () => expect(value).toBe(${name === 'two' ? 2 : 1}));`);
+  commit('test: add three', 'TWO');
+  const { failures, page } = await tests();
+  assert.deepEqual(Object.keys(failures), ['packages/a/src/two.integration.test.ts is two'], 'the second setup ran');
+  assert.match(page, /not run: tests of packages\/a: the configuration leaves [^\n]*: src\/three\.integration\.test\.ts/u);
+  assert.doesNotMatch(page, /src\/one/u);
+});
+
 test('tests that were stopped are named and not green', async t => {
   const { write, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(1));");

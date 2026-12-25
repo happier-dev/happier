@@ -40,6 +40,7 @@ const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read bef
 const FILL = 10; // minutes a round goes on, after its slowest package, with those that have no change of their own
 const TESTS_PER_ROUND = 300; // the others are only counted
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
+const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 
 /** Runs a shell command and returns its output, also when it fails. */
 function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
@@ -343,12 +344,23 @@ export async function tests({ entry, sha, tell }) {
   const before = new Set(listed(entry.sha));
   const from = file => entry.ran?.[file] ?? (before.has(file) ? null : entry.sha);
   const ran = new Set();
-  for (const [folder, all] of Map.groupBy(chosen, packageOf)) {
-    const config = known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts');
-    for (let i = 0; i < all.length; i += TESTS_AT_ONCE) {
-      const group = all.slice(i, i + TESTS_AT_ONCE);
+  // The usual setup leaves integration tests out. A package names the setups for them, one after the other, in its own script.
+  const named = new Map();
+  const setupsOf = folder => {
+    if (!named.has(folder)) named.set(folder, [...(known.has(`${folder}/vitest.config.ts`) && JSON.parse(git('show', `${sha}:${folder}/package.json`)).scripts?.['test:integration:local'] || '').matchAll(/(?:-c|--config)[ =](\S+)/gu)].map(([, setup]) => setup));
+    return named.get(folder);
+  };
+  const integration = file => file.includes('.integration.') && setupsOf(packageOf(file)).length > 0;
+  for (const all of Map.groupBy(chosen, file => `${packageOf(file)} ${integration(file)}`).values()) {
+    const folder = packageOf(all[0]);
+    const whole = integration(all[0]);
+    const setups = whole ? setupsOf(folder) : [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
+    const runs = [];
+    for (let i = 0, size = whole ? INTEGRATION_AT_ONCE : TESTS_AT_ONCE; i < all.length; i += size) runs.push({ group: all.slice(i, i + size), setup: 0 });
+    for (const { group, setup } of runs) {
+      const leftOut = [];
       tell({ now: [folder] });
-      const { code, output, reports: [report], reason } = await launch(sha, folder, `sh -c ${quote(RUN_TESTS)} sh --config ${config} --maxWorkers=2 --passWithNoTests ${group.map(file => quote(posix.relative(folder, file))).join(' ')}`);
+      const { code, output, reports: [report], reason } = await launch(sha, folder, `sh -c ${quote(RUN_TESTS)} sh --config ${setups[setup]} --maxWorkers=2 --passWithNoTests ${group.map(file => quote(posix.relative(folder, file))).join(' ')}`, { minutes: whole ? 45 : 15 });
       const seen = new Set();
       const skipped = new Set();
       const failures = new Map();
@@ -363,7 +375,7 @@ export async function tests({ entry, sha, tell }) {
         for (const file of group) {
           const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
           if (!healthy) { leave([file], `no test failed, but the run did: ${reason}`, 'revision'); continue; }
-          if (!suite) { leave([file], 'the configuration leaves it out', 'change'); continue; }
+          if (!suite) { leftOut.push(file); continue; }
           const red = suite.assertionResults.filter(({ status }) => status === 'failed');
           for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
           if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'passed')) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
@@ -375,6 +387,8 @@ export async function tests({ entry, sha, tell }) {
           }
         }
       }
+      if (leftOut.length && setups[setup + 1]) runs.push({ group: leftOut, setup: setup + 1 });
+      leave(leftOut, 'the configuration leaves it out', 'change');
       const events = compare(entry, { failures, keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) && (!seen.has(failure.file) || skipped.has(key)) }, sha, 'tests', read);
       for (const file of seen) { ran.add(file); (entry.ran ??= {})[file] = sha; }
       tell({ events });
