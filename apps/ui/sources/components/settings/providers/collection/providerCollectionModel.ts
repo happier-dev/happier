@@ -236,7 +236,7 @@ function providerConnectionRouteQuery(options: Readonly<{
 export function providerConnectionDetailRoute(connectionId: string, options: Readonly<{
     machine?: MachineAdministrationTargetV1;
     connected?: boolean;
-}> = {}): string {
+}> = {}): `/(app)/settings/providers/${string}` {
     return `/(app)/settings/providers/${encodeURIComponent(connectionId)}${providerConnectionRouteQuery(options)}`;
 }
 
