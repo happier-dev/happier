@@ -827,8 +827,8 @@ describe('Second opinion canonical Action composition', () => {
     const result = await f.executor.execute('approval.request.decide', {
       artifactId: 'opinion-approval-1', decision: 'approve',
     }, context);
-    expect(result).toMatchObject({ ok: true, result: { execution: { ok: true, result: {
-      status: 'pending', stage: 'workflow', errorCode: 'daemon_fixture_unavailable' } } } });
+    expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'daemon_fixture_unavailable',
+      details: { status: 'pending', stage: 'workflow', discussion: { serverId: 'home' } } } } });
     expect(routed).toEqual(['workflow.run.start']);
     expect(f.workflowAdmissions).toEqual([]);
   });

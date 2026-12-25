@@ -1131,7 +1131,13 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                 artifactId: approval.data.artifactId, actionId, scope: options.scope, expectedInput: input,
                 ...(signal ? { signal } : {}), refreshAfterExecution: false,
                 onSucceeded: value => continuation.onSettled({ kind: 'succeeded', value }),
-                onFailed: (errorCode, failure) => continuation.onSettled(discussionClientFailure(errorCode, failure)),
+                onFailed: (errorCode, failure) => {
+                    // A second opinion that stopped returns its own answer, which the sheet reads as it does without an approval.
+                    const stopped = actionId === 'discussion.second_opinion.start'
+                        ? CLIENT_ACTION_OUTPUT_SCHEMAS[actionId].safeParse(failure?.details) : null;
+                    continuation.onSettled(stopped?.success ? { kind: 'succeeded', value: stopped.data as ClientActionResult<T> }
+                        : discussionClientFailure(errorCode, failure));
+                },
             }));
             return { kind: 'approval_request_created', artifactId: approval.data.artifactId, actionId: approval.data.actionId };
         }

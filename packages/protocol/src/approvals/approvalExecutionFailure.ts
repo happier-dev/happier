@@ -27,6 +27,7 @@ import {
   HomeGovernanceErrorV1Schema,
   projectAccountErasureDeploymentActionDetailsV1,
 } from '../home/governance/errors.js';
+import { DiscussionSecondOpinionStartResultV1Schema } from '../discussions/secondOpinionActions.js';
 import { TEAM_CREATE_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import {
@@ -499,6 +500,10 @@ function parseStrictApprovalFailure(input: Readonly<{
     return (admittedReceipt || args.success) && details.success && details.data.status !== 'ready'
       ? { ...input.failure, details: details.data } : null;
   }
+  if (input.request.actionId === 'discussion.second_opinion.start') {
+    const stopped = readSecondOpinionFailure(input.failure.details);
+    return stopped?.errorCode === input.failure.errorCode ? { ...input.failure, details: stopped.details } : null;
+  }
   if (input.request.actionId === 'settings.set') {
     if (input.failure.errorCode !== 'account_settings_invalid') return null;
     const schema = SettingsDeclarationActionInputSchemasV1['settings.set'];
@@ -642,6 +647,7 @@ export function describePluginChangeBusyFailure(pluginId: string): ActionExecute
  * This is a read projection, not a rewrite of the durable execution receipt.
  */
 function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 'execution'>): ActionExecuteFailure | null {
+  if (request.actionId === 'discussion.second_opinion.start') return readSecondOpinionFailure(request.execution?.result);
   if (request.actionId === 'projects.open') {
     const result = createStoredReadSchema(OpenProjectRefusalV1Schema).safeParse(request.execution?.result);
     return result.success ? projectOpenProjectRefusalV1(result.data) : null;
@@ -750,6 +756,16 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
       : result.kind === 'unavailable' && 'reason' in result && typeof result.reason === 'string'
         ? result.reason : null;
   return errorCode ? { ok: false, errorCode, error: errorCode, details: result } : null;
+}
+
+/** Nobody was asked: what was reviewed changed, or a step was refused. The answer itself says what was already shared. */
+function readSecondOpinionFailure(value: unknown): ActionExecuteFailure | null {
+  const result = createStoredReadSchema(DiscussionSecondOpinionStartResultV1Schema).safeParse(value);
+  if (!result.success || result.data.status !== 'preview_changed' && result.data.status !== 'pending') return null;
+  return result.data.status === 'pending'
+    ? { ok: false, errorCode: result.data.errorCode, error: result.data.errorCode, details: result.data }
+    : { ok: false, errorCode: 'preview_changed', details: result.data, effectAttempted: false,
+      error: 'Who can read this, or the reviewer, changed after the preview. Nobody was asked. Preview it again, then ask.' };
 }
 
 /** A JSON bag accepting failure-looking fields does not declare failure semantics. */

@@ -109,6 +109,34 @@ describe('settled approval effect evidence', () => {
     expect(buildActionExecuteResultFromRecordedApprovalExecution(settled.request)).toEqual(exec);
   });
 
+  it('names why an approved second opinion asked nobody and keeps what it already did', () => {
+    const actionId = 'discussion.second_opinion.start';
+    const source = { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: 'source' }, messageId: 'answer' } };
+    const discussion = { serverId: 'home', discussionId: 'discussion' };
+    const preview = { source, sourceContentReady: true, sourceAudienceAccountIds: ['owner'], discussionAudienceAccountIds: ['owner'],
+      missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true, reviewers: [] };
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId, summary: 'Ask', actionArgs: { intent: 'ask', title: 'Release',
+        question: 'Is this right?', source, reviewers: [{ selection: { kind: 'session', session: { serverId: 'home', sessionId: 'reviewer' } } }],
+        retry: { creationLocalId: 'create', quoteLocalId: 'quote', questionLocalId: 'ask' }, confirmedPreview: preview },
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'agent', caller: { kind: 'host' },
+        serverId: 'home', accountId: 'owner', actionId, requestId: 'ask' },
+      decision: { kind: 'approve', decidedAtMs: 2 } });
+    const settle = (result: unknown) => {
+      const { request: settled } = projectSettledApprovalExecution({ request, actionId, exec: { ok: true, result }, dispatchEffectAttempted: true, executedAtMs: 3 });
+      return { status: settled.status, recorded: buildActionExecuteResultFromRecordedApprovalExecution(ApprovalRequestV2Schema.parse(settled)) };
+    };
+    const changed = { status: 'preview_changed', preview, grantedAccountIds: [] };
+    expect(settle(changed)).toMatchObject({ status: 'failed',
+      recorded: { ok: false, errorCode: 'preview_changed', effectAttempted: false, details: changed } });
+    const stopped = { status: 'pending', stage: 'ask', errorCode: 'discussion_post_denied', grantedAccountIds: ['helper'], discussion };
+    expect(settle(stopped)).toMatchObject({ status: 'failed', recorded: { ok: false, errorCode: 'discussion_post_denied', details: stopped } });
+    expect(settle({ status: 'pending', stage: 'create', errorCode: 'outcome_unknown', grantedAccountIds: [] })).toMatchObject({
+      status: 'outcome_unknown', recorded: { ok: false, errorCode: 'outcome_unknown' } });
+    const asked = { status: 'asked', mode: 'ask', discussion, messageRef: { kind: 'discussion', discussion, messageId: 'message' }, grantedAccountIds: [] };
+    expect(settle(asked)).toEqual({ status: 'executed', recorded: { ok: true, result: asked } });
+  });
+
   it.each([
     { exec: { ok: true, result: { ok: false, error: 'source_unavailable', effectAttempted: false } }, status: 'failed', attempted: false },
     { exec: { ok: true, result: { ok: false, error: 'source_conflict' } }, status: 'failed', attempted: undefined },

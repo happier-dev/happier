@@ -33,6 +33,13 @@ it('says a review comment changed after the request, keeping its code', () => {
     expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: 'review_comment_conflict' });
 });
 
+it('says why an approved second opinion asked nobody', () => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'preview_changed', effectAttempted: false,
+        error: 'Who can read this, or the reviewer, changed after the preview. Nobody was asked. Preview it again, then ask.' });
+    expect(presentRecordedApprovalFailure(failure)).toEqual({
+        reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code: 'preview_changed' });
+});
+
 it('says cancelled approved work stopped before it finished, wherever its record is read', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
     const outcome = presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'));
