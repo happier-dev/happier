@@ -2,6 +2,7 @@ import { REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '..
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { ReviewCommentPublicationResultV1Schema } from '../reviews/comments/actions.js';
 
 export const PAID_AUTOMATIC_WORK_REQUIRES_PERSON = 'paid_automatic_work_requires_person';
 import {
@@ -15,6 +16,28 @@ export type WorkflowActionOutputRefusalV1 = Readonly<{
   failureCause?: ActionFailureCauseV1;
   message?: string;
 }>;
+
+/** Every code host's review publication returns this shared result; its own schema identifies it. */
+function readReviewPublicationRefusal(output: Readonly<Record<string, unknown>>): WorkflowActionOutputRefusalV1 | null {
+  if (output.kind !== 'settled') return null;
+  const publication = ReviewCommentPublicationResultV1Schema.safeParse(output.publication);
+  if (!publication.success) return null;
+  const { entries, verdict } = publication.data;
+  const outcomes = [...entries.map(entry => entry.outcome), ...('outcome' in verdict ? [verdict.outcome] : [])];
+  // A failure beside a complete publication is only a failed read afterwards.
+  if (outcomes.every(outcome => outcome.kind === 'published')) return null;
+  const failure = readRecord(output.failure);
+  const failed = outcomes.find(outcome => outcome.kind === 'failed');
+  const code = typeof failure.code === 'string' && failure.code ? failure.code : failed?.code ?? 'review_publication_unconfirmed';
+  const sentence = typeof failure.detail === 'string' && failure.detail ? failure.detail : failed?.message;
+  // The publication owner sends no part twice: a repeat confirms or only reads what may have arrived.
+  const present = outcomes.some(outcome => outcome.kind === 'published')
+    ? 'Part of this review is already published. Retry sends nothing twice.'
+    : outcomes.some(outcome => outcome.kind === 'uncertain')
+      ? 'Some of this review may already be published. Retry sends nothing twice.' : undefined;
+  const message = [sentence, present].filter(Boolean).join(' ');
+  return { code, ...(message ? { message } : {}) };
+}
 
 /**
  * A validated successful Action output that is its owner's definitive refusal.
@@ -47,6 +70,8 @@ export function readWorkflowActionOutputRefusalV1(
     && record.ok === false && record.code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON) {
     return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
   }
+  const publication = readReviewPublicationRefusal(record);
+  if (publication) return publication;
   if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || record.status !== 'rejected') return null;
   const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
     record.code,
