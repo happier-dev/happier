@@ -141,7 +141,8 @@ describe('connected-service configuration Action owner', () => {
             expect(spec.inputSchema.safeParse({ ...input, machineId: 'native-machine' }).success, operation).toBe(permitsMachine);
             expect(spec.inputHints?.fields.some(field => field.path === 'machineId' && field.required), operation).toBe(false);
             expect(spec.approval.result, operation).toBe('required');
-            const requiresApproval = operation !== 'read' && operation !== 'pending.list';
+            // Looking whether the person has finished belongs to the yes that started the sign-in.
+            const requiresApproval = operation !== 'read' && operation !== 'pending.list' && operation !== 'pollDevice';
             expect(isApprovalRequiredByActionsSettings(id, settings, { surface: 'agent', authority: 'account_automation' }), operation).toBe(requiresApproval);
             const explicitPolicy = setActionApprovalOverride({ settings, actionId: id, surface: 'agent', approvalRequired: !requiresApproval });
             expect(isApprovalRequiredByActionsSettings(id, explicitPolicy, { surface: 'agent', authority: 'account_automation' }), operation).toBe(!requiresApproval);

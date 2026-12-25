@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { isActionAllowedByProfileDefaultV1 } from './actionReadOnlyProfile.js';
 import { ACTION_IDS } from './actionIds.js';
 import type { ActionId } from './actionIds.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
@@ -17,7 +18,7 @@ import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from './operations/actionIdsV1.j
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from './decisionAuthority.js';
 import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { prepareCanvasDiscussionMutationV1 } from '../artifacts/artifactCollaborationActionsV1.js';
-import { ApprovalProfileV1Schema } from './approvalProfiles.js';
+import { ApprovalProfileV1Schema, getBuiltInApprovalProfileV1, READ_ONLY_APPROVAL_PROFILE_ID, resolveApprovalProfileActionDefaultV1 } from './approvalProfiles.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 import { FILESYSTEM_ACTION_IDS } from './filesystemActionFamily.js';
 import { NOTIFICATION_CONFIGURATION_ACTION_IDS } from './notificationConfigurationActionIds.js';
@@ -227,6 +228,17 @@ it.each([
     const ask = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
     expect(resolveActionApprovalRouting({ ...args, settings: ask }).required).toBe(true);
   }
+});
+
+it('asks once for an Agent\'s device sign-in: at its start, not at each look whether the person has finished', () => {
+  const context = { surface: 'agent', authority: 'account_automation' } as const;
+  const asks = (actionId: 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.pollDevice') =>
+    resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS, context }).required;
+  expect(asks('connectedServices.authentication.beginConnect')).toBe(true);
+  expect(asks('connectedServices.authentication.pollDevice')).toBe(false);
+  // Not asking is no read: a Read only profile still refuses the look, because it finishes a connection.
+  const readOnly = resolveApprovalProfileActionDefaultV1(getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID)!);
+  expect(isActionAllowedByProfileDefaultV1(readOnly, 'connectedServices.authentication.pollDevice')).toBe(false);
 });
 
 it('keeps incumbent generic tasks and ordinary Session launches direct on the Agent surface', () => {
@@ -1399,7 +1411,6 @@ describe('isApprovalRequiredByActionsSettings', () => {
     'connectedServices.authentication.continueConnect',
     'connectedServices.authentication.submitManual',
     'connectedServices.authentication.completeOAuth',
-    'connectedServices.authentication.pollDevice',
     'connectedServices.authentication.resumeDevice',
     'connectedServices.authentication.reconcile',
     'connectedServices.authentication.cancel',
