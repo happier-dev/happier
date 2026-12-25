@@ -73,11 +73,12 @@ async function requestAuthReportExactFailure(response, destination, lease, signa
       const resetSeconds = body.error.resets_at;
       const resetAtMs = typeof resetSeconds === "number" && Number.isSafeInteger(resetSeconds) && resetSeconds >= 0
         ? resetSeconds * 1000 : null;
+      const activeLimit = response.headers.get(codexSubscriptionLimit.activeLimitHeader)?.trim().toLowerCase() || codexSubscriptionLimit.accountLimit;
       quota = { ...evidence,
         limitCategory: codexSubscriptionLimit.category,
         providerCode: codexSubscriptionLimit.providerCode,
         quotaScope: codexSubscriptionLimit.workspaceLimits.includes(response.headers.get(codexSubscriptionLimit.scopeHeader))
-          ? "workspace" : "unknown",
+          ? "workspace" : activeLimit === codexSubscriptionLimit.accountLimit ? "account" : "unknown",
         ...(Number.isSafeInteger(resetAtMs) ? { resetAtMs } : {}),
       };
     }

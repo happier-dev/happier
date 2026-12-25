@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -242,6 +243,11 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 		failure := normalizedHTTPFailure("quota", response)
 		failure.Evidence.ProviderCode = refusal.code
 		failure.Evidence.ResetAtMS = refusal.resetAtMS
+		if spent := readSpentSubscription(t.entry.Provider, response.Header, refusal); spent.owner != "" {
+			failure.Evidence.LimitCategory = "usage_limit"
+			failure.Evidence.QuotaScope = spent.owner
+			failure.Evidence.ResetAtMS = spent.resetAtMS
+		}
 		_, _ = t.broker.ReportQuotaFailure(request.Context(), ConnectedAccountQuotaFailureRequest{
 			CredentialContext: lease.CredentialContext,
 			NormalizedFailure: failure,
@@ -318,6 +324,53 @@ type providerLimitRefusal struct {
 	code      string
 	scope     string
 	resetAtMS *int64
+	// resetsAt is the error's own reset in seconds.
+	resetsAt any
+}
+
+type spentSubscription struct {
+	owner     string
+	resetAtMS *int64
+}
+
+// readSpentSubscription tells whose allowance a 429 of a subscription says is used up; "" for a throttle.
+// Codex without a named limit means the account's own plan; a limit of one model asks for another model.
+// The rule for Agents that sign requests themselves is in plugin-sdk connected-accounts/requestAuth.ts.
+func readSpentSubscription(provider Provider, header http.Header, refusal providerLimitRefusal) spentSubscription {
+	switch provider {
+	case ProviderCodex:
+		if refusal.code != "usage_limit_reached" {
+			return spentSubscription{}
+		}
+		resetAtMS := epochSecondsToMS(refusal.resetsAt)
+		if strings.HasPrefix(header.Get("X-Codex-Rate-Limit-Reached-Type"), "workspace_") {
+			return spentSubscription{owner: "workspace", resetAtMS: resetAtMS}
+		}
+		if limit := strings.TrimSpace(header.Get("X-Codex-Active-Limit")); limit == "" || strings.EqualFold(limit, "codex") {
+			return spentSubscription{owner: "account", resetAtMS: resetAtMS}
+		}
+	case ProviderClaude:
+		if header.Get("Anthropic-Ratelimit-Unified-Status") == "rejected" {
+			return spentSubscription{owner: "account",
+				resetAtMS: epochSecondsToMS(json.Number(header.Get("Anthropic-Ratelimit-Unified-Reset")))}
+		}
+	}
+	return spentSubscription{}
+}
+
+func epochSecondsToMS(value any) *int64 {
+	var seconds int64
+	switch number := value.(type) {
+	case float64:
+		seconds = int64(number)
+	case json.Number:
+		seconds, _ = number.Int64()
+	}
+	if seconds <= 0 || seconds > math.MaxInt64/1000 {
+		return nil
+	}
+	milliseconds := seconds * 1000
+	return &milliseconds
 }
 
 // readProviderLimitRefusal reads which limit a refused request names and leaves
@@ -342,6 +395,7 @@ func readProviderLimitRefusal(response *http.Response) (providerLimitRefusal, er
 		Error struct {
 			Code     any `json:"code"`
 			Type     any `json:"type"`
+			ResetsAt any `json:"resets_at"`
 			Metadata struct {
 				LimitSource string `json:"limit_source"`
 				Reason      string `json:"reason"`
@@ -370,6 +424,7 @@ func readProviderLimitRefusal(response *http.Response) (providerLimitRefusal, er
 		refusal.code = code
 	}
 	refusal.scope = failure.Metadata.Scope
+	refusal.resetsAt = failure.ResetsAt
 	if resetAt, errParse := time.Parse(time.RFC3339, failure.Metadata.ResetsAt); errParse == nil && resetAt.UnixMilli() >= 0 {
 		resetAtMS := resetAt.UnixMilli()
 		refusal.resetAtMS = &resetAtMS

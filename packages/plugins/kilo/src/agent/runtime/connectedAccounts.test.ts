@@ -143,7 +143,10 @@ describe('registered Kilo subscription startup', () => {
     } finally { await activation.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 
-  it.each(['session', 'run'] as const)('uses request-time auth and replays a scoped limit on the Kilo %s', async scope => {
+  it.each([
+    ['session', 'workspace', 'workspace_member_usage_limit_reached'],
+    ['run', 'account', undefined],
+  ] as const)('uses request-time auth and replays a used-up limit on the Kilo %s (%s)', async (scope, quotaScope, reachedType) => {
     const root = await mkdtemp(join(tmpdir(), 'kilo-account-wire-'));
     const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     let lookups = 0;
@@ -158,7 +161,7 @@ describe('registered Kilo subscription startup', () => {
         if (req.url === CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH) {
           // Model the daemon boundary. The host policy alone selects the replacement.
           const evidence = report.normalizedFailure.evidence;
-          switchedToBackup = evidence.limitCategory === 'usage_limit' && evidence.quotaScope === 'workspace';
+          switchedToBackup = evidence.limitCategory === 'usage_limit' && evidence.quotaScope === quotaScope;
         }
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true, value: { status: req.url === CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH
@@ -204,11 +207,10 @@ describe('registered Kilo subscription startup', () => {
       const loader = await hooks.auth.loader(async () => JSON.parse(options!.transport.kind === 'stdio' ? options!.transport.env!.KILO_AUTH_CONTENT! : '{}').openai);
       const nativeFetch = globalThis.fetch;
       let upstreamStatus = 200;
-      let upstreamError: { body: unknown; reachedType?: string } | undefined;
+      let upstreamError: { body: unknown; headers?: Record<string, string> } | undefined;
       const upstream = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
         if (new Headers(init?.headers).get('authorization') !== 'Bearer backup-access') {
-          return upstreamError ? Response.json(upstreamError.body, { status: upstreamStatus, headers: upstreamError.reachedType
-            ? { 'x-codex-rate-limit-reached-type': upstreamError.reachedType } : undefined }) : new Response(null, { status: upstreamStatus });
+          return upstreamError ? Response.json(upstreamError.body, { status: upstreamStatus, headers: upstreamError.headers }) : new Response(null, { status: upstreamStatus });
         }
         return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
       });
@@ -235,7 +237,8 @@ describe('registered Kilo subscription startup', () => {
       ]);
 
       const quota = { error: { type: 'usage_limit_reached', plan_type: 'pro', resets_at: 1_798_033_200 } };
-      upstreamError = { body: quota };
+      // A limit of one model asks for another model, not for another account.
+      upstreamError = { body: quota, headers: { 'x-codex-active-limit': 'codex_one_model' } };
       const unscoped = await loader.fetch('https://api.openai.com/v1/responses', { body: '{}' });
       expect(unscoped.status).toBe(429);
       expect(await unscoped.json()).toEqual(quota);
@@ -244,10 +247,10 @@ describe('registered Kilo subscription startup', () => {
         httpStatus: 429, providerCode: 'usage_limit_reached', limitCategory: 'usage_limit', quotaScope: 'unknown', resetAtMs: 1_798_033_200_000,
       } } });
 
-      upstreamError = { body: quota, reachedType: 'workspace_member_usage_limit_reached' };
+      upstreamError = { body: quota, headers: reachedType ? { 'x-codex-rate-limit-reached-type': reachedType } : {} };
       expect((await loader.fetch('https://api.openai.com/v1/responses', { body: '{}' })).status).toBe(200);
       expect(authFailures.at(-1)).toMatchObject({ credentialContext, normalizedFailure: { class: 'quota', evidence: {
-        httpStatus: 429, providerCode: 'usage_limit_reached', limitCategory: 'usage_limit', quotaScope: 'workspace', resetAtMs: 1_798_033_200_000,
+        httpStatus: 429, providerCode: 'usage_limit_reached', limitCategory: 'usage_limit', quotaScope, resetAtMs: 1_798_033_200_000,
       } } });
       expect(upstream.mock.calls.slice(6).map(([, init]) => new Headers(init?.headers).get('authorization')))
         .toEqual(['Bearer access-7', 'Bearer backup-access']);

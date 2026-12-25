@@ -23,12 +23,15 @@ export type ProviderLimitEvidenceClassification = Readonly<{
 }>;
 
 // The first-party Codex HTTP response (rust-v0.162.1 api_bridge.rs and rate_limits.rs).
-// The usage code alone does not establish who owns the limit.
+// The refusal names a limit of one model in the active-limit header, and Codex then asks for another model.
+// Without one, or with `codex`, the limit is the account's own plan unless the workspace set it.
 export const CODEX_SUBSCRIPTION_HTTP_LIMIT_EVIDENCE = {
   destination: 'https://chatgpt.com/backend-api/codex/responses',
   category: 'usage_limit',
   providerCode: 'usage_limit_reached',
   scopeHeader: 'x-codex-rate-limit-reached-type',
+  activeLimitHeader: 'x-codex-active-limit',
+  accountLimit: 'codex',
   workspaceLimits: [
     'workspace_owner_credits_depleted',
     'workspace_member_credits_depleted',

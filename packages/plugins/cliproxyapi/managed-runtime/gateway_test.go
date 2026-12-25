@@ -628,6 +628,83 @@ func TestLeaseTransportReportsTheLimitARefusalNames(t *testing.T) {
 	}
 }
 
+// A Codex or Claude subscription says in headers whose allowance is spent. The daemon moves a pool on only
+// for a limit that belongs to the account (codex-rs codex-api/src/api_bridge.rs and rate_limits.rs;
+// Claude Code 2.1.353).
+func TestLeaseTransportReportsWhoseSubscriptionIsUsedUp(t *testing.T) {
+	t.Parallel()
+
+	resetAt := int64(1_798_033_200_000)
+	codexLimit := `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1798033200}}`
+	claudeLimit := `{"type":"error","error":{"type":"rate_limit_error","message":"Refused."}}`
+	for _, testCase := range []struct {
+		name         string
+		entry        AuthEntry
+		header       map[string]string
+		body         string
+		wantCategory string
+		wantScope    string
+		wantResetAt  *int64
+	}{
+		{name: "Codex plan", entry: testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream"), body: codexLimit,
+			wantCategory: "usage_limit", wantScope: "account", wantResetAt: &resetAt},
+		{name: "Codex plan, named", entry: testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream"), body: codexLimit,
+			header:       map[string]string{"X-Codex-Active-Limit": "codex", "X-Codex-Rate-Limit-Reached-Type": "rate_limit_reached"},
+			wantCategory: "usage_limit", wantScope: "account", wantResetAt: &resetAt},
+		{name: "Codex workspace", entry: testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream"), body: codexLimit,
+			header:       map[string]string{"X-Codex-Rate-Limit-Reached-Type": "workspace_member_usage_limit_reached"},
+			wantCategory: "usage_limit", wantScope: "workspace", wantResetAt: &resetAt},
+		{name: "Codex limit of one model", entry: testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream"), body: codexLimit,
+			header:       map[string]string{"X-Codex-Active-Limit": "codex_one_model"},
+			wantCategory: "rate_limit", wantScope: "unknown"},
+		{name: "Codex throttle", entry: testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream"),
+			body: `{"error":{"type":"rate_limit_exceeded"}}`, wantCategory: "rate_limit", wantScope: "unknown"},
+		{name: "Claude subscription", entry: testLeaseAuthEntry("claude", ProviderClaude, "anthropic-upstream"), body: claudeLimit,
+			header:       map[string]string{"Anthropic-Ratelimit-Unified-Status": "rejected", "Anthropic-Ratelimit-Unified-Reset": "1798033200"},
+			wantCategory: "usage_limit", wantScope: "account", wantResetAt: &resetAt},
+		{name: "Claude throttle", entry: testLeaseAuthEntry("claude", ProviderClaude, "anthropic-upstream"), body: claudeLimit,
+			header:       map[string]string{"Anthropic-Ratelimit-Unified-Status": "allowed"},
+			wantCategory: "rate_limit", wantScope: "unknown"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("member-a", nil)}}
+			upstream := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				header := make(http.Header)
+				for name, value := range testCase.header {
+					header.Set(name, value)
+				}
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: header,
+					Body: io.NopCloser(strings.NewReader(testCase.body)), Request: request}, nil
+			})
+			provider, err := newLeaseRoundTripperProvider([]AuthEntry{testCase.entry}, broker, upstream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "https://upstream.invalid/v1/responses", strings.NewReader("{}"))
+			response, err := provider.RoundTripperFor(&coreauth.Auth{ID: testCase.entry.ID, Provider: string(testCase.entry.Provider)}).RoundTrip(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err != nil || response.StatusCode != http.StatusTooManyRequests || string(body) != testCase.body {
+				t.Fatalf("client saw %d %q (%v), want the vendor's words", response.StatusCode, body, err)
+			}
+			if len(broker.quotaFailures) != 1 {
+				t.Fatalf("reports = %d, want 1", len(broker.quotaFailures))
+			}
+			evidence := broker.quotaFailures[0].NormalizedFailure.Evidence
+			if evidence.LimitCategory != testCase.wantCategory || evidence.QuotaScope != testCase.wantScope {
+				t.Fatalf("evidence = %+v, want %q of %q", evidence, testCase.wantCategory, testCase.wantScope)
+			}
+			if (evidence.ResetAtMS == nil) != (testCase.wantResetAt == nil) ||
+				(evidence.ResetAtMS != nil && *evidence.ResetAtMS != *testCase.wantResetAt) {
+				t.Fatalf("resetAtMs = %v, want %v", evidence.ResetAtMS, testCase.wantResetAt)
+			}
+		})
+	}
+}
+
 func TestLeaseTransportNeverRetriesQuotaOrUnsafeAuthBody(t *testing.T) {
 	t.Parallel()
 
