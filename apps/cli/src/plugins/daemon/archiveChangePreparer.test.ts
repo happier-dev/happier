@@ -945,21 +945,20 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     await mkdir(unboundRuntime);
     const entrypoint = join(unboundRuntime, 'index.mjs');
     await writeFile(entrypoint, 'export {};');
-    const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
-        happyHomeDir,
-        runtimeLifecycle: {
-          prepare: async () => {
-            resolveAuthoritativePackagedRuntimeCustody({
-              moduleUrl: pathToFileURL(entrypoint).href,
-              argv: [process.execPath, entrypoint],
-              processEnv: { HAPPIER_HOME_DIR: happyHomeDir },
-            });
-            return { abort: async () => undefined, adopt: async () => undefined };
-          },
+    const prepareArchiveChange = createDaemonArchivePluginChangePreparer({
+      happyHomeDir,
+      runtimeLifecycle: {
+        prepare: async () => {
+          resolveAuthoritativePackagedRuntimeCustody({
+            moduleUrl: pathToFileURL(entrypoint).href,
+            argv: [process.execPath, entrypoint],
+            processEnv: { HAPPIER_HOME_DIR: happyHomeDir },
+          });
+          return { abort: async () => undefined, adopt: async () => undefined };
         },
-      }),
+      },
     });
+    const service = createDaemonPluginChangeService({ prepare: request => prepareArchiveChange(request) });
     const review = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
     if (review.kind !== 'reviewRequired') throw new Error('Expected archive installation review');
 

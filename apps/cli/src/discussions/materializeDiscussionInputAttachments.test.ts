@@ -27,7 +27,7 @@ it('names a file its author removed instead of reporting it unavailable', async 
   await expect(materializeDiscussionInputAttachments({ serverId: 'home', discussion,
     addressing: { discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: 'session-1' },
     signal: new AbortController().signal,
-    target: { sessionId: 'session-1', messageLocalId: 'question', rpc: async () => ({ success: false }),
+    target: { sessionId: 'session-1', messageLocalId: 'question', rpc: { invokeLocal: async () => ({ success: false }) },
       resolveSessionAttachment: () => null },
   })).rejects.toThrow('discussion_attachment_removed');
 });

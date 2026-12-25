@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createBackupVerifyWorkflowV1, createRestoreDrillWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowDefinitionV1Schema, type WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows';
 import { DeploymentBackupVerifyInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DatabaseReadStatementInputV1Schema } from '@happier-dev/plugin-sdk/database';
@@ -58,7 +59,7 @@ describe('saved backup Workflow semantic operands (R6)', () => {
                 targetLinkId: 'drill-link', deploymentId: 'retained-drill-deployment', expectedRevision: 7 },
             restoreSource: { kind: 'repository', snapshotId: 'snapshot' },
             restoreDestination: { kind: 'database', service: 'postgres', database: 'recovered' },
-            dataCheck: { target, statement },
+            dataCheck: StrictJsonValueSchema.parse({ target, statement }),
         });
         expect(DatabaseReadStatementInputV1Schema.parse(operand.dataCheck)).toEqual(expected);
         expect(branch?.blocks.some(block => block.id === 'checkData')).toBe(false);

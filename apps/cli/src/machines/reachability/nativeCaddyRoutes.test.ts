@@ -87,7 +87,7 @@ function caddyBoundary() {
 /** Path and redirect variations apply only to a native target; provider targets carry neither. */
 function nativeTarget(domain: CaddyDomainRouteInput['domain']) {
     const target = domain.target;
-    if (target.kind === 'provider') throw new Error('Expected a native route target');
+    if (target.kind === 'provider' || target.kind === 'telemetry') throw new Error('Expected a native route target');
     return target;
 }
 

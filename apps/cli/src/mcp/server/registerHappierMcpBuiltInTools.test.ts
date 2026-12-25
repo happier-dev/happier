@@ -627,10 +627,10 @@ describe('registerHappierMcpBuiltInTools', () => {
       }>> = [];
 
       registerHappierMcpBuiltInTools({
-        registerTool: (name, meta) => registrations.push({
+        registerTool: (name, meta) => { registrations.push({
           name,
           meta: meta as { inputSchema?: z.ZodType; outputSchema?: z.ZodType },
-        }),
+        }); },
       }, {
         sessionId: '',
         surface: 'mcp',
@@ -680,10 +680,10 @@ describe('registerHappierMcpBuiltInTools', () => {
     const executeActionByToolName = vi.fn(async () => ({ ok: true as const, result: { status: 'updated' } }));
 
     registerHappierMcpBuiltInTools({
-      registerTool: (name, meta, handler) => registered.set(name, {
+      registerTool: (name, meta, handler) => { registered.set(name, {
         meta: meta as { inputSchema?: z.ZodType },
         handler,
-      }),
+      }); },
     }, {
       sessionId: 'sess-1',
       surface: 'mcp',
@@ -717,7 +717,7 @@ describe('registerHappierMcpBuiltInTools', () => {
     const registrations = new Map<string, Record<string, unknown>>();
 
     registerHappierMcpBuiltInTools({
-      registerTool: (name, meta) => registrations.set(name, meta as Record<string, unknown>),
+      registerTool: (name, meta) => { registrations.set(name, meta as Record<string, unknown>); },
     }, {
       sessionId: 'sess-1',
       surface: 'agent', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {"execution.run.list": { toolExposureModes: { agent: 'direct' } },"execution.run.get": { toolExposureModes: { agent: 'direct' } },"execution.run.wait": { toolExposureModes: { agent: 'direct' } }} }),

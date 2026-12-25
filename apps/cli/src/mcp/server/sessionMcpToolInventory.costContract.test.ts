@@ -40,7 +40,7 @@ describe('sessionMcpToolInventory lease projection cost contract', () => {
             happierToolsEnabled: true,
             pluginRuntimeRegistryLease: lease as never,
             actionSettingsProvider: {
-                getActionsSettings: () => ({ v: 2, actions: {} }),
+                getActionsSettings: () => ({ v: 1, actions: {} }),
             },
             client: {
                 getMetadataSnapshot: () => ({}),

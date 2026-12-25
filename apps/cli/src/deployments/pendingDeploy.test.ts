@@ -249,7 +249,7 @@ describe('waitForPlatformDeploymentReceiptForHost unattended observation', () =>
                         ok: false,
                         errorCode: 'provider_request_failed',
                         error: 'rate_limited',
-                        failureCause: { httpStatus: 429 },
+                        failureCause: { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: 'provider_request_failed', httpStatus: 429 },
                         details: { resetAtMs: Date.now() + 3500 },
                     };
                 }

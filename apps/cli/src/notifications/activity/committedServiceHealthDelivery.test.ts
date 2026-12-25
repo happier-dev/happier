@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -482,7 +483,7 @@ describe('committed service health receiver admission', () => {
         });
         vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry').mockImplementation(() =>
           createEphemeralPluginRuntimeRegistryLease({ ...emptyRuntime, pluginNotifications }));
-        const channels = [{ channelId: `${pluginId}/alerts`, destination: healthChannel.destination }];
+        const channels = [{ channelId: `${pluginId}/alerts`, destination: StrictJsonValueSchema.parse(healthChannel.destination) }];
         // Save a distinct check after the shared push control has recovered.
         const watched = { ...subject, serviceId: 'instance/main', composeService: 'main' };
         const commit = (phase: 'open' | 'recovered', title: string) => runWithServerHttpBaseUrl(baseUrl, () => store.writeNotice({

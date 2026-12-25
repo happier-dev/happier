@@ -565,7 +565,7 @@ describe('Machine setup current-copy plan entry', () => {
     } });
     const context = { surface: 'rpc' as const, externalActionExecutionAuthorization: authorization };
     const input = { homeId: 'home', machineId: 'guest' };
-    expect(await plan({ input: { ...input, sources: createEmptyMachineSetupDesiredV1().sources }, context }))
+    expect(await plan({ input: { ...input, sources: [{ kind: 'direct', setup: {} }] }, context }))
       .toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
     // Each request captures the target-owned saved copy once; a rejected proposal
     // still cannot resolve or execute new setup without effects prerequisites.

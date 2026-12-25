@@ -512,7 +512,7 @@ it('refuses mutated deployments.deploy and machines.agents.install appChildren b
     const composeHost: MachineSetupAppPreparationHost = {
         installationId: 'inst-receiver-1',
         readArtifact: async () => { readArtifactCalls += 1; return null; },
-        deploymentAction: async () => { deploymentActionCalls += 1; return null; },
+        deploymentAction: async () => { deploymentActionCalls += 1; throw new Error('Unexpected deployment Action'); },
     };
     await expect(prepareMachineSetupApps({
         ...composeInput,

@@ -299,12 +299,12 @@ export async function createReconcileAuthorityHarness(options: HarnessOptions = 
     const createClient = (onReportPost?: (path: string) => unknown): ManagedMachineControllerClient => ({
         assertConnection() {},
         setHomeOperationRetry() {},
-        correlation: (row: typeof baseMachine) => ({
-            homeId: row.homeId,
+        correlation: row => ({
+            homeId: baseMachine.homeId,
             managedId: row.id,
             requestId: 'acquire-request-1',
             expectedIntentRevision: row.intentRevision,
-            controller: row.controller!,
+            controller: baseMachine.controller!,
         }),
         projectEnrollmentCorrelation: (row: typeof baseMachine) => ({
             homeId: row.homeId,

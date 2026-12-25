@@ -162,7 +162,7 @@ describe('accepted Workflow Action approval replay', () => {
     const isCurrent = createWorkflowAcceptedAuthorizationCurrentness({ accountId: 'owner',
       // This is the Account token inventory transport boundary. The real
       // evaluator must still refuse this credential for a new admission.
-      listAccountApiTokens: async () => ({ tokens: [{ tokenId: 'expired-pat', label: 'Original',
+      listAccountApiTokens: async () => ({ tokens: [{ tokenId: 'expired-pat', label: { content: { t: 'plain', v: 'Original' }, recipientEnvelope: null },
         displayPrefix: 'hap_v1_test', expiresAt: '2000-01-01T00:00:00.000Z', createdAt: '1999-01-01T00:00:00.000Z',
         lastUsedAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
         parentTokenId: null, activeChildCount: 0, embedConfig: null, grant: API_TOKEN_FULL_GRANT_V1 }] }),

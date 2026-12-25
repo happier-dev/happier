@@ -3,6 +3,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { accountSettingsParse, FeaturesResponseSchema, type McpServerCatalogEntryV1 } from '@happier-dev/protocol';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -113,7 +114,7 @@ export async function openCodeModeMcpFixture(input: Readonly<{
     getActiveTurnAdmissionWitness,
     getServerBinding: () => ({ serverId: 'code-mode-home', serverUrl }),
     getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }),
-    getMetadataSnapshot: () => ({ path: process.cwd(), host: 'fixture-host', machineId: 'fixture-machine' }),
+    getMetadataSnapshot: () => createTestMetadata({ path: process.cwd(), host: 'fixture-host', machineId: 'fixture-machine' }),
     rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'code-mode-session', encryptionMode: 'plain' }),
     updateMetadata: () => undefined,
     ...input.session,

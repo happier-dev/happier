@@ -344,7 +344,7 @@ describe('MCP registry update tracker', () => {
       expect(listed).toBeDefined();
       fixture.replace({ ...fixture.catalog(), servers: fixture.catalog().servers.map(entry => entry.id === 'registered'
         && entry.origin?.kind === 'registry' ? { ...entry, origin: { ...entry.origin,
-          provenance: { ...entry.origin.provenance, ref: { kind: 'version', version: 'v2' } } } } : entry) });
+          provenance: { ...entry.origin.provenance, ref: { kind: 'version' as const, version: 'v2' } } } } : entry) });
       await fixture.tracker.record([{ key: 'registered', provenance: listed!.provenance,
         upstream: { state: 'update_available', latest: { kind: 'version', version: 'v2' } } }]);
       expect(fixture.writes()).toBe(0);

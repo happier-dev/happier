@@ -210,7 +210,7 @@ describe('W10-A CLI workflow startup & session transport cost contracts', () => 
             spawnNonce: `workflow:par:${idx}`,
             sessionCreationTag: deriveWorkflowSessionCreationTag('server-1', 'run-parallel-1', `workflow:par:${idx}`),
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
             machineAdmissionTransport,
           },
         }, {

@@ -161,7 +161,7 @@ describe("W76 Plugin availability account executable publication concurrency cos
       const brokenRoot = join(root, "org.example.broken");
       await mkdir(brokenRoot, { recursive: true });
 
-      const digest = "b".repeat(64);
+      const digest = `sha256:${"b".repeat(64)}` as const;
       probe.readsOverride = new Map([
         "org.example.one",
         "org.example.two",

@@ -86,7 +86,7 @@ describe('createTmuxTerminalHostAdapter', () => {
   });
   it('preserves classified OS spawnFailure errno on the TerminalHostCreationError cause', async () => {
     const utility = createUtility({
-      spawnInTmux: vi.fn(async () => ({
+      spawnInTmux: vi.fn(async (): Promise<TmuxSpawnResult> => ({
         success: false,
         creationDisposition: 'not_created' as const,
         spawnFailure: { reason: 'other' as const, errno: 'EACCES', nativeErrno: -13 },

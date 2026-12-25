@@ -27,7 +27,7 @@ it('plans emulation package-first, leaves unresolved apt candidates for Apply an
   // Admission above uses the real host; native observations below model Linux.
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   Object.defineProperty(process, 'platform', { value: 'linux' });
-  onTestFinished(() => Object.defineProperty(process, 'platform', platform));
+  onTestFinished(() => { Object.defineProperty(process, 'platform', platform); });
   let packageAvailable = true;
   const calls: string[] = [];
   vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof fs.readFile>) => {

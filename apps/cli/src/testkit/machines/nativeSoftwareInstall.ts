@@ -409,7 +409,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   const activateNativePlatform = () => Object.defineProperty(process, 'platform', {
     value: manager === 'apt' ? 'linux' : 'darwin',
   });
-  onTestFinished(() => Object.defineProperty(process, 'platform', platform));
+  onTestFinished(() => { Object.defineProperty(process, 'platform', platform); });
   const connectedServiceRegistry = new ConnectedServiceRuntimeRegistry();
   const startInstalledRuntime = async () => {
     if (!nativeConfirmed || startup) throw new Error('Native startup must be installed once');

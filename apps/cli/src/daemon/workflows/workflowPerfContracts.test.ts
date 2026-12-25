@@ -470,9 +470,8 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       machineId,
       storage: wrappedStorage,
       resolveAccountEncryption: async () => ({
+        kind: 'available',
         witness: encryption.witness,
-        dataEncryptionKey: null,
-        contentKeyPair: null,
       }),
       reconcileInvocation: async () => ({ kind: 'stopped', code: 'cancelled' }),
     });
@@ -728,7 +727,7 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
         effects: {
           resolveTargetAvailability: async () => true,
           readActionContract: async id => id === qualifiedId
-            ? { inputSchema: definitionSpec.inputSchema, outputSchema: definitionSpec.outputSchema, secretInputPaths: ['token'] }
+            ? { inputSchema: StrictJsonValueSchema.parse(definitionSpec.inputSchema), outputSchema: StrictJsonValueSchema.parse(definitionSpec.outputSchema), secretInputPaths: ['token'] }
             : null,
         },
       });
@@ -1002,7 +1001,7 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       effects: {
         resolveTargetAvailability: async () => true,
         readActionContract: async id => id === qualifiedId
-          ? { inputSchema: definitionSpec.inputSchema, outputSchema: definitionSpec.outputSchema, secretInputPaths: [] }
+          ? { inputSchema: StrictJsonValueSchema.parse(definitionSpec.inputSchema), outputSchema: StrictJsonValueSchema.parse(definitionSpec.outputSchema), secretInputPaths: [] }
           : null,
       },
     });

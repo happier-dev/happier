@@ -11,6 +11,7 @@ import {
   ActionIdSchema, getActionSpec, type ActionExecutorContext,
 } from '@happier-dev/protocol';
 import { prepareWorkflowApprovedOperationSnapshot } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -61,8 +62,9 @@ async function retainedSetup(state: 'failed' | 'cancelled' | 'succeeded' | 'runn
       readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
   if (!accepted.ok) throw new Error(accepted.error.code);
   const snapshot = await prepareWorkflowApprovedOperationSnapshot({ snapshot: accepted.snapshot,
-    parent: { actionId: 'machines.setup.apply', input },
-    steps: [{ actionId: 'machines.setup.apply', input: { homeId: input.homeId, machineId, targets: input.targets } }], context });
+    parent: { actionId: 'machines.setup.apply',
+      input: Object.fromEntries(Object.entries(input).map(([key, value]) => [key, StrictJsonValueSchema.parse(value)])) },
+    steps: [{ actionId: 'machines.setup.apply', input: { homeId: input.homeId, machineId, targets: StrictJsonValueSchema.parse(input.targets) } }], context });
   const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' },
     invocationPageSize: 1, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: snapshot })) });

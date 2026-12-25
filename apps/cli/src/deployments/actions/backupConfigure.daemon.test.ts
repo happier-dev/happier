@@ -465,7 +465,9 @@ it('keeps exact per-purpose Artifact GETs for signed-purpose backup defaults pre
             accountId: 'owner',
             serverId: f.serverId,
             accountEncryptionMode: 'plain' as const,
+            projectAccountRowCipher: { open: () => { throw new Error('The preview must not open Project rows'); } },
             isCurrent: async () => true,
+            readArtifact: async () => { throw new Error('The preview must read through its signed requester requests'); },
         },
         requesterHttpProjection: {
             accountId: 'owner',

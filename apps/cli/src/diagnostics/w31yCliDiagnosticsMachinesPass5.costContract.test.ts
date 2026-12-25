@@ -128,11 +128,11 @@ describe('W31-Y CLI diagnostics & managed machines bounded concurrency cost cont
     try {
       const extraAttachments = Array.from({ length: 10 }, (_, idx) => ({
         path: `/tmp/att-${idx}.log`,
-        sourceKind: 'cli',
+        sourceKind: 'attachment' as const,
       }));
       const result = await collectBugReportDiagnosticsArtifacts({
         includeDiagnostics: true,
-        acceptedKinds: ['cli', 'daemon', 'server'],
+        acceptedKinds: ['cli', 'daemon', 'server', 'attachment'],
         maxArtifactBytes: 64_000,
         serverUrl: 'https://api.happier.dev',
         activeServerId: 'cloud',

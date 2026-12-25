@@ -66,7 +66,7 @@ describe('Lane 10 Action feature availability', () => {
       actionsSettingsV1: { v: 1, actions: { 'session.message.send': { enabled: false } } },
     });
     const provider = createMcpActionSettingsProvider({
-      credentials: { token: 'runtime-alice' }, scopeKey: 'owning-alice', getAccountSettings: () => admittedSettings,
+      credentials: { token: 'runtime-alice', encryption: null, credentialProvenance: 'stored_session' }, scopeKey: 'owning-alice', getAccountSettings: () => admittedSettings,
     });
     try {
       expect(provider.getActionsSettings().actions['session.message.send']?.enabled).toBe(false);
