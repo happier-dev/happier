@@ -72,6 +72,7 @@ import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, 
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
 import { listKeptScopedSessionIds, readKeptScopedSession } from '../sessionRegistry';
 import { reopenEndedScopedSession, reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
+import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
 import { createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -2216,6 +2217,13 @@ export async function bootstrapMachineSyncRuntime(
         }
       };
       const waitForStartupAgentIsolation = () => connectedApiMachine.waitForStartupAgentIsolation();
+      const sessionOperations = createExternalSessionOperationExclusion({
+        activeServerDir: configuration.activeServerDir,
+        ownerId: `cli-daemon:${process.pid}:pending-wake`,
+      });
+      const awaitSourceHandoff = (sessionId: string) => sessionOperations.waitForSourceHandoff({
+        sessionId, machineId: params.machineId, signal: followLifetime.signal,
+      });
       const activateRequesterSession = async (
         binding: Pick<RequesterSessionCredentialBinding, 'sessionId' | 'attribution'>,
         hint?: PendingSessionActivationInput,
@@ -2225,7 +2233,7 @@ export async function bootstrapMachineSyncRuntime(
         if (!params.resolveRequesterSessionRuntimeContext || !params.releaseRequesterSessionRuntimeContext
           || !params.resolveCurrentMachineExecutionOriginContext
           || binding.attribution.machineId !== params.machineId) return;
-        await activateRequesterPendingSession({ ...params, binding, hint, waitForStartupAgentIsolation, retryAfterEndpointPublication, pendingBootstrap,
+        await activateRequesterPendingSession({ ...params, binding, hint, waitForStartupAgentIsolation, retryAfterEndpointPublication, pendingBootstrap, awaitSourceHandoff,
           resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
           releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
           resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext });
@@ -2233,7 +2241,7 @@ export async function bootstrapMachineSyncRuntime(
       const scopedReopenHost = (retryAfterEndpointPublication?: Promise<boolean>) => ({
         token: credentials.token, serverId: followHome.serverId, machineId: params.machineId, serverHttpBaseUrl: followHome.serverUrl,
         deviceLocalSecretStorage: params.deviceLocalSecretStorage, spawnSession: params.spawnSessionForInternalResume,
-        retryAfterEndpointPublication });
+        retryAfterEndpointPublication, awaitSourceHandoff });
       const refuseGuestStart = (start: GuestStart) => refuseGuestStartIfNothingIsKept({
         readCredentialBindings: params.readRequesterSessionCredentialBindings,
         listHandOvers: sessionId => connectedApiMachine.listPendingRequesterSessionBootstraps(sessionId),
@@ -2279,6 +2287,7 @@ export async function bootstrapMachineSyncRuntime(
           ...(target ? { expectedTarget: target } : {}),
           resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext,
           waitForStartupAgentIsolation,
+          awaitSourceHandoff,
           retryAfterEndpointPublication,
           spawnSessionForInternalResume: params.spawnSessionForInternalResume,
           isSessionStartedHere: async sessionId => {

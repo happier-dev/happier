@@ -1,6 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { applySessionProviderBindingMetadataV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, watch } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,6 +41,7 @@ import { createMinuteHistoryStore } from '../vitals/history/minuteHistoryStore';
 import { createMachineResourceSummary } from '../resources/machineResourceSummary';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 type ResumeOptions = Parameters<Parameters<typeof activatePendingInactiveSession>[0]['spawnSessionForInternalResume']>[0];
 
 vi.mock('@/session/transport/http/sessionsHttp', () => ({
@@ -617,6 +618,71 @@ describe('activatePendingInactiveSession', () => {
       if (priorFreshRead) readFresh.mockImplementation(priorFreshRead);
       unregister();
       held.dispose();
+    }
+  });
+
+  it.each(['committed', 'aborted'] as const)('waits for a %s move before waking for a message', async outcome => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'pending-handoff-'));
+    const watched = Promise.withResolvers<'waiting'>();
+    const exclusion = createExternalSessionOperationExclusion({
+      activeServerDir,
+      ownerId: 'test-move',
+      watchClaimChanges: (...args) => {
+        const watcher = watch(...args);
+        watched.resolve('waiting');
+        return watcher;
+      },
+    });
+    const source = createSession(false);
+    const requestId = source.pendingActivationAuthorization.requestId;
+    const target = { sessionId: source.id, homeId: 'home', accountId: 'account', machineId: 'machine-2', installationId: 'installation-2' };
+    const destination = {
+      ...source,
+      machineId: target.machineId,
+      metadata: JSON.stringify({ ...JSON.parse(source.metadata), machineId: target.machineId }),
+      pendingActivationAuthorization: { ...source.pendingActivationAuthorization, admittedTarget: target },
+    };
+    let session = source;
+    vi.mocked(fetchSessionByIdCompat).mockImplementation(async () => session);
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    const spawnSessionForInternalResume = vi.fn(async () => ({ type: 'success' as const, sessionId: source.id }));
+    const abort = new AbortController();
+    const operation = await exclusion.acquire({ kind: 'handoff', sessionId: source.id, requestId: 'move',
+      sourceMachineId: source.machineId, targetMachineId: target.machineId, semanticRequest: 'move' });
+    if (operation.status !== 'acquired') throw new Error('Expected the source move claim');
+    const activation = {
+      credentials: tokenOnlyCredentials,
+      sessionId: source.id,
+      requestId,
+      pendingVersion: source.pendingVersion,
+      spawnSessionForInternalResume,
+    };
+    const sourceActivation = {
+      ...activation,
+      machineId: source.machineId,
+      awaitSourceHandoff: (sessionId: string) => exclusion.waitForSourceHandoff({ sessionId, machineId: source.machineId, signal: abort.signal }),
+    };
+    const sourceWake = activatePendingInactiveSession(sourceActivation);
+    try {
+      expect(await Promise.race([watched.promise, sourceWake.then(() => 'finished')])).toBe('waiting');
+      expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
+      if (outcome === 'committed') session = destination;
+      await operation.claim.release();
+      if (outcome === 'committed') {
+        await expect(sourceWake).resolves.toEqual({ status: 'not-needed', reason: 'target-mismatch' });
+        await expect(activatePendingInactiveSession({ ...activation, machineId: target.machineId })).resolves.toEqual({ status: 'activated' });
+      } else {
+        await expect(sourceWake).resolves.toEqual({ status: 'activated' });
+      }
+      expect(spawnSessionForInternalResume).toHaveBeenCalledOnce();
+      expect(spawnSessionForInternalResume).toHaveBeenCalledWith(
+        expect.objectContaining({ machineId: outcome === 'committed' ? target.machineId : source.machineId }),
+        { requestId, requestedAt: source.pendingActivationAuthorization.requestedAt },
+      );
+    } finally {
+      abort.abort();
+      await operation.claim.release();
+      await rm(activeServerDir, { recursive: true, force: true });
     }
   });
 

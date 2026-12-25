@@ -35,6 +35,9 @@ import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttri
 import { PendingActivationRuntimeFailureReasonV1Schema, type PendingActivationAuthorizationV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { admitOwnEncryptedPendingWake, type OwnSessionLocalConversation } from '../sessionEncryption/ownMachineAccountKeys';
 import { confirmOwnSessionWakeLaunch, readOwnSessionWakeEvidence } from './ownSessionWakeEvidence';
+import type { ExternalSessionOperationExclusionOwner } from '@/session/external/operationExclusion';
+
+export type AwaitSourceHandoff = (sessionId: string) => ReturnType<ExternalSessionOperationExclusionOwner['waitForSourceHandoff']>;
 
 type PendingInactiveSessionActivationResult =
   | Readonly<{ status: 'activated' }>
@@ -88,6 +91,7 @@ type PendingInactiveSessionActivationParams = Readonly<{
   requestId: string;
   pendingVersion: number;
   spawnSessionForInternalResume: PendingSessionResumePort;
+  awaitSourceHandoff?: AwaitSourceHandoff;
   /** Waits for a start of the Session that is under way here, then says whether its process runs. */
   isSessionStartedHere?: (sessionId: string) => Promise<boolean>;
   /** Settles when the guest publishes startup isolation, or returns false if the connection retires first. */
@@ -143,6 +147,8 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     return { status: 'not-needed', reason: 'target-mismatch' };
   }
   if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
+  const handoff = await params.awaitSourceHandoff?.(params.sessionId);
+  if (handoff === 'aborted' || handoff === 'unavailable') return { status: 'not-needed', reason: 'spawn-retryable' };
   const rawSession = await fetchSessionByIdCompat({
     token: params.credentials.token,
     sessionId: params.sessionId,

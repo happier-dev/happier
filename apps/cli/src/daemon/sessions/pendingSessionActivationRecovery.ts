@@ -8,7 +8,7 @@ import type { AdmittedRequesterSessionBootstrap, RequesterSessionCredentialBindi
   ResolveRequesterSessionRuntimeContext, ReleaseRequesterSessionRuntimeContext, RequesterSessionRecoveryRefusal,
   RequesterPendingSessionBootstrapRecovery } from '../sessionEncryption/requesterSessionCredentials';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
-import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected, type PendingSessionResumePort } from './activatePendingInactiveSession';
+import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type AwaitSourceHandoff, type PendingInactiveSessionActivationRejected, type PendingSessionResumePort } from './activatePendingInactiveSession';
 import { logger } from '@/utils/logger';
 
 export type PendingSessionActivationInput = Readonly<{
@@ -31,11 +31,17 @@ export async function activateRequesterPendingSession(params: Readonly<{
   resolveCurrentMachineExecutionOriginContext(): Promise<CurrentMachineExecutionOriginContext | null>;
   onActivationRejected?: (event: PendingInactiveSessionActivationRejected) => Promise<void>;
   spawnSessionForInternalResume: PendingSessionResumePort;
+  awaitSourceHandoff?: AwaitSourceHandoff;
   waitForStartupAgentIsolation?: () => Promise<boolean>;
   retryAfterEndpointPublication?: Promise<boolean>;
 }>): Promise<void> {
   const { binding, hint } = params;
   if (binding.attribution.machineId !== params.machineId) return;
+  const handoff = await params.awaitSourceHandoff?.(binding.sessionId);
+  if (handoff === 'aborted' || handoff === 'unavailable') {
+    if (hint?.source === 'changes') assertPendingActivationReceiptApplied({ status: 'not-needed', reason: 'spawn-retryable' });
+    return;
+  }
   const activate = async (context: RequesterSessionRuntimeContext) => {
     const { bootstrap } = context;
     const isCurrent = () => context.isCurrent();

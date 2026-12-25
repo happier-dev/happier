@@ -103,6 +103,11 @@ export type ExternalSessionOperationExclusion = Readonly<{
 
 export type ExternalSessionOperationExclusionOwner =
     ExternalSessionOperationExclusion & Readonly<{
+        waitForSourceHandoff(input: Readonly<{
+            sessionId: string;
+            machineId: string;
+            signal: AbortSignal;
+        }>): Promise<'clear' | 'released' | 'aborted' | 'unavailable'>;
         inspectPassiveRepairClaim(input: Readonly<{
             sessionId: string;
             operationClaimId: string;
@@ -496,6 +501,26 @@ export function createExternalSessionOperationExclusion(input: Readonly<{
     });
 
     return Object.freeze({
+        async waitForSourceHandoff({ sessionId, machineId, signal }) {
+            const paths = resolveClaimPaths(activeServerDir, readRequiredString(sessionId, 'sessionId'));
+            let waited = false;
+            while (!signal.aborted) {
+                const active = await readClaim(paths.claimFilePath);
+                if (active?.request.kind !== 'handoff' || active.request.sourceMachineId !== machineId
+                    || await inspectClaimOwnerLiveness(active) === 'verified_stopped') return waited ? 'released' : 'clear';
+                const result = await waitForClaimRelease({
+                    watchDirectory: paths.rootDirectory,
+                    claimFilePath: paths.claimFilePath,
+                    active,
+                    nowMs,
+                    watchClaimChanges,
+                    signal,
+                });
+                if (result.status !== 'ready') return result.status === 'aborted' ? 'aborted' : 'unavailable';
+                waited = true;
+            }
+            return 'aborted';
+        },
         async inspectPassiveRepairClaim(rawInput) {
             const sessionId = readRequiredString(rawInput.sessionId, 'sessionId');
             const paths = resolveClaimPaths(activeServerDir, sessionId);

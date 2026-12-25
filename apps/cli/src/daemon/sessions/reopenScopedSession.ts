@@ -18,7 +18,7 @@ import { readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls'
 import { answeredSinceMove } from './moveRecap';
 import { readKeptStartRole } from './scopedSessionRole';
 import { renewScopedSessionSignIn } from './scopedSessionSignIn';
-import { classifyPendingActivationSpawnResult, type PendingSessionResumePort } from './activatePendingInactiveSession';
+import { classifyPendingActivationSpawnResult, type AwaitSourceHandoff, type PendingSessionResumePort } from './activatePendingInactiveSession';
 
 type ScopedSessionHost = Readonly<{
   token: string;
@@ -30,6 +30,7 @@ type ScopedSessionHost = Readonly<{
 type ScopedReopenHost = ScopedSessionHost & Readonly<{
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
   spawnSession: PendingSessionResumePort;
+  awaitSourceHandoff?: AwaitSourceHandoff;
   /** Settles once this Machine's endpoint is acknowledged; a start refused before that is tried once more. */
   retryAfterEndpointPublication?: Promise<boolean>;
 }>;
@@ -56,7 +57,11 @@ export async function reopenScopedSessionAtHomeRequest(host: ScopedReopenHost, i
   const attribution = stopped?.scopedSessionRequester.attribution;
   if (!stopped || attribution?.serverId !== target.homeId || attribution.accountId !== target.accountId
     || attribution.machineId !== target.machineId || attribution.installationId !== target.installationId) return false;
-  await reopenOnce(host, stopped, async () => request);
+  await reopenOnce(host, stopped, async (detailProof, _authority, waitedForHandoff) => {
+    if (!waitedForHandoff) return request;
+    const waiting = await readWaitingRequest(host, stopped, detailProof);
+    return waiting?.requestId === request.requestId && waiting.requestedAt === request.requestedAt ? waiting : null;
+  });
   return true;
 }
 
@@ -154,7 +159,7 @@ async function readUntakenMessage(host: ScopedSessionHost, authority: ScopedSess
 }
 
 async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
-  readRequest: (detailProof: DetailProof, authority: ScopedSessionAuthority) => Promise<ScopedReopenRequest | null>): Promise<void> {
+  readRequest: (detailProof: DetailProof, authority: ScopedSessionAuthority, waitedForHandoff: boolean) => Promise<ScopedReopenRequest | null>): Promise<void> {
   const { sessionId } = stopped;
   const running = reopening.get(sessionId);
   // The runner reads every waiting message itself once it is up.
@@ -170,12 +175,14 @@ async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
 
 async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, readRequest: Parameters<typeof reopenOnce>[2]): Promise<void> {
   const { sessionId, scopedSessionRequester: requester, respawn, conversationId } = stopped;
+  const handoff = await host.awaitSourceHandoff?.(sessionId);
+  if (handoff === 'aborted' || handoff === 'unavailable') return;
   // The Home admitted the person's request; each read below still carries the signed start, which it checks as always.
   const signed = await readScopedSessionHomeAuthority(host, requester);
   if (!signed) return;
   const { authorization, authority } = signed;
   const detailProof = () => readDetailProof(authority, sessionId);
-  const request = await readRequest(detailProof, authority);
+  const request = await readRequest(detailProof, authority, handoff === 'released');
   if (!request) return;
   await renewScopedSessionSignIn(host, stopped);
 
