@@ -5290,11 +5290,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
     { label: 'a Team credential selected', selection: { connectedServices: { v: 2 as const, bindingsByServiceId: {
       'happier.agent.claude/claude-subscription': { source: 'team_resource' as const, resourceId: 'team-key', deliveryMode: 'brokered' as const } } } },
       refusal: unusableCredential },
-    { label: 'a Team model selected', selection: { environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' },
-      modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, resourceId: 'team-model', teamId: 'team',
-        expectedResourceRevision: 1, deliveryMode: 'brokered' as const, modelId: 'model',
-        agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }) } } },
-      refusal: { errorMessage: 'This computer has restricted access. Use this Team model on a computer with Full access.' } },
     { label: 'a launch profile selected', selection: { profileId: 'owner-profile' },
       refusal: { errorMessage: expect.stringContaining('its instructions and skills stay in your library'),
         errorDetail: { code: 'profile_launch_unavailable', profileRefusal: { profileId: 'owner-profile' } } } },
@@ -5903,13 +5898,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(Object.values(launched ?? {})).not.toContain(teamKey);
   });
 
-  it('refuses a Team model that needs the sign-in of a member with Restricted access, before birth', async () => {
-    const { result, launched, homeCalls, teamReads } = await launchWithPickedAccount({ grant: 'served', teamModel: 'brokered', restricted: true });
-    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorMessage: 'This computer has restricted access. Use this Team model on a computer with Full access.' });
-    expect({ launched, homeCalls, teamReads }).toEqual({ launched: undefined, homeCalls: [], teamReads: [] });
+  it("launches a member's brokered Team model with Restricted access without using the Machine owner's sign-in", async () => {
+    const { result, launched, ownerReads, teamReads, teamModelMaterial } = await launchWithPickedAccount({ grant: 'served', teamModel: 'brokered', restricted: true, runs: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+    expect({ teamReads, ownerReads, teamModelMaterial }).toEqual({ teamReads: [], ownerReads: [], teamModelMaterial: undefined });
+    expect(Object.values(launched ?? {})).not.toContain(teamKey);
   });
 
-  it.each([{ teamModel: 'brokered' }, { teamModel: 'direct', restricted: true }] as const)("starts no Agent on a Team model its member's Home has not recorded for the Session (%o)", async start => {
+  it.each([{ teamModel: 'brokered' }, { teamModel: 'direct', restricted: true }, { teamModel: 'brokered', restricted: true }] as const)("starts no Agent on a Team model its member's Home has not recorded for the Session (%o)", async start => {
     const { result, launched } = await launchWithPickedAccount({ grant: 'served', recorded: false, ...start });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
     expect(launched).toBeUndefined();

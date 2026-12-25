@@ -1350,6 +1350,7 @@ export async function startDaemonSessionControlRuntime(
         lentDirectMaterial?: import('@happier-dev/protocol/teams').TeamCredentialDirectMaterialPayloadV1 | null;
         /** Reads the Team's offer for a Session whose person's sign-in isn't here. */
         homeDomainAction?: ActionExecutorDeps['homeDomainAction'];
+        brokerAuthority?: ReturnType<typeof createScopedSessionTeamModelReads>['brokerAuthority'];
         exposeEndpoint?: import('@/providers/broker/managedProviderConsumerApplication').ExposeManagedProviderConsumerEndpoint;
         beginBrokerRequest?: () => import('@/providers/broker/providerBrokerApplicationFailure').SessionBrokerApplicationOutcomeRecorder | undefined;
         observeBrokerCarrierFailure?: (read: () => Promise<import('@/daemon/peer/iroh/machineCarrier').MachineCarrierFailureDiagnostic | undefined>) => void;
@@ -15543,7 +15544,7 @@ export async function startDaemonSessionControlRuntime(
                   modelId: operation.modelId,
                   ...(tracked.scopedSessionRequester && !carriesRunSelection && binding.deliveryMode === 'direct'
                     ? { lentDirectMaterial: tracked.lentTeamModelMaterial ?? null } : {}),
-                  ...(signedReads ? { homeDomainAction: signedReads.homeDomainAction } : {}),
+                  ...(signedReads ? { homeDomainAction: signedReads.homeDomainAction, brokerAuthority: signedReads.brokerAuthority } : {}),
                   ...(providerTarget ? { exposeEndpoint: input => exposeManagedTargetProviderConsumer({ ...input, target: providerTarget }) } : {}),
                   ...(operation.consumer?.kind === 'execution_run' ? {} : (() => {
                     const sessionEvidence = () => tracked.teamCredentialBrokerEvidence ??= createSessionBrokerApplicationEvidence({

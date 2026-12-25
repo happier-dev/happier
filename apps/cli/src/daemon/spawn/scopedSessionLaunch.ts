@@ -110,12 +110,6 @@ export function refuseScopedSessionCredential(): ScopedLaunchRefusal {
     'This credential can’t be used on someone else’s computer yet. Choose a saved secret for this Agent, or use your own computer.');
 }
 
-/** A model used through the Team's own computer needs the person's sign-in, which a computer with Restricted access never gets. */
-function refuseTeamModelOnRestrictedComputer(): ScopedLaunchRefusal {
-  return projectSpawnValidationFailure('connected_account_session_binding_unavailable',
-    'This computer has restricted access. Use this Team model on a computer with Full access.');
-}
-
 /**
  * Refuse before any workspace or Session exists when the start names nothing the Agent can sign in with.
  * Agents whose CLI credential check only observes local inventory own their launch-time sign-in.
@@ -152,12 +146,10 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
     teamCredentialBindings: input.teamCredentialBindings, modelSelection: input.modelSelection }) : [];
   const granted = teamSelection?.filter(({ pick }) => pick.slot.kind === 'connected_service_purpose');
   const teamModel = teamSelection?.find(({ pick }) => pick.slot.kind === 'provider_model');
-  // The key of a direct one comes as this Session's own grant, and its signed start reads the rest.
-  const keyComesAlong = input.requesterSignIn === 'restricted_computer' && teamModel?.pick.deliveryMode === 'direct';
-  if (teamModelPicked && input.requesterSignIn === 'restricted_computer' && !keyComesAlong) return refuseTeamModelOnRestrictedComputer();
+  const hasRequesterAuthority = input.requesterSignIn === 'carried' || input.requesterSignIn === 'restricted_computer';
   const grantedResources = new Set(granted?.map(({ pick }) => pick.resourceId));
   // A brokered purpose needs the Home to act for the member in the Agent itself, which this Machine cannot.
-  if (!granted || granted.length !== teamPurposes.length || (teamModelPicked && (!teamModel || input.requesterSignIn !== 'carried' && !keyComesAlong)) || picked.some(binding => !(
+  if (!granted || granted.length !== teamPurposes.length || (teamModelPicked && (!teamModel || !hasRequesterAuthority)) || picked.some(binding => !(
     (input.startsSession && binding.source === 'connected' && binding.selection === 'profile')
     || (binding.source === 'team_resource' && binding.deliveryMode === 'direct' && grantedResources.has(binding.resourceId))))) {
     return refuseScopedSessionCredential();

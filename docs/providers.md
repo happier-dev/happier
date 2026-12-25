@@ -4042,10 +4042,13 @@ host consumes the snapshot before capturing native runtime inputs. An accepted
 Direct, brokered, or vendor-native inference binding satisfies native-auth
 preflight. The Session runner opens Direct material through its accepted
 model slot. On another person's Machine that material is the Session's own grant, and with
-Restricted access the offer is read on the signed start
-([encryption-machines.md](encryption-machines.md)). Native Sessions retain their sign-in check. Broker open admits the
-job against current resource, source and consumer authority, including Run custody. Each
-later request only checks that the admitted job is still active (see Brokered).
+Restricted access the offer is read on the signed start. An ordinary Session with
+a brokered pick uses the same start to sign open and refresh for the member's
+Account. The daemon reads the Provider application from the offered model row and
+can reopen from the retained start after a restart. Broker open admits the job
+against current resource, source and consumer authority, including Run custody for
+supported Run consumers. Each later request checks that the admitted job is still
+active. See [Encryption on Machines](encryption-machines.md) and Brokered.
 
 A fresh Pi or OpenCode Session that selects a brokered Team Muse Account and an
 exact model resolves the worker's CLIProxyAPI `meta-upstream` offer through the

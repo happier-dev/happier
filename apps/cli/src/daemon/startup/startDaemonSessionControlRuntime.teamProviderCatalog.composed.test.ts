@@ -47,7 +47,8 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol';
 import * as processIdentity from '@/daemon/processIdentity';
-import { hashProcessCommand, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { hashProcessCommand, listSessionMarkers, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { buildTrackedSessionFromMarker } from '@/daemon/sessions/trackedSessionFromMarker';
 import { restoreMarkerSpawnOptions } from '@/daemon/reattach';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
 import { createRunnerAgentSessionRuntimeSource } from '@/agent/runtime/session/process/runnerAgentSessionRuntimeSource';
@@ -444,14 +445,26 @@ it('reopens a guest Session with the restored broker revision when the runner re
   expect(h.tracked.spawnOptions.teamCredentialBindings?.[0]?.expectedResourceRevision).toBe(0);
 });
 
-it("opens a guest's direct Team model with Restricted access on the start their Home signed, never as the computer's owner", async () => {
+it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with Restricted access from the retained start", async deliveryMode => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
-  const lent = { teamId: 'team', resourceId: 'resource' } as never;
+  const lent = deliveryMode === 'direct' ? { teamId: 'team', resourceId: 'resource' } as never : undefined;
   const opened: Record<string, unknown>[] = [];
   const offered = { resources: [{ id: 'resource', providerModels: [{ selection: { modelId: 'team-model' } }] }], nextCursor: null };
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
+    reattachedFromDiskMarker: true,
+    additionalPluginIds: ['happier.provider.cliproxyapi'],
     openTeamCredentialProviderBinding: async input => {
-      opened.push({ lent: input.lentDirectMaterial, signIn: input.providerSettingsOperationContext });
+      opened.push({ lent: input.lentDirectMaterial, signIn: input.providerSettingsOperationContext, accountId: input.brokerAuthority?.accountId });
+      if (deliveryMode === 'brokered') {
+        const application = projectAgentProviderBrokerApplications({ registry: h.plugin.registry.contributes, agentTargetKey,
+          acceptedProtocols: ['openai-responses'] }).find(candidate =>
+          candidate.implementationIdentity.pluginId === 'happier.provider.cliproxyapi');
+        if (!application) throw new Error('Missing test broker application');
+        expect(await input.brokerAuthority?.open({ v: 1, resourceId: input.resourceId, expectedResourceRevision: input.expectedResourceRevision,
+          modelId: input.modelId, sourceRevision: 'current-source', initiatorMachineId: 'machine',
+          consumer: { kind: 'session', sessionId: h.sessionId }, application: { ...application, agentTargetKey },
+        })).toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+      }
       const ask = (question: unknown) => input.homeDomainAction?.({ actionId: 'teams.credentials.entitled.list', input: question, context: { surface: 'cli' } });
       expect(await ask({ teamId: 'team', resourceId: 'resource', executionMachineId: 'machine' })).toEqual(offered);
       // The list of every Team model has no place on this start.
@@ -460,23 +473,32 @@ it("opens a guest's direct Team model with Restricted access on the start their 
         source: { kind: 'team_resource', resourceId: input.resourceId, resourceRevision: input.expectedResourceRevision },
         upstream: { protocol: 'openai-responses', normalizedUrl: 'https://provider.test/v1', credential: 'apiKey' },
         model: { id: input.modelId, name: 'Team model' }, materialization: { v: 1, kind: 'spawnEnv' },
-      }, environmentOverlay: [], additionalRedactionValues: [], cleanup: () => undefined };
+      }, environmentOverlay: [], additionalRedactionValues: [], cleanup: async () => {} };
     },
   });
   const { attribution, homeServerIdentityId } = h.requester.bootstrap;
   if (!homeServerIdentityId) throw new Error('Missing the Home of the guest');
   const { installationId } = await readOrCreateInstallationIdentity();
-  const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'resource', teamId: 'team', deliveryMode: 'direct' as const,
+  const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'resource', teamId: 'team', deliveryMode,
     expectedResourceRevision: 3 };
   const start = { v: 1 as const, token: 'signed-start', binding: { actionId: 'session.spawn_new' as const, authentication: { kind: 'account' as const, tokenEpoch: 1 },
     accountEncryptionMode: 'e2ee' as const, accountId: attribution.accountId, custodianAccountId: 'custodian', serverIdentityId: homeServerIdentityId, machineId: 'machine',
     installationId, requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine' as const, machineId: 'machine' },
     restrictedTarget: true as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [] } };
-  Object.assign(h.tracked, { requesterWorkAttributionV1: undefined, requesterSessionRuntimeContext: undefined, lentTeamModelMaterial: lent,
-    scopedSessionRequester: { attribution, homeServerIdentityId, start },
-    spawnOptions: { ...h.tracked.spawnOptions, teamCredentialBindings: [binding],
-      modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 3,
-        deliveryMode: 'direct', agentTargetKey, modelId: 'team-model' } } } });
+  const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({ ...h.tracked.spawnOptions!,
+    teamCredentialBindings: [binding],
+    modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 3,
+      deliveryMode, agentTargetKey, modelId: 'team-model' } } });
+  if (!respawn) throw new Error('Missing Team runner descriptor');
+  await writeSessionMarker({ trackingKey: h.tracked.trackingKey, happySessionId: h.sessionId, pid: h.tracked.pid, respawn,
+    scopedSessionRequester: { attribution, homeServerIdentityId, start } });
+  const marker = (await listSessionMarkers()).find(candidate => candidate.happySessionId === h.sessionId);
+  if (!marker) throw new Error('Missing the Session marker');
+  const restored = await restoreMarkerSpawnOptions({ marker });
+  if (!restored?.spawnOptions) throw new Error('Missing restored Team runner options');
+  const reattached = buildTrackedSessionFromMarker({ marker, startedByFallback: 'reattached', spawnOptions: restored.spawnOptions });
+  Object.assign(h.tracked, { requesterWorkAttributionV1: undefined, requesterSessionRuntimeContext: undefined,
+    lentTeamModelMaterial: lent, scopedSessionRequester: reattached.scopedSessionRequester, spawnOptions: reattached.spawnOptions });
   const signedAs = (headers: unknown) => {
     const sent = AxiosHeaders.from(headers as never);
     return { bearer: sent.get('Authorization'), start: sent.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER), signed: Boolean(sent.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) };
@@ -492,6 +514,12 @@ it("opens a guest's direct Team model with Restricted access on the start their 
   });
   const post = vi.mocked(axios.post).getMockImplementation()!;
   vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+    if (String(url).endsWith(PROVIDER_BROKER_OPEN_HTTP_PATH_V1)) {
+      expect(deliveryMode).toBe('brokered');
+      expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
+      expect(body).toMatchObject({ resourceId: 'resource', initiatorMachineId: 'machine', consumer: { kind: 'session', sessionId: h.sessionId } });
+      return { status: 200, data: { ok: false, reasonCode: 'broker_unavailable' } };
+    }
     if (!String(url).endsWith('/v1/teams/credential-resources/entitled/list')) return post(url, body, options);
     expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
     expect(body).toMatchObject({ sessionId: h.sessionId, teamId: 'team', resourceId: 'resource', executionMachineId: 'machine' });
@@ -500,7 +528,7 @@ it("opens a guest's direct Team model with Restricted access on the start their 
   const open = (resourceId = 'resource') => h.dispatch({ kind: 'provider_broker.binding.open', requestId: `open-${resourceId}`,
     resourceId, expectedResourceRevision: 3, agentTargetKey, modelId: 'team-model' });
   expect(await open()).toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
-  expect(opened).toEqual([{ lent, signIn: undefined }]);
+  expect(opened).toEqual([{ lent, signIn: undefined, accountId: attribution.accountId }]);
   await expect(open('another-resource')).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
   recorded = null;
   await expect(open()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });

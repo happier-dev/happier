@@ -37,7 +37,8 @@ import { SessionArchiveHttpBodyV1Schema, V2SessionByIdNotFoundSchema, V2SessionB
 import { z } from 'zod/mini';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { maxHeaderSize } from 'node:http';
+import { createServer, maxHeaderSize } from 'node:http';
+import { once } from 'node:events';
 import { chmod, cp, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -4529,16 +4530,21 @@ describe("external Action execution authorization", () => {
 
     describe('a post-quantum person starts a Session on another person\'s Full Machine', () => {
         const spawnAction = 'session.spawn_new';
-        /** Shares a Provider key directly, picks it, and opens it as the computer does: on the Home's own signed answers. */
+        /** Records the person's pick and opens it as the computer does, using Home's signed answers. */
         async function openPickedTeamModel(input: Readonly<{
             app: Awaited<ReturnType<typeof createApp>>['app']; homeId: string; machineId: string; installationId: string; installedBearer: string; sessionId: string;
             start: z.infer<typeof ExternalActionExecutionAuthorizationV1Schema>; custodianAccountId: string; keyPair: tweetnacl.SignKeyPair;
             credentialTeam: Awaited<ReturnType<typeof import('@/app/teams/credentials/directActionMaterial.testkit').createTeamDirectActionMaterialFixture>>;
             pick(binding: Record<string, unknown>): Promise<void>;
+            broker?: Readonly<{
+                signingRoot: { keyId: string; publicKey: string };
+                beforePick(request: import('@happier-dev/protocol').ProviderBrokerOpenRequestV1): Promise<void>;
+                afterPick(request: import('@happier-dev/protocol').ProviderBrokerOpenRequestV1): Promise<void>;
+            }>;
         }>) {
             const { computeTeamCredentialSourceMemberKeyV1, TeamCredentialDirectMaterialPayloadV1Schema } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
             const { readTeamCredentialRecipientBindingsInTx } = await import('@/app/teams/credentials/recipientMaterialCurrentness');
-            const { getUserMachinesSocketRoom } = await import('@/app/api/socketRooms');
+            const { getMachineSocketRoom, getUserMachinesSocketRoom } = await import('@/app/api/socketRooms');
             const { createPluginReloadController } = await import('../../../../../../cli/src/plugins/runtime/reload/controller');
             const { createManagedRunLaunchFixture } = await import('../../../../../../cli/src/providers/lifecycle/managedRunLaunch.testkit');
             const { readSessionTeamCredentialApplications } = await import('../../../../../../cli/src/session/services/sessionTeamCredentialProviderCatalog');
@@ -4556,25 +4562,49 @@ describe("external Action execution authorization", () => {
             const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: 'lent-connection', credentialSlotId: 'apiKey' };
             const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember as never);
             const sourceVersion = 'lent-source-version';
+            const deliveryMode = input.broker ? 'brokered' : 'direct';
+            const initiatorEndpointId = 'a'.repeat(64);
+            const brokerEndpointId = 'b'.repeat(64);
+            const sharerMachineId = input.broker ? (await db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId: custodian.id, metadata: '{}', kind: 'persistent',
+                operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] },
+                    irohMachineEndpoint: { protocolVersions: [1], endpointId: brokerEndpointId } },
+                operationProtocolCapabilitiesRevision: 1,
+            } })).id : 'sharer-computer';
             const resource = await db.teamCredentialResource.create({ data: { teamId: team.id, custodianAccountId: custodian.id,
-                displayName: 'Lent Provider key', disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed',
+                displayName: 'Lent Provider model', disclosureCeiling: input.broker ? 'brokered_only' : 'direct_allowed', sessionUsePolicy: 'personal_allowed',
                 sourceBindingJson: JSON.stringify({ v: 1, connectionSecurityFingerprint, ...sourceMember, kind: 'provider_connection' }),
-                directSourceVersionsJson: JSON.stringify({ [sourceMemberKey]: sourceVersion }),
-                memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: 'direct' } } } });
+                ...(input.broker ? { brokerMachineId: sharerMachineId } : { directSourceVersionsJson: JSON.stringify({ [sourceMemberKey]: sourceVersion }) }),
+                memberGrants: { create: { teamMembershipId: membership.id, deliveryMode } } } });
             const account = await db.account.findUniqueOrThrow({ where: { id: recipient.id } });
             const recipientKey = (await inTx(tx => readTeamCredentialRecipientBindingsInTx(tx, [account]))).get(recipient.id)?.read[0];
             if (!recipientKey) throw new Error('The guest has no current key');
             // The guest's own copy stays closed here; only their device could open it.
-            await db.teamCredentialRecipientMaterial.create({ data: { resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey, sourceVersion,
+            if (!input.broker) await db.teamCredentialRecipientMaterial.create({ data: { resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey, sourceVersion,
                 recipientMode: recipientKey.mode, recipientContentPublicKeyFingerprint: recipientKey.fingerprint, storedMaterial: Buffer.from('sealed for the guest') } });
             const credentialTransport = { id: 'bearer', protocols: [application.protocol], uses: ['runtime' as const],
                 destination: { kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const } };
             const endpoint = { endpointTemplateId: application.endpointTemplateId, normalizedUrl: 'https://lent-endpoint.example/v1',
                 protocol: application.protocol, publicHeaders: {} };
             // The sharer's computer is the network boundary: it names the models its connection serves.
-            const sharerMachineId = 'sharer-computer';
             app.forwardRpcForUser = async (request: Readonly<{ userId: string; method: string }>) => {
-                if (request.userId !== custodian.id || request.method !== `${sharerMachineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`) return { ok: false };
+                if (request.userId !== custodian.id) return { ok: false };
+                if (input.broker && request.method === `${sharerMachineId}:${RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY}`) {
+                    return { ok: true, result: { status: 'eligible' } };
+                }
+                if (input.broker && request.method === `${sharerMachineId}:${RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE}`) {
+                    return { ok: true, result: { status: 'success', connections: [{
+                        connectionId: sourceMember.connectionId, contributionKey: `${provider.identity.pluginId}/${provider.identity.localId}`,
+                        displayName: 'Lent', providerName: 'Lent', icon: null, role: 'default', displayNameMode: 'automatic',
+                        sourceStatus: 'available', probeCapability: 'catalog', manualModelPolicy: 'allowed', compatibility: [],
+                        grants: { accountEnabled: true, enabledMachineIds: [] }, credential: { required: true, accountBound: true, boundMachineIds: [] },
+                        teamCredentialSourceOffer: { connectionId: sourceMember.connectionId, credentialSlotId: sourceMember.credentialSlotId,
+                            connectionSecurityFingerprint, label: 'Lent' },
+                        deployment: { kind: 'external' }, managedLocalOption: null, endpoints: [], scope: 'account',
+                        authorized: true, authorizationError: null, revision: 1, runtime: { health: 'available', modelCount: 2, checkedAt: 1 },
+                    }], available: [], discoveryCandidates: [], localInstallations: [], diagnosticsTruncated: false, diagnostics: [], availableTruncated: false } };
+                }
+                if (request.method !== `${sharerMachineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`) return { ok: false };
                 return { ok: true, result: { status: 'success', agentTargetKey, groups: [{ connectionId: sourceMember.connectionId, providerName: 'Lent',
                     connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom', connectionRevision: 1,
                     sourceAuthority: { provider, connectionSecurityFingerprint }, sourceRevision: sourceVersion, modelLoadAction: 'available',
@@ -4590,24 +4620,101 @@ describe("external Action execution authorization", () => {
                             evidence: { sourceUrls: ['https://lent-endpoint.example'], verifiedAt: '2026-10-09' } }, compatibilityFingerprint: 'compatibility:v1:current', confirmed: false },
                         endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' })) }] } };
             };
-            app.machineDaemonPresence = { in: (room: string) => ({ fetchSockets: async () => room === getUserMachinesSocketRoom(custodian.id)
-                ? [{ data: { clientType: 'machine-scoped', userId: custodian.id, machineId: sharerMachineId } }] : [] }) };
+            app.machineDaemonPresence = { in: (room: string) => ({ fetchSockets: async () => (room === getUserMachinesSocketRoom(custodian.id) || room === getMachineSocketRoom(custodian.id, sharerMachineId))
+                ? [{ data: { clientType: 'machine-scoped', userId: custodian.id, machineId: sharerMachineId } }]
+                : (room === getUserMachinesSocketRoom(input.custodianAccountId) || room === getMachineSocketRoom(input.custodianAccountId, machineId))
+                    ? [{ data: { clientType: 'machine-scoped', userId: input.custodianAccountId, machineId } }] : [] }) };
 
-            const recorded = { v: 1, slot: { kind: 'provider_model' }, teamId: team.id, resourceId: resource.id, expectedResourceRevision: resource.revision, deliveryMode: 'direct' };
+            const recorded = { v: 1, slot: { kind: 'provider_model' }, teamId: team.id, resourceId: resource.id, expectedResourceRevision: resource.revision, deliveryMode };
+            const brokerRequest = { v: 1 as const, resourceId: resource.id, expectedResourceRevision: resource.revision,
+                modelId: 'model-b', sourceRevision: sourceVersion, initiatorMachineId: machineId,
+                consumer: { kind: 'session' as const, sessionId }, application: { ...application, agentTargetKey } };
+            await input.broker?.beforePick(brokerRequest);
             await input.pick(recorded);
+            await input.broker?.afterPick(brokerRequest);
+
+            if (input.broker) {
+                const machine = await db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { operationProtocolCapabilities: true } });
+                await db.machine.update({ where: { id: machineId }, data: { operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
+                    ...(machine.operationProtocolCapabilities as Record<string, never>),
+                    irohMachineEndpoint: { protocolVersions: [1], endpointId: initiatorEndpointId },
+                } } });
+                const { lastActiveAt } = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { lastActiveAt: true } });
+                await db.session.update({ where: { id: sessionId }, data: { active: true, publisherGenerationLastActiveAt: lastActiveAt } });
+            }
 
             const origin = 'https://guest-home.test';
             const restoreHttp = installAxiosFastifyAdapter({ app, origin, restoreSignedRequests: true });
             const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1, installationId,
                 publicKey: Buffer.from(input.keyPair.publicKey).toString('base64url'), privateKey: Buffer.from(input.keyPair.secretKey).toString('base64url') });
             try {
-                const signed = await readScopedSessionHomeAuthority({ token: input.installedBearer, serverId: homeId, serverHttpBaseUrl: origin },
-                    { attribution: { v: 1, accountId: recipient.id }, homeServerIdentityId: homeId, start: input.start } as never);
+                const scopedRequester = { attribution: { accountId: recipient.id, serverId: homeId, machineId, installationId },
+                    homeServerIdentityId: homeId, start: input.start };
+                const readSignedStart = () => readScopedSessionHomeAuthority({ token: input.installedBearer, serverId: homeId, serverHttpBaseUrl: origin }, scopedRequester);
+                const signed = await readSignedStart();
                 if (!signed) throw new Error('The computer can not sign for this start');
                 const reads = createScopedSessionTeamModelReads({ authority: signed.authority, token: input.installedBearer, sessionId });
                 const binding = await reads.readRecorded();
                 expect(binding).toEqual(recorded);
                 if (!binding?.resourceId || !binding.teamId) throw new Error('The Home recorded no Team model');
+                if (input.broker) {
+                    const { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } =
+                        await import('../../../../../../cli/src/providers/broker/providerBrokerPrivateProtocol');
+                    const signingRoot = input.broker.signingRoot;
+                    const grants: string[] = [];
+                    const runtime: Pick<NonNullable<Parameters<typeof openDaemonSessionTeamCredentialProviderBinding>[1]['runtime']>, 'endpoint' | 'openHttpTunnel'> = {
+                        endpoint: { endpointId: initiatorEndpointId },
+                        async openHttpTunnel(transport) {
+                            if (transport.flow !== 'provider_broker' || !transport.handshakeProvider) throw new Error('Expected the broker transport');
+                            const nextHandshake = transport.handshakeProvider;
+                            const server = createServer((request, response) => {
+                                void nextHandshake().then(handshake => {
+                                    expect(handshake.authority.payload).toMatchObject({
+                                        initiator: { accountId: recipient.id, machineId, endpointId: initiatorEndpointId },
+                                        initiatorTokenEpoch: account.tokenEpoch, resourceId: resource.id, application: brokerRequest.application,
+                                        consumer: brokerRequest.consumer,
+                                    });
+                                    expect(handshake.authority.payload.initiator.accountId).not.toBe(input.custodianAccountId);
+                                    grants.push(handshake.authority.payload.grantId);
+                                    if (request.url === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
+                                        response.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' }).end();
+                                    } else if (request.url === '/v1/reply') {
+                                        response.writeHead(200).end('Team model reply');
+                                    } else {
+                                        response.writeHead(204).end();
+                                    }
+                                }).catch(error => response.writeHead(500).end(String(error)));
+                            });
+                            server.listen(0, '127.0.0.1');
+                            await once(server, 'listening');
+                            const address = server.address();
+                            if (!address || typeof address === 'string') throw new Error('Expected the tunnel port');
+                            return { localPort: address.port, localCapability: 'c'.repeat(64), remoteEndpointId: brokerEndpointId,
+                                observedPath: 'direct', close: async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); } };
+                        },
+                    };
+                    // Recreate the daemon's signed Home calls and binding from the retained start.
+                    for (let open = 0; open < 2; open++) {
+                        const reopened = open === 0 ? signed : await readSignedStart();
+                        if (!reopened) throw new Error('Expected the retained start to authorize reopening');
+                        const reopenedReads = createScopedSessionTeamModelReads({ authority: reopened.authority, token: input.installedBearer, sessionId });
+                        expect(await reopenedReads.readRecorded()).toEqual(recorded);
+                        const bound = await openDaemonSessionTeamCredentialProviderBinding({ sessionId, agentId, agentTargetKey, modelId: 'model-b',
+                            teamId: team.id, resourceId: resource.id, expectedResourceRevision: resource.revision, deliveryMode,
+                            homeDomainAction: reopenedReads.homeDomainAction, brokerAuthority: reopenedReads.brokerAuthority,
+                            signal: new AbortController().signal,
+                        }, { machineId, accountId: input.custodianAccountId, serverId: homeId, serverHttpBaseUrl: origin,
+                            happyHomeDir, controller, credentials: { token: input.installedBearer, encryption: null },
+                            resolveTrustRoots: () => [signingRoot], runtime });
+                        try {
+                            expect(bound.providerBinding.model.id).toBe('model-b');
+                            const reply = await fetch(`${bound.providerBinding.upstream.normalizedUrl}/reply`);
+                            expect([reply.status, await reply.text()]).toEqual([200, 'Team model reply']);
+                        } finally { await bound.cleanup(); }
+                    }
+                    expect(new Set(grants).size).toBe(4);
+                    return { grants: 4 };
+                }
                 const opened = await openDaemonSessionTeamCredentialProviderBinding({ sessionId, agentId, agentTargetKey, modelId: 'model-b',
                     teamId: binding.teamId, resourceId: binding.resourceId, expectedResourceRevision: binding.expectedResourceRevision, deliveryMode: binding.deliveryMode,
                     homeDomainAction: reads.homeDomainAction, signal: new AbortController().signal,
@@ -5030,6 +5137,8 @@ describe("external Action execution authorization", () => {
             const { registerTeamCredentialResourceRoutes } = await import('@/app/teams/credentials/registerTeamCredentialResourceRoutes');
             const teamsEnv = { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1' };
             for (const [name, value] of Object.entries(teamsEnv)) vi.stubEnv(name, value);
+            const signingRoot = resolveServerFeaturesForGating(harness.envBase).capabilities.machines.peerMediation.grantSigningKeys[0];
+            if (!signingRoot) throw new Error('Expected the Home to sign route grants');
             const shared = await sharedFullMachine(custodianMode, 'account', 'view', { configure: routes =>
                 registerTeamCredentialResourceRoutes(routes, { ...process.env, ...teamsEnv }) });
             const { app, fixture, requester, classic, machineId, installationId, homeId } = shared;
@@ -5274,6 +5383,39 @@ describe("external Action execution authorization", () => {
                         pick: async binding => expect((await send({ operation: 'pick', teamCredentialBindings: [binding] })).json()).toEqual({ ok: true, grants: [] }) }))
                         .resolves.toEqual({ endpoint: 'https://lent-endpoint.example/v1', model: 'model-b',
                             environment: { RUN_PROVIDER_TOKEN: 'lent-direct-key', RUN_PROVIDER_URL: 'https://lent-endpoint.example/v1' } });
+                    expect((await send({ operation: 'pick', teamCredentialBindings: [{ ...pick, slot: { kind: 'provider_model' } }] })).json()).toEqual({ ok: true, grants: [] });
+                    const { PROVIDER_BROKER_OPEN_HTTP_PATH_V1: brokerPath } = await import('@happier-dev/protocol/providers/brokerRouteGrantV1');
+                    await expect(openPickedTeamModel({ app, homeId, machineId, installationId, start: authorization, installedBearer, sessionId,
+                        custodianAccountId: fixture.account.id, keyPair: fixture.keyPair, credentialTeam,
+                        pick: async binding => expect((await send({ operation: 'pick', teamCredentialBindings: [binding] })).json()).toEqual({ ok: true, grants: [] }),
+                        broker: {
+                            signingRoot,
+                            async beforePick(request) {
+                                expect((await signedByMachine('POST', brokerPath, { ...request, resourceId: resource.id })).statusCode).toBe(403);
+                            },
+                            async afterPick(request) {
+                                const refused = await Promise.all([
+                                    signedByMachine('POST', brokerPath, { ...request, resourceId: otherTeam.resource.id }),
+                                    signedByMachine('POST', brokerPath, { ...request, initiatorMachineId: 'another-computer' }),
+                                    signedByMachine('POST', brokerPath, { ...request, consumer: { kind: 'execution_run', executionRunId: 'run' } }),
+                                    signedByMachine('POST', brokerPath, { ...request, consumer: { kind: 'session', sessionId: othersSession.id } }),
+                                    signedByMachine('POST', brokerPath, request, { token: otherStart.token }),
+                                    signedByMachine('POST', brokerPath, request, { token: othersStart.token }),
+                                    signedByMachine('POST', brokerPath, request, { method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) }),
+                                ]);
+                                expect(refused.map(answer => answer.statusCode)).toEqual(Array(7).fill(403));
+                                for (const data of [{ archivedAt: new Date() }, { runtimeMachineTarget: { homeId, accountId: requester.accountId,
+                                    sessionId, machineId: 'elsewhere', installationId: 'elsewhere' } }]) {
+                                    await db.session.update({ where: { id: sessionId }, data });
+                                    try {
+                                        expect((await signedByMachine('POST', brokerPath, request)).statusCode, JSON.stringify(data)).toBe(403);
+                                    } finally {
+                                        await db.session.update({ where: { id: sessionId }, data: { archivedAt: null, runtimeMachineTarget: placedAt.runtimeMachineTarget! } });
+                                    }
+                                }
+                            },
+                        },
+                    })).resolves.toEqual({ grants: 4 });
                     expect((await send({ operation: 'pick', teamCredentialBindings: [{ ...pick, slot: { kind: 'provider_model' } }] })).json()).toEqual({ ok: true, grants: [] });
                 }
 

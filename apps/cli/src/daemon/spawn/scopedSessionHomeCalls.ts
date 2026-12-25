@@ -1,9 +1,10 @@
-import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import type { ActionExecutorDeps, ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import axios from '@/api/client/credentialAxios';
+import { openTeamCredentialProviderBroker } from '@/api/client/providerBrokerApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { addRestrictedSessionRuntimeCallProof } from '@/api/session/client/transport/restrictedSessionRuntimeCallProof';
@@ -40,7 +41,7 @@ export async function addScopedSessionHomeCallProof(home: ScopedSessionHome, ses
 
 /**
  * The Team model of a Session that came without its person's sign-in, read with the start their Home signed: what the
- * Home recorded for it, and the Team's current offer for exactly that one. Other Team reads aren't sent.
+ * Home recorded for it, the Team's offer for that pick, and the broker open for that Session.
  */
 export function createScopedSessionTeamModelReads(input: Readonly<{
   authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>; token: string; sessionId: string;
@@ -58,6 +59,12 @@ export function createScopedSessionTeamModelReads(input: Readonly<{
   };
   return {
     homeDomainAction,
+    brokerAuthority: {
+      accountId: authority.projection.accountId,
+      open: (request: ProviderBrokerOpenRequestV1, signal?: AbortSignal) => openTeamCredentialProviderBroker({
+        token, serverBaseUrl: serverUrl, request, signal, authorizeRequest: authority.authorizeRequest,
+      }),
+    },
     readRecorded: async (signal?: AbortSignal) => (await runWithServerHttpBaseUrl(serverUrl, () => fetchRestrictedSessionAttachDetail({
       token, sessionId, reason: 'session-control', signal,
       resolveAuthorizationHeaders: () => authority.authorizeRequest({ method: 'GET', path: `/v2/sessions/${encodeURIComponent(sessionId)}` }, signal),

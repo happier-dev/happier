@@ -39,6 +39,7 @@ import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import { homeDomainActionTransportV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from "@happier-dev/protocol/providers/brokerRouteGrantV1";
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
 import { readAcceptedSessionTeamCredentialProviderModelBindingInTx } from "@/app/teams/credentials/sessionBinding";
 import { deriveWorkflowSessionInputLocalIdV2 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
@@ -86,6 +87,8 @@ export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteReq
         || path === "/v1/access-keys/:sessionId/:machineId/machine-envelope" && request.method === "PUT") return "session_key";
     if (path === "/v1/sessions/:sessionId/machine-secret-grants" && request.method === "POST") return "selected_grants";
     if (path === TEAM_MODEL_OFFER_ROUTE && request.method === "POST" && readRecord(request.body)?.sessionId !== undefined) return "team_model";
+    const body = readRecord(request.body);
+    if (path === PROVIDER_BROKER_OPEN_HTTP_PATH_V1 && request.method === "POST" && body?.v === 1 && body.consumer !== undefined) return "team_model";
     return undefined;
 }
 
@@ -115,6 +118,8 @@ export async function admitRestrictedMachineActionRoute(
     request: AuthenticatedRouteRequest,
     sessionRoute: RestrictedMachineSessionRoute | undefined,
 ): Promise<true | false | RestrictedMachineSessionAdmission> {
+    const opensTeamBroker = sessionRoute === "team_model" && request.routeOptions?.url === PROVIDER_BROKER_OPEN_HTTP_PATH_V1;
+    if (opensTeamBroker && (action.binding.enrolledWorkflowRunStep || !("authentication" in action.binding))) return false;
     // Another Action of the enrolled Run, which the Home signed for this step. It works like any Action, while this computer runs the Run.
     if (action.binding.enrolledWorkflowRunStep && action.binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
         return action.boundMachineSigned === true && await isWorkflowRunHeldByMachine({ accountId: action.binding.accountId,
@@ -176,14 +181,20 @@ export async function admitRestrictedMachineActionRoute(
 
     if (sessionRoute === "team_model") {
         // Only the Team model the person recorded for this Session, and only while the Session is placed here.
-        const teamSessionId = body?.sessionId;
-        if (typeof teamSessionId !== "string" || request.url !== TEAM_MODEL_OFFER_ROUTE || body?.executionMachineId !== machineId
+        if (!body) return false;
+        const consumer = opensTeamBroker ? readRecord(body.consumer) : undefined;
+        const teamSessionId = opensTeamBroker ? consumer?.sessionId : body.sessionId;
+        if (typeof teamSessionId !== "string") return false;
+        if (opensTeamBroker) {
+            if (request.url !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1 || consumer?.kind !== "session" || body.initiatorMachineId !== machineId) return false;
+        } else if (request.url !== TEAM_MODEL_OFFER_ROUTE || body.executionMachineId !== machineId
             || body.cursor !== undefined || body.observeSource !== undefined) return false;
         return await inReadSnapshot(async tx => {
             if (!await readRunningRestrictedMachineSessionInTx(tx, { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start },
                 teamSessionId, { admittedWork: true })) return false;
             const recorded = await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, teamSessionId);
-            return !!recorded && recorded.resourceId !== null && recorded.resourceId === body.resourceId && recorded.teamId === body.teamId;
+            return !!recorded && recorded.resourceId !== null && recorded.resourceId === body.resourceId
+                && (opensTeamBroker ? recorded.deliveryMode === "brokered" : recorded.teamId === body.teamId);
         }) ? { kind: sessionRoute } : false;
     }
 

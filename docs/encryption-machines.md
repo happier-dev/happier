@@ -1105,15 +1105,17 @@ A Team credential goes the same way when the Team allows direct handover. The pe
 request records the pick at Home, which asks the Team's rule there and again at each read:
 a member who lost the credential gets it no more. A brokered pick hands nothing over.
 
-A direct Team model works with Restricted access too, where the person's sign-in never
-arrives. The Machine reads two things with the signed start: the pick Home recorded,
-in the Session's own detail (`acceptedTeamCredentialBinding`), and the Team's current
-offer for exactly that pick (`teams.credentials.entitled.list` with `sessionId`). Home
-admits the second only for the Session, Machine and installation of that start, signed
-over the exact request; a connection proof doesn't open it, and no other Team route
-does either (`admitRestrictedMachineActionRoute`,
-`apps/server/sources/app/api/utils/apiTokenRouteAdmission.ts`). A brokered Team model
-still needs Full access.
+Direct and brokered Team models in ordinary Sessions work with Restricted access, where
+the person's sign-in never arrives. The Machine uses the signed start to read the pick
+Home recorded in the Session's detail (`acceptedTeamCredentialBinding`) and the Team's
+current offer for that pick (`teams.credentials.entitled.list` with `sessionId`).
+For a brokered pick it also signs the open and refresh requests for that Session.
+Home binds each signed request to the exact method, path and body and admits it for
+the Session, Machine and installation of that start. The broker tunnel uses the
+member's Account. A connection proof cannot open a broker tunnel. API-key starts,
+Workflow steps, and background Runs with their own Team model cannot use this broker
+route with Restricted access. See `admitRestrictedMachineActionRoute` in
+`apps/server/sources/app/api/utils/apiTokenRouteAdmission.ts`.
 
 The person's device opens the picked account and seals only what
 `projectConnectedAccountLendableMaterialV1` returns, the same owner that limits Team

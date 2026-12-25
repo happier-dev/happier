@@ -10,7 +10,6 @@ import type { PluginReloadController } from '@/plugins/runtime/reload/controller
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { SessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import type { createProviderBrokerMachineCarrierTunnelOpen } from '../peer/iroh/providerBrokerMachineCarrierTunnelOpen';
-import type { DaemonMachineIrohRuntime } from '../peer/iroh/daemonMachineIrohRuntime';
 import type { SessionTeamCredentialNativeOpen } from '@/providers/broker/sessionTeamCredentialNativeBinding';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { startDaemonSessionControlRuntime } from '../startup/startDaemonSessionControlRuntime';
@@ -108,7 +107,7 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
   credentials: StoredCredentials;
   happyHomeDir: string;
   controller: PluginReloadController;
-  runtime?: DaemonMachineIrohRuntime | null;
+  runtime?: Parameters<typeof createProviderBrokerMachineCarrierTunnelOpen>[0]['runtime'] | null;
   resolveTrustRoots: Parameters<typeof createProviderBrokerMachineCarrierTunnelOpen>[0]['resolveTrustRoots'];
   openVendorNative?: SessionTeamCredentialNativeOpen;
 }>): Promise<SessionTeamCredentialProviderBinding> {
@@ -141,7 +140,7 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
     if (requester && !await observePhase('established_account_currentness', () => requester.isCurrent(input.signal))) {
       throw new SessionTeamCredentialLaunchUnavailableError();
     }
-    const accountId = requester ? readAccountIdFromToken(requester.credentials.token) : dependencies.accountId;
+    const accountId = input.brokerAuthority?.accountId ?? (requester ? readAccountIdFromToken(requester.credentials.token) : dependencies.accountId);
     if (!accountId) throw new SessionTeamCredentialLaunchUnavailableError();
     const credentials = requester?.credentials ?? dependencies.credentials;
     const serverHttpBaseUrl = requester?.serverHttpBaseUrl ?? dependencies.serverHttpBaseUrl;
@@ -183,8 +182,9 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
             && lentRuntime.endpoints.some(endpoint => endpoint.endpointTemplateId === endpointTemplateId && endpoint.protocol === protocol) } : {}),
           ...(input.deliveryMode === 'brokered' && consumer?.kind !== 'execution_run' ? { brokerModelId: input.modelId } : {}),
         })),
-        ...(openTunnel ? { openBroker: (request, signal) => observePhase('launch_credentials', () => openTeamCredentialProviderBroker({
-          token: credentials.token, serverBaseUrl: serverHttpBaseUrl, request, signal })), openTunnel } : {}),
+        ...(openTunnel ? { openBroker: (request, signal) => observePhase('launch_credentials', () =>
+          input.brokerAuthority ? input.brokerAuthority.open(request, signal) : openTeamCredentialProviderBroker({
+            token: credentials.token, serverBaseUrl: serverHttpBaseUrl, request, signal })), openTunnel } : {}),
         openTeamDirect: async request => {
           const { lentDirectMaterial: lent } = input;
           if (lent !== undefined) {
