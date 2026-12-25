@@ -38,6 +38,7 @@ export function useSessionAuthoringComposerDictation(input: Readonly<{
                 input: input.inputRef.current,
                 state: input.stateRef.current,
                 text,
+                focus: input.presented,
             });
         },
     });

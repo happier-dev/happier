@@ -9,6 +9,8 @@ export function applyDictationToComposer(params: Readonly<{
     input: Pick<MultiTextInputHandle, 'focus' | 'setTextAndSelection'> | null;
     state: TextInputState;
     text: string;
+    /** False while the field is hidden: the person is typing somewhere else. */
+    focus?: boolean;
 }>): TextInputState {
     const prefix = params.state.text.slice(0, Math.max(0, params.state.selection.start));
     const separator = params.text.length > 0 && /\S$/u.test(prefix) && !/^\s/u.test(params.text) ? ' ' : '';
@@ -18,6 +20,6 @@ export function applyDictationToComposer(params: Readonly<{
         insertedText: `${separator}${params.text}`,
     });
     params.input?.setTextAndSelection(nextState.text, nextState.selection);
-    params.input?.focus();
+    if (params.focus !== false) params.input?.focus();
     return nextState;
 }

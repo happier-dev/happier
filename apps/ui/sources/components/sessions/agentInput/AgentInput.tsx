@@ -1627,7 +1627,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // edit+submit locks do not. Retained Session editors keep their draft tree mounted
     // while hidden. Dictation is live
     // capture, not draft state: feed the existing presentation fact into its one controller so
-    // hiding this retained composer cancels and releases the canonical capture admission.
+    // hiding this retained composer ends listening and releases the canonical capture admission.
     const composerInputEditLocked = props.composerInputLock?.mode === 'editAndSubmit';
     const dictationEditable = !readOnly && !props.disabled && !composerInputEditLocked;
     const typingAddress = React.useMemo(

@@ -67,7 +67,7 @@ export function useTextInputDictation(input: Readonly<{
         if (authorityRef.current.controlId !== input.controlId) return;
         authorityRef.current = { ...authorityRef.current, controlId: '', enabled: false, presented: false, editable: false };
     }, [input.controlId]);
-    const dictation = useVoiceDictation(input.controlId || undefined, input.presented && input.enabled, input.editable, input.transcriptionSessionId);
+    const dictation = useVoiceDictation(input.controlId || undefined, input.presented, input.enabled && input.editable, input.transcriptionSessionId);
     const available = useSettingsSelector(settings => resolveActionSurfaceAvailability({
         actionId: dictation.status === 'listening' ? 'ui.voice_global.dictation.finish'
             : input.cleanupFinalizedDictation && dictation.status === 'transcribing' ? 'ui.voice_global.dictation.cancel' : 'ui.voice_global.dictation.start',
@@ -109,9 +109,8 @@ export function useTextInputDictation(input: Readonly<{
         commands?.clear();
     }, [commands]);
     React.useEffect(() => {
-        if (input.enabled && input.presented && input.editable) return;
-        focus.current?.dispose(); focus.current = null;
-        commands?.clear();
+        // The Account's end must still reach a recording this hidden field keeps, so only the commands are withdrawn.
+        if (!input.enabled || !input.presented || !input.editable) commands?.clear();
     }, [input.enabled, input.presented, input.editable, commands]);
 
     const toggleAndInsert = React.useCallback(async (isCurrent: () => boolean, retry: boolean, invocation: ActionExecutorContext) => {
@@ -119,7 +118,7 @@ export function useTextInputDictation(input: Readonly<{
         const result = await (retry ? dictation.retry(requester) : dictation.toggle(requester));
         const owner = authorityRef.current;
         const inserted = result.kind === 'completed' && Boolean(result.text)
-            && owner.controlId === input.controlId && owner.enabled && owner.presented && owner.editable && isCurrent();
+            && owner.controlId === input.controlId && owner.enabled && owner.editable && isCurrent();
         if (inserted && result.kind === 'completed' && result.text) {
             owner.onTranscription(result.text);
             if (result.cleanupFailure) {
@@ -141,8 +140,10 @@ export function useTextInputDictation(input: Readonly<{
             const invoke = async (operation: VoiceDictationOperation, signal: AbortSignal, invocation: ActionExecutorContext): Promise<VoiceDictationActionResult> => {
                 captureErrorRef.current = null;
                 const unavailable = (code: Extract<VoiceDictationActionResult, { status: 'unavailable' }>['code']): VoiceDictationActionResult => ({ status: 'unavailable', code });
-                const current = () => account.isCurrent() && !signal.aborted && authorityRef.current.controlId === key
-                    && authorityRef.current.enabled && authorityRef.current.presented && authorityRef.current.editable;
+                // A finished recording is written into its field even when that is hidden or left meanwhile.
+                const writable = () => account.isCurrent() && authorityRef.current.controlId === key
+                    && authorityRef.current.enabled && authorityRef.current.editable;
+                const current = () => writable() && !signal.aborted && authorityRef.current.presented;
                 if (!current()) return unavailable('dictation_field_unavailable');
                 const controller = dictationRef.current;
                 if (operation === 'cancel') { await controller.discard(); return { status: 'completed', dictationStatus: 'idle', inserted: false }; }
@@ -161,11 +162,11 @@ export function useTextInputDictation(input: Readonly<{
                 const retry = operation === 'retry';
                 if (operation === 'start' ? before.status !== 'idle'
                     : operation === 'finish' && before.status !== 'listening') return unavailable('dictation_state_changed');
-                const cancel = () => { void controller.cancel(); };
+                const cancel = () => { if (controller.getSnapshot().status !== 'transcribing') void controller.cancel(); };
                 signal.addEventListener('abort', cancel, { once: true });
                 try {
-                    const delivery = await deliveryRef.current(current, retry, invocation);
-                    if (!current() || delivery.result.kind === 'cancelled') return unavailable('dictation_cancelled');
+                    const delivery = await deliveryRef.current(writable, retry, invocation);
+                    if (!(operation === 'start' ? current() : writable()) || delivery.result.kind === 'cancelled') return unavailable('dictation_cancelled');
                     return { status: 'completed', dictationStatus: controller.getSnapshot().status, inserted: delivery.inserted };
                 } catch (error) {
                     captureErrorRef.current = error;
@@ -255,7 +256,7 @@ export function useTextInputDictation(input: Readonly<{
                 result = VoiceDictationActionResultSchema.parse(outcome.result);
             }
             const owner = authorityRef.current;
-            if (owner.controlId !== admittedKey || !owner.enabled || !owner.presented || !owner.editable) return;
+            if (owner.controlId !== admittedKey || !owner.enabled || !owner.editable) return;
             // A failure the controller holds (a kept recording) is already the field's recovery line.
             if (dictationRef.current.getSnapshot().failure) return;
             if (result.status === 'unavailable') {

@@ -50,14 +50,21 @@ export function useVoiceDictation(
 
     React.useEffect(() => {
         if (!normalizedSessionId) return;
-        if (!voiceEnabled || !isPresented || !isEditable) {
+        if (!voiceEnabled || !isEditable) {
             void voiceDictationController.cancel(normalizedSessionId);
             return;
         }
         return () => {
             void voiceDictationController.cancel(normalizedSessionId);
         };
-    }, [isEditable, isPresented, normalizedSessionId, voiceEnabled]);
+    }, [isEditable, normalizedSessionId, voiceEnabled]);
+
+    // Hiding the field gives the microphone back. A finished recording no longer holds it, so it is still written.
+    React.useEffect(() => {
+        if (!normalizedSessionId || isPresented) return;
+        const { sessionId, status } = voiceDictationController.getSnapshot();
+        if (sessionId === normalizedSessionId && status !== 'transcribing') void voiceDictationController.cancel(normalizedSessionId);
+    }, [isPresented, normalizedSessionId]);
 
     const toggle = React.useCallback(async (invocation?: ActionExecutorContext) => {
         if (!normalizedSessionId || !voiceEnabled || !isPresented || !isEditable) {

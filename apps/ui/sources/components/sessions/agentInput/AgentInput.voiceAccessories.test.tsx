@@ -963,6 +963,79 @@ describe('AgentInput mounts the Voice composer', () => {
         await screen.unmount();
     });
 
+    it.each([
+        ['the browser tab is switched', ['written']],
+        ['the field is gone', []],
+        ['the Account changed', []],
+    ] as const)('writes a plugin field\'s finished recording to its end only into that field: %s', async (change, delivered) => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        seedComposerSettings();
+        await registerLocalConversationAdapter();
+        const { PluginDictationButton } = await import('@/components/plugins/surfaces/PluginDictationButton');
+        const onTranscription = vi.fn();
+        const screen = await renderScreen(<PluginDictationButton testID={DICTATION_TEST_ID} onTranscription={onTranscription} />);
+        await act(async () => { screen.pressByTestId(DICTATION_TEST_ID); });
+        await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().status).toBe('listening'));
+        let resolveTranscription: ((result: unknown) => void) | undefined;
+        const realRpcBoundary = machineRpc.getMockImplementation()!;
+        machineRpc.mockImplementation((request: { method: string }) => request.method.endsWith('stt.transcribe')
+            ? new Promise(resolve => { resolveTranscription = resolve; }) : realRpcBoundary(request));
+        await act(async () => { screen.pressByTestId(DICTATION_TEST_ID); });
+        await waitForHomeGovernance(() => expect(resolveTranscription).toBeDefined());
+
+        const page = browserDom.window.document;
+        const showTab = (visibilityState: DocumentVisibilityState) => act(async () => {
+            Object.defineProperty(page, 'visibilityState', { configurable: true, value: visibilityState });
+            page.dispatchEvent(new browserDom.window.Event('visibilitychange'));
+        });
+        try {
+            await showTab('hidden');
+            if (change === 'the field is gone') await screen.unmount();
+            if (change === 'the Account changed') {
+                const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+                await act(async () => { retireActiveServerAccountScopeLifetime(); });
+            }
+            await act(async () => { resolveTranscription!({ ok: true, requestId: 'hidden', text: 'written', language: 'en', modelPackId: null }); });
+            await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' }));
+            expect(onTranscription.mock.calls.map(([text]) => text)).toEqual(delivered);
+        } finally {
+            await showTab('visible');
+        }
+        if (change !== 'the field is gone') await screen.unmount();
+    });
+
+    it.each(['while another page is open', 'after coming back'] as const)('adds a finished recording to the composer it was spoken into %s', async (moment) => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        const onChangeText = vi.fn();
+        const onSend = vi.fn();
+        const composer = { value: 'draft', onChangeText, onSend };
+        const screen = await renderSessionComposer({ ...composer, surfacePresentation: PRESENTED });
+        await screen.pressByTestIdAsync(DICTATION_TEST_ID);
+        let resolveTranscription: ((result: unknown) => void) | undefined;
+        const realRpcBoundary = machineRpc.getMockImplementation()!;
+        machineRpc.mockImplementation((request: { method: string }) => request.method.endsWith('stt.transcribe')
+            ? new Promise(resolve => { resolveTranscription = resolve; }) : realRpcBoundary(request));
+        await act(async () => { screen.pressByTestId(DICTATION_TEST_ID); });
+        await waitForHomeGovernance(() => expect(resolveTranscription).toBeDefined());
+
+        await screen.update(await sessionComposerScene({ ...composer, surfacePresentation: HIDDEN }));
+        if (moment === 'after coming back') {
+            await screen.update(await sessionComposerScene({ ...composer, surfacePresentation: PRESENTED }));
+            // The field still says what it is doing, and what the person types meanwhile stays.
+            expect(screen.findByTestId(DICTATION_TEST_ID)?.props.accessibilityLabel).toBe(t('common.cancel'));
+            await screen.update(await sessionComposerScene({ ...composer, value: 'draft and more', surfacePresentation: PRESENTED }));
+        }
+        recording.focus.mockClear();
+        await act(async () => { resolveTranscription!({ ok: true, requestId: 'hidden', text: 'spoken words', language: 'en', modelPackId: null }); });
+        await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' }));
+
+        expect(onChangeText.mock.calls).toEqual([[moment === 'after coming back' ? 'draft and more spoken words' : 'draft spoken words']]);
+        // A hidden field never takes the keyboard from the page the person is on.
+        expect(recording.focus).toHaveBeenCalledTimes(moment === 'after coming back' ? 1 : 0);
+        expect(onSend).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
     it('still inserts a completed transcript while the same composer remains editable', async () => {
         voiceSettingState.current = READY_VOICE_SETTING;
         const onChangeText = vi.fn();

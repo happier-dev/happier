@@ -358,8 +358,11 @@ describe('mounted field Dictation Actions', () => {
         expect(home.requests.some(request => request.path.includes('/pending') || request.path.includes('/messages'))).toBe(false);
         // The same incumbent retirement signal used by Account reset must
         // dispose a failed recording even while its field stays mounted.
-        const accountField = await renderHook(() => useTextInputDictation({ controlId: 'account-retirement-field', enabled: true,
-            presented: true, editable: true, transcriptionSessionId: null, onTranscription: text => { words += ` ${text}`; } }), { wrapper });
+        const accountField = await renderHook(() => {
+            const [presented, setPresented] = React.useState(true);
+            return { ...useTextInputDictation({ controlId: 'account-retirement-field', enabled: true,
+                presented, editable: true, transcriptionSessionId: null, onTranscription: text => { words += ` ${text}`; } }), setPresented };
+        }, { wrapper });
         // Activation settles at the mounted React commit, as for the first field above.
         let accountFocused: Promise<boolean> | undefined;
         await act(async () => { accountFocused = accountField.getCurrent().onFocus(); });
@@ -373,6 +376,9 @@ describe('mounted field Dictation Actions', () => {
         // The kept recording's line is the one recovery: no second dialog for the same failure.
         expect(modalScreen.findByTestId('web-modal-button-0')).toBeNull();
         expect(accountField.getCurrent().notice).toBeNull();
+        // Hiding the field keeps the recording for its Retry; the Account's end still deletes it.
+        await act(async () => { accountField.getCurrent().setPresented(false); });
+        expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { sessionId: 'account-retirement-field', canRetry: true } });
         const revoke = vi.spyOn(URL, 'revokeObjectURL');
         try {
             await act(async () => { retireActiveServerAccountScopeLifetime(); });
