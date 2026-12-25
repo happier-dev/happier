@@ -605,6 +605,21 @@ delivery order and reconcile referral eligibility in the same transaction. Finan
 rows keep their amounts after Account erasure, while the Account foreign key is set
 to null.
 
+`PlanSubscriberPeriod` keeps when an Account or Team starts and stops paying for a
+plan. `subscriberPeriods.ts` writes it in the transaction that applies a verified
+provider answer, next to `PlanSubscriberOccupancy`, so a repeated event finds the row
+as it should be and writes nothing. A subject has one open row: with several paid
+subscriptions the highest plan counts, and a Team is one subscriber whatever its
+seats. Another plan closes the row and opens the next, both marked as a change. A
+subscription the provider still retries stays open; a planned end counts when it
+happens, and a refund only when it ends the plan. Trials, sandbox purchases, shared
+family purchases and granted plans aren't recorded. The table holds months, not times,
+and no provider id. Account and Team erasure end the open row and remove its subject.
+Whoever already paid when the table was created is recorded with the next provider
+answer and the start it gives. The same plan paid again in the month it ended reopens
+its row, because a store can report a renewal late; a gap across a month boundary
+stays an end and a new start.
+
 `OperatorCostRateVersion` is the persisted rate authority. Deployment configuration
 can seed version 1 once. An active Home owner can inspect rate history and append a
 card based on the version they read. A saved card takes effect when the server

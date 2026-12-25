@@ -19,6 +19,8 @@ const responseSchema = z.object({
             grace_period_expires_date: z.nullish(date),
             unsubscribe_detected_at: z.nullish(date),
             ownership_type: z.optional(z.string()),
+            original_purchase_date: z.nullish(date),
+            period_type: z.nullish(z.string()),
         })),
         non_subscriptions: z.record(z.string(), z.array(purchase)),
     }),

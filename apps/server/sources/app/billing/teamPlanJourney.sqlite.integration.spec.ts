@@ -25,7 +25,7 @@ const SEAT_CENTS = 2400;
 type Charge = Readonly<{ reason: string; amount: number; paid: boolean }>;
 type Subscription = {
     id: string; teamId: string; status: string; units: number; pendingUnits: number | null;
-    start: number; end: number; cancelAtPeriodEnd: boolean; payerId: string;
+    start: number; end: number; cancelAtPeriodEnd: boolean; payerId: string; startedAt: number; endedAt: number | null;
 };
 type Customer = { readonly id: string; readonly externalId: string; email: string; readonly team: boolean; readonly name: string | null };
 type Order = Charge & Readonly<{ id: string; teamId: string; subscriptionId: string; checkoutId: string | null; createdAt: number; payerId: string }>;
@@ -68,6 +68,7 @@ function createPolarSimulator() {
         recurring_interval_count: 1, amount: item.units * SEAT_CENTS, currency: "usd", customer_id: teamCustomer(item.teamId),
         current_period_start: new Date(item.start).toISOString(), current_period_end: new Date(item.end).toISOString(),
         cancel_at_period_end: item.cancelAtPeriodEnd, pending_update: item.pendingUnits === null ? null : { units: item.pendingUnits },
+        started_at: new Date(item.startedAt).toISOString(), ended_at: item.endedAt === null ? null : new Date(item.endedAt).toISOString(),
         metadata: { team_id: item.teamId, billing_account_id: item.payerId }, product: { metadata: { happier_kind: "team" } },
     });
     const patch = (item: Subscription, body: Record<string, unknown>): Response => {
@@ -210,7 +211,7 @@ function createPolarSimulator() {
             if (customerId && personalPlans.has(customerId)) throw new Error("You already have an active subscription");
             checkout.paid = true;
             const subscription: Subscription = { id: randomUUID(), teamId: checkout.teamId, status: "active", units: checkout.units,
-                pendingUnits: null, start: Date.now(), end: Date.now() + PERIOD_MS, cancelAtPeriodEnd: false, payerId: checkout.payerId };
+                pendingUnits: null, start: Date.now(), end: Date.now() + PERIOD_MS, cancelAtPeriodEnd: false, payerId: checkout.payerId, startedAt: Date.now(), endedAt: null };
             subscriptions.push(subscription);
             order(subscription, "subscription_create", checkout.units * SEAT_CENTS, true, checkoutId);
         },
@@ -224,7 +225,7 @@ function createPolarSimulator() {
             const item = live(teamId);
             if (item.cancelAtPeriodEnd) {
                 item.status = "canceled";
-                item.end = Date.now();
+                item.end = item.endedAt = Date.now();
                 return;
             }
             item.units = item.pendingUnits ?? item.units;
@@ -351,6 +352,8 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         const otherOwner = await createAccount();
         const otherTeamId = await createTeam("Other Team", otherOwner, [second]);
         expect(await readPlan(owner)).toBeNull();
+        const subscribers = async () => (await db.planSubscriberPeriod.findMany({ where: { subjectId: { in: [teamId, owner, first, second, ownPro] } } }))
+            .map(({ subjectKind, planId, endedMonth }) => `${subjectKind} ${planId} ${endedMonth === null ? "pays" : "ended"}`).sort();
 
         await buy(teamId, owner);
         await buy(otherTeamId, otherOwner);
@@ -395,6 +398,8 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         expect(polar.charges(teamId).at(-1)).toEqual({ reason: "subscription_cycle", amount: 3 * SEAT_CENTS, paid: false });
         expect(await readPlan(first)).toMatchObject({ id: "pro", via: "team" });
         expect((await readSeats(teamId, owner)).billingActions).toMatchObject({ paymentOverdue: true, portalAvailable: true });
+        // The Team is one subscriber, whatever its seats; its members pay nothing themselves.
+        expect(await subscribers()).toEqual(["team team pays"]);
         polar.state.cardRefused = false;
         polar.payOpenBill(teamId);
         await deliver(teamId, "subscription.active");
@@ -406,10 +411,12 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         expect(await readSeats(teamId, owner)).toMatchObject({ billingActions: { cancellationScheduled: true,
             periodEndsAt: new Date(polar.live(teamId).end).toISOString() } });
         expect(await readPlan(first)).toMatchObject({ id: "pro", via: "team" });
+        expect(await subscribers()).toEqual(["team team pays"]);
         const chargesBeforeEnd = polar.charges(teamId).length;
         polar.reachPeriodEnd(teamId);
         await deliver(teamId, "subscription.revoked");
         expect(polar.charges(teamId)).toHaveLength(chargesBeforeEnd);
+        expect(await subscribers()).toEqual(["team team ended"]);
         // The Seats page still says when the plan ended.
         const { planEndsAt } = await db.team.findUniqueOrThrow({ where: { id: teamId }, select: { planEndsAt: true } });
         expect((await readSeats(teamId, owner)).billingActions).toMatchObject({ periodEndsAt: planEndsAt?.toISOString() });
@@ -421,6 +428,8 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         await buy(teamId, owner);
         expect(polar.charges(teamId).at(-1)).toEqual({ reason: "subscription_create", amount: 3 * SEAT_CENTS, paid: true });
         expect(await readPlan(first)).toMatchObject({ id: "pro", via: "team", graceEndsAt: null });
+        // Bought again in the same month: the Team stayed.
+        expect(await subscribers()).toEqual(["team team pays"]);
         const revenue = await db.billingRevenueEntry.findMany({ where: { accountId: owner }, select: { grossCents: true } });
         expect(revenue.reduce((sum, entry) => sum + entry.grossCents, 0))
             .toBe(polar.charges(teamId).reduce((sum, charge) => sum + charge.amount, 0));

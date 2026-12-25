@@ -6,6 +6,7 @@ import type { DerivedBillingFacts, DerivedPlanFacts } from "./reconcileBilling";
 import type { PolarSubscription } from "./polarClient";
 import type { RevenueCatSubscriber } from "./revenueCatClient";
 import type { SubscriberTerm } from "./subscriberIntake";
+import { latestDate, type PaidSubscriptionFacts } from "./subscriberPeriods";
 
 /** Past due retains non-Voice access until Polar ends the subscription. */
 export const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active", "trialing", "past_due"]);
@@ -63,6 +64,20 @@ export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planO
     };
 }
 
+export type PaidPlan = NonNullable<PaidSubscriptionFacts["plan"]>;
+export type DerivedPaidPlans = Readonly<{ plans: readonly PaidPlan[]; endedAt: Date | null }>;
+
+/** Somebody who pays for two plans at once is one subscriber: the highest plan counts, from its first start. */
+export function pickPaidSubscription(paid: readonly DerivedPaidPlans[], planOrder: readonly string[]): PaidSubscriptionFacts {
+    const plan = paid.flatMap(({ plans }) => plans).reduce<PaidPlan | null>((current, candidate) => {
+        if (!current) return candidate;
+        const priority = planOrder.indexOf(candidate.planId) - planOrder.indexOf(current.planId)
+            || (current.startedAt?.getTime() ?? Infinity) - (candidate.startedAt?.getTime() ?? Infinity);
+        return priority > 0 ? candidate : current;
+    }, null);
+    return { plan, endedAt: latestDate(paid.map(({ endedAt }) => endedAt)) };
+}
+
 /** Standalone Supporter purchases and configured paid plans qualify. */
 export function qualifiesForSupporterPack(kind: string | null, planOrder: readonly string[]): boolean {
     return kind === "supporter" || (kind !== null && planOrder.includes(kind));
@@ -94,11 +109,13 @@ export function readSandboxSupporterRefs(env: NodeJS.ProcessEnv): ReadonlySet<st
 export function deriveRevenueCatFacts(
     subscriber: RevenueCatSubscriber | null, plans: readonly BillingPlan[], now: Date,
     options: Readonly<{ sandboxEarnsSupporter?: boolean }> = {},
-): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[] } {
+): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[]; paid: DerivedPaidPlans } {
     const sandboxEarns = options.sandboxEarnsSupporter === true;
     const planOrder = plans.map(({ id }) => id);
     const facts: DerivedBillingFacts[] = [];
     const subscriberTerms: SubscriberTerm[] = [];
+    const paidPlans: PaidPlan[] = [];
+    const paidEnds: (Date | null)[] = [];
     for (const [kind, entitlement] of Object.entries(subscriber?.entitlements ?? {})) {
         const plan = plans.find(({ id }) => id === kind);
         if (!plan && kind !== "supporter") continue;
@@ -119,9 +136,12 @@ export function deriveRevenueCatFacts(
         const dates = purchases.map((item) => Date.parse(item.purchase_date));
         if (productionSubscription) dates.push(Date.parse(productionSubscription.purchase_date));
         const currentPlan = plan && live;
-        if (currentPlan && !sandbox && subscription?.ownership_type?.toLowerCase() !== "family_shared"
-            && (expiry === null || expiry > now)) {
-            subscriberTerms.push({ planId: kind, endsAt: expiry });
+        const ownPurchase = plan && !sandbox && subscription?.ownership_type?.toLowerCase() !== "family_shared" ? subscription : null;
+        if (ownPurchase && live && (expiry === null || expiry > now)) subscriberTerms.push({ planId: kind, endsAt: expiry });
+        if (ownPurchase && !live) paidEnds.push(ownPurchase.refunded_at ? new Date(ownPurchase.refunded_at) : endsAt);
+        else if (ownPurchase && ownPurchase.period_type !== "trial") {
+            paidPlans.push({ planId: kind, startedAt: new Date(ownPurchase.purchase_date),
+                firstStartedAt: ownPurchase.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null });
         }
         facts.push({
             plan: currentPlan ? {
@@ -141,5 +161,5 @@ export function deriveRevenueCatFacts(
             },
         });
     }
-    return { ...combineBillingFacts(facts, planOrder), subscriberTerms };
+    return { ...combineBillingFacts(facts, planOrder), subscriberTerms, paid: { plans: paidPlans, endedAt: latestDate(paidEnds) } };
 }

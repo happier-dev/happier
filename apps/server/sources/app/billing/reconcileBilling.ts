@@ -32,8 +32,9 @@ import {
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
-import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
+import { latestDate } from "./subscriberPeriods";
 import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
@@ -143,7 +144,7 @@ export function deriveBillingFacts(input: Readonly<{
     subscriptions: readonly PolarSubscription[];
     orders: readonly PolarOrder[];
     plans: readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[];
-}>): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[] } {
+}>): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[]; paid: DerivedPaidPlans } {
     const planOrder = input.plans.map(plan => plan.id);
     const isSupportKind = (kind: string | null) => qualifiesForSupporterPack(kind, planOrder);
     const subscriptions = input.subscriptions.map(item => {
@@ -153,9 +154,17 @@ export function deriveBillingFacts(input: Readonly<{
     const orders = input.orders.map(item => ({ item, kind: resolvePolarBillingProductKind(item, input.plans) }));
 
     const livePlans: DerivedPlanFacts[] = [];
+    const paidPlans: PaidPlan[] = [];
+    const paidEnds: (Date | null)[] = [];
     const subscriberTerms: SubscriberTerm[] = [];
     for (const { item: subscription, plan } of subscriptions) {
-        if (!plan || !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
+        if (!plan) continue;
+        if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) {
+            paidEnds.push(toDate(subscription.ended_at));
+            continue;
+        }
+        // A subscription Polar still retries is paying; a trial isn't yet.
+        if (subscription.status !== "trialing") paidPlans.push({ planId: plan.planId, startedAt: toDate(subscription.started_at) });
         const endsAt = toDate(subscription.current_period_end);
         if (isOccupyingPolarSubscription(subscription.status) && (endsAt !== null || !subscription.current_period_end)) {
             subscriberTerms.push({ planId: plan.planId, endsAt });
@@ -191,6 +200,7 @@ export function deriveBillingFacts(input: Readonly<{
     return {
         plan: pickBillingPlan(livePlans, planOrder),
         subscriberTerms,
+        paid: { plans: paidPlans, endedAt: latestDate(paidEnds) },
         supporter: {
             earned: paidOrders.length > 0 || liveSupportSubscriptions.length > 0,
             revoked: refundedOrders.length > 0 && paidOrders.length === 0 && liveSupportSubscriptions.length === 0,
@@ -388,8 +398,11 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const providerPlans = [polar.plan, revenueCat.plan].filter((plan): plan is DerivedPlanFacts => plan !== null);
         const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans,
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
-        const subscriberTerms = [...polar.subscriberTerms, ...revenueCat.subscriberTerms];
-        return { id, revenueCat, subscriberTerms, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
+        const subscriberFacts = {
+            terms: [...polar.subscriberTerms, ...revenueCat.subscriberTerms],
+            paid: pickPaidSubscription([polar.paid, revenueCat.paid], table.planOrder), now,
+        };
+        return { id, revenueCat, subscriberFacts, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
             addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer };
     };
     const [first, ...rest] = refs;
@@ -452,7 +465,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             let checkoutReceipt: BillingCheckoutReceiptV1 | undefined;
             let verifiedPolarSubscriptions: readonly PolarSubscription[] | undefined;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, providerPlans, subscriberTerms, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer } of freshEntries) {
+            for (const { id, facts, providerPlans, subscriberFacts, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -470,7 +483,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,
                         voiceBillingBlocked: false });
                 }
-                await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberTerms);
+                await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberFacts);
                 await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env, customer);
                 if (table.config) {
                     await settlePolarCustomerReferralCreditsInTx(tx, account.id, orders, now, customer);

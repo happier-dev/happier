@@ -1,0 +1,78 @@
+import type { Tx } from '@/storage/inTx';
+
+export type SubscriberSubjectKind = 'account' | 'team';
+
+/** What the provider's own answer says about a subject's paid subscriptions. Trials and other people's purchases don't pay. */
+export type PaidSubscriptionFacts = Readonly<{
+    plan: Readonly<{
+        planId: string;
+        startedAt: Date | null;
+        /** A store that renews by buying again reports its first purchase apart from the current one. */
+        firstStartedAt?: Date | null;
+    }> | null;
+    /** The latest end among subscriptions that no longer run. */
+    endedAt: Date | null;
+}>;
+
+export function latestDate(dates: readonly (Date | null)[]): Date | null {
+    return dates.reduce((latest, date) => date && (!latest || date > latest) ? date : latest, null);
+}
+
+/** Only the month is kept, so a record can't be matched to a person's purchase. */
+function monthOf(date: Date | null | undefined): string | null {
+    return date && Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 7) : null;
+}
+
+/**
+ * One row per stretch in which an Account or Team pays, written with the plan the same provider answer confirms.
+ * Repeated answers find the row in the state they describe and write nothing. Another plan closes one row and opens
+ * the next, both marked as a change, so a change is neither an end nor a start.
+ */
+export async function recordSubscriberPeriodInTx(
+    tx: Tx, subjectKind: SubscriberSubjectKind, subjectId: string, paid: PaidSubscriptionFacts, now: Date,
+): Promise<void> {
+    const periods = await tx.planSubscriberPeriod.findMany({
+        where: { subjectKind, subjectId },
+        select: { id: true, planId: true, recordedMonth: true, endedMonth: true, endedByChange: true },
+    });
+    const open = periods.find(period => period.endedMonth === null);
+    if (open?.planId === paid.plan?.planId) return;
+    const month = monthOf(now)!;
+    if (open) {
+        const ended = monthOf(paid.endedAt);
+        // An end from before this row, or a provider answer without one, means the end was seen now.
+        const endedMonth = !paid.plan && ended && ended >= open.recordedMonth && ended <= month ? ended : month;
+        await tx.planSubscriberPeriod.update({
+            where: { id: open.id }, data: { endedMonth, endedByChange: paid.plan !== null }, select: { id: true },
+        });
+    }
+    if (!paid.plan) return;
+    // A store can report a renewal after the paid time ran out, so the same plan again in the month it ended goes on.
+    const resumed = open ? undefined : periods.find(({ planId, endedMonth, endedByChange }) =>
+        planId === paid.plan?.planId && endedMonth === month && !endedByChange);
+    if (resumed) {
+        await tx.planSubscriberPeriod.update({ where: { id: resumed.id }, data: { endedMonth: null }, select: { id: true } });
+        return;
+    }
+    let startedMonth: string | null = month;
+    if (!open) {
+        const { startedAt, firstStartedAt } = paid.plan;
+        startedMonth = monthOf(periods.length === 0 ? firstStartedAt ?? startedAt : startedAt);
+        if (startedMonth && startedMonth > month) startedMonth = month;
+        // One subject never pays twice for the same month.
+        for (const { endedMonth } of periods) {
+            if (endedMonth && (!startedMonth || startedMonth < endedMonth)) startedMonth = endedMonth;
+        }
+    }
+    await tx.planSubscriberPeriod.create({
+        data: { subjectKind, subjectId, planId: paid.plan.planId, startedMonth, startedByChange: open !== undefined, recordedMonth: month },
+        select: { id: true },
+    });
+}
+
+/** An erased Account or Team stops paying now. Its months stay as numbers that name nobody. */
+export async function forgetSubscriberInTx(tx: Tx, subjectKind: SubscriberSubjectKind, subjectId: string, now: Date): Promise<void> {
+    const subject = { subjectKind, subjectId };
+    await tx.planSubscriberPeriod.updateMany({ where: { ...subject, endedMonth: null }, data: { endedMonth: monthOf(now) } });
+    await tx.planSubscriberPeriod.updateMany({ where: subject, data: { subjectId: null } });
+}

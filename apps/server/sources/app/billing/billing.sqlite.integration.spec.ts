@@ -1231,6 +1231,90 @@ describe("Polar billing end to end on a real database", () => {
         await app.close();
     });
 
+    it("records by month when an Account starts, changes and stops paying, once per event", async () => {
+        const polar = createFakePolar();
+        const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
+        const { accountId } = await createAccountWithSessions(0);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        /** Polar tells the Home twice that something about this Account's subscription changed. */
+        const deliverAt = async (now: string) => {
+            vi.setSystemTime(new Date(now));
+            const body = JSON.stringify({ type: "subscription.updated", timestamp: now, data: { id: "sub", metadata: { reference_id: accountId } } });
+            for (let delivery = 0; delivery < 2; delivery++) {
+                const response = await app.inject({ method: "POST", url: "/v1/billing/polar", headers: signedWebhookHeaders(body), payload: body });
+                expect(response.statusCode, response.body).toBe(200);
+            }
+            return (await db.planSubscriberPeriod.findMany({ where: { subjectId: accountId }, orderBy: { recordedMonth: "asc" } }))
+                .map(({ planId, startedMonth, startedByChange, endedMonth, endedByChange }) =>
+                    `${planId} ${startedMonth}${startedByChange ? " changed" : ""} to ${endedMonth}${endedByChange ? " changed" : ""}`);
+        };
+        try {
+            const trial = subscription(accountId, "plus", { status: "trialing", started_at: "2027-01-10T08:00:00Z" });
+            polar.state.subscriptions.push(trial);
+            expect(await deliverAt("2027-01-10T08:00:01Z")).toEqual([]);
+
+            Object.assign(trial, { status: "active" });
+            const running = ["plus 2027-01 to null"];
+            expect(await deliverAt("2027-01-24T08:00:00Z")).toEqual(running);
+            // The provider still retries a refused payment.
+            Object.assign(trial, { status: "past_due" });
+            expect(await deliverAt("2027-02-10T08:00:00Z")).toEqual(running);
+            // A refund that leaves the plan running, and an end that is only planned.
+            Object.assign(trial, { status: "active", cancel_at_period_end: true });
+            polar.state.orders.push(order(accountId, "plus", "refunded"));
+            expect(await deliverAt("2027-02-11T08:00:00Z")).toEqual(running);
+
+            // The end happens in February; the Home hears of it in March.
+            Object.assign(trial, { status: "canceled", ended_at: "2027-02-28T23:00:00Z" });
+            const first = "plus 2027-01 to 2027-02";
+            expect(await deliverAt("2027-03-01T01:00:00Z")).toEqual([first]);
+
+            const again = subscription(accountId, "entry", { started_at: "2027-04-02T08:00:00Z" });
+            polar.state.subscriptions.push(again);
+            expect(await deliverAt("2027-04-02T08:00:01Z")).toEqual([first, "entry 2027-04 to null"]);
+            // The same subscription moves to another plan, and keeps its first start.
+            Object.assign(again, { product: { metadata: { happier_kind: "plus" } } });
+            const changed = [first, "entry 2027-04 to 2027-06 changed"];
+            expect(await deliverAt("2027-06-05T08:00:00Z")).toEqual([...changed, "plus 2027-06 changed to null"]);
+            // A second subscription for the lower plan is the same payer.
+            const second = subscription(accountId, "entry", { started_at: "2027-06-06T08:00:00Z" });
+            polar.state.subscriptions.push(second);
+            expect(await deliverAt("2027-06-06T08:00:01Z")).toEqual([...changed, "plus 2027-06 changed to null"]);
+
+            // A refund that ends both at once.
+            for (const item of [again, second]) Object.assign(item, { status: "canceled", ended_at: "2027-07-09T08:00:00Z" });
+            expect(await deliverAt("2027-07-09T08:00:01Z")).toEqual([...changed, "plus 2027-06 changed to 2027-07"]);
+
+            // Whoever pays for the same plan again in that month stayed; another plan is a new start.
+            Object.assign(again, { status: "active", ended_at: null });
+            expect(await deliverAt("2027-07-20T08:00:00Z")).toEqual([...changed, "plus 2027-06 changed to null"]);
+            Object.assign(again, { status: "canceled", ended_at: "2027-07-21T08:00:00Z" });
+            expect(await deliverAt("2027-07-21T08:00:01Z")).toEqual([...changed, "plus 2027-06 changed to 2027-07"]);
+            polar.state.subscriptions.push(subscription(accountId, "entry", { started_at: "2027-07-22T08:00:00Z" }));
+            expect(await deliverAt("2027-07-22T08:00:01Z")).toEqual([...changed, "plus 2027-06 changed to 2027-07", "entry 2027-07 to null"]);
+        } finally {
+            vi.useRealTimers();
+            await app.close();
+        }
+    });
+
+    it("grants the plan when the provider's dates make no sense, and records what is known", async () => {
+        const polar = createFakePolar();
+        const { accountId } = await createAccountWithSessions(0);
+        const paid = subscription(accountId, "plus", { started_at: "soon" });
+        polar.state.subscriptions.push(paid);
+        const reconcile = () => reconcileBillingForRef(accountId, { env: CLOUD_ENV,
+            polar: createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, polar.fetchImpl) });
+        const month = new Date().toISOString().slice(0, 7);
+        await reconcile();
+        expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toMatchObject({ plan: "plus", planRenews: true });
+        expect(await db.planSubscriberPeriod.findMany({ where: { subjectId: accountId } }))
+            .toMatchObject([{ planId: "plus", startedMonth: null, endedMonth: null, recordedMonth: month }]);
+        Object.assign(paid, { status: "canceled", ended_at: "2999-01-01T00:00:00Z" });
+        await reconcile();
+        expect(await db.planSubscriberPeriod.findMany({ where: { subjectId: accountId } })).toMatchObject([{ endedMonth: month }]);
+    });
+
     it("checks a new hosted checkout back into the paid plan and keeps access until the canceled period ends", async () => {
         const polar = createFakePolar();
         const productId = randomUUID();
@@ -2038,10 +2122,10 @@ describe("RevenueCat billing on SQLite", () => {
         const purchaseDate = new Date(Date.now() - DAY_MS).toISOString();
         const expiresDate = new Date(Date.now() + DAY_MS).toISOString();
         const product = "dev.happier.app.plus.monthly";
-        const subscriber = (isSandbox = false, refunded = false) => ({
-            entitlements: { plus: { product_identifier: product, expires_date: expiresDate, purchase_date: purchaseDate } },
+        const subscriber = (isSandbox = false, refunded = false, expires = expiresDate) => ({
+            entitlements: { plus: { product_identifier: product, expires_date: expires, purchase_date: purchaseDate } },
             subscriptions: {
-                [product]: { purchase_date: purchaseDate, expires_date: expiresDate, store: "app_store",
+                [product]: { purchase_date: purchaseDate, original_purchase_date: "2026-01-15T00:00:00Z", expires_date: expires, store: "app_store",
                     is_sandbox: isSandbox, refunded_at: refunded ? purchaseDate : null },
             },
             non_subscriptions: {},
@@ -2071,6 +2155,19 @@ describe("RevenueCat billing on SQLite", () => {
             const original = await recordFor(from.id);
             expect(original?.number).toBeGreaterThan(0);
             expect(await db.account.findUnique({ where: { id: from.id } })).toMatchObject({ plan: "plus", planSource: "app_store" });
+            // The store renews by buying again; who paid before the records began isn't a new subscriber.
+            const periodsOf = (subjectId: string) => db.planSubscriberPeriod.findMany({ where: { subjectId } });
+            const paying = [{ planId: "plus", startedMonth: "2026-01", endedMonth: null }];
+            expect(await periodsOf(from.id)).toMatchObject(paying);
+            // The store reports its renewal only after the paid time ran out.
+            state.set(from.id, subscriber(false, false, new Date().toISOString()));
+            expect((await webhook({ type: "EXPIRATION", app_user_id: from.id, environment: "PRODUCTION" })).statusCode).toBe(200);
+            expect(await periodsOf(from.id)).toMatchObject([{ endedMonth: expect.any(String) }]);
+            state.set(from.id, subscriber());
+            expect((await webhook({ type: "RENEWAL", app_user_id: from.id, environment: "PRODUCTION" })).statusCode).toBe(200);
+            const renewed = await periodsOf(from.id);
+            expect(renewed).toHaveLength(1);
+            expect(renewed).toMatchObject(paying);
 
             await db.supporterRecord.update({
                 where: { accountId: from.id },
@@ -2089,11 +2186,13 @@ describe("RevenueCat billing on SQLite", () => {
             expect((await recordFor(to.id))?.code).not.toBe(original?.code);
 
             await db.account.update({ where: { id: to.id }, data: { supporterRing: true } });
+            expect(await periodsOf(to.id)).toMatchObject([{ planId: "plus", endedMonth: null }]);
             state.set(to.id, subscriber(false, true));
             const polarPayment = order(to.id, "supporter", "paid");
             polar.state.orders.push(polarPayment);
             expect((await webhook({ type: "CANCELLATION", app_user_id: to.id })).statusCode).toBe(200);
             expect(await recordFor(to.id)).toMatchObject({ number: original?.number, revokedAt: null });
+            expect((await periodsOf(to.id)).map(({ endedMonth }) => endedMonth)).toEqual([expect.any(String)]);
 
             polarPayment.status = "refunded";
             expect((await webhook({ type: "CANCELLATION", app_user_id: to.id, environment: "PRODUCTION" })).statusCode).toBe(200);

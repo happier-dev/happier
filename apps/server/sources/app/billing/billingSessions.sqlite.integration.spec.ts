@@ -65,7 +65,7 @@ describe("authenticated billing sessions", () => {
         const buyer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const occupied = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const owner = await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } });
-        await inTx(tx => writeSubscriberTermsInTx(tx, "account", occupied.id, [{ planId: "plus", endsAt: null }]));
+        await inTx(tx => writeSubscriberTermsInTx(tx, "account", occupied.id, [{ planId: "plus", endsAt: null }], { plan: null, endedAt: null }, new Date()));
         const subscription = {
             id: "active-entry", status: "active", product_id: lowerProductId, recurring_interval: "month",
             recurring_interval_count: 1, current_period_end: new Date(Date.now() + 86_400_000).toISOString(),
@@ -117,7 +117,7 @@ describe("authenticated billing sessions", () => {
             });
         } finally {
             stop();
-            await inTx(tx => writeSubscriberTermsInTx(tx, "account", occupied.id, []));
+            await inTx(tx => writeSubscriberTermsInTx(tx, "account", occupied.id, [], { plan: null, endedAt: null }, new Date()));
             await db.homeSettings.deleteMany({ where: { id: "home" } });
             await db.account.deleteMany({ where: { id: { in: [buyer.id, occupied.id, owner.id] } } });
         }

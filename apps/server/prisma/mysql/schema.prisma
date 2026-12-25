@@ -1655,6 +1655,22 @@ model PlanSubscriberOccupancy {
     @@index([planId, endsAt])
 }
 
+/// One stretch in which an Account or Team pays for a plan, by month ("2026-12"). Erasing the subject removes subjectId.
+/// startedMonth is empty when the provider gave no usable date.
+model PlanSubscriberPeriod {
+    id              String  @id @default(uuid())
+    subjectKind     String
+    subjectId       String?
+    planId          String
+    startedMonth    String?
+    startedByChange Boolean @default(false)
+    endedMonth      String?
+    endedByChange   Boolean @default(false)
+    recordedMonth   String
+
+    @@index([subjectKind, subjectId])
+}
+
 model PlanGrant {
     id        String   @id @default(cuid())
     accountId String

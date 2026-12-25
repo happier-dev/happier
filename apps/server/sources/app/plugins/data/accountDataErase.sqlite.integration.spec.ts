@@ -305,12 +305,26 @@ describe("plugin Account data erasure", () => {
             audience: [{ principal: { kind: "team", teamId }, level: "view" }, ...audience] } });
         const sources = [await source("Goes with its Team", empty.id), await source("Somebody else reads it", empty.id,
             [{ principal: { kind: "account", accountId: suspendedId }, level: "view" }]), await source("Its Team stays", recoverable.id)];
+        const paying = { planId: "erased-plan", startedMonth: "2026-01", recordedMonth: "2026-01" };
+        await db.planSubscriberPeriod.createMany({ data: [
+            { ...paying, subjectKind: "account", subjectId: accountId, endedMonth: "2026-02" },
+            { ...paying, subjectKind: "account", subjectId: accountId },
+            { ...paying, subjectKind: "team", subjectId: empty.id },
+            { ...paying, subjectKind: "team", subjectId: recoverable.id },
+        ] });
 
         await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
 
         await expect(db.team.findMany({ where: { id: { in: [empty.id, recoverable.id, custody.id, cloud.id] } }, select: { name: true }, orderBy: { name: "asc" } }))
             .resolves.toEqual([{ name: "Keeps a cloud computer preset" }, { name: "Keeps a file" }, { name: "Suspended member left" }]);
         await expect(db.teamInvitation.count({ where: { teamId: empty.id } })).resolves.toBe(0);
+        // What they paid for stays as a number without the person or their Team, and ends with them.
+        const month = new Date().toISOString().slice(0, 7);
+        const periods = await db.planSubscriberPeriod.findMany({ where: { planId: "erased-plan" }, omit: { id: true },
+            orderBy: [{ subjectKind: "asc" }, { endedMonth: "asc" }] });
+        expect(periods.filter(({ subjectId }) => subjectId === null)).toMatchObject([
+            { subjectKind: "account", endedMonth: "2026-02" }, { subjectKind: "account", endedMonth: month }, { subjectKind: "team", endedMonth: month }]);
+        expect(periods.filter(({ subjectId }) => subjectId !== null)).toMatchObject([{ subjectId: recoverable.id, endedMonth: null }]);
         await expect(db.projectSource.findMany({ where: { id: { in: sources.map(({ id }) => id) } }, select: { name: true }, orderBy: { name: "asc" } }))
             .resolves.toEqual([{ name: "Its Team stays" }, { name: "Somebody else reads it" }]);
         await db.projectSource.deleteMany({ where: { id: { in: sources.map(({ id }) => id) } } });

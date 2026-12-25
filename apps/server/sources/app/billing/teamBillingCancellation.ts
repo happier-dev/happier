@@ -64,8 +64,8 @@ export async function enqueueEndingTeamBillingInTx(
 }
 
 /** End paid access via the same projection writer used by provider reconciliation. */
-export async function endTeamPlanInTx(tx: Tx, teamId: string, now: Date): Promise<void> {
-    await writeSubscriberTermsInTx(tx, "team", teamId, []);
+export async function endTeamPlanInTx(tx: Tx, teamId: string, now: Date, endedAt: Date | null = null): Promise<void> {
+    await writeSubscriberTermsInTx(tx, "team", teamId, [], { plan: null, endedAt }, now);
     const team = await tx.team.findUnique({ where: { id: teamId }, select: { paidSeats: true, planEndsAt: true } });
     if (!team || team.paidSeats === 0) return;
     await writeTeamPlanStateInTx(tx, teamId, {

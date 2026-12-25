@@ -14,6 +14,7 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { changeKeptPolarSubscription } from "./accountPlanSubscription";
 import { isPolarSubscriptionPastDue } from "./billingFacts";
 import { isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriberTermsInTx } from "./subscriberIntake";
+import { latestDate } from "./subscriberPeriods";
 import { PolarRequestError, teamCustomerId, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 import { findTeamPolarCheckoutOrder, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription, readRemainingPolarPeriodShare } from "./polarProductFacts";
@@ -301,7 +302,9 @@ async function reconcileTeamSubscription(
     if (checkoutOrder && (!subscription || checkoutOrder.subscription_id !== subscription.id)) return;
     if (!subscription) {
         // Keep the last purchased quantity for Team history and storage grace.
-        await applyProjection(async tx => endTeamPlanInTx(tx, teamId, await readTransactionDatabaseTime(tx)));
+        const endedAt = latestDate(subscriptions.filter(candidate => candidate.product_id === offer.polarProductId)
+            .map(candidate => candidate.ended_at ? new Date(candidate.ended_at) : null));
+        await applyProjection(async tx => endTeamPlanInTx(tx, teamId, await readTransactionDatabaseTime(tx), endedAt));
         return;
     }
 
@@ -341,8 +344,11 @@ async function reconcileTeamSubscription(
         const endsAt = candidate.current_period_end ? new Date(candidate.current_period_end) : null;
         return endsAt && !Number.isFinite(endsAt.getTime()) ? [] : [{ planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt }];
     });
+    const paying = subscription.status !== "trialing";
+    const paid = { plan: paying ? { planId: TEAM_SUBSCRIBER_OFFER_ID,
+        startedAt: subscription.started_at ? new Date(subscription.started_at) : null } : null, endedAt: null };
     return await applyProjection(async tx => {
-        await writeSubscriberTermsInTx(tx, "team", teamId, subscriberTerms);
+        await writeSubscriberTermsInTx(tx, "team", teamId, subscriberTerms, paid, new Date());
         await writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,
             planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true });
         await scheduleNextTeamSeatConfirmationInTx(tx, teamId);

@@ -176,7 +176,7 @@ describe("PDH2-BILLING-INDEX: Billing reconciliation avoids correlated-OR full A
                 [{ planId: "plus", source: "polar", endsAt: future, renews: true, voiceBillingBlocked: false, interval: "month" }],
                 true,
                 undefined,
-                [],
+                { terms: [], paid: { plan: null, endedAt: null }, now: new Date() },
             ),
         );
 
@@ -197,7 +197,7 @@ describe("PDH2-BILLING-INDEX: Billing reconciliation avoids correlated-OR full A
                 [{ planId: "plus", source: "polar", endsAt: future, renews: true, voiceBillingBlocked: false, interval: "month" }],
                 true,
                 undefined,
-                [],
+                { terms: [], paid: { plan: null, endedAt: null }, now: new Date() },
             ),
         );
 
@@ -248,7 +248,7 @@ describe("PDH2-BILLING-INDEX: Billing reconciliation avoids correlated-OR full A
                 [{ planId: "plus", source: "polar", endsAt: future, renews: true, voiceBillingBlocked: false }],
                 true,
                 undefined,
-                [],
+                { terms: [], paid: { plan: null, endedAt: null }, now: new Date() },
             ),
         );
 

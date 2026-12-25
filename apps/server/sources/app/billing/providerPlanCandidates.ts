@@ -10,6 +10,7 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portab
 import type { MappedPolarAccountPlanProduct } from "./polarProductFacts";
 import type { DerivedPlanFacts } from "./reconcileBilling";
 import { writeSubscriberTermsInTx, type SubscriberTerm } from "./subscriberIntake";
+import { forgetSubscriberInTx, type PaidSubscriptionFacts } from "./subscriberPeriods";
 import { isYearlyPlusRenewalNoticeDue, yearlyPlusRenewalReceiptKey } from "./yearlyPlusRenewal";
 
 export const providerPlanCandidatesKeyPrefix = "billing.provider-plan-candidates.v1:";
@@ -325,10 +326,10 @@ export async function* readDueAccountBillingIds(
 
 /** Verified provider candidates are persisted only after their provider snapshot wins Billing's freshness check. */
 export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string, candidates: readonly DerivedPlanFacts[], verified = true,
-    queue?: QueueProviderFacts, subscriberTerms?: readonly SubscriberTerm[]): Promise<void> {
+    queue?: QueueProviderFacts, subscriber?: Readonly<{ terms: readonly SubscriberTerm[]; paid: PaidSubscriptionFacts; now: Date }>): Promise<void> {
     const key = keyFor(accountId);
     const value = JSON.stringify({ v: 1, verified, ...(queue ? { queue } : {}),
-        ...(subscriberTerms && { subscriberOccupancyVerified: true }), candidates: candidates.map(candidate => ({
+        ...(subscriber && { subscriberOccupancyVerified: true }), candidates: candidates.map(candidate => ({
         planId: candidate.planId,
         source: candidate.source,
         endsAtMs: candidate.endsAt?.getTime() ?? null,
@@ -337,7 +338,7 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
         interval: candidate.interval,
         nextInterval: candidate.nextInterval,
     })) });
-    if (subscriberTerms) await writeSubscriberTermsInTx(tx, "account", accountId, subscriberTerms);
+    if (subscriber) await writeSubscriberTermsInTx(tx, "account", accountId, subscriber.terms, subscriber.paid, subscriber.now);
     // The verified provider read carries fresh Queue timestamps. Local floor repairs can be unchanged.
     if (!queue?.polar && !queue?.revenueCat) {
         const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
@@ -409,7 +410,8 @@ export async function readProviderPlanCandidatesInTx(
 }
 
 export async function clearProviderPlanCandidatesInTx(tx: Tx, accountId: string): Promise<void> {
-    await writeSubscriberTermsInTx(tx, "account", accountId, []);
+    await tx.planSubscriberOccupancy.deleteMany({ where: { subjectKind: "account", subjectId: accountId } });
+    await forgetSubscriberInTx(tx, "account", accountId, new Date());
     await tx.simpleCache.deleteMany({ where: { key: { in: [keyFor(accountId), teamGraceKeyFor(accountId), yearlyPlusRenewalReceiptKey(accountId)] } } });
 }
 

@@ -27,6 +27,7 @@ import { eraseMachineRecoveryNoticeRequestsForAccountInTx } from '@/app/activity
 import { clearBillingReconcileEpochInTx } from '@/app/billing/reconcileBilling';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
+import { forgetSubscriberInTx } from '@/app/billing/subscriberPeriods';
 import { finishHostedAccountErasure, makeInitialOutsideAccountErasure, readOutsideAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
 import { pendingAccountErasureKeys, pendingAdminErasurePrefix, pendingSelfErasurePrefix } from '@/app/account/erasure/accountErasureIntent';
 import { enqueueEndingTeamBillingInTx } from '@/app/billing/teamBillingCancellation';
@@ -1264,7 +1265,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 const ended = await publicationTx.team.deleteMany({ where: { id,
                     memberships: { none: {} }, ownedArtifacts: { none: {} }, machinePools: { none: {} }, managedMachinePresets: { none: {} }, githubAppRegistrations: { none: {} },
                     identityProviderInstances: { none: {} }, identityConnections: { none: {} }, directorySources: { none: {} } } });
-                if (ended.count === 1) await deleteProjectSourcesOfEndedTeamInTx(publicationTx, id);
+                if (ended.count !== 1) continue;
+                await deleteProjectSourcesOfEndedTeamInTx(publicationTx, id);
+                await forgetSubscriberInTx(publicationTx, 'team', id, new Date());
             }
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

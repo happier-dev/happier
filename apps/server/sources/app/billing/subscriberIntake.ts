@@ -2,11 +2,12 @@ import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import type { Tx } from '@/storage/inTx';
 
+import { recordSubscriberPeriodInTx, type PaidSubscriptionFacts, type SubscriberSubjectKind } from './subscriberPeriods';
+
 export const TEAM_SUBSCRIBER_OFFER_ID = 'team';
 
-type SubjectKind = 'account' | 'team';
 export type SubscriberTerm = Readonly<{ planId: string; endsAt: Date | null }>;
-type Offer = Readonly<{ kind: SubjectKind; planId: string; cap: number | null | undefined }>;
+type Offer = Readonly<{ kind: SubscriberSubjectKind; planId: string; cap: number | null | undefined }>;
 
 const liveTermsAt = (now: Date) => ({ OR: [{ endsAt: null }, { endsAt: { gt: now } }] });
 
@@ -24,8 +25,10 @@ export function isNewAccountSubscriberIntake(
     return currentRank === -1 || currentRank < targetRank;
 }
 
-/** The provider snapshot writer replaces only the verified billing subject's terms. */
-export async function writeSubscriberTermsInTx(tx: Tx, kind: SubjectKind, subjectId: string, terms: readonly SubscriberTerm[]) {
+/** The provider snapshot writer replaces only the verified billing subject's terms, and records when it starts and stops paying. */
+export async function writeSubscriberTermsInTx(
+    tx: Tx, kind: SubscriberSubjectKind, subjectId: string, terms: readonly SubscriberTerm[], paid: PaidSubscriptionFacts, now: Date,
+) {
     const byPlan = new Map<string, Date | null>();
     for (const { planId, endsAt } of terms) {
         const previous = byPlan.get(planId);
@@ -40,6 +43,7 @@ export async function writeSubscriberTermsInTx(tx: Tx, kind: SubjectKind, subjec
             data: [...byPlan].map(([planId, endsAt]) => ({ ...subject, planId, endsAt })),
         });
     }
+    await recordSubscriberPeriodInTx(tx, kind, subjectId, paid, now);
 }
 
 /** One deadline-aware count from the read snapshot used by checkout and both offer projections. */
@@ -53,7 +57,7 @@ export async function readSubscriberIntakeInTx(tx: Tx, offers: readonly Offer[],
         ] },
         _count: { _all: true },
     }) : [];
-    const availability = new Map<SubjectKind, Map<string, boolean>>();
+    const availability = new Map<SubscriberSubjectKind, Map<string, boolean>>();
     for (const { kind, planId, cap } of offers) {
         if (typeof cap !== 'number') continue;
         const byPlan = availability.get(kind) ?? new Map<string, boolean>();
