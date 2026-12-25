@@ -80,7 +80,9 @@ export type PendingInactiveSessionActivationRejected = Readonly<{
 }>;
 
 /** Host-private current input demand, supplied only after the Pending owner's reads. */
-export type PendingSessionResumeAdmission = Pick<PendingActivationAuthorizationV1, 'requestId' | 'requestedAt'>;
+export type PendingSessionResumeAdmission = Pick<PendingActivationAuthorizationV1, 'requestId' | 'requestedAt'> & Readonly<{
+  personMessageAt?: number;
+}>;
 export type PendingSessionResumePort = (options: SpawnSessionOptions,
   pendingActivation?: PendingSessionResumeAdmission) => Promise<SpawnSessionResult>;
 
@@ -435,7 +437,8 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
       ...(admittedPendingSessionAttach ? { admittedPendingSessionAttach } : {}),
       ...(params.requester ? { requesterWorkAttributionV1: params.requester.attribution,
         verifyRequesterMachineAdmissionCurrent: isCurrent } : {}),
-    }, { requestId: finalAuthorization.requestId, requestedAt: finalAuthorization.requestedAt });
+    }, { requestId: finalAuthorization.requestId, requestedAt: finalAuthorization.requestedAt,
+      ...(pendingCandidate.personMessageAt === undefined ? {} : { personMessageAt: pendingCandidate.personMessageAt }) });
   } catch (error) {
     if (!(error instanceof PersistedProviderResumeBindingError)) throw error;
     result = buildProviderSpawnErrorResult(error.providerError);

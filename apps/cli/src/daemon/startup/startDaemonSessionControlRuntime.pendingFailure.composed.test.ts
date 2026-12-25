@@ -98,6 +98,10 @@ afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); vi.unstubAllGlo
 it.each([
   { route: 'owner', stop: 'persisted' }, { route: 'owner', stop: 'absent' },
   { route: 'requester', stop: 'persisted' }, { route: 'requester', stop: 'absent' },
+  { route: 'owner', stop: 'persisted', personMessageAt: 30 },
+  { route: 'requester', stop: 'persisted', personMessageAt: 30 },
+  { route: 'owner', stop: 'persisted', personMessageAt: 10 },
+  { route: 'requester', stop: 'persisted', personMessageAt: 10 },
   { route: 'owner', stop: 'during-preparation' }, { route: 'owner', stop: 'then-person-resume' },
   { route: 'owner', stop: 'guard' },
   { route: 'owner', stop: 'guard-background' },
@@ -128,9 +132,10 @@ it.each([
   { route: 'ordinary-owner', stop: 'guard-background' },
   { route: 'follow', stop: 'guard' },
   { route: 'follow', stop: 'persisted' },
-] as const)('does not promote retained Pending input to person Resume ($route / $stop / delivery $heldDeliveryAt)', async scenario => withTempHappyCliEntrypoint(async runner => {
+] as const)('honors Stop for pending activation ($route / $stop / delivery $heldDeliveryAt / person message $personMessageAt)', async scenario => withTempHappyCliEntrypoint(async runner => {
   const brokered = scenario.route === 'public-broker';
   const heldDeliveryAt = 'heldDeliveryAt' in scenario ? scenario.heldDeliveryAt : undefined;
+  const personMessageAt = 'personMessageAt' in scenario ? scenario.personMessageAt : undefined;
   const resourceStop = scenario.stop === 'processes' || scenario.stop === 'processes-held' || scenario.stop === 'processes-legacy'
     || scenario.stop === 'widget';
   const sessionActionStop = scenario.stop === 'info' || scenario.stop === 'agent-session' || scenario.stop === 'agent-resource'
@@ -239,7 +244,8 @@ it.each([
       destinationSessionId: h.sessionId, relation: 'follower', policy: { preset: 'important' }, deliveryState: 'eligible',
       sourceAvailability: 'available', hasPendingUpdates: true }] } };
     if (path === `/v2/sessions/${h.sessionId}/pending`) return { status: 200, data: { pending: [
-      { localId: requestId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, deliveryStatus: { status: 'queued' } },
+      { localId: requestId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, deliveryStatus: { status: 'queued' },
+        ...(personMessageAt === undefined ? {} : { authorAccountId: 'requester', personMessageAt }) },
     ] } };
     if (path === `/v1/access-keys/${h.sessionId}/machine`) return { status: 200,
       data: { accessKey: { id: 'existing-session-machine-tuple' } } };
@@ -542,7 +548,8 @@ it.each([
     expect(launches).toHaveLength(0);
     expect(failureReports).toEqual([]);
     expect(raw.pendingCount).toBe(1);
-  } else if (stopped || personHold || scenario.stop === 'archived' || scenario.stop === 'authority-unavailable'
+  } else if (stopped && (personMessageAt === undefined || personMessageAt < stop.requestedAtMs)
+    || personHold || scenario.stop === 'archived' || scenario.stop === 'authority-unavailable'
     || scenario.stop === 'missing-session'
     || scenario.route === 'public-later-stop') {
     expect(launches).toHaveLength(0);

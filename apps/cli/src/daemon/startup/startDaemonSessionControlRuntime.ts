@@ -4727,7 +4727,7 @@ export async function startDaemonSessionControlRuntime(
     behavior: Readonly<{
       nudgeAlreadyRunningPendingQueue: boolean;
       automaticExistingSessionResume: boolean;
-      pendingActivation: boolean;
+      pendingActivation?: PendingSessionResumeAdmission;
       preparedProviderRestart?: PreparedConnectedAccountModelRestart;
       isLaunchAdmissionCurrent: () => boolean;
       callerSignal?: AbortSignal;
@@ -4833,6 +4833,7 @@ export async function startDaemonSessionControlRuntime(
       // Automatic launch admission precedes all native preparation, including
       // a never-opened template's admitted software setup. The later physical
       // launch boundary still observes local Stop/cancellation and requester custody.
+      let personMessageStopMetadata: Record<string, unknown> | null = null;
       if (behavior.automaticExistingSessionResume && existingSessionId) {
         const state = await resolvePersistedConnectedServiceSwitchSessionState({
           token: spawnParams.credentials.token, credentials: spawnParams.credentials, sessionId: existingSessionId,
@@ -4840,11 +4841,13 @@ export async function startDaemonSessionControlRuntime(
         const signal = shutdownCancellationDomains.daemonWorkSignal;
         if (requesterRuntime && !await requesterRuntime.isCurrent(signal)) return requesterRuntimeUnavailable('requester_session_custody_runtime_unavailable');
         const admission = state ? resolveSessionAutoResumeAdmissionV1({ metadata: state.metadata,
-          archivedAt: state.archivedAt, machineAvailable: true, authorityAvailable: state.metadata != null }) : null;
+          archivedAt: state.archivedAt, machineAvailable: true, authorityAvailable: state.metadata != null,
+          personMessageAt: behavior.pendingActivation?.personMessageAt }) : null;
         if (!admission) return projectDaemonSpawnUnavailable('authority_unavailable', 'Automatic Session resume authority unavailable');
         const refusal = projectSessionRunnerLaunchAdmissionFailure(admission === 'eligible' ? true
           : { kind: 'launch_error', code: admission, message: 'Automatic Session resume refused' });
         if (refusal) return refusal;
+        if (behavior.pendingActivation?.personMessageAt !== undefined) personMessageStopMetadata = state?.metadata ?? null;
       }
       if (requesterRuntime || behavior.automaticExistingSessionResume && existingSessionId) {
         const beforeSessionRunnerLaunch = options.beforeSessionRunnerLaunch;
@@ -4886,7 +4889,7 @@ export async function startDaemonSessionControlRuntime(
       }
       const explicitRequestedAt = options.executionAuthorization?.provenance === 'user_request'
         ? options.executionAuthorization.requestedAt : undefined;
-      const key = computeDaemonSpawnRequestKey(options, { pendingActivation: behavior.pendingActivation });
+      const key = computeDaemonSpawnRequestKey(options, { pendingActivation: behavior.pendingActivation !== undefined });
       const run = async () =>
         await spawnRequestCoalescer.run(key, async freshCallerDemand => {
           // The Stop barrier has settled. Reject a dated explicit wake before the
@@ -4894,7 +4897,7 @@ export async function startDaemonSessionControlRuntime(
           const resumeStopMetadata = !behavior.managerResume && behavior.freshExplicitResumeAdmission && existingSessionId
             ? await resolvePersistedConnectedServiceSwitchSessionState({
                 token: spawnParams.credentials.token, credentials: spawnParams.credentials, sessionId: existingSessionId,
-              }).then(state => state.metadata) : null;
+              }).then(state => state.metadata) : personMessageStopMetadata;
           const observedStop = resumeStopMetadata ? readSessionExplicitStopV1FromMetadata(resumeStopMetadata) : null;
           if (behavior.freshExplicitResumeAdmission && !behavior.managerResume && explicitRequestedAt !== undefined) {
             if (!resumeStopMetadata || observedStop && 'status' in observedStop) {
@@ -5479,7 +5482,7 @@ export async function startDaemonSessionControlRuntime(
       {
         nudgeAlreadyRunningPendingQueue: true,
         automaticExistingSessionResume,
-        pendingActivation: pendingActivation !== undefined,
+        ...(pendingActivation ? { pendingActivation } : {}),
         ...(behavior.preparedProviderRestart ? { preparedProviderRestart: behavior.preparedProviderRestart } : {}),
         isLaunchAdmissionCurrent,
         callerSignal: signal,

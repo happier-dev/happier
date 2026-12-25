@@ -120,12 +120,14 @@ export function resolveSessionAutoResumeAdmissionV1(input: Readonly<{
   archivedAt?: unknown;
   machineAvailable: boolean;
   authorityAvailable: boolean;
+  /** Acceptance time supplied by the admitted person's Pending input. */
+  personMessageAt?: number;
 }>): SessionAutoResumeAdmissionV1 {
   if (input.archivedAt !== null && input.archivedAt !== undefined) return 'archived';
   if (!input.authorityAvailable) return 'authority_unavailable';
   const stop = readSessionExplicitStopV1FromMetadata(input.metadata);
   if (stop && 'status' in stop) return 'authority_unavailable';
-  if (stop) return 'held_by_person';
+  if (stop && (input.personMessageAt === undefined || stop.requestedAtMs > input.personMessageAt)) return 'held_by_person';
   if (!input.machineAvailable) return 'machine_unavailable';
   return 'eligible';
 }

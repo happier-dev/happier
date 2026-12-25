@@ -1026,6 +1026,7 @@ export type PendingQueueV2ActivationEligibility = 'eligible' | 'claimed' | 'miss
 type PendingActivationCandidate =
     | Readonly<{ status: 'eligible'; authorAccountId: string | null; content: SessionMessageContent | null;
         requestedAction: PendingRequestedActionV1; /** The Session's owner asked for this start, whoever wrote the message. */ startAskedByOwner: boolean;
+        personMessageAt?: number;
         /** An Embed's visitor, or a token with its own models or permission modes, wrote it through the owner's Account. */ sentWithLimitedAccess: boolean }>
     | Readonly<{ status: Exclude<PendingQueueV2ActivationEligibility, 'eligible'> }>;
 
@@ -1052,6 +1053,8 @@ export async function readPendingQueueV2ActivationCandidateFromServer(params: {
         if (deliveryStatus.status === 'queued') {
             return { status: 'eligible', authorAccountId: readNonBlankOpaqueIdentifier(record.authorAccountId), requestedAction,
                 startAskedByOwner: record.startAskedByOwner === true, sentWithLimitedAccess: record.sentWithLimitedAccess === true,
+                ...(typeof record.personMessageAt === 'number' && Number.isSafeInteger(record.personMessageAt)
+                    && record.personMessageAt >= 0 ? { personMessageAt: record.personMessageAt } : {}),
                 content: SessionMessageContentSchema.safeParse(record.content).data ?? null };
         }
         return { status: deliveryStatus.status === 'delivering' || deliveryStatus.status === 'external_handoff'

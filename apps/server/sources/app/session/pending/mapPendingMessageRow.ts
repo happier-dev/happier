@@ -49,6 +49,8 @@ export type PendingMessageRow = {
     activationHoldReason?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationHoldReasonV1;
     /** The Session's owner asked for the start this guest's message waits for: their computer then ends an older Stop for it. */
     startAskedByOwner?: true;
+    /** Acceptance time of a message Home authenticated as coming from the present owner. */
+    personMessageAt?: number;
     /** An Embed's visitor or a limited token sent this through the owner's Account, so `accountActor` isn't who wrote it. */
     sentWithLimitedAccess?: true;
     recipient?: { kind: "execution_run"; runId: string };
@@ -139,6 +141,8 @@ export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: Se
         ...(failure ? { failure } : {}),
         ...(receipt?.admittedTarget && receipt.followDeliveryV1 ? { hostFollowInput: receipt.followDeliveryV1 } : {}),
         ...(receipt?.issuer === 'authenticatedAccount' && receipt.startAskedByOwner ? { startAskedByOwner: true as const } : {}),
+        ...(receipt?.verifiedPresentUser && receipt.sessionRelationship === 'owner'
+            && !receipt.sentByEmbedVisitor && !receipt.callerInputConstraints ? { personMessageAt: row.createdAt.getTime() } : {}),
         ...(receipt?.sentByEmbedVisitor || receipt?.issuer === 'authenticatedAccount' && receipt.sessionRelationship === 'owner'
             && receipt.callerInputConstraints ? { sentWithLimitedAccess: true as const } : {}),
         ...(row.targetExecutionRunId == null ? {} : {
