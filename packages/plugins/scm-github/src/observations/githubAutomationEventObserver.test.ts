@@ -2080,6 +2080,29 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(http.request).toHaveBeenCalledTimes(1);
   });
 
+  it.each([['plugin_action_form_connected_account_options_unavailable', 60_000], ['plugin_action_unavailable', 1_000]])(
+    'checks a source again after %s in %i ms', async (code, wait) => {
+    const source = definition({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA });
+    const checkpoints = createCheckpointCollection([checkpointRow({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA })]);
+    const controller = new AbortController();
+    const delays: number[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [source]);
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => 2_000,
+      sleep: async (delay, signal) => { delays.push(delay); await new Promise<void>(resolve => {
+        signal.addEventListener('abort', () => resolve(), { once: true }); if (signal.aborted) resolve();
+      }); },
+    });
+    // The host refuses the attempt before the plugin runs when the chosen GitHub account was removed.
+    const context = sourceAttemptContext(observer, observerBackgroundContext({ actions, collection: checkpoints.collection,
+      signal: controller.signal }), async () => { throw new PluginError({ code }); });
+    const running = observer.run(context);
+    try { await vi.waitFor(() => expect(delays).toEqual([wait])); }
+    finally { controller.abort(); await running; }
+  });
+
   it.each([GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged, GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle])(
     'reads the merge commit GitHub leaves out of its repository Events for %s, and keeps the merge until that read succeeds', async eventLocalId => {
     const sources = ['automation-a', 'automation-b'].map((automationId, index) => definition({ automationId,

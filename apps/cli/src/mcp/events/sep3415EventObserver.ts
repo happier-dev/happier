@@ -982,6 +982,11 @@ export function createSep3415EventObserverManager(
       loopPromise = (async () => {
         let backoffMs = initialBackoffMs;
         let retryingAdmission = false;
+        // Only an answer from the server ends the backoff: opening merely sends the request.
+        // A stream reopened for a refused event keeps backing off until that event is accepted.
+        const resetBackoff = () => {
+          if (!retryingAdmission) backoffMs = initialBackoffMs;
+        };
         while (!signal.aborted) {
           const attemptAbort = new AbortController();
 
@@ -1057,6 +1062,7 @@ export function createSep3415EventObserverManager(
                     });
                     if (disposition.kind === 'checkpointSafe') {
                       if (!streamCursorHalted) retryingAdmission = false;
+                      resetBackoff();
                       return;
                     }
                     streamCursorHalted = true;
@@ -1068,6 +1074,7 @@ export function createSep3415EventObserverManager(
                   });
                 },
                 onActive: (active) => {
+                  resetBackoff();
                   if (typeof active.heartbeatMs === 'number' && Number.isFinite(active.heartbeatMs) && active.heartbeatMs > 0) {
                     grantedHeartbeatMs = active.heartbeatMs;
                     armHeartbeatWatchdog();
@@ -1080,6 +1087,7 @@ export function createSep3415EventObserverManager(
                 onHeartbeat: (heartbeat) => {
                   // Approved 2026-12-09 amendment: heartbeat resets watchdog immediately and persists
                   // non-null replay watermark cursors strictly after prior in-flight event admissions settle.
+                  resetBackoff();
                   armHeartbeatWatchdog();
                   return enqueueStreamWork(() => persistWatermarkCursor(heartbeat?.cursor));
                 },
@@ -1114,8 +1122,6 @@ export function createSep3415EventObserverManager(
 
             currentStreamHandle = handle;
             markOpen();
-            // A stream reopened for a refused event keeps backing off until that event is accepted.
-            if (!retryingAdmission) backoffMs = initialBackoffMs;
             void reportStatus({ state: 'observing', cursor: lastCursor });
             signalInitialReady();
             armHeartbeatWatchdog();

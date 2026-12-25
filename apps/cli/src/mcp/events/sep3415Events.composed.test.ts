@@ -699,6 +699,45 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it('asks a server that refuses the stream less and less often, and quickly again once it has answered', async () => {
+    const attempts: number[] = [];
+    let answers = false;
+    const transport: Sep3415ClientTransport = {
+      async listEvents() { return { events: [{ name: 'alert.fired', delivery: ['push'] }] }; },
+      async pollEvents() { return { events: [], cursor: null }; },
+      async openEventStream(_params, handlers) {
+        attempts.push(Date.now());
+        // As with the real client, opening succeeds and the refusal arrives afterwards.
+        queueMicrotask(() => {
+          if (answers) void handlers.onActive?.({ cursor: 'cur-1' });
+          handlers.onError?.(new Error('connect ECONNREFUSED'));
+        });
+        return { close() {} };
+      },
+    };
+    vi.useFakeTimers();
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence: async () => ({ kind: 'checkpointSafe' }),
+    });
+    try {
+      await manager.reconcileSubscriptions([{
+        subscriptionId: 'trig-refused', serverId: 'pager-mcp', eventName: 'alert.fired',
+        mode: 'stream', enabled: true, initialBackoffMs: 100, maxBackoffMs: 800,
+      }]);
+      await vi.advanceTimersByTimeAsync(3_100);
+      const waits = () => attempts.slice(1).map((at, index) => at - attempts[index]!);
+      expect(waits()).toEqual([100, 200, 400, 800, 800, 800]);
+      answers = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(waits().slice(6, 8)).toEqual([800, 100]);
+    } finally {
+      await manager.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('handles heartbeats with 0 writes, detects dead streams, reconnects with backoff from cursor, and enforces payload size cap', async () => {
     const streamAttempts: Array<{ cursor: string | null | undefined; closed: boolean }> = [];
     let currentHandlers: Parameters<NonNullable<Sep3415ClientTransport['openEventStream']>>[1] | null = null;

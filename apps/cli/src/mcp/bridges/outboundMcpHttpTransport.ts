@@ -1,7 +1,7 @@
 import { JSONRPCMessageSchema } from "@/mcp/sdk/core";
 import { StreamableHTTPClientTransport, ProtocolError, isJSONRPCErrorResponse, isJSONRPCNotification, isJSONRPCRequest, isJSONRPCResultResponse, ProtocolErrorCode, SdkErrorCode, SdkError, SdkHttpError } from "@/mcp/sdk/client";
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import type { FetchLike, Transport, JSONRPCMessage, JSONRPCRequest, RequestId } from "@/mcp/sdk/client";
+import type { FetchLike, Transport, JSONRPCMessage, JSONRPCRequest, RequestId, TransportSendOptions } from "@/mcp/sdk/client";
 import {
   createMcp2026HttpRequestHeadersV1,
   encodeMcp2026HttpHeaderValueV1,
@@ -199,6 +199,92 @@ function createModernHttpTransport(url: URL, options: HttpOptions) {
   };
 }
 
+const SESSION_RENEWAL_ID = 'happier:session/renew';
+/** The error code MCP SDKs use for a closed connection. */
+const CONNECTION_CLOSED = -32000;
+
+/** Fills two gaps of the SDK's older-protocol transport: a reply stream that ends unanswered, and a session the server forgot. */
+function createLegacyHttpTransport(url: URL, options: HttpOptions): Transport {
+  const http = new StreamableHTTPClientTransport(url, {
+    requestInit: { headers: options.headers },
+    fetch: options.fetch,
+  });
+  const unanswered = new Set<RequestId>();
+  let handshake: JSONRPCRequest | undefined;
+  let renewal: { settled: Promise<void>; receive: (response: JSONRPCMessage) => void } | undefined;
+  const receive = (message: JSONRPCMessage) => {
+    if (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) {
+      if (message.id === SESSION_RENEWAL_ID) {
+        renewal?.receive(message);
+        return;
+      }
+      if (message.id !== undefined) unanswered.delete(message.id);
+    }
+    transport.onmessage?.(message);
+  };
+  const post = (message: JSONRPCMessage, sendOptions?: TransportSendOptions) => http.send(message, isJSONRPCRequest(message) ? {
+    ...sendOptions,
+    onRequestStreamEnd: () => {
+      sendOptions?.onRequestStreamEnd?.();
+      if (!unanswered.has(message.id) && message.id !== SESSION_RENEWAL_ID) return;
+      receive({ jsonrpc: '2.0', id: message.id, error: { code: CONNECTION_CLOSED, message: 'MCP response stream closed' } });
+    },
+  } : sendOptions);
+  /** The MCP specification has a client answer 404 for its session with a new handshake. */
+  const renewSession = (initialize: JSONRPCRequest) => {
+    if (renewal) return renewal.settled;
+    let respond!: (response: JSONRPCMessage) => void;
+    const response = new Promise<JSONRPCMessage>((resolve) => { respond = resolve; });
+    const settled = (async () => {
+      await post({ ...initialize, id: SESSION_RENEWAL_ID });
+      const answer = await response;
+      if (isJSONRPCErrorResponse(answer)) throw ProtocolError.fromError(answer.error.code, answer.error.message, answer.error.data);
+      await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    })().finally(() => { renewal = undefined; });
+    renewal = { settled, receive: respond };
+    return settled;
+  };
+  const transport: Transport = {
+    get sessionId() { return http.sessionId; },
+    setProtocolVersion(version) { http.setProtocolVersion(version); },
+    async start() {
+      http.onmessage = receive;
+      http.onerror = (error) => transport.onerror?.(error);
+      http.onclose = () => transport.onclose?.();
+      await http.start();
+    },
+    async send(message, sendOptions) {
+      if (isJSONRPCNotification(message) && message.method === 'notifications/cancelled') {
+        const id = message.params?.requestId;
+        if (typeof id === 'string' || typeof id === 'number') unanswered.delete(id);
+      }
+      if (!isJSONRPCRequest(message)) return await post(message, sendOptions);
+      if (message.method === 'initialize') handshake = message;
+      unanswered.add(message.id);
+      const sessionId = http.sessionId;
+      try {
+        await post(message, sendOptions);
+      } catch (error) {
+        try {
+          if (!handshake || message === handshake || sessionId === undefined
+            || !(error instanceof SdkHttpError) || error.status !== 404) throw error;
+          if (http.sessionId === sessionId) await renewSession(handshake);
+          await post(message, sendOptions);
+        } catch (failure) {
+          unanswered.delete(message.id);
+          throw failure;
+        }
+      }
+    },
+    async close() {
+      unanswered.clear();
+      renewal?.receive({ jsonrpc: '2.0', id: SESSION_RENEWAL_ID, error: { code: CONNECTION_CLOSED, message: 'MCP connection closed' } });
+      await http.close();
+    },
+  };
+  return transport;
+}
+
 export type OutboundMcpHttpTransport = OutboundMcpTransport & Readonly<{
   /** Whether the last read `events/list` asks for this event's arguments in request headers. */
   eventHasArgumentHeaders(name: string): boolean;
@@ -206,8 +292,5 @@ export type OutboundMcpHttpTransport = OutboundMcpTransport & Readonly<{
 
 export function createOutboundMcpHttpTransport(url: URL, peer: OutboundMcpPeer, options: HttpOptions = {}): OutboundMcpHttpTransport {
   const { transport, eventHasArgumentHeaders } = createModernHttpTransport(url, options);
-  return Object.assign(createOutboundMcpTransport(transport, new StreamableHTTPClientTransport(url, {
-    requestInit: { headers: options.headers },
-    fetch: options.fetch,
-  }), peer), { eventHasArgumentHeaders });
+  return Object.assign(createOutboundMcpTransport(transport, createLegacyHttpTransport(url, options), peer), { eventHasArgumentHeaders });
 }

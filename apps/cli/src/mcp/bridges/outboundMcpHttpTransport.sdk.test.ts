@@ -465,6 +465,69 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
     }
   });
 
+  it('starts a new session and asks again when an older server restarted, and settles requests whose reply stream ends', async () => {
+    // An older-protocol server that keeps sessions in memory, so stopping it forgets them.
+    const sessions = new Map<string, NodeStreamableHTTPServerTransport>();
+    let dropReply = false;
+    let handshakes = 0;
+    const upstream = createServer((request, response) => {
+      void (async () => {
+        let body = '';
+        for await (const chunk of request) body += chunk;
+        const message = body ? JSON.parse(body) : undefined;
+        if (message?.method === 'server/discover') {
+          response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Legacy server' },
+          }));
+          return;
+        }
+        const known = sessions.get(String(request.headers['mcp-session-id']));
+        if (message?.method !== 'initialize') {
+          if (!known) { response.writeHead(404).end('Session not found'); return; }
+          if (message?.method === 'tools/list' && dropReply) {
+            response.writeHead(200, { 'content-type': 'text/event-stream' }).end(': stopping\n\n');
+            return;
+          }
+          await known.handleRequest(request, response, message);
+          return;
+        }
+        handshakes += 1;
+        const transport = new NodeStreamableHTTPServerTransport({
+          sessionIdGenerator: () => `session-${handshakes}`,
+          onsessioninitialized: (id) => { sessions.set(id, transport); },
+        });
+        const server = new Server({ name: 'session-peer', version: '1' }, { capabilities: { tools: {} } });
+        server.setRequestHandler('tools/list', async () => ({ tools: [] }));
+        await server.connect(transport);
+        await transport.handleRequest(request, response, message);
+      })().catch(() => { if (!response.headersSent) response.writeHead(500); response.end(); });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const address = upstream.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+    const client = new Client({ name: 'session-client', version: '1' });
+    try {
+      await client.connect(createOutboundMcpHttpTransport(new URL(`http://127.0.0.1:${address.port}/mcp`), {
+        clientInfo: { name: 'session-client', version: '1' }, capabilities: {},
+      }));
+      expect(await client.request({ method: 'tools/list' })).toMatchObject({ tools: [] });
+
+      dropReply = true;
+      await expect(client.request({ method: 'tools/list' }, { timeout: 5_000 }))
+        .rejects.toMatchObject({ message: expect.stringContaining('stream closed') });
+      dropReply = false;
+
+      sessions.clear();
+      const replies = await Promise.all([client.request({ method: 'tools/list' }), client.request({ method: 'tools/list' })]);
+      expect(replies).toEqual([expect.objectContaining({ tools: [] }), expect.objectContaining({ tools: [] })]);
+      expect(handshakes).toBe(2);
+    } finally {
+      await client.close();
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve, reject) => upstream.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it('accepts the published API-token discovery request framing', async () => {
     const peer = await createPeer();
     try {
