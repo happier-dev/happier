@@ -91,6 +91,49 @@ describe("another person's Restricted start on this Machine", () => {
     expect(admissionModes, JSON.stringify(settled)).toEqual([mode]);
   });
 
+  // The weekly memory upkeep follows a setting of this Machine's owner, and no automation starts from here for that person.
+  it.each(['plain', 'e2ee'] as const)("starts another person's Bot without an automation of its owner (%s)", async mode => {
+    httpGet.mockImplementation(async () => ({ status: 404 }));
+    httpPost.mockImplementation(async () => ({ status: 404 }));
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.signature`;
+    const accountSettings = accountSettingsParse({});
+    expect(accountSettings.memoryUpkeepInNewBots).toBe(true);
+    const spawn = vi.fn(async (_options: unknown) => ({ type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused' }));
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId: homeId,
+      serverIdentityId: homeId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
+      sessionSpawnDirectTargetTransport: { machineId,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+        prepare: async () => ({ ok: true, directory: '/guest/project', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+      },
+    });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: mode,
+      accountId: 'guest', custodianAccountId: 'machine-owner', serverIdentityId: homeId, machineId, installationId,
+      requestId: 'guest-bot-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId }, restrictedTarget: true,
+      ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
+    }, ...(mode === 'e2ee' ? { requesterAccountContext: { kind: 'installation_sealed_v1', installationId, ciphertext: 'sealed-start' } } : {}) });
+    if (mode === 'e2ee') retainRestrictedSessionBirthCarrier(authorization, {
+      birth: { sessionId: 'guest-bot', ownerMetadata: { t: 'encrypted', c: 'sealed' }, dataEncryptionKey: 'wrapped', sessionDataKey: 'key' } });
+    const creationKey = `guest-bot-${mode}`;
+    const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId }, identity: { bot: { kind: 'bot' } },
+      directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      connectedServices: { v: 2, bindingsByServiceId: {} } });
+
+    const settled = await deps.sessionSpawnNew!({ ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'ui',
+      invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [], unavailable: [
+        { agentId: 'claude', reason: 'probe_failed', errorCode: 'unknown-capability' }] } }),
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+      context: { surface: 'ui', authority: 'present_user', externalActionExecutionAuthorization: authorization,
+        externalActionTarget: { kind: 'machine', machineId } },
+    }).catch((error: unknown) => error);
+
+    expect(spawn, JSON.stringify(settled)).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0]?.[0]).not.toHaveProperty('initialTriggers');
+  });
+
   it.each([
     { label: 'starts with the Role they brought', brings: true },
     { label: 'refuses a Role that stayed with them, by its name', brings: false },

@@ -1351,11 +1351,13 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (agentReadiness && 'result' in agentReadiness) return agentReadiness.result;
       const initialTriggerPreparationState: { failure?: unknown } = {};
       let cleanupInitialTriggerCustody: (() => Promise<void>) | undefined;
+      // No automation starts from here for a Restricted start, and the setting read here is this computer's Account's.
+      const addsBotUpkeep = identity?.bot?.kind === 'bot' && !restrictedSpawnAuthorization;
       const prepareInitialTriggers: Parameters<typeof createSpawnedSession>[0]['prepareInitialTriggers'] =
-        !discussionParticipant && (identity?.bot?.kind === 'bot' || (initialTriggers && initialTriggers.length > 0)) ? async (preparedFinalSessionId) => {
+        !discussionParticipant && (addsBotUpkeep || (initialTriggers && initialTriggers.length > 0)) ? async (preparedFinalSessionId) => {
           try {
             let preparedDrafts = [...(initialTriggers ?? [])];
-            if (identity?.bot?.kind === 'bot') {
+            if (addsBotUpkeep) {
               const settings = roleSettingsProvider.getAccountSettings?.();
               if (!settings) throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
               preparedDrafts = applyBotMemoryUpkeepDefaultV1(preparedDrafts, settings.memoryUpkeepInNewBots);
