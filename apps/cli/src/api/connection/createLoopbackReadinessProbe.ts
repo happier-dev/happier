@@ -270,10 +270,11 @@ export function createLoopbackReadinessProbe(params: Readonly<{
 
 /** The certificate reason behind a failed Home request. A gateway's 400 alone does not name it, so the Home is asked once. */
 export async function readHomeCertificateFailure(
-  error: unknown, serverUrl: string, signal?: AbortSignal,
+  failureOrStatus: unknown, serverUrl: string, signal?: AbortSignal,
 ): Promise<HomeClientCertificateFailureReason | undefined> {
-  if (error instanceof HomeClientCertificateUnavailableError) return error.reason;
-  if (!axios.isAxiosError(error) || error.response?.status !== 400 || !hasConfiguredHomeCertificateForUrl(serverUrl)) return undefined;
+  if (failureOrStatus instanceof HomeClientCertificateUnavailableError) return failureOrStatus.reason;
+  const status = axios.isAxiosError(failureOrStatus) ? failureOrStatus.response?.status : failureOrStatus;
+  if (status !== 400 || !hasConfiguredHomeCertificateForUrl(serverUrl)) return undefined;
   const readiness = await createLoopbackHomeIdentityProbe({ serverUrl, signal })();
   return readiness.status === 'server_unreachable' && readiness.failure?.code === 'client_certificate_unavailable'
     ? HomeClientCertificateFailureReasonSchema.safeParse(readiness.failure.reason).data : undefined;

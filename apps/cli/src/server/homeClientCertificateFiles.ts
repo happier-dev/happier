@@ -2,7 +2,8 @@ import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import type { HomeClientCertificateFailureReason } from '@happier-dev/protocol';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { HomeClientCertificateFailureReasonSchema, type HomeClientCertificateFailureReason } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
@@ -38,12 +39,23 @@ export function describeHomeCertificateFailure(reason: HomeClientCertificateFail
     + `\`happier server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\`.`;
 }
 
+export function describeHomeCertificateActionFailure(cause: ActionFailureCauseV1 | undefined, serverId: string): string | undefined {
+  const reason = cause?.errorCode === 'client_certificate_unavailable' && 'nativeErrorReason' in cause
+    ? HomeClientCertificateFailureReasonSchema.safeParse(cause.nativeErrorReason).data : undefined;
+  return reason ? describeHomeCertificateFailure(reason, serverId) : undefined;
+}
+
 export class HomeClientCertificateUnavailableError extends Error {
   readonly code = 'client_certificate_unavailable';
+  readonly ok = false;
+  readonly errorCode = this.code;
+  readonly error = this.message;
+  readonly failureCause: ActionFailureCauseV1;
 
-  constructor(readonly reason: HomeClientCertificateFailureReason) {
+  constructor(readonly reason: HomeClientCertificateFailureReason, httpStatus: number | null = null) {
     super(formatHomeCertificateFailureReason(reason));
     this.name = 'HomeClientCertificateUnavailableError';
+    this.failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: this.code, nativeErrorReason: reason, httpStatus };
   }
 }
 

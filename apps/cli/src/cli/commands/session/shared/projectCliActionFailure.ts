@@ -16,6 +16,8 @@ import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
+import { configuration } from '@/configuration';
+import { describeHomeCertificateActionFailure } from '@/server/homeClientCertificateFiles';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { describeTeamCredentialRefusal } from './teamCredentialRefusalText';
@@ -79,6 +81,8 @@ export function resolveActionFailureMessage(
   details?: unknown,
   options?: CliActionFailurePresentationOptions,
 ): string | undefined {
+  const certificate = describeHomeCertificateActionFailure(failureCause, configuration.activeServerId);
+  if (certificate) return certificate;
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });
   if (settings) return settings.message;
   const unregisteredComputer = describeUnregisteredComputerRefusal(details);

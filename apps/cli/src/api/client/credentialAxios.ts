@@ -13,9 +13,10 @@ import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
 import { HOME_CARRIER_ADMISSION_HEADER, readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { prepareConfiguredManagedCertificateForUrl, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import type { CertificateScope } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
-import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
+import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
 import { assertSavedHttpHomeAnswering } from './savedHttpHomeAnswer';
 import { cliRequestOrigin } from './requestOrigin';
+import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { sessionSignInToken } from './sessionSignInToken';
 
 const privateRequestHeaders = new Set([...EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, REQUEST_ORIGIN_HEADER, HOME_CARRIER_ADMISSION_HEADER]);
@@ -147,7 +148,7 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
           name.toLowerCase() === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER && carriesExecutionAuthorization(value))
         : executionProof !== false;
       return signed ? requestUrl ?? client.getUri(config) : undefined;
-    }, homeTransport !== undefined, managedHome),
+    }, homeTransport !== undefined, managedHome, purpose === 'home' && homeTransport ? { url, signal } : undefined),
   };
 }
 
@@ -194,8 +195,23 @@ function settleManagedResponse(response: AxiosResponse<unknown>, managed: Manage
   };
 }
 
+type CertificateHome = Readonly<{ url: string; signal: AbortSignal | undefined }>;
+
+async function assertHomeCertificateAccepted(home: CertificateHome, responseBody: unknown): Promise<void> {
+  // A protected Home's 400 needs its public readiness read before Action projection.
+  const { readHomeCertificateFailure } = await import('@/api/connection/createLoopbackReadinessProbe');
+  const origin = readHomeHttpsOrigin(home.url);
+  if (!origin) return;
+  const activeHome = resolveServerHttpBaseUrl();
+  const serverUrl = readHomeHttpsOrigin(activeHome) === origin ? activeHome : origin;
+  const reason = await readHomeCertificateFailure(400, serverUrl, home.signal);
+  if (!reason) return;
+  if (responseBody instanceof Readable) responseBody.destroy();
+  throw new HomeClientCertificateUnavailableError(reason, 400);
+}
+
 async function settle(response: Promise<AxiosResponse<unknown>>, readSignedRequestUrl: () => string | undefined,
-  protectedHome: boolean, managedHome: ManagedHome | undefined): Promise<AxiosResponse<unknown>> {
+  protectedHome: boolean, managedHome: ManagedHome | undefined, certificateHome: CertificateHome | undefined): Promise<AxiosResponse<unknown>> {
   let result: AxiosResponse<unknown>;
   try {
     result = await response;
@@ -213,6 +229,7 @@ async function settle(response: Promise<AxiosResponse<unknown>>, readSignedReque
       const response = typeof error === 'object' && error !== null && 'response' in error ? error.response : undefined;
       const data = typeof response === 'object' && response !== null && 'data' in response ? response.data : undefined;
       assertCredentialResponseAllowed(status, data, readSignedRequestUrl);
+      if (status === 400 && certificateHome) await assertHomeCertificateAccepted(certificateHome, data);
     }
     if (managedHome && axios.isAxiosError(error)) {
       if (axios.isCancel(error)) throw new CanceledError();
@@ -223,6 +240,7 @@ async function settle(response: Promise<AxiosResponse<unknown>>, readSignedReque
     throw error;
   }
   assertCredentialResponseAllowed(result.status, result.data, readSignedRequestUrl);
+  if (result.status === 400 && certificateHome) await assertHomeCertificateAccepted(certificateHome, result.data);
   return managedHome ? settleManagedResponse(result, managedHome) : result;
 }
 

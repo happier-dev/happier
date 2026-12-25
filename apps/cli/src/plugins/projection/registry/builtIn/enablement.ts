@@ -5,9 +5,8 @@ import type { PluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availab
 import { getOrganizationPolicyPluginRule, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { isDeepStrictEqual } from 'node:util';
 
-import { HomeClientCertificateFailureReasonSchema } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { configuration } from '@/configuration';
-import { describeHomeCertificateFailure } from '@/server/homeClientCertificateFiles';
+import { describeHomeCertificateActionFailure } from '@/server/homeClientCertificateFiles';
 
 const ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE = 'Account plugin availability could not be checked. Try again in a moment.';
 export const ORGANIZATION_BLOCKED_PLUGIN_MESSAGE = 'Your organization blocks this plugin on this computer.';
@@ -27,10 +26,7 @@ export function describeUnavailableAgentPlugin(
 
 /** A refused or unusable Home certificate stops this read before any plugin is involved; only its owner's words help. */
 export function describeAccountPluginCensusFailure(cause: ActionFailureCauseV1 | undefined): string {
-    const certificateReason = cause?.errorCode === 'client_certificate_unavailable' && 'nativeErrorReason' in cause
-        ? HomeClientCertificateFailureReasonSchema.safeParse(cause.nativeErrorReason).data : undefined;
-    return certificateReason ? describeHomeCertificateFailure(certificateReason, configuration.activeServerId)
-        : ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE;
+    return describeHomeCertificateActionFailure(cause, configuration.activeServerId) ?? ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE;
 }
 
 /** Admission and catalog projections change when any owning scope fact changes. */
