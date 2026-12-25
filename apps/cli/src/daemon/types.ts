@@ -106,6 +106,8 @@ export interface TrackedSession {
   lentConnectedAccountsOwner?: import('./connectedServices/sessionGrants/sessionGrantConnectedAccounts').SessionGrantConnectedAccounts['owner'];
   /** The AI accounts lent to this Session, as its start opened them. In memory only, and gone when this daemon restarts. */
   lentConnectedAccounts?: import('./connectedServices/sessionGrants/lentConnectedAccounts').LentConnectedAccounts;
+  /** The Provider lent to this Session, with its key. In memory only, and gone when this daemon restarts. */
+  lentProvider?: import('@happier-dev/protocol/providers/connections/selectedConnectionV1').SelectedProviderConnectionV1;
   /** The Skills chosen for this Session on another person's Machine. In memory only, and gone when this daemon restarts. */
   startSkills?: import('@/prompts/skills/runtime/startSkills').StartSkills;
   /** The custom Agent a scoped Session's start brought. In memory only, like its requester. */
