@@ -9968,6 +9968,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       webCount: ({ count }: { count: number }) => `ha consultato ${count}`,
       other: ({ count }: { count: number }) => count === 1 ? 'ha usato uno strumento' : `ha usato ${count} strumenti`,
       otherCount: ({ count }: { count: number }) => `altri ${count}`,
+      notRunCount: ({ count }: { count: number }) => `${count} non ${count === 1 ? 'eseguita' : 'eseguite'}`,
     },
     transcriptDensity: {
       title: 'Densità',

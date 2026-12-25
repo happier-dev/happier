@@ -10046,6 +10046,7 @@ localTailscale: {
       webCount: ({ count }: { count: number }) => `${count}件調査`,
       other: ({ count }: { count: number }) => count === 1 ? 'ツールを1件使用' : `ツールを${count}件使用`,
       otherCount: ({ count }: { count: number }) => `ほか${count}件`,
+      notRunCount: ({ count }: { count: number }) => `${count}件は未実行`,
     },
     transcriptDensity: {
       title: '表示密度',

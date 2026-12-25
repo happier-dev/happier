@@ -3,6 +3,7 @@ import type { ToolCallMessage } from '@happier-dev/session-core/messages';
 import type { Metadata } from '@happier-dev/session-core/state';
 
 import { resolveToolHeaderTextPresentation } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
+import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { resolveToolWorkKind, type ToolWorkKind } from '@/components/tools/shell/presentation/toolWorkKind';
 import type { TranscriptDensity } from '@/sync/domains/settings/transcriptDensity';
 import { t } from '@/text';
@@ -39,16 +40,26 @@ function digestClause(kind: ToolWorkKind, count: number, leads: boolean): string
     }
 }
 
-/** "Read 3 files, edited 2, ran a command": the calls by kind, in the order each kind first ran. */
+/**
+ * "Read 3 files, edited 2, ran a command": the calls by kind, in the order each kind first ran. A call the person
+ * refused did none of that: the line ends by counting such calls ("1 not run").
+ */
 export function resolveToolCallsDigest(toolMessages: readonly ToolCallMessage[]): string | null {
     const counts = new Map<ToolWorkKind, number>();
+    let notRun = 0;
     for (const message of toolMessages) {
+        if (resolveToolStatusIndicatorKind(message.tool) === 'permission_blocked') {
+            notRun += 1;
+            continue;
+        }
         const kind = digestKind(message);
         counts.set(kind, (counts.get(kind) ?? 0) + 1);
     }
     // A generic digest repeats the group label and count as soon as the first call settles.
     if (counts.size === 0 || (counts.size === 1 && counts.has('other'))) return null;
-    const digest = [...counts].map(([kind, count], index) => digestClause(kind, count, index === 0))
+    const clauses = [...counts].map(([kind, count], index) => digestClause(kind, count, index === 0));
+    if (notRun > 0) clauses.push(t('session.toolCallsDigest.notRunCount', { count: notRun }));
+    const digest = clauses
         .join(t('session.toolCallsDigest.separator'));
     return digest.charAt(0).toLocaleUpperCase() + digest.slice(1);
 }

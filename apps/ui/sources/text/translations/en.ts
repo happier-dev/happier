@@ -10323,6 +10323,7 @@ const enSession = {
     webCount: ({ count }: { count: number }) => `looked up ${count}`,
     other: ({ count }: { count: number }) => count === 1 ? 'used a tool' : `used ${count} tools`,
     otherCount: ({ count }: { count: number }) => `used ${count} more`,
+    notRunCount: ({ count }: { count: number }) => `${count} not run`,
   },
   transcriptDensity: {
     title: 'Density',

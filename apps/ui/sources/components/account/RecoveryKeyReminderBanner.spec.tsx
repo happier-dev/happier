@@ -72,7 +72,15 @@ describe('RecoveryKeyReminderBanner', () => {
 
         const screen = await renderScreen(launch.banner);
         await screen.pressByTestIdAsync('recovery-key-reminder');
-        expect(router.push).toHaveBeenCalledWith('/settings/account/security');
+        // The key's dialog loads with the press; a key that cannot be opened here leads to the page that says why.
+        await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith('/settings/account/security'), { timeout: 20_000 });
+
+        // The title and the reason are the message: a phone wraps them instead of cutting them.
+        for (const text of ['settingsOverview.saveRecoveryKeyTitle', 'settingsOverview.saveRecoveryKeyReason']) {
+            const lines = screen.root.findAll((node) => String(node.type) === 'Text' && node.props.children === text);
+            expect(lines).toHaveLength(1);
+            expect(lines[0]?.props.numberOfLines || undefined).toBeUndefined();
+        }
 
         const row = screen.findHostByTestId('recovery-key-reminder');
         const dismiss = screen.findHostByTestId('recovery-key-reminder-dismiss');

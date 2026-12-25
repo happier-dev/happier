@@ -10276,6 +10276,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       webCount: ({ count }: { count: number }) => `запросов: ${count}`,
       other: ({ count }: { count: number }) => count === 1 ? 'использовал инструмент' : `инструментов: ${count}`,
       otherCount: ({ count }: { count: number }) => `ещё ${count}`,
+      notRunCount: ({ count }: { count: number }) => `не выполнено: ${count}`,
     },
     transcriptDensity: {
       title: 'Плотность',

@@ -9836,6 +9836,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       webCount: ({ count }: { count: number }) => `consultou ${count}`,
       other: ({ count }: { count: number }) => count === 1 ? 'usou uma ferramenta' : `usou ${count} ferramentas`,
       otherCount: ({ count }: { count: number }) => `mais ${count}`,
+      notRunCount: ({ count }: { count: number }) => `${count} não ${count === 1 ? 'executada' : 'executadas'}`,
     },
     transcriptDensity: {
       title: 'Densidade',

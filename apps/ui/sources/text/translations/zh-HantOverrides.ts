@@ -8222,6 +8222,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             webCount: ({ count }: { count: number }) => `查了 ${count} 項`,
             other: ({ count }: { count: number }) => count === 1 ? '用了 1 個工具' : `用了 ${count} 個工具`,
             otherCount: ({ count }: { count: number }) => `另 ${count} 個`,
+            notRunCount: ({ count }: { count: number }) => `${count} 個未執行`,
           },
           transcriptDensity: {
             title: '顯示密度',

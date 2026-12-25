@@ -9574,6 +9574,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       webCount: ({ count }: { count: number }) => `sprawdzenia: ${count}`,
       other: ({ count }: { count: number }) => count === 1 ? 'użył narzędzia' : `użył narzędzi: ${count}`,
       otherCount: ({ count }: { count: number }) => `jeszcze ${count}`,
+      notRunCount: ({ count }: { count: number }) => `niewykonane: ${count}`,
     },
     transcriptDensity: {
       title: 'Gęstość',

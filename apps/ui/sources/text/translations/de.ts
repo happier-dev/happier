@@ -9770,6 +9770,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           webCount: ({ count }: { count: number }) => `${count} nachgeschlagen`,
           other: ({ count }: { count: number }) => count === 1 ? 'ein Werkzeug genutzt' : `${count} Werkzeuge genutzt`,
           otherCount: ({ count }: { count: number }) => `${count} weitere`,
+          notRunCount: ({ count }: { count: number }) => `${count} nicht ausgeführt`,
         },
         transcriptDensity: {
           title: 'Dichte',

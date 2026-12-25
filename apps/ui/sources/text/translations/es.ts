@@ -9737,6 +9737,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       webCount: ({ count }: { count: number }) => `consultó ${count}`,
       other: ({ count }: { count: number }) => count === 1 ? 'usó una herramienta' : `usó ${count} herramientas`,
       otherCount: ({ count }: { count: number }) => `${count} más`,
+      notRunCount: ({ count }: { count: number }) => `${count} no ${count === 1 ? 'ejecutada' : 'ejecutadas'}`,
     },
     transcriptDensity: {
       title: 'Densidad',

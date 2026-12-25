@@ -9142,6 +9142,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           webCount: ({ count }: { count: number }) => `ha consultat ${count}`,
           other: ({ count }: { count: number }) => count === 1 ? 'ha fet servir una eina' : `ha fet servir ${count} eines`,
           otherCount: ({ count }: { count: number }) => `${count} més`,
+          notRunCount: ({ count }: { count: number }) => `${count} no ${count === 1 ? 'executada' : 'executades'}`,
         },
         transcriptDensity: {
           title: 'Densitat',

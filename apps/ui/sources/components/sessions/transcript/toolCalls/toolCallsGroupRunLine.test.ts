@@ -28,6 +28,18 @@ describe('Tool calls run line (#996)', () => {
         expect(resolveToolCallsDigest([])).toBeNull();
     });
 
+    it('never says a call did what the person refused: such calls are counted as not run', () => {
+        const refused = (id: string, tool: Partial<ToolCall>, status: 'denied' | 'canceled' = 'denied') =>
+            call(id, { state: 'error', permission: { id, status }, ...tool });
+        const command = refused('b1', { name: 'Bash', input: { command: 'rm notes.txt' } });
+        expect(resolveToolCallsDigest([command])).toBeNull();
+        expect(resolveToolCallsDigest([
+            command,
+            call('r1', { name: 'Read', input: { file_path: '/a.ts' } }),
+            refused('e1', { name: 'Edit', input: { file_path: '/a.ts' } }, 'canceled'),
+        ])).toBe('Read a file, 2 not run');
+    });
+
     it('in Compact titles the group with the digest of what finished and names the call in flight; Full is unchanged', () => {
         const calls = [
             call('e1', { name: 'Edit', input: { file_path: '/a.ts' } }),

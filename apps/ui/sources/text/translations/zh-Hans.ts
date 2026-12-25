@@ -9430,6 +9430,7 @@ export const zhHans: TranslationStructure = {
       webCount: ({ count }: { count: number }) => `查了 ${count} 项`,
       other: ({ count }: { count: number }) => count === 1 ? '用了 1 个工具' : `用了 ${count} 个工具`,
       otherCount: ({ count }: { count: number }) => `另 ${count} 个`,
+      notRunCount: ({ count }: { count: number }) => `${count} 个未执行`,
     },
     transcriptDensity: {
       title: '显示密度',
