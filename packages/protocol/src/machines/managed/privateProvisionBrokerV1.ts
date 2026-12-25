@@ -270,6 +270,11 @@ export function derivePrivateProvisionBrokerIdsV1(
   return { runId: id('run'), operationId: id('operation'), managedId: id('machine') };
 }
 
+/** No computer of this due time may exist any later, however often its time is renewed. */
+export function readPrivateProvisionLatestEndV1({ arm, scheduledFor }: PrivateProvisionBrokerOccurrenceV1): number {
+  return scheduledFor + arm.maxLeaseSeconds * 1_000;
+}
+
 const occurrenceSelector = () => ({
   v: z.literal(1),
   brokerId: DeploymentIdentifierV1Schema,
@@ -311,23 +316,18 @@ export type PrivateProvisionBrokerOperationCompletionAcceptedV1 = z.infer<typeof
 export const PrivateProvisionBrokerLifecycleRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...occurrenceSelector(),
   operation: z.literal('managed.lifecycle'),
-  intent: z.enum(['start', 'stop', 'cleanup']),
+  intent: z.enum(['start', 'stop', 'renew', 'cleanup']),
   erasureAccountId: z.optional(DeploymentIdentifierV1Schema),
-}).check(z.refine(request => request.erasureAccountId === undefined || request.intent === 'cleanup')));
+  /** Until when the Home holds hours for a renewed computer. The Broker never goes past the signed longest time. */
+  leaseExpiresAt: z.optional(DeploymentTimestampV1Schema),
+}).check(z.refine(request => (request.erasureAccountId === undefined || request.intent === 'cleanup')
+  && (request.leaseExpiresAt !== undefined) === (request.intent === 'renew'))));
 export type PrivateProvisionBrokerLifecycleRequestV1 = z.infer<typeof PrivateProvisionBrokerLifecycleRequestV1Schema>;
-
-export const PrivateProvisionBrokerLifecycleResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ state: z.literal('started') }),
-  z.strictObject({ state: z.literal('stopped') }),
-  z.strictObject({ state: z.literal('cleaned'), providerResource: z.optional(StrictJsonValueSchema) }),
-  z.strictObject({ state: z.literal('cleanup_pending'), reason: z.literal('private_allocation_active') }),
-]));
-export type PrivateProvisionBrokerLifecycleResultV1 = z.infer<typeof PrivateProvisionBrokerLifecycleResultV1Schema>;
 
 export const PrivateProvisionBrokerOperationReceiptV1Schema = lazyZodSchema(() => z.strictObject({
   ...occurrenceSelector(),
-  // Broker-clock deadline. Home may schedule a sweep from this signed fact but
-  // cannot authorize expiry or extend the allocation.
+  // Broker-clock deadline. Home may schedule a sweep from this signed fact and ask
+  // for a later one, but only the Broker signs it.
   expiresAt: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
   nativeResult: AcquireResultV1Schema,
   installation: MachineInstallationPublicFactsV1Schema,
@@ -336,6 +336,16 @@ export const PrivateProvisionBrokerOperationReceiptV1Schema = lazyZodSchema(() =
   receiptSignature: RestrictedArmingDelegationV1Schema.shape.accountSignature,
 }));
 export type PrivateProvisionBrokerOperationReceiptV1 = z.infer<typeof PrivateProvisionBrokerOperationReceiptV1Schema>;
+
+export const PrivateProvisionBrokerLifecycleResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ state: z.literal('started') }),
+  z.strictObject({ state: z.literal('stopped') }),
+  /** The same receipt with its present deadline, which is the old one when nothing more was possible. */
+  z.strictObject({ state: z.literal('renewed'), receipt: PrivateProvisionBrokerOperationReceiptV1Schema }),
+  z.strictObject({ state: z.literal('cleaned'), providerResource: z.optional(StrictJsonValueSchema) }),
+  z.strictObject({ state: z.literal('cleanup_pending'), reason: z.literal('private_allocation_active') }),
+]));
+export type PrivateProvisionBrokerLifecycleResultV1 = z.infer<typeof PrivateProvisionBrokerLifecycleResultV1Schema>;
 
 /** Only the Broker says that a provider certainly made nothing; the Home then names the next entry for the same operation. */
 export const PrivateProvisionBrokerOperationResultV1Schema = lazyZodSchema(() => z.union([

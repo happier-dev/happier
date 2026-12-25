@@ -252,6 +252,11 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             [operationId, json(result)]);
             return updated.rowCount === 1;
         },
+        /** Moves the deadline of the receipt it was made from. False when that one was replaced or cleaned up meanwhile. */
+        async renewReceipt(operationId: string, previous: unknown, renewed: Readonly<{ expiresAt: number }>): Promise<boolean> {
+            return (await pool.query(`UPDATE broker_computer_operation SET result = $3::jsonb, expires_at = $4::bigint
+                WHERE operation_id = $1 AND result = $2::jsonb`, [operationId, json(previous), json(renewed), renewed.expiresAt])).rowCount === 1;
+        },
         async settleCompletion(operationId: string, result: unknown): Promise<unknown | undefined> {
             await pool.query(`UPDATE broker_computer_operation SET completion = $2::jsonb
                 WHERE operation_id = $1 AND completion IS NULL`, [operationId, json(result)]);

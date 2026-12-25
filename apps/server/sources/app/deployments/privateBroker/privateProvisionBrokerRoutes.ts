@@ -40,6 +40,7 @@ import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machi
 import {
     completePrivateProvisionBrokerOperation,
     provisionPrivateProvisionBrokerOperation,
+    renewPrivateProvisionBrokerOperation,
     runPrivateProvisionBrokerLifecycle,
 } from './privateProvisionBrokerEffect';
 import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
@@ -221,8 +222,13 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                     if (!completed) return reply.code(409).send(brokerUnavailable());
                     return PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.parse(await store.settleCompletion(operationId, completed));
                 }
-                const lifecycle = await runPrivateProvisionBrokerLifecycle({
-                    store, env, arm, operation: persisted, request: operation, signal: abort.signal, fetchProvider });
+                const key = operation.leaseExpiresAt === undefined ? undefined : keyOf(arm);
+                const material = key && await openPrivateProvisionBrokerArmV1(key, arm);
+                if (operation.leaseExpiresAt !== undefined && !material) return reply.code(409).send(brokerUnavailable());
+                const effect = { store, env, arm, operation: persisted, signal: abort.signal, fetchProvider };
+                const lifecycle = operation.leaseExpiresAt !== undefined && material
+                    ? await renewPrivateProvisionBrokerOperation({ ...effect, material, leaseExpiresAt: operation.leaseExpiresAt })
+                    : await runPrivateProvisionBrokerLifecycle({ ...effect, request: operation });
                 if (!lifecycle) return reply.code(409).send(brokerUnavailable());
                 if (lifecycle.state === 'cleaned') await store.settleCleanup({ brokerId, armId, operationId, outcome: lifecycle, erasure });
                 return erasure && lifecycle.state === 'cleaned' ? { state: 'cleaned' } : lifecycle;

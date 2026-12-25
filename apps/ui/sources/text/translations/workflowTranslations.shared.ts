@@ -955,6 +955,8 @@ export const en = {
         waitsForMachineStartSlot: ({ machine }: { machine: string }) => `Waits for a free start slot on ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Cancelled · ${machine ?? 'the Machine'} was offline, so any cleanup steps didn’t run`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'The Machine'} was stopped or removed before this finished`,
+        machineHoursUsed: ({ machine }: { machine?: string }) => `The hours for ${machine ?? 'the Machine'} were used up before this finished`,
+        machineTimeLimit: ({ machine }: { machine?: string }) => `${machine ?? 'The Machine'} reached its 24-hour limit before this finished`,
         stoppedByMachineOwner: 'Stopped by the Machine owner',
         stopWhenMachineReconnectsUnknown: 'Stops when the Machine reconnects',
         stopRequested: ({ machine }: { machine: string }) => `Stop requested. Waiting for ${machine} to confirm.`,

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { WorkflowRunMachineEndCodeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import {
     assertAccountChangePublicationAudienceInTx,
@@ -707,6 +708,7 @@ export async function readEndedManagedMachineRunAccountIdsInTx(tx: Tx, input: En
 
 /** Called in the transaction that commits the confirmed end; temporary offline never reaches it. */
 export async function settleRunsOfEndedManagedMachineInTx(tx: Tx, input: EndedManagedMachine & Readonly<{ now: Date;
+    machineEndCode?: WorkflowRunMachineEndCodeV1;
     lifecyclePoolSelections?: WorkflowLifecyclePoolSelections }>): Promise<void> {
     const runs = await readRunsOfEndedManagedMachineInTx(tx, input);
     if (runs.length === 0) return;
@@ -718,6 +720,7 @@ export async function settleRunsOfEndedManagedMachineInTx(tx: Tx, input: EndedMa
         now: input.now,
         knownMaxConcurrentRunsByAutomationId: new Map(),
         machineEnded: true,
+        machineEndCode: input.machineEndCode,
         lifecyclePoolSelections: input.lifecyclePoolSelections,
     });
 }
@@ -791,6 +794,7 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
     knownMaxConcurrentRunsByAutomationId: ReadonlyMap<string, number | null>;
     /** The managed owner proved that this Machine's computer ended, without revoking its registration. */
     machineEnded?: true;
+    machineEndCode?: WorkflowRunMachineEndCodeV1;
     lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
 }>): Promise<void> {
     const accountIds = [...params.accountModes.keys()];
@@ -1200,6 +1204,7 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
                     expectedRevision: previousRun.revision,
                     accountEncryptionMode,
                     cause: "permanent_target_loss",
+                    machineEndCode: params.machineEndCode,
                     lifecyclePoolSelections: params.lifecyclePoolSelections,
                 });
             } catch (error) {
@@ -1218,6 +1223,7 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
                 expectedRevision: previousRun.revision,
                 accountEncryptionMode,
                 cause: "permanent_target_loss",
+                machineEndCode: params.machineEndCode,
                 lifecyclePoolSelections: params.lifecyclePoolSelections,
             });
         } catch (error) {

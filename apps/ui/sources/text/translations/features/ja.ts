@@ -25581,6 +25581,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         waitsForMachineStartSlot: ({ machine }) => `${machine} の起動枠が空くのを待っています`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `キャンセル済み · ${machine ?? 'マシン'}がオフラインだったため、クリーンアップ手順があっても実行されませんでした`,
         machineEnded: ({ machine }: { machine?: string }) => `完了する前に${machine ?? 'マシン'}が停止または削除されました`,
+        machineHoursUsed: ({ machine }: { machine?: string }) => `完了する前に${machine ?? 'マシン'}の利用時間を使い切りました`,
+        machineTimeLimit: ({ machine }: { machine?: string }) => `完了する前に${machine ?? 'マシン'}が24時間の上限に達しました`,
         stoppedByMachineOwner: 'マシンの所有者が停止しました',
         stopWhenMachineReconnectsUnknown: 'マシンが再接続すると停止します',
         stopRequested: ({ machine }) => `停止を要求しました。${machine} の確認を待っています。`,

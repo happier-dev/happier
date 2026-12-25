@@ -11,7 +11,7 @@ import {
     type ArmedWorkflowStartInstalledController,
 } from '@/app/automations/automationArmingGrant';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
-import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, type WorkflowRunMachineEndCodeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -4408,6 +4408,8 @@ export async function cancelWorkflowRunTx(
         expectedRevision: number;
         accountEncryptionMode: "plain" | "e2ee";
         cause?: "permanent_target_loss" | typeof WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1;
+        /** Why its Machine is lost for good, when more is known than that. */
+        machineEndCode?: WorkflowRunMachineEndCodeV1;
         machineId?: string;
         lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
         /** Ignore a delayed offline publication after this Machine reconnected. */
@@ -4504,7 +4506,7 @@ export async function cancelWorkflowRunTx(
         data: {
             state: settlesNow ? terminalState : requeueCleanup ? "queued" : current.state,
             ...(requeueCleanup ? { claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
-            ...(permanentTargetLoss ? { errorCode: WORKFLOW_RUN_MACHINE_ENDED_V1 }
+            ...(permanentTargetLoss ? { errorCode: params.machineEndCode ?? WORKFLOW_RUN_MACHINE_ENDED_V1 }
                 : cleanupOffline ? { errorCode: WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 }
                 : params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
                 ? { errorCode: params.cause }

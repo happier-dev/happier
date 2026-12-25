@@ -25662,6 +25662,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         waitsForMachineStartSlot: ({ machine }) => `Espera una plaça d’inici lliure a ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Cancel·lat · ${machine ?? 'La màquina'} estava fora de línia i no s’han executat els passos de neteja que hi pogués haver`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'La màquina'} es va aturar o eliminar abans que acabés`,
+        machineHoursUsed: ({ machine }: { machine?: string }) => `Les hores per a ${machine ?? 'la màquina'} es van esgotar abans que acabés`,
+        machineTimeLimit: ({ machine }: { machine?: string }) => `${machine ?? 'La màquina'} va arribar al límit de 24 hores abans que acabés`,
         stoppedByMachineOwner: 'Aturada pel propietari de la màquina',
         stopWhenMachineReconnectsUnknown: 'S’aturarà quan la màquina es torni a connectar',
         stopRequested: ({ machine }) => `S’ha demanat l’aturada. S’espera la confirmació de ${machine}.`,

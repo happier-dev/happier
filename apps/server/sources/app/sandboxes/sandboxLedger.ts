@@ -258,6 +258,20 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{ man
     return { expiresAt };
 }
 
+/** Whether a computer that is on ends because the hours paying for it are used up. */
+export async function areHostedSandboxHoursUsedUpInTx(tx: Tx, input: Readonly<{ managedMachineId: string; now: Date }>): Promise<boolean> {
+    const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
+    if (!lease || lease.status !== 'running') return false;
+    try {
+        await planHoldInTx(tx, { accountId: lease.accountId, teamId: lease.teamId, resourceTier: resolveSandboxResourceTier(lease.resourceTier),
+            now: input.now, env: await readHomeEffectiveEnv({ tx }) });
+        return false;
+    } catch (error) {
+        if (error instanceof SandboxCreditError) return error.code === 'insufficient_credits';
+        throw error;
+    }
+}
+
 /** Use of each provider entry: computers that are on or starting, and standard hours of this UTC month in millicredits. */
 export async function readHomeProviderUsageInTx(tx: Tx, providers: readonly string[], now: Date) {
     const monthStart = utcMonthStart(now);

@@ -1,5 +1,6 @@
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
     PrivateProvisionBrokerLifecycleResultV1Schema,
@@ -7,6 +8,7 @@ import {
     verifyPrivateProvisionBrokerArmV1,
     verifyPrivateProvisionBrokerOperationReceiptV1,
     type PrivateProvisionBrokerLifecycleRequestV1,
+    type PrivateProvisionBrokerOperationReceiptV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
 import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
@@ -52,6 +54,22 @@ export async function submitPrivateProvisionLifecycleRequest(
         request, PrivateProvisionBrokerLifecycleResultV1Schema, signal, env);
     if ('ok' in result) throwPrivateProvisionRefusal(result);
     return result;
+}
+
+/** Asks the Broker to let this computer exist longer. Its answer may change nothing about the signed receipt but the deadline. */
+export async function renewPrivateProvisionBrokerReceipt(
+    row: Parameters<typeof readPrivateProvisionLifecycleRequest>[0], leaseExpiresAt: number, signal: AbortSignal,
+): Promise<PrivateProvisionBrokerOperationReceiptV1> {
+    const request = readPrivateProvisionLifecycleRequest(row, 'renew');
+    const { arm, scheduledFor, receipt } = StoredPrivateProvisionBrokerSchema.parse(readManagedAdmissionState(row.admittedInput).privateProvisionBroker);
+    const result = await submitPrivateProvisionLifecycleRequest({ ...request, leaseExpiresAt }, signal);
+    if (result.state !== 'renewed') throw new ManagedMachineError('provider_unavailable');
+    const { expiresAt, receiptSignature } = result.receipt;
+    if (!sameStrictJsonValue(result.receipt, { ...receipt, expiresAt, receiptSignature }) || expiresAt < receipt.expiresAt
+        || !await verifyPrivateProvisionBrokerOperationReceiptV1(result.receipt, { arm, scheduledFor })) {
+        throw new ManagedMachineError('automation_rearm_required');
+    }
+    return result.receipt;
 }
 
 /** Project the exact admitted receipt for this guest. Home needs only its signed public data. */

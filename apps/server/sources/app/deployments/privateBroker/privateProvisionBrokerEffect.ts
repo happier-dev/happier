@@ -15,6 +15,7 @@ import {
     createPrivateProvisionBrokerReceiptSigningInputV1,
     derivePrivateProvisionBrokerIdsV1,
     openPrivateProvisionBrokerArmV1,
+    readPrivateProvisionLatestEndV1,
     PrivateProvisionBrokerLifecycleResultV1Schema,
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
     PrivateProvisionBrokerOperationReceiptV1Schema,
@@ -28,7 +29,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { AcquireResultV1Schema, MANAGED_NATIVE_NO_MATCH_V1, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { MachineProvisionerDestroyResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { MachineProvisionerDestroyResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema, MachineProvisionerRenewResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
@@ -70,6 +71,17 @@ function describeGuest(arm: PrivateProvisionBrokerArmV1, launch: HomeComputerLau
             return url;
         },
     };
+}
+
+async function signReceipt(
+    unsigned: Omit<PrivateProvisionBrokerOperationReceiptV1, 'receiptSignature'>, delegateSigningSeed: Uint8Array,
+): Promise<PrivateProvisionBrokerOperationReceiptV1> {
+    return PrivateProvisionBrokerOperationReceiptV1Schema.parse({
+        ...unsigned,
+        receiptSignature: encodeBase64(await signAccountMlDsa65(
+            createPrivateProvisionBrokerReceiptSigningInputV1(unsigned), delegateSigningSeed, random,
+        ), 'base64url'),
+    });
 }
 
 async function createReceipt(input: Readonly<{
@@ -136,14 +148,7 @@ async function createReceipt(input: Readonly<{
                 originProof,
             },
         };
-        return PrivateProvisionBrokerOperationReceiptV1Schema.parse({
-            ...unsigned,
-            receiptSignature: encodeBase64(await signAccountMlDsa65(
-                createPrivateProvisionBrokerReceiptSigningInputV1(unsigned),
-                delegateSigningSeed,
-                random,
-            ), 'base64url'),
-        });
+        return await signReceipt(unsigned, delegateSigningSeed);
     } finally {
         delegateSigningSeed.fill(0);
     }
@@ -255,6 +260,46 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
         signal: input.signal,
     });
     return PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.parse({ state: 'completed' });
+}
+
+/**
+ * Lets a running computer exist until the Home's next hold ends, never past the signed longest time. The provider's own
+ * delete time moves first, so a signed deadline is never later than it. A repeated request gets the present receipt.
+ */
+export async function renewPrivateProvisionBrokerOperation(input: Readonly<{
+    store: PrivateProvisionBrokerStore;
+    env: NodeJS.ProcessEnv;
+    operation: PrivateProvisionOperation;
+    arm: PrivateProvisionBrokerArmV1;
+    material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
+    leaseExpiresAt: number;
+    signal: AbortSignal;
+    fetchProvider: typeof fetch;
+}>): Promise<PrivateProvisionBrokerLifecycleResultV1 | null> {
+    const { arm, operation: { operationId, scheduledFor, provider, launch } } = input;
+    const receipt = await readReceipt(arm, input.operation);
+    const resource = receipt && Date.now() < receipt.expiresAt ? receiptResource(receipt) : null;
+    if (!receipt || !resource) return null;
+    const present = { state: 'renewed', receipt } as const;
+    const deadlineAt = Math.min(input.leaseExpiresAt, readPrivateProvisionLatestEndV1({ arm, scheduledFor }));
+    const { provisioner, invoke } = openManagedMachineProviderEffectHost({
+        ...await openRecordedProvider({ env: input.env, provider, launch }), signal: input.signal, fetch: input.fetchProvider });
+    const renew = provisioner.actions?.renew;
+    if (!renew) return present;
+    const result = MachineProvisionerRenewResultV1Schema.parse(await invoke(renew, { resource, deadlineAt }));
+    const expiresAt = result.kind === 'renewed' ? Math.min(deadlineAt, Math.floor(result.nativeExpiry)) : deadlineAt;
+    if (expiresAt <= receipt.expiresAt) return present;
+    const { receiptSignature: _previous, ...facts } = receipt;
+    const delegateSigningSeed = decodeBase64(input.material.delegateSigningSeed, 'base64url');
+    try {
+        const renewed = await signReceipt({ ...facts, expiresAt }, delegateSigningSeed);
+        if (await input.store.renewReceipt(operationId, receipt, renewed)) return { state: 'renewed', receipt: renewed };
+    } finally {
+        delegateSigningSeed.fill(0);
+    }
+    const current = await input.store.readOperation(operationId);
+    const durable = current && await readReceipt(arm, current);
+    return durable ? { state: 'renewed', receipt: durable } : null;
 }
 
 /** Reclaim an admitted native allocation even when guest bootstrap never produced a receipt. */

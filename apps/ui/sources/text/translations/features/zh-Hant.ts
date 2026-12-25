@@ -25541,6 +25541,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         waitsForMachineStartSlot: ({ machine }) => `等待 ${machine} 上的啟動名額空出`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `已取消 · ${machine ?? '機器'}當時離線，因此未執行任何清理步驟`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? '機器'}在完成之前已停止或遭移除`,
+        machineHoursUsed: ({ machine }: { machine?: string }) => `在完成之前，${machine ?? '機器'}的時數已用完`,
+        machineTimeLimit: ({ machine }: { machine?: string }) => `在完成之前，${machine ?? '機器'}已達到 24 小時上限`,
         stoppedByMachineOwner: '已由機器擁有者停止',
         stopWhenMachineReconnectsUnknown: '機器重新連線後停止',
         stopRequested: ({ machine }) => `已要求停止。正在等待 ${machine} 確認。`,

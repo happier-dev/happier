@@ -1253,14 +1253,21 @@ A Broker that runs from source needs `HAPPIER_DEV_GUEST_CLI_EXPORT=1` and
 same Happier files its Home serves, or it makes no computers.
 
 The Broker caps the allocation at
-the earlier of Home's lease expiry and the signed longest time. Customer
+the earlier of Home's lease expiry and the signed longest time. While the Run goes on and
+the computer reports in, Home holds the next hour when half an hour is left and asks the Broker with
+`managed.lifecycle` and the intent `renew`. The Broker moves the provider's own delete
+time first, then signs the same receipt again with the new deadline. That deadline never goes past the due time plus the
+signed longest time, 24 hours at most. Home takes no other change in that receipt, and no
+key or content is part of the request. A repeated request gets the present receipt. If the
+hours are used up or the longest time is reached, Home ends the Run with
+`workflow_machine_hours_used` or `workflow_machine_time_limit` and deletes the computer. Customer
 metering begins after the Broker confirms guest setup. Managed Machines Stop
 and plan lapse suspend the sandbox through the Broker. Home deletes the computer once
 the Run it was made for has ended (a Run that waits for an answer hasn't) and no Session on
 it is still answering. A turn's end reaches Home behind that turn's messages, so
 they are there by then. What a stopped turn hadn't sent yet, and a usage report that failed to arrive, can't be
 known from Home. A Session that never reports its turn's end, or a failed delete, leaves
-the computer until the hold ends, one hour at the latest. After confirmed cleanup,
+the computer until the hold ends, because the next hour is held only while the Run goes on. After confirmed cleanup,
 the ledger records measured provider spend even if setup failed. A failed setup
 releases the hold without using any of the person's hours.
 

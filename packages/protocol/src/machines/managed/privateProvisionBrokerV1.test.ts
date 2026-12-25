@@ -77,6 +77,10 @@ describe('private provision broker protocol', () => {
             ...lifecycle,
             intent: 'delete',
         }).success).toBe(false);
+        // Only a renewal says until when there are hours, and it always does.
+        expect(PrivateProvisionBrokerLifecycleRequestV1Schema.safeParse({ ...lifecycle, intent: 'renew', leaseExpiresAt: 2 }).success).toBe(true);
+        expect(PrivateProvisionBrokerLifecycleRequestV1Schema.safeParse({ ...lifecycle, intent: 'renew' }).success).toBe(false);
+        expect(PrivateProvisionBrokerLifecycleRequestV1Schema.safeParse({ ...lifecycle, intent: 'start', leaseExpiresAt: 2 }).success).toBe(false);
         expect(PrivateProvisionBrokerLifecycleResultV1Schema.safeParse({
             state: 'cleanup_pending', reason: 'private_allocation_active',
         }).success).toBe(true);

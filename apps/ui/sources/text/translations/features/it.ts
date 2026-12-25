@@ -25645,6 +25645,8 @@ const it = translated(workflowValueReferenceTranslations.it, {
         waitsForMachineStartSlot: ({ machine }) => `Attende uno slot di avvio libero su ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Annullato · ${machine ?? 'La macchina'} era offline, quindi eventuali passaggi di pulizia non sono stati eseguiti`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'La macchina'} è stata arrestata o rimossa prima della fine`,
+        machineHoursUsed: ({ machine }: { machine?: string }) => `Le ore per ${machine ?? 'la macchina'} si sono esaurite prima della fine`,
+        machineTimeLimit: ({ machine }: { machine?: string }) => `${machine ?? 'La macchina'} ha raggiunto il limite di 24 ore prima della fine`,
         stoppedByMachineOwner: 'Interrotta dal proprietario della macchina',
         stopWhenMachineReconnectsUnknown: 'Si ferma quando la macchina si riconnette',
         stopRequested: ({ machine }) => `Arresto richiesto. In attesa della conferma di ${machine}.`,

@@ -14,7 +14,7 @@ import { deleteAutomation, setAutomationEnabled } from '@/app/automations/automa
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
-import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { readManagedAdmissionState, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { readHomeCompute } from '@/app/sandboxes/homeComputeAdministration';
 import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { createBoatWeb } from '@/app/workers/hostedBoatWeb.testkit';
@@ -49,7 +49,8 @@ afterEach(async () => {
  */
 async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; broker: readonly string[] }>,
     alter: (arm: PrivateProvisionBrokerArmV1) => object = arm => arm, funding: PrivateProvisionBrokerArmV1['funding'] = { kind: 'home', size: 'small' },
-    schedule?: Parameters<typeof createSignedArm>[0]['schedule'], firstDueAt = Date.now() - 1_000) {
+    schedule?: Parameters<typeof createSignedArm>[0]['schedule'], firstDueAt = Date.now() - 1_000,
+    { maxLeaseSeconds = 3_600, credits = 10_000 }: Readonly<{ maxLeaseSeconds?: number; credits?: number }> = {}) {
     const home = await createLightSqliteHarness({ tempDirPrefix: 'private-home-providers-', initAuth: true, initEncrypt: true,
         env: { ...homeGuestCliEnv(), ...computeProviderSettings(lists.home, 'boat'), HAPPIER_SERVER_IDENTITY_ID: homeId,
             HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }), HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin,
@@ -61,12 +62,12 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const wrapping = await createXWingDraft11Recipient(new Uint8Array(randomBytes(32)));
     const key = { keyId: 'wrap-key', publicKey: wrapping.publicKey, privateKey: wrapping.secretKey };
     const { arm, scheduledFor, runId, managedId } = await createSignedArm({ brokerId, homeId, accountId, ...key, recoverySecret,
-        funding, schedule, scheduledAt: firstDueAt, maxLeaseSeconds: 3_600 });
+        funding, schedule, scheduledAt: firstDueAt, maxLeaseSeconds });
 
     const storage = await createBrokerTestDatabase();
     closing.push(() => storage.close());
     const web = createBoatWeb(homeId);
-    const vendor: { calls: { key: string; call: string }[]; answersCreate?: (key: string) => Response | undefined } = { calls: [] };
+    const vendor: { calls: { key: string; call: string }[]; answersCreate?: (key: string) => Response | undefined; losesRenewal?: boolean } = { calls: [] };
     const brokerEnv: NodeJS.ProcessEnv = { ...computeProviderSettings(lists.broker, 'boat') };
     const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId, key, computeEnv: brokerEnv,
         submissionTokens: [{ homeId, token: submitToken }],
@@ -91,6 +92,7 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
         if (origin !== brokerOrigin) throw new Error(`The Home must ask only the Broker, not ${String(url)}`);
         requests.push(JSON.parse(String(init?.body)));
         const response = await ask(pathname, String(init?.body));
+        if (vendor.losesRenewal && requests.at(-1)?.intent === 'renew') { vendor.losesRenewal = false; throw new TypeError('fetch failed'); }
         return new Response(response.body, { status: response.statusCode });
     });
     closing.push(() => upstream.mockRestore());
@@ -112,7 +114,8 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     await db.automationRun.create({ data: { id: runId, accountId, automationId, scheduledAt: at, dueAt: at, triggerId, causeTriggerKind: 'schedule',
         causeTriggerRevision: 1, causeScheduledFor: at, causeOccurredAt: at, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
         executionInputEnvelope: 'sealed-workflow', workflowCustodyState: 'pending', admittedPresetPlacement: { kind: 'hosted', homeId, presetId: arm.presetId, templateVersion } } });
-    await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits: 10_000, key: 'hours' }));
+    const addHours = (credits: number, key: string) => inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits, key }));
+    await addHours(credits, 'hours');
 
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     registerManagedMachineRoutes(app);
@@ -127,8 +130,24 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
         run: () => db.automationRun.findUniqueOrThrow({ where: { id: runId } }),
         lease: () => db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } }),
         why: () => errors.map(error => error instanceof Error ? error.stack : String(error)).join('\n'),
-        start() {
-            const worker = startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error) });
+        scheduledFor, addHours,
+        /** The one-time Run as its computer left it in the middle of its work. */
+        runGoesOn: async () => {
+            const { enrolledMachineId } = await row();
+            const now = new Date();
+            await db.automationRunAssignment.deleteMany({ where: { runId } });
+            await db.automationRun.update({ where: { id: runId }, data: { state: 'running', startedAt: now, claimedAt: now, leaseExpiresAt: now, attempt: 1,
+                claimedByMachineId: enrolledMachineId, workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}', workflowCheckpointEnvelope: '{}',
+                assignments: { create: { machineId: enrolledMachineId!, priority: 0 } },
+                workflowInvocations: { create: { id: randomUUID(), sequence: 0n, parentRecordId: null, memberOrdinal: 0n, attempt: 0n,
+                    lifecycle: 'running', contentEnvelope: '{}' } } } });
+        },
+        wakeComputer: async () => emitHostedPresetWake({ kind: 'machine', machineId: (await row()).enrolledMachineId! }),
+        endsAt: async () => readManagedAdmissionState((await row()).admittedInput).privateProvisionBroker?.receipt?.expiresAt,
+        askBrokerToRenew: async (leaseExpiresAt: number) => (await ask(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, JSON.stringify({ v: 1,
+            operation: 'managed.lifecycle', intent: 'renew', brokerId, armId: arm.armId, scheduledFor, leaseExpiresAt }))).json(),
+        start(now?: () => Date) {
+            const worker = startHostedPresetWorker({ serverRole: 'all', ...(now ? { now } : {}), onError: error => errors.push(error) });
             closing.push(() => worker.stop());
             return worker;
         },
@@ -259,4 +278,60 @@ it('makes one computer for each due time of a repeating Workflow and none for an
     for (const at of [first, first, first + everyMs]) expect(await askBrokerAt(at, leaseExpiresAt)).toBe(200);
     expect([...web.sandboxes.values()].map(({ managedId }) => managedId)).toEqual([managedIdAt(first), managedIdAt(first + everyMs)]);
     expect(web.state.created).toBe(2);
+}, 120_000);
+
+it('gives a computer whose Run goes on its next hours, up to the signed longest time, and says so when that ends the Run', async () => {
+    const minute = 60_000;
+    const { web, vendor, asked, run, runGoesOn, lease, scheduledFor, addHours, endsAt, askBrokerToRenew, wakeComputer, start, why } = await openHomeAndBroker(
+        { home: ['first'], broker: ['first'] }, undefined, undefined, undefined, undefined, { maxLeaseSeconds: 100 * 60, credits: 167 });
+    let worker = start();
+    await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running' }); }, soon);
+    await runGoesOn();
+    // The last twenty minutes: nobody can pay for more yet, so its end stays.
+    const firstEnd = (await lease())!.expiresAt.getTime();
+    await wakeComputer();
+    await worker.settled();
+    expect(await endsAt()).toBe(firstEnd);
+    await addHours(10_000, 'more-hours');
+    // The Broker renews it, but its answer gets lost: the same hour is asked for again, and no second one is held.
+    vendor.losesRenewal = true;
+    await wakeComputer();
+    await vi.waitFor(async () => { expect((await lease())!.expiresAt.getTime(), why()).toBe(firstEnd + 60 * minute); expect(vendor.losesRenewal).toBe(false); }, soon);
+    await worker.settled();
+    expect(await endsAt()).toBe(firstEnd);
+    await wakeComputer();
+    await vi.waitFor(async () => { expect(await endsAt(), why()).toBe(firstEnd + 60 * minute); }, soon);
+    expect((await lease())!.expiresAt.getTime()).toBe(firstEnd + 60 * minute);
+    // The provider would otherwise delete it at the first end.
+    expect([...web.sandboxes.values()][0]!.ttlSeconds).toBeGreaterThan(79 * 60);
+    expect(asked().filter(request => request === 'managed.lifecycle renew')).toHaveLength(2);
+
+    await worker.stop();
+    const longest = scheduledFor + 100 * minute;
+    worker = start(() => new Date(firstEnd + 40 * minute));
+    await vi.waitFor(async () => { expect(await endsAt(), why()).toBe(longest); }, soon);
+    // Nobody gets more than was signed, and a repeated question has the same answer.
+    const { receipt } = await askBrokerToRenew(longest + 24 * 60 * minute);
+    expect(receipt).toMatchObject({ expiresAt: longest });
+    expect(await askBrokerToRenew(longest)).toEqual({ state: 'renewed', receipt });
+    expect(await run()).toMatchObject({ state: 'running' });
+
+    await worker.stop();
+    start(() => new Date(longest));
+    await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'outcome_uncertain', errorCode: 'workflow_machine_time_limit' }); }, soon);
+    await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
+    expect(web.state.created).toBe(1);
+}, 180_000);
+
+it('says that the hours are used up when that ends the Run', async () => {
+    const { web, run, runGoesOn, lease, start, why } = await openHomeAndBroker({ home: ['first'], broker: ['first'] },
+        undefined, undefined, undefined, undefined, { maxLeaseSeconds: 24 * 60 * 60, credits: 167 });
+    const worker = start();
+    await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running' }); }, soon);
+    await runGoesOn();
+    const end = (await lease())!.expiresAt;
+    await worker.stop();
+    start(() => end);
+    await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'outcome_uncertain', errorCode: 'workflow_machine_hours_used' }); }, soon);
+    await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
 }, 120_000);

@@ -1619,6 +1619,15 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe('The Machine was stopped or removed before this finished');
     });
 
+    it.each([
+        ['workflow_machine_hours_used', 'The hours for Cloud box were used up before this finished'],
+        ['workflow_machine_time_limit', 'Cloud box reached its 24-hour limit before this finished'],
+    ])('names %s as the reason a Run ended', (errorCode, sentence) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'outcome_uncertain', errorCode });
+        const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, machine: { name: 'Cloud box' } })).toBe(sentence);
+    });
+
     it('keeps an unloaded parked hold a full neutral sentence until its kind is known (07 §6.1)', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review' });
         const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });

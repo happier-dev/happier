@@ -25584,6 +25584,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
         waitsForMachineStartSlot: ({ machine }) => `Espera una plaza de inicio libre en ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Cancelado · ${machine ?? 'La máquina'} estaba sin conexión y no se ejecutaron los pasos de limpieza que pudiera haber`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'La máquina'} se detuvo o se eliminó antes de que terminara`,
+        machineHoursUsed: ({ machine }: { machine?: string }) => `Las horas para ${machine ?? 'la máquina'} se agotaron antes de que terminara`,
+        machineTimeLimit: ({ machine }: { machine?: string }) => `${machine ?? 'La máquina'} alcanzó el límite de 24 horas antes de que terminara`,
         stoppedByMachineOwner: 'Detenida por el propietario de la máquina',
         stopWhenMachineReconnectsUnknown: 'Se detendrá cuando la máquina se vuelva a conectar',
         stopRequested: ({ machine }) => `Parada solicitada. Esperando la confirmación de ${machine}.`,

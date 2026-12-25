@@ -1,4 +1,4 @@
-import type { PrivateProvisionBrokerOccurrenceV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import type { PrivateProvisionBrokerOccurrenceV1, PrivateProvisionBrokerOperationReceiptV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeMachinePluginDeclarationsInTx } from '@/app/plugins/availability/machineDeclarationRemoval';
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
@@ -646,6 +646,17 @@ export async function updateManagedHostedLifecycleInTx(
     });
     await invalidateManagedMachineInTx(tx, current);
     return current;
+}
+
+/** Keeps the later deadline its Broker signed. The deadline never goes back, whichever answer comes last. */
+export async function recordRenewedPrivateProvisionReceiptInTx(tx: Tx, managedId: string, receipt: PrivateProvisionBrokerOperationReceiptV1): Promise<void> {
+    const row = await tx.managedMachine.findUnique({ where: { id: managedId }, select: { admittedInput: true, archivedAt: true } });
+    if (!row || row.archivedAt !== null) return;
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    const stored = admitted.privateProvisionBroker;
+    if (!stored?.receipt || stored.receipt.expiresAt >= receipt.expiresAt) return;
+    await tx.managedMachine.update({ where: { id: managedId },
+        data: { admittedInput: { ...admitted, privateProvisionBroker: { ...stored, receipt } } } });
 }
 
 /** A deleted computer's sign-in goes with it, and so does every connection opened with it. */

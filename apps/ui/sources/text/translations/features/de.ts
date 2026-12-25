@@ -25161,6 +25161,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
         waitsForMachineStartSlot: ({ machine }) => `Wartet auf einen freien Startplatz auf ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Abgebrochen · ${machine ?? 'Der Computer'} war offline, daher wurden etwaige Bereinigungsschritte nicht ausgeführt`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'Der Computer'} wurde gestoppt oder entfernt, bevor dieser Lauf fertig war`,
+        machineHoursUsed: ({ machine }: { machine?: string }) => `Die Stunden für ${machine ?? 'den Computer'} waren aufgebraucht, bevor dieser Lauf fertig war`,
+        machineTimeLimit: ({ machine }: { machine?: string }) => `${machine ?? 'Der Computer'} hat die Grenze von 24 Stunden erreicht, bevor dieser Lauf fertig war`,
         stoppedByMachineOwner: 'Vom Eigentümer des Rechners gestoppt',
         stopWhenMachineReconnectsUnknown: 'Wird gestoppt, wenn der Rechner wieder verbunden ist',
         stopRequested: ({ machine }) => `Stopp angefordert. Warten auf die Bestätigung von ${machine}.`,
