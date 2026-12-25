@@ -25,7 +25,7 @@ import type {
 } from '../designStudioRoutes.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
-import { DesignRegistryBrowser } from './DesignRegistryBrowser.js';
+import { DesignRegistryBrowser, type DesignRegistryHost } from './DesignRegistryBrowser.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
 import {
   DesignSystemCreate,
@@ -47,6 +47,7 @@ type FlowView =
 export type ProjectDesignSystemFlowProps = Readonly<{
   executeAction: ExecuteDesignAction;
   presentFailure?: PresentDesignFailure;
+  registryHost?: DesignRegistryHost;
   signal: AbortSignal;
   serverId: string;
   project?: DesignStudioProject;
@@ -247,6 +248,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           projectName={projectName}
           phone={phone}
           initialAddUrl={view.addUrl}
+          {...(props.registryHost ? { registryHost: props.registryHost } : {})}
           onBack={props.onLeave}
           onImported={blendOne}
         />

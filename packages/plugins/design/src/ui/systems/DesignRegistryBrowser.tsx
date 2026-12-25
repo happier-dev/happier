@@ -3,14 +3,14 @@
  * cards grouped into picks and the community. Import reads the listing at its pinned commit through the evidence
  * owner (`readRegistryDesignEvidence`); the page then proposes and previews it like any other source.
  */
-import { useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { REGISTRY_SOURCE_CREATE_ACTION_ID_V1, REGISTRY_SOURCE_DETECT_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/actions';
+import type { PluginUiActionControlController, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
-import { DesignForm } from '../DesignForm.js';
-import { errorMessage } from '../designMessages.js';
+import { designActionFailureWords, errorMessage, refusalText } from '../designMessages.js';
 import { pinnedRegistryInput, readDesignSourceEvidence, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { DesignRegistryQueryFeedback, DesignRegistrySearch, useDesignRegistryQuery, type DesignRegistryItem, type DesignRegistrySeed } from './designRegistryQuery.js';
 import type { DesignReference } from './designSystemsModel.js';
@@ -18,9 +18,13 @@ import { say } from '../designText.js';
 
 export type { DesignRegistryItem } from './designRegistryQuery.js';
 
+/** The host shows the button for a Happier Action, so its press is the person's own yes, and says why it was refused. */
+export type DesignRegistryHost = Pick<PluginUiHostApi, 'actionControl'> & Partial<Pick<PluginUiHostApi, 'presentActionFailure' | 'version'>>;
+
 export type DesignRegistryBrowserProps = Readonly<{
     executeAction: ExecuteDesignAction;
     signal: AbortSignal;
+    registryHost?: DesignRegistryHost;
     projectName?: string;
     phone: boolean;
     /** Seed the view until the first search. */
@@ -31,22 +35,26 @@ export type DesignRegistryBrowserProps = Readonly<{
 }>;
 
 export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
-    const { executeAction, signal } = props;
+    const { executeAction, signal, registryHost } = props;
     const [message, setMessage] = useState<string>();
     const [importing, setImporting] = useState<string>();
     const [addingUrl, setAddingUrl] = useState(props.initialAddUrl ?? false);
-    const [savingUrl, setSavingUrl] = useState(false);
+    const urlField = useRef<HTMLInputElement>(null);
+    const addFailure = say('plugins.design.ui.theRegistryUrlCouldNot', 'The registry URL could not be added.');
     const registry = useDesignRegistryQuery({ executeAction, signal, initial: props.initial });
     const { sources, sourceTitle, sourceFilter, selectSource, total } = registry;
     const picks = registry.items.filter(item => item.pick);
     const community = registry.items.filter(item => !item.pick);
 
-    const addUrl = async (url: string) => {
+    const prepareSource: PluginUiActionControlController['prepare'] = useEffectEvent(async ({ signal: active }) => {
+        const field = urlField.current;
+        if (!field?.reportValidity()) return null;
+        const url = field.value.trim();
         setMessage(undefined);
-        setSavingUrl(true);
         try {
             const { detected } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_SOURCE_DETECT_ACTION_ID_V1].parse(
-                await executeAction(REGISTRY_SOURCE_DETECT_ACTION_ID_V1, { url, kind: 'designSystem' }, { signal }));
+                await executeAction(REGISTRY_SOURCE_DETECT_ACTION_ID_V1, { url, kind: 'designSystem' }, { signal: active }));
+            if (active.aborted) return null;
             if ('unsupported' in detected || !detected.kinds.includes('designSystem')) {
                 const cause = 'unsupported' in detected ? detected.unsupported : 'unknown_format';
                 const messages = {
@@ -56,17 +64,44 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
                     unreachable: say('plugins.design.ui.thisRegistryCouldNotBe', 'This registry could not be reached.'),
                 };
                 setMessage(messages[cause]);
-                return;
+                return null;
             }
-            const { source } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_SOURCE_CREATE_ACTION_ID_V1].parse(
-                await executeAction(REGISTRY_SOURCE_CREATE_ACTION_ID_V1, { url, title: detected.title, kinds: ['designSystem'] }, { signal }));
-            if (signal.aborted) return;
-            registry.includeSource(source);
-            setAddingUrl(false);
+            return { input: { url, title: detected.title, kinds: ['designSystem'] } };
         } catch (error) {
-            if (!signal.aborted) setMessage(errorMessage(error, say('plugins.design.ui.theRegistryUrlCouldNot', 'The registry URL could not be added.')));
-        } finally { setSavingUrl(false); }
-    };
+            if (!active.aborted) setMessage(errorMessage(error, addFailure));
+            return null;
+        }
+    });
+    const finishSource: PluginUiActionControlController['onSettled'] = useEffectEvent(execution => {
+        const result = execution.ok
+            ? REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_SOURCE_CREATE_ACTION_ID_V1].safeParse(execution.result)
+            : undefined;
+        if (!result?.success) {
+            setMessage(addFailure);
+            if (!execution.ok && registryHost) void designActionFailureWords(registryHost, execution, signal).then(words => {
+                if (words && !signal.aborted) setMessage(words);
+            }).catch(() => undefined);
+            return;
+        }
+        registry.includeSource(result.data.source);
+        setAddingUrl(false);
+    });
+
+    useEffect(() => {
+        if (!addingUrl || !registryHost) return;
+        const lifetime = new AbortController();
+        const active = AbortSignal.any([signal, lifetime.signal]);
+        void registryHost.actionControl({
+            action: REGISTRY_SOURCE_CREATE_ACTION_ID_V1,
+            presentation: { title: say('plugins.design.ui.addSource', 'Add source') },
+        }, {
+            prepare: prepareSource,
+            onSettled: execution => { if (!active.aborted) finishSource(execution); },
+        }, { signal: active }).catch(() => {
+            if (!active.aborted) setMessage(addFailure);
+        });
+        return () => lifetime.abort();
+    }, [addingUrl, registryHost, signal, addFailure]);
 
     const importItem = async (item: DesignRegistryItem) => {
         const key = `${item.sourceId}:${item.itemId}`;
@@ -77,7 +112,8 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
             const evidence = await readDesignSourceEvidence(executeAction, input, { signal });
             await props.onImported({ id: `registry-${key}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry', 'Registry · {value}', { value: sourceTitle(item.sourceId) }), input }, evidence);
         } catch (error) {
-            setMessage(errorMessage(error, say('plugins.design.ui.couldNotBeImported', '{title} could not be imported.', { title: item.title })));
+            const reason = await refusalText(error, say('plugins.design.ui.couldNotBeImported', '{title} could not be imported.', { title: item.title }));
+            if (!signal.aborted) setMessage(reason);
         } finally { setImporting(undefined); }
     };
 
@@ -113,14 +149,10 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
                 setMessage(undefined);
                 registry.search(query);
             }} trailing={addingUrl ? null : <button type="button" className="dce-btn secondary" onClick={() => setAddingUrl(true)}><DesignIcon name="link" />{say('plugins.design.ui.addUrl', 'Add URL')}</button>} />
-            {addingUrl ? <DesignForm className="dss-stb" onSubmit={form => {
-                const url = new FormData(form).get('url');
-                if (!savingUrl && typeof url === 'string' && url.trim()) void addUrl(url.trim());
-            }}>
-                <label className="dss-search"><input type="url" name="url" aria-label={say('plugins.design.ui.registryUrl', 'Registry URL')} required autoFocus /></label>
-                <button type="submit" className="dce-btn secondary" disabled={savingUrl}>{savingUrl ? say('plugins.design.ui.adding', 'Adding…') : say('plugins.design.ui.addSource', 'Add source')}</button>
-                <button type="button" className="dce-btn ghost" disabled={savingUrl} onClick={() => { setAddingUrl(false); setMessage(undefined); }}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
-            </DesignForm> : null}
+            {addingUrl ? <div className="dss-stb add">
+                <label className="dss-search"><input ref={urlField} type="url" placeholder="https://github.com/…" aria-label={say('plugins.design.ui.registryUrl', 'Registry URL')} required autoFocus /></label>
+                <button type="button" className="dce-btn ghost" onClick={() => { setAddingUrl(false); setMessage(undefined); }}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
+            </div> : null}
             <div className="dss-chips" role="group" aria-label={say('plugins.design.ui.sources', 'Sources')}>
                 <button type="button" className="dss-chip" aria-pressed={sourceFilter === undefined} onClick={() => selectSource()}>{say('plugins.design.ui.all', 'All')}{total === undefined ? null : <> <em>{total}</em></>}</button>
                 {sources.map(source => <button key={source.sourceId} type="button" className="dss-chip" aria-pressed={sourceFilter === source.sourceId} onClick={() => selectSource(source.sourceId)}>{source.title}{source.total === undefined ? null : <> <em>{source.total}</em></>}</button>)}

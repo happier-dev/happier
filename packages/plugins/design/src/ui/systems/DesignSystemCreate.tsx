@@ -15,7 +15,7 @@ import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/desig
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignEvidenceV1Schema, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { readRegistryDesignEvidence } from '../../sources/readRegistryDesignEvidence.js';
-import { errorMessage, failureText, type PresentDesignFailure } from '../designMessages.js';
+import { errorMessage, failureText, refusalText, type PresentDesignFailure } from '../designMessages.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignCheckoutPicker, type DesignCheckout, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
 import { SourceMark, SOURCE_GLYPH } from './SourceMark.js';
@@ -198,7 +198,10 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
         try {
             const input = await pinnedRegistryInput(executeAction, item, signal);
             onAdd([{ id: `registry-${item.sourceId}-${item.itemId}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry3', 'Registry · {sourceId}', { sourceId: registry.sourceTitle(item.sourceId) }), input }]);
-        } catch (error) { setMessage(errorMessage(error, say('plugins.design.ui.thisListingCouldNotBe', 'This listing could not be added.'))); }
+        } catch (error) {
+            const reason = await refusalText(error, say('plugins.design.ui.thisListingCouldNotBe', 'This listing could not be added.'));
+            if (!signal.aborted) setMessage(reason);
+        }
     };
     const add = () => {
         if (kind === 'website') return addWebsite();

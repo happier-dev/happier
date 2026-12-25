@@ -13,6 +13,7 @@ import {
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { HostedWebArtifactBinaryClient, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { DesignRegistryHost } from './DesignRegistryBrowser.js';
 import { usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
@@ -440,6 +441,7 @@ function ProjectFlow({
     serverId: string;
     project?: DesignStudioProject;
     flow: DesignProjectSystemFlow;
+    registryHost?: DesignRegistryHost;
     initialRepoEvidence?: DesignEvidenceV1;
     onSaved(artifactId: string): void;
     onLeave(): void;
@@ -495,6 +497,7 @@ export function mountDesignStudioView(
     signal: AbortSignal;
     appearance: DesignAppearanceSource;
     presentFailure?: PresentDesignFailure;
+    registryHost?: DesignRegistryHost;
     view: DesignStudioView;
   }>,
 ): () => void {

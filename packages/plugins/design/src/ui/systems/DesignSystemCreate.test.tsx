@@ -17,6 +17,7 @@ import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import { designSourceActions } from '../../actions/designSourceActions.js';
 import { DesignRegistryBrowser } from './DesignRegistryBrowser.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
+import { sayRefusedDesignActions } from '../designMessages.js';
 import { blendDesignReferences, DesignSystemCreate, readBlendResult, repoReference, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
 import { routeDesignDrop, websiteReference, type DesignReference } from './designSystemsModel.js';
@@ -267,7 +268,9 @@ describe('Design system sources and the run', () => {
         const executeAction: ExecuteDesignAction = async (id, input) => {
             if (id === 'registries.items.read') return registryItem;
             const action = Object.entries(designSourceActions).find(([actionId]) => actionId === id)?.[1];
-            if (action?.execution.target !== 'account') throw new Error('This Action needs Manage on this Machine.');
+            if (action?.execution.target !== 'account' || !action.execution.invokingUi) {
+                throw new PluginError({ code: 'target_unavailable' });
+            }
             return await action.run(input as never, {} as never) as JsonValue;
         };
         const signal = new AbortController().signal;
@@ -283,6 +286,33 @@ describe('Design system sources and the run', () => {
             const outcome = await imported.mock.results[0]!.value;
             expect(outcome.evidence).toEqual([registryEvidence]);
             expect(outcome.result.system.tokenModes[0]?.tokens).toMatchObject({ '--sc-primary': '#112233' });
+        } finally { await view.unmount(); }
+    });
+
+    it.each([
+        ['registries.items.read', 'rate_limited', 'GitHub limited requests from this computer. Try another computer.'],
+        [DESIGN_ACTION_IDS.blend, 'target_unavailable', 'No computer can run this Action right now.'],
+    ])('shows the host reason when %s is refused', async (refusedAction, code, ownerReason) => {
+        const signal = new AbortController().signal;
+        const presentFailure = vi.fn(async () => ownerReason);
+        const refusal = new PluginError({ code });
+        const executeAction = sayRefusedDesignActions<Parameters<ExecuteDesignAction>, unknown>(
+            async id => {
+                if (id === refusedAction) throw refusal;
+                if (id === 'registries.items.read') return registryItem;
+                throw new Error(id);
+            },
+            presentFailure, signal,
+        );
+        const { sourceId, itemId, title, version } = registryItem.item.summary;
+        const view = render(<DesignRegistryBrowser executeAction={executeAction} signal={signal} phone={false}
+            onImported={async (reference, evidence) => { await blendDesignReferences(executeAction, [{ reference, evidence }], signal); }}
+            initial={{ sources: [{ sourceId, title: 'Catalog', total: 1 }], items: [{ sourceId, itemId, title, version }] }} />);
+        try {
+            await view.render();
+            await act(async () => view.button('Import').click());
+            expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(ownerReason);
+            expect(presentFailure).toHaveBeenCalledWith(refusal, signal);
         } finally { await view.unmount(); }
     });
 

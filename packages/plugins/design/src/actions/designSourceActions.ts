@@ -218,7 +218,7 @@ export const designSourceActions = {
         },
     },
     [DESIGN_ACTION_IDS.blend]: defineDesignAccountAction(DESIGN_ACTION_IDS.blend, { key: 'plugins.design.actions.system.blend', fallback: 'Propose a Design blend' }, blendInput, false,
-        input => blendDesignSystem(input)),
+        input => blendDesignSystem(input), { invokingUi: true }),
     [DESIGN_ACTION_IDS.attach]: { ...defineDesignAccountAction(DESIGN_ACTION_IDS.attach, { key: 'plugins.design.actions.system.attach', fallback: 'Attach Design System' }, attachInput, true,
         async (input, context) => {
             const { serverId, sourceId, artifactId, expectedRevision, revision, breakpoints } = input;

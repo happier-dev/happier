@@ -8,9 +8,11 @@ import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/action
 import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import type { RegistryListPageV1 } from '@happier-dev/plugin-sdk/resources';
 import type { RegistrySourceDescriptorV1 } from '@happier-dev/plugin-sdk/resources';
+import type { PluginUiActionControlController, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import type { ExecuteDesignAction } from './DesignSystemCreate.js';
+import type { DesignRegistryHost } from './DesignRegistryBrowser.js';
 import type { DesignAppearanceSource } from '../designAppearance.js';
 import type { DesignProjectSystemFlow } from '../designStudioRoutes.js';
 import { mountDesignStudioView } from './mountDesignStudioViews.js';
@@ -42,12 +44,14 @@ function page(sourceId: string, titles: string[], nextCursor: string | null, tot
     };
 }
 
-async function mount(executeAction: ExecuteDesignAction, flow: DesignProjectSystemFlow) {
+async function mount(executeAction: ExecuteDesignAction, flow: DesignProjectSystemFlow, registryHost?: DesignRegistryHost, phone = false) {
     const container = document.createElement('div');
     document.body.append(container);
     const page = new AbortController();
     await act(async () => {
-        mountDesignStudioView({ element: container, executeAction, signal: page.signal, appearance: DESKTOP_LIGHT,
+        const snapshot = phone ? { ...DESKTOP_LIGHT_APPEARANCE, phone } : DESKTOP_LIGHT_APPEARANCE;
+        const appearance = { ...DESKTOP_LIGHT, current: () => snapshot };
+        mountDesignStudioView({ element: container, executeAction, signal: page.signal, appearance, ...(registryHost ? { registryHost } : {}),
             view: { kind: 'project', serverId: 'server-1', project: { projectKey: 'project', name: 'Project', sourceId: savedSource.id },
                 flow, onSaved() {}, onLeave() {} } });
     });
@@ -83,10 +87,23 @@ const click = (button: HTMLButtonElement | undefined) => act(async () => {
 });
 
 describe('Design registry demand', () => {
-    it('detects an added URL through Registry Host and browses the resulting Design System source', async () => {
+    it.each([false, true])('adds a detected registry through the physical host control (phone=%s)', async (phone) => {
         const added = source('added', 'Added catalog');
         const operations: unknown[] = [];
         let created = false;
+        let press: (() => Promise<void>) | undefined;
+        const registryHost: Pick<PluginUiHostApi, 'actionControl'> = {
+            async actionControl(request, controller: PluginUiActionControlController) {
+                press = async () => {
+                    const prepared = await controller.prepare({ signal: new AbortController().signal });
+                    if (!prepared) throw new Error('Expected the entered URL to prepare the Action');
+                    operations.push([request.action, prepared.input]);
+                    created = true;
+                    controller.onSettled({ ok: true, result: { source: added, existing: false } });
+                };
+                return { dispose() { press = undefined; }, async update() {} };
+            },
+        };
         const executeAction: ExecuteDesignAction = async (id, input) => {
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: savedSource, canManage: true };
             if (id === 'artifact.get') return savedSystemDocument();
@@ -96,23 +113,56 @@ describe('Design registry demand', () => {
             if (id === 'registries.items.list') return { pages: created ? [page('added', ['New Design System'], null)] : [] };
             operations.push([id, input]);
             if (id === 'registries.sources.detect') return { detected: { format: 'design-md', title: added.title, kinds: added.kinds } };
-            if (id === 'registries.sources.create') { created = true; return { source: added, existing: false }; }
             throw new Error(id);
         };
-        const view = await mount(executeAction, 'registry');
+        const view = await mount(executeAction, 'registry', registryHost, phone);
         try {
             // One search row: the field filters as it is typed, and Add URL sits at its end.
             expect(view.button('Search')).toBeUndefined();
             expect(view.button('Add URL')?.closest('.dss-stb')?.querySelector('input[aria-label="Search design systems"]')).not.toBeNull();
             await click(view.button('Add URL'));
             const input = view.container.querySelector<HTMLInputElement>('input[type="url"]')!;
-            // Hosted frames are sandboxed without `allow-forms`: the press itself must add the source, never a native submit.
-            await act(async () => { input.value = added.url; view.button('Add source')!.click(); });
+            input.value = added.url;
+            expect(operations).toEqual([]);
+            expect(press).toBeDefined();
+            await act(async () => press!());
             expect(operations).toEqual([
                 ['registries.sources.detect', { url: added.url, kind: 'designSystem' }],
                 ['registries.sources.create', { url: added.url, title: added.title, kinds: ['designSystem'] }],
             ]);
             expect(view.button('Import New Design System')).toBeDefined();
+        } finally { await view.unmount(); }
+    });
+
+    it('says why the Home refused an added registry', async () => {
+        let press: (() => Promise<void>) | undefined;
+        const executeAction: ExecuteDesignAction = async id => {
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: savedSource, canManage: true };
+            if (id === 'artifact.get') return savedSystemDocument();
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'artifact.list') return { items: [], nextCursor: null };
+            if (id === 'registries.sources.list') return { sources };
+            if (id === 'registries.items.list') return { pages: [] };
+            if (id === 'registries.sources.detect') return { detected: { format: 'design-md', title: 'Added', kinds: ['designSystem'] } };
+            throw new Error(id);
+        };
+        const view = await mount(executeAction, 'registry', {
+            version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
+            presentActionFailure: async () => ({ reason: 'You are offline.', nextStep: null, recovery: null }),
+            async actionControl(_request, controller) {
+                press = async () => {
+                    await controller.prepare({ signal: new AbortController().signal });
+                    controller.onSettled({ ok: false, errorCode: 'network_error', error: 'network_error' });
+                };
+                return { dispose() {}, async update() {} };
+            },
+        });
+        try {
+            await click(view.button('Add URL'));
+            view.container.querySelector<HTMLInputElement>('input[type="url"]')!.value = 'https://github.com/team/designs';
+            await act(async () => { await press!(); });
+            expect(view.container.querySelector('[role="alert"]')?.textContent).toBe('You are offline.');
+            expect(view.button('Add URL')).toBeUndefined();
         } finally { await view.unmount(); }
     });
 

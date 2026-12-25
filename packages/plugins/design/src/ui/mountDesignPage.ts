@@ -411,7 +411,7 @@ export async function mountDesignPage(context: RenderContext) {
         const page = document.createElement('div');
         page.style.cssText = 'position:fixed;inset:0';
         selected.before(page);
-        const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, presentFailure: failureWords, view });
+        const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, presentFailure: failureWords, registryHost: hostApi, view });
         detachView = () => { unmount(); page.remove(); detachView = undefined; };
         showStatus('');
     }
