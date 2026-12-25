@@ -227,8 +227,8 @@ export type VoiceConversationController = Readonly<{
   isTurnQuiet(inputClosed?: boolean, followUpTo?: string): boolean;
   /** The results of this reply's tools have just entered the conversation. They need a reply of their own. */
   captureFollowUp(responseId: string): VoiceToolFollowUp;
-  /** Whether a tool result entered the conversation and its own reply was not heard yet. */
-  hasUntoldResult(): boolean;
+  /** Whether the person still waits to hear something: the reply to their own words, or what a tool found out. */
+  isAnswerOwed(): boolean;
   /** A reply that the person hasn't stopped is asked for, being made or waiting on a tool. */
   isAnswering(): boolean;
   /** When the person stopped speaking, until Voice's first sound, the person's next words or the end of the work. */
@@ -1603,7 +1603,11 @@ export function createVoiceConversationController(
     return followUp;
   };
 
-  const hasUntoldResult = (): boolean => (current?.untoldResults.size ?? 0) > 0;
+  const isAnswerOwed = (): boolean => {
+    const attempt = current;
+    return !!attempt && (attempt.untoldResults.size > 0 || [...attempt.responseInputs].some(([id, input]) =>
+      input.personTurnSeq !== undefined && !input.hasToolCalls && id !== attempt.outputResponseId && !isStopped(attempt, id)));
+  };
 
   const takeBackOpenReply = (): boolean => {
     const attempt = current;
@@ -1810,7 +1814,7 @@ export function createVoiceConversationController(
     getActiveControlSessionId,
     isTurnQuiet,
     captureFollowUp,
-    hasUntoldResult,
+    isAnswerOwed,
     isAnswering,
     silentSince: () => current?.silentSince ?? null,
     hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,

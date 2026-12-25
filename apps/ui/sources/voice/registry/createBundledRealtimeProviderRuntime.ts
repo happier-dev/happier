@@ -1535,8 +1535,8 @@ export function createBundledRealtimeProviderRuntime(
       // The call goes on without this reply. Other provider errors may still be followed by one.
       if (event.type === 'provider_error' && (event.code === 'voice_response_incomplete' || event.code === 'rate_limited')) {
         noteOnLiveCall('voice_response_incomplete');
-        // What a tool found out stays untold. The failed reply settles that, so this sentence is never said about itself.
-        if (config.playHostText && runtime!.hasUntoldResult()) {
+        // The failed reply settles what was owed, so this sentence is never said about itself.
+        if (config.playHostText && runtime!.isAnswerOwed()) {
           fireAndForget(config.playHostText({ text: t('settingsVoice.local.machineErrors.voice_response_incomplete'), signal }),
             { tag: 'VoiceConversation.failedReply', logError: false });
         }

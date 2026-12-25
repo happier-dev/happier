@@ -3198,12 +3198,12 @@ describe('VoiceConversationController', () => {
       expect(waiting.isUntold()).toBe(false);
       await emit({ type: 'response_finished', responseId: 'telling' });
     }
-    expect(controller.hasUntoldResult()).toBe(false);
+    expect(controller.isAnswerOwed()).toBe(false);
     // A reply that ends without a sound is not asked for again.
     const silent = controller.captureFollowUp('other');
     await askFor(silent);
     await emit({ type: 'response_created', responseId: 'silent' });
-    expect(controller.hasUntoldResult()).toBe(true);
+    expect(controller.isAnswerOwed()).toBe(true);
     await emit({ type: 'response_finished', responseId: 'silent' });
     expect(silent.isUntold()).toBe(false);
     // Nor is one whose request the provider refused: asking on would never end.

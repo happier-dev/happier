@@ -1603,7 +1603,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
           // The call runs and nobody else has the turn.
           isTurnQuiet: () => true,
           captureFollowUp: () => ({ isUntold: () => true, isOvertaken: () => false, noteTold: () => {} }),
-          hasUntoldResult: () => false,
+          isAnswerOwed: () => false,
           getOwnedControlSessionId: vi.fn(() => 'voice-global'),
           getOwnedAttemptId: vi.fn(() => 1),
           requestReconnect,

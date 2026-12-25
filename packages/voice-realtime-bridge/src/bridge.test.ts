@@ -88,7 +88,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause;
     textTail?: string; textFinishReason?: 'length'; partialTool?: boolean; holdToolSpeech?: boolean;
     partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect';
-    streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number } = {}) {
+    streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number; emptyReplyEnd?: Record<string, string> } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -124,6 +124,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       res.end('data: [DONE]\n\n');
     };
     if (requests.length <= (options.emptyReplies ?? 0)) {
+      if (options.emptyReplyEnd) res.write('data: ' + JSON.stringify({ choices: [{ delta: {}, ...options.emptyReplyEnd }] }) + '\n\n');
       end();
     } else if (options.partialUsageEnd) {
       res.write('data: ' + JSON.stringify({ usage: {
@@ -1161,14 +1162,32 @@ it('asks the model once more when a reply has neither words nor a tool call', as
   await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({ inputTokens: 20, outputTokens: 10 }));
 });
 
-it('ends a reply that stays empty after the second try', async () => {
-  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { emptyReplies: 2 });
+it.each([
+  { end: undefined, cause: 'empty reply, finish unknown' },
+  { end: { finish_reason: 'stop' }, cause: 'empty reply, finish stop' },
+  { end: { finish_reason: 'error', native_finish_reason: 'MALFORMED_FUNCTION_CALL' }, cause: 'empty reply, finish error MALFORMED_FUNCTION_CALL' },
+])('reports a reply that stays empty after the second try as failed ($cause)', async ({ end, cause }) => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { emptyReplies: 2, emptyReplyEnd: end });
   const client = f.connect();
   await client.event('session.created');
   client.send(user);
   client.send(create);
-  expect((await client.event('response.done')).response).toMatchObject({ status: 'completed', output: [] });
+  expect((await client.event('response.done')).response).toMatchObject({ status: 'failed', output: [] });
   expect(f.requests).toHaveLength(2);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', cause]]);
+  // The call goes on, and both requests count at what the provider reported.
+  const start = client.events.length;
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(3));
+  await vi.waitFor(() => expect(client.events.slice(start).some(event => event.type === 'response.output_audio.delta')).toBe(true));
+  f.release();
+  await vi.waitFor(() => expect(client.events.slice(start).find(event => event.type === 'response.done')).toMatchObject({ response: { status: 'completed' } }));
+  client.ws.close();
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({ inputTokens: 30, outputTokens: 15 }));
+  expect(f.closedLeases[0]?.providerUsage.interruptedInputTokens ?? 0).toBe(0);
 });
 
 it('creates exactly one response for each user turn and complete tool-result batch', async () => {

@@ -305,6 +305,34 @@ describe('a watch started by speaking', () => {
         });
     });
 
+    it('says aloud, once, that the reply to a question failed, unless some of it was heard', async () => {
+        const failure = t('settingsVoice.local.machineErrors.voice_response_incomplete');
+        await withCall(async call => {
+            const said = () => call.sent().filter(event => event.item?.type === 'force_message' && event.item.content[0].text === failure);
+            const ask = async (id: string, heard: boolean) => {
+                const replies = call.replyRequests();
+                call.emit({ type: 'input_audio_buffer.speech_started', item_id: id });
+                call.emit({ type: 'input_audio_buffer.speech_stopped', item_id: id });
+                call.emit({ type: 'input_audio_buffer.committed', item_id: id });
+                call.emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: 'What is open?' });
+                await vi.waitFor(() => expect(call.replyRequests()).toBe(replies + 1));
+                call.beginReply(id);
+                if (heard) call.playReply(id);
+                await settled();
+                call.emit({ type: 'response.done', response: { id, status: heard ? 'incomplete' : 'failed', output: [] } });
+                await settled();
+            };
+            await ask('empty', false);
+            await vi.waitFor(() => expect(said()).toHaveLength(1));
+            call.beginReply('the_sentence');
+            call.emit({ type: 'response.done', response: { id: 'the_sentence', status: 'failed', output: [] } });
+            await settled();
+            expect(said()).toHaveLength(1);
+            await ask('cut_short', true);
+            expect(said()).toHaveLength(1);
+        });
+    });
+
     it.each([
         ['succeeded', 'voicePresence.runWatch.finished'],
         ['cancelled', 'voicePresence.runWatch.cancelled'],

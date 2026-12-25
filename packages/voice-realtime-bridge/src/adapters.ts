@@ -19,7 +19,7 @@ export type Message =
   | { role: 'tool'; content: string; tool_call_id: string; name?: string; providerId?: string; image?: VoiceInputImage };
 export type LlmIncompleteReason = 'max_output_tokens' | 'content_filter';
 export type LlmEvent = { text: string } | { firstToolDelta: true } | { calls: ToolCall[]; providerParts?: Record<string, unknown>[] } |
-  { incomplete: LlmIncompleteReason } | { usage: LlmUsage };
+  { incomplete: LlmIncompleteReason } | { finish: string } | { usage: LlmUsage };
 export type Llm = (messages: Message[], tools: Tool[], signal: AbortSignal, maxOutputTokens?: number) => AsyncIterable<LlmEvent>;
 export type Tts = (text: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
 export type TtsSession = { synthesize: Tts; close?(): void };
@@ -135,7 +135,7 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
           cached: number(record(usage.prompt_tokens_details).cached_tokens) } };
       }
       const choice = record(array(frame.choices)[0]);
-      finishReason = string(choice.finish_reason) || finishReason;
+      finishReason = [choice.finish_reason, choice.native_finish_reason].map(string).filter(Boolean).join(' ') || finishReason;
       if (choice.finish_reason === 'tool_calls') completedTurn = true;
       if (choice.finish_reason === 'length') incomplete = 'max_output_tokens';
       if (choice.finish_reason === 'content_filter') incomplete = 'content_filter';
@@ -167,6 +167,7 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
       if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('voice_upstream_invalid_tool_call');
     }
     if (completed.length) yield { calls: completed };
+    if (finishReason) yield { finish: finishReason };
   };
 }
 
@@ -333,7 +334,7 @@ export function createGeminiLlm(options: { model: string; apiKey: string }): Llm
       throw new Error('voice_upstream_failed', { cause: `finish ${finishReason}` });
     } else if (calls.length) {
       yield { calls, providerParts };
-    }
+    } else yield { finish: finishReason };
   };
 }
 

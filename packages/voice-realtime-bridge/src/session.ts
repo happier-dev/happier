@@ -373,7 +373,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     try {
       if (exact) chunker.push(exact.text).forEach(queueSpeech);
       // The model sometimes ends a reply without a word or a tool call. The person would wait in silence, so ask it once more.
-      for (let answered = false, attempt = 1; !exact; attempt += 1) {
+      let answered = false;
+      let finish = 'unknown';
+      for (let attempt = 1; !exact; attempt += 1) {
         for await (const event of providers.llm(messages, session.tools, signal, outputTokens)) {
           if (signal.aborted) break;
           if ('text' in event && event.text.trim() || 'calls' in event && event.calls.length) answered = true;
@@ -407,6 +409,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             providerParts = event.providerParts;
           }
           if ('incomplete' in event) incomplete = event.incomplete;
+          if ('finish' in event) finish = event.finish;
         }
         if (answered || attempt === 2 || incomplete || signal.aborted || turn.awaitingUsage || providerBudgetRefusal(usage, budget)
           || (budget.maxTokens !== undefined && usedProviderTokens(usage) + inputTokens + outputTokens > budget.maxTokens)) break;
@@ -419,6 +422,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         if (requireUsage) return stop('voice_provider_usage_unavailable');
       }
       if (signal.aborted || active !== turn) return;
+      if (!exact && !answered && !incomplete) throw new Error('voice_upstream_failed', { cause: `empty reply, finish ${finish}` });
       if (incomplete) calls = [];
       if (calls.length) {
         const allowed = new Set(session.tools.map(tool => tool.function.name));
