@@ -30,6 +30,7 @@ import { decodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { attachDeploymentServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
+import { reserveLoopbackPort } from '@/cloud/loopbackPort';
 import { createCurrentDomainEdgeObservation } from '@/deployments/healthChecks/currentDomainEdgeObservation';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from '@/deployments/targets/ownServer/paths';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
@@ -616,6 +617,10 @@ function createLifecycleHarness(
     const processSupervisorHost = createManagedServiceProcessSupervisorHost({
         custodyOwner,
         createInstanceId: () => `owner-lifecycle-${++nextInstance}`,
+        // Harness processes never listen, so a port a spec names is granted without binding it on this computer.
+        reservePort: async (host, preferredPort, signal) => preferredPort === undefined
+            ? await reserveLoopbackPort(host, undefined, signal)
+            : Object.freeze({ host, port: preferredPort, release: async () => {} }),
         ...(healthFetch ? { fetch: asGlobalFetch(healthFetch) } : {}),
         ...(custodyOwner === 'sessionRunner'
             ? {
@@ -1206,7 +1211,7 @@ describe('managed-services SVC09 owner', () => {
             contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: accountId, createdAtMs: 1000, updatedAtMs: 1000 });
         const check = HealthCheckDefinitionV1Schema.parse({ checkId: 'http',
             kind: { pluginId: 'happier.machine.services', localId: 'http' },
-            binding: { kind: 'domain', domainId: domain.id, targetLinkId: domain.targetLinkId, condition: 'domain_probe_failed' },
+            binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: domain.targetLinkId },
             config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
         const publishEdge = (status: 'up' | 'down') => edge.publish({ sourceInstanceId: 'saved-domain', sourceRevision: '1',
             checkId: check.checkId, kind: 'http', caller: { pluginId: 'happier.machine.services', machineId: 'machine-a', materializationId: 'installed' },
@@ -1510,7 +1515,7 @@ describe('managed-services SVC09 owner', () => {
         const supervise = async (environmentInstanceId: string, nativeKeys: readonly MachineNativeEffectKey[]) => {
             const document = JSON.stringify({ services: { web: { image: 'example/app', volumes: [
                 { type: 'volume', source: 'data', target: '/data' },
-                { type: 'bind', source: join(directory, 'data'), target: '/source' },
+                { type: 'bind', source: './data', target: '/source' },
             ] } }, volumes: { data: { name: 'production-data' } } });
             const materializer = createDeploymentSourceMaterializationPort({ registry: createScmBackendRegistry([]), async admit() {
                 return { environmentId: 'production', environmentInstanceId, deploymentId: 'deploy-a', machineId: 'machine',
