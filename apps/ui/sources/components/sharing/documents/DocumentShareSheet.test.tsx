@@ -2147,7 +2147,7 @@ describe('DocumentShareSheet', () => {
         }
     });
 
-    it('says a new recipient is ready once this app has passed on the key', async () => {
+    it('names nothing to wait for once this app has passed on the key to a new recipient', async () => {
         host.receiptPredatesKeys = true;
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         try {
@@ -2156,7 +2156,6 @@ describe('DocumentShareSheet', () => {
             await screen.pressByTestIdAsync('document-share-candidate-team:payments');
             await settle();
             expect(screen.findByTestId('document-share-grant-team:payments')).not.toBeNull();
-            expect(screen.getTextContent()).toContain(t('status.ready'));
             expect(screen.getTextContent()).not.toContain(t('shareSheet.tasks.readiness.membersKeysPending', { count: 1 }));
         } finally {
             await screen.unmount();

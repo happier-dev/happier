@@ -243,6 +243,8 @@ async function serve(options: Readonly<{
   /** The first exact message read fails with the Discussion owner's typed refusal. */
   failFirstExactRead?: boolean;
   refuseRefreshOnce?: 'discussion' | 'account';
+  /** The Discussion holds no files. */
+  empty?: boolean;
 }> = {}) {
   let refuseNext = options.refuseNextOnce === true;
   let failExact = options.failFirstExactRead === true;
@@ -297,6 +299,9 @@ async function serve(options: Readonly<{
         scopedAccepts.push(request.headers.get('accept'));
         if (options.refuseFirstOnce && scopedReads.length === 1) {
           return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
+        }
+        if (options.empty) {
+          return Response.json({ ...summary(0), kinds: { discussionAttachments: { storedSizeBytes: 0, itemCount: 0 } }, page: { items: [] } });
         }
         const second = request.url.searchParams.get('cursor') === 'page-2';
         if (afterRemoval && !second && refuseRefresh === 'discussion') {
@@ -787,6 +792,7 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         </AppPaneProvider>,
       );
       try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('discussion-details-storage')).not.toBeNull());
         await act(async () => {
           invokeTestInstanceHandler(
             screen.findHostByTestId('discussion-details-storage'),
@@ -806,6 +812,28 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         );
         expect(accountReads).toHaveLength(0);
         expect(scopedReads).toHaveLength(1);
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await disconnect();
+    }
+  });
+
+  it('leaves Storage out of the Details of a Discussion that holds no files', async () => {
+    const disconnect = await serve({ empty: true });
+    try {
+      const screen = await renderScreen(
+        <AppPaneProvider>
+          <SurfaceStateSizeProvider size="pane">
+            <DiscussionDetailsPanel actions={[]} storage={source()} />
+          </SurfaceStateSizeProvider>
+        </AppPaneProvider>,
+      );
+      try {
+        await vi.waitFor(() => expect(scopedReads).toHaveLength(1));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(screen.findHostByTestId('discussion-details-storage')).toBeNull();
       } finally {
         await screen.unmount();
       }

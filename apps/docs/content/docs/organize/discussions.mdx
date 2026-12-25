@@ -117,8 +117,8 @@ Discussion owner's Account. An agent asks for approval before removing a file.
 ## See what a Discussion stores
 
 In 0.3 development source, a Discussion's **Details** tab shows **Storage**
-with the size of the files you can see. Press it to list those files, largest
-first, with who sent each one and when. **Details** at the top goes back. On a
+with the size of the files you can see, as soon as it holds any. Press it to
+list those files, largest first, with who sent each one and when. **Details** at the top goes back. On a
 phone, choose **Storage** from the Discussion's **…** menu or its Details page.
 Each file's **…** offers **Show in the message**. Choose **Download** when
 the file's name is available, or **Remove file…** if you have permission to
@@ -204,9 +204,9 @@ answer was posted.
 1. Open a committed agent answer’s message actions and choose **Second opinion**
    to open **Get a second opinion**. **Discuss** uses the same source to start a
    conversation without requiring an agent question.
-2. Check **This answer**, edit **Question**, and select one other Session or
-   model on that Home. For a model, complete its ordinary Agent and machine
-   setup and check its readiness before asking.
+2. Check **This answer** and edit **Question**. The first reviewer that can
+   answer is already chosen. Choose another one to ask it instead; **Show all**
+   lists the rest.
 3. Read **What they can read**. It shows who already has access and who
    must be granted it. A new Session read grant remains
    until you revoke it; it is not restricted to this Discussion’s lifetime.
@@ -221,10 +221,9 @@ Opening the sheet or choosing a reviewer does not grant access or ask it.
 A changed audience requires checking the new preview. Missing keys, a broader
 unauthorized audience or unavailable source can prevent the ask.
 
-The current sheet lists Session and model reviewers. Asking several reviewers
-at once (**Fresh opinions**) is not implemented: it reports unavailable rather
-than starting the planned workflow. A pending grant, create, invitation or ask
-is also not a completed opinion. Use the existing **Try again** after resolving
+When you choose several reviewers, they answer independently as **Fresh
+opinions**. A pending grant, create, invitation or ask
+is not a completed opinion. Use the existing **Try again** after resolving
 the reported cause so the retained operation can rejoin; do not create another
 Discussion just because the response was uncertain.
 

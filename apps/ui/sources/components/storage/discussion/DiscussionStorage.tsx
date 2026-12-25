@@ -90,9 +90,11 @@ export function projectDiscussionStorageFiles(items: readonly StorageInventoryIt
 }
 
 /** Details' "Storage · 86.4 MB" row (lab scene 5 A): the scoped read's own total, never a sum of its files. */
-export function DiscussionStorageRow(props: Readonly<{ read: StorageInventoryRead; onPress: () => void }>): React.ReactElement {
+export function DiscussionStorageRow(props: Readonly<{ read: StorageInventoryRead; onPress: () => void }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const total = props.read.inventory?.totalBytes;
+    // Nothing stored is nothing to open; a read that failed keeps the way to its Retry.
+    if (total === undefined ? !props.read.failure : total === 0) return null;
     return (
         <ItemGroup>
             <Item testID="discussion-details-storage"

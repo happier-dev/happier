@@ -384,7 +384,7 @@ function createDiscussionInviteAdapter(
     afterAccess?: readonly SelectionListSectionDescriptor[];
     /** Live words under a person's name ("Here now"). */
     principalTags?: (principal: SharePrincipalPresentation) => readonly string[];
-    /** Who can read it, said once under the list; the private note by default. */
+    /** Who can read it, said once under the list; Invite says it in its header instead. */
     notes?: readonly string[];
     namespace?: string;
   }>,
@@ -409,7 +409,7 @@ function createDiscussionInviteAdapter(
       },
       admin: { label: t('session.collaboration.discussion.invite.canManage') },
     },
-    notes: input.notes ?? [t('session.collaboration.discussion.participants.privateNote')],
+    ...(input.notes ? { notes: input.notes } : {}),
     sections: (context) => {
       const notices = [];
       if (input.loading)
@@ -625,7 +625,7 @@ export function DiscussionParticipantsSheet(
  * title and one line saying which Discussion and who is in it.
  */
 export function DiscussionSheetHeader(
-  props: Readonly<{ icon: IconName; title: string; subtitle: string }>,
+  props: Readonly<{ icon: IconName; title: string; subtitle?: string }>,
 ) {
   const { theme } = useUnistyles();
   return (
@@ -633,7 +633,7 @@ export function DiscussionSheetHeader(
       <Icon name={props.icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
       <View style={inviteStyles.sheetHeaderText}>
         <Text style={inviteStyles.sheetTitle} numberOfLines={1}>{props.title}</Text>
-        <Text style={inviteStyles.sheetSubtitle} numberOfLines={1}>{props.subtitle}</Text>
+        {props.subtitle ? <Text style={inviteStyles.sheetSubtitle} numberOfLines={1}>{props.subtitle}</Text> : null}
       </View>
     </View>
   );
@@ -802,10 +802,6 @@ export const DiscussionInviteButton = React.memo(
       const rounded = Math.round(height);
       setChromeHeights((current) => current[part] === rounded ? current : { ...current, [part]: rounded });
     }, []);
-    const inviteComposition = React.useMemo(
-      () => ({ notes: [t('session.collaboration.discussion.participants.mentionNote')] }),
-      [],
-    );
     return (
       <>
         <View ref={anchorRef} collapsable={false}>
@@ -871,9 +867,7 @@ export const DiscussionInviteButton = React.memo(
                     title={props.draft
                       ? t('session.collaboration.discussion.newPage.inviteTitle')
                       : t('session.collaboration.discussion.invite.title', { title: props.discussionTitle })}
-                    subtitle={props.draft
-                      ? t('session.collaboration.discussion.participants.mentionNote')
-                      : t('session.collaboration.discussion.manage.inviteSubtitle')}
+                    subtitle={props.draft ? undefined : t('session.collaboration.discussion.manage.inviteSubtitle')}
                   />
                 </View>}
                 // Where an agent invitation stands stays visible under any scroll position.
@@ -893,8 +887,6 @@ export const DiscussionInviteButton = React.memo(
                   management={props.management ?? null}
                   discussionId={props.discussionId}
                   discussionTitle={props.discussionTitle}
-                  // The header already says who can read it; Details adds only the mention rule.
-                  composition={inviteComposition}
                   onChanged={props.onChanged}
                   onRequestClose={close}
                   maxHeight={listMaxHeight}

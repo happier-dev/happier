@@ -83,7 +83,7 @@ describe('createTaskShareAdapter', () => {
     expect(Object.keys(adapter.levels)).toEqual(['view', 'edit']);
   });
 
-  it('shows ready, pending and every unavailable reason from one mixed collective summary without guessing missing or empty readiness', () => {
+  it('shows ready beside pending and every unavailable reason in a mixed collective, and nothing when everybody can read', () => {
     const empty = { readyCount: 0, pendingCount: 0, unavailableCounts: {
       plain_account: 0, encryption_setup_required: 0, encryption_inconsistent: 0,
     } };
@@ -100,7 +100,7 @@ describe('createTaskShareAdapter', () => {
       t('shareSheet.tasks.readiness.homeManaged'), t('shareSheet.tasks.readiness.setupRequired'),
       t('shareSheet.tasks.readiness.repairRequired'),
     ]);
-    expect(adapter.principalTags?.(person('ready'))).toEqual([t('status.ready')]);
+    expect(adapter.principalTags?.(person('ready'))).toEqual([]);
     expect(adapter.principalTags?.(person('empty'))).toEqual([]);
     expect(adapter.principalTags?.(person('unknown'))).toEqual([]);
   });
