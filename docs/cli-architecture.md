@@ -6826,6 +6826,12 @@ Exceptions during accepted-snapshot resolution/storage and subsequent execution
 retain their existing recovery semantics; this classification adds no retry loop
 or lease change.
 
+A computer made for one Run may name only the saved Workflow stored on its own Run
+(`sourceArtifactId`). Another Workflow, and one for a Run made without any, are
+refused with `run_access_denied`. A Team that the computer names is refused with
+`present_user_required`. Without one, the Home applies its usual rule for who
+sees the Run.
+
 Accepted snapshots also freeze `targetSessionIds`: resolved `origin_session`
 and explicit `existing_session` destinations from the materialized leaves.
 `workflow.run.list` accepts `targetSessionId` alongside `originSessionId`.

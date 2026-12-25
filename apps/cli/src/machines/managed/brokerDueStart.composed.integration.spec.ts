@@ -28,6 +28,7 @@ import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happie
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -157,6 +158,8 @@ afterAll(() => pluginReloadController.shutdown());
  */
 it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a computer the Broker made, gives the person the result and deletes the computer (%s)', order => runOnBrokerComputer(order, 'answers'), 300_000);
 
+it('runs a Workflow from the person\'s library there', () => runOnBrokerComputer('status first', 'from the library'), 300_000);
+
 it('ends the Run with the reason and deletes the computer when the Agent can\'t be installed there', () => runOnBrokerComputer('status first', 'no Agent'), 300_000);
 
 it('skips the Run without a failure and deletes the computer when the trigger\'s own filter leaves it out', () => runOnBrokerComputer('status first', 'filtered'), 300_000);
@@ -183,8 +186,9 @@ it('runs the steps for the end when the person stops a Run that is paused', () =
 
 it.each(['paused while queued', 'paused while made', 'paused while installing'] as const)('starts no step of a Run that is %s, and starts it once on the same computer after Continue', course => runOnBrokerComputer('status first', course), 300_000);
 
-async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
+async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'from the library' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
   | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'): Promise<void> {
+  const libraryId = course === 'from the library' ? randomUUID() : null;
   const pauses = course === 'paused' || course === 'stopped while paused';
   const waitsForPerson = course === 'accepted' || course === 'restarted, then accepted';
   const agentInstalls = course !== 'no Agent';
@@ -224,11 +228,32 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   onTestFinished(() => { axios.defaults.adapter = previousAdapter; });
   const homeDefaultsAnswers: number[] = [];
   let computerAnswers = true;
+  /** The computer's own request for the start, sent again with another Workflow or Team before the real one. */
+  let refusedStarts: Promise<unknown[]> | undefined;
+  const sendAlteredStarts = async (body: Record<string, unknown>) => {
+    const { publisherMachineId, ...request } = body;
+    const computerStorage = createWorkflowRunStorageClient({ token: String([...web.sandboxes.values()][0]!.guest.registration()!.token), machineId: String(publisherMachineId) });
+    const answers: unknown[] = [];
+    // The person can open this one too. It isn't the one this Run was made for.
+    const otherWorkflowId = await storeWorkflow();
+    for (const change of [{ sourceArtifactId: otherWorkflowId }, { sourceArtifactId: randomUUID() }, { visibleTeamId: 'a-team' }]) {
+      answers.push(await computerStorage.execute({ ...request, ...change } as Parameters<typeof computerStorage.execute>[0])
+        .then(() => 'accepted', error => error.response?.status));
+    }
+    expect(await readRun()).toMatchObject({ state: 'claimed', workflowAcceptedSnapshotEnvelope: null, sourceArtifactId: libraryId, visibleTeamId: null });
+    return answers;
+  };
   axios.defaults.adapter = async config => {
     const { pathname, search } = new URL(rawAxios.getUri(config));
     if (!computerAnswers && !String(config.headers.Authorization).endsWith(personToken)) throw new rawAxios.AxiosError('offline', 'ECONNREFUSED', config);
     // As on the network, a request ends when its program does.
     const ended = new Promise<never>((_, reject) => { config.signal?.addEventListener?.('abort', () => reject(new rawAxios.CanceledError('ended', undefined, config))); });
+    // A start of a Run that was paused a moment ago is refused for that reason alone.
+    if (!refusedStarts && String(config.data).includes('"accepted-snapshot.resolve"') && (await readRun()).state === 'claimed') {
+      refusedStarts = Promise.resolve([]);
+      refusedStarts = sendAlteredStarts(JSON.parse(String(config.data)));
+      await refusedStarts.catch(() => {});
+    }
     const response = await Promise.race([ended, app.inject({ method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
       headers: Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name, String(value)])),
       ...(config.data === undefined ? {} : { payload: String(config.data) }) })]);
@@ -339,17 +364,22 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       cloudSessionCredential: { credentialRevision, values: { token: accountKey } } } } }))).toMatchObject({ ok: true });
   const census = await personStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null });
   const task = 'Water the balcony plants', answerText = 'The plants have water';
+  const storeWorkflow = async (id = randomUUID()) => (await db.artifact.create({ data: { id, accountId, kind: 'workflow-definition.v1', header: random(48), body: random(48), dataEncryptionKey: random(80) } })).id;
+  if (libraryId) await storeWorkflow(libraryId);
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: [{ kind: 'step', id: 'only',
+    document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' }, ...(waitsForPerson ? { pauseForReview: true } : {}) },
+    ...(pauses ? [{ kind: 'step', id: 'next', document: { text: 'And then', references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] : [])],
+    ...(course === 'usage limit with cleanup' || course === 'dies in cleanup' || course === 'stopped while paused' ? { alwaysAtEnd: [{ kind: 'step', id: 'tidy', document: { text: 'Tidy up', references: [], attachments: [] }, input: [],
+      execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } : {}) });
   const material = projectArmedWorkflowRunMaterialV1({ accountId, armingGrantId, preset: { id: presetId, homeId, revision, setupRevision },
     settings: AccountSettingsSchema.parse({}), runKeyCensus: census,
     signIns: { defaultsByAgentTargetKey: { [buildBackendTargetKeyV2({ kind: 'agent', identity: agent })]: { v: 2, bindingsByServiceId: {
       'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: account.accountId } } } } },
     scopedPreset: { homeId, id: presetId, revision, setupRevision, content, copyDataKey: encodeBase64(random(32)) },
     definition: { automationId, templateVersion, presetTarget: { homeId, presetId }, content: { workspace: { directory }, executionTarget: { kind: 'session' },
-      inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: [{ kind: 'step', id: 'only',
-        document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' }, ...(waitsForPerson ? { pauseForReview: true } : {}) },
-        ...(pauses ? [{ kind: 'step', id: 'next', document: { text: 'And then', references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] : [])],
-        ...(course === 'usage limit with cleanup' || course === 'dies in cleanup' || course === 'stopped while paused' ? { alwaysAtEnd: [{ kind: 'step', id: 'tidy', document: { text: 'Tidy up', references: [], attachments: [] }, input: [],
-          execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } : {}) } } } });
+      ...(libraryId ? { workflowTarget: { workflowDefinitionId: libraryId, owner: { kind: 'account', accountId } } } : { inlineDefinition: definition }) } },
+    ...(libraryId ? { workflowCopy: { target: { ref: libraryId, metadata: { title: 'My plants' }, definition, revision: { headerVersion: 0, bodyVersion: 0 },
+      savedBy: { kind: 'person', accountId } }, children: {} } } : {}) });
   if (!material) throw new Error('Expected the material of this Workflow');
   const { pqRecoveryRotationProofV1 } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
   const requesterBinding = AccountPqCurrentBindingProofSchema.parse(pqRecoveryRotationProofV1);
@@ -371,14 +401,14 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const workflow = { t: 'encrypted' as const, c: 'admitted-definition' };
   const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion, workflow, triggerEvidence: null, presetTarget: { homeId, presetId } });
   if (recipe.kind !== 'available') throw new Error('Expected the stored recipe');
-  await db.automation.create({ data: { id: automationId, accountId, name: 'At night', enabled: true, templateVersion, templateCiphertext: recipe.serialized,
+  await db.automation.create({ data: { id: automationId, accountId, name: 'At night', enabled: true, templateVersion, templateCiphertext: recipe.serialized, workflowDefinitionId: libraryId,
     armedWorkflowGrant: { ...grant, accountId, tokenEpoch: 0, recipientBindingDigest: computeAccountPqBindingDigestV1(requesterBinding) } } });
   const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
   const at = new Date(scheduledFor);
   await db.automationRun.create({ data: { id: runId, accountId, automationId, scheduledAt: at, dueAt: at, triggerId, causeTriggerKind: 'schedule',
     causeTriggerRevision: 1, causeScheduledFor: at, causeOccurredAt: at, workflowCustodyState: 'pending',
     occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
-    executionInputEnvelope: createCanonicalJsonSigningInput(workflow), admittedPresetPlacement: { kind: 'hosted', homeId, presetId, templateVersion } } });
+    executionInputEnvelope: createCanonicalJsonSigningInput(workflow), sourceArtifactId: libraryId, admittedPresetPlacement: { kind: 'hosted', homeId, presetId, templateVersion } } });
   await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits: 10_000, key: 'hours' }));
 
   // The Home's worker asks the Broker, which makes the computer. The computer enrolls with what the Broker signed.
@@ -578,6 +608,11 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const early = working.then(async result => { throw new Error(`The Run ended before its task: ${JSON.stringify(result)} ${(await readRun()).errorCode}`); });
   const waiting = await Promise.race([early, vi.waitFor(async () =>
     await db.sessionPendingMessage.findFirstOrThrow({ where: { session: { accountId }, status: 'queued' } }), { timeout: 90_000, interval: 50 })]);
+  // The person paused this Run, so the computer took it a second time.
+  expect((await readRun()).attempt).toBe(course === 'paused while installing' ? 2 : 1);
+  // The start names the Workflow this Run was made for, and nobody else sees the Run.
+  expect(await refusedStarts).toEqual([403, 403, 403]);
+  expect(await readRun()).toMatchObject({ sourceArtifactId: libraryId, visibleTeamId: null });
   // The Run has begun, so a refused start can't end it any more.
   for (const errorCode of ['target_unavailable', 'waiting_for_keys', 'automation_rearm_required'])
     await expect(reportRefusal!({ errorCode })).rejects.toMatchObject({ response: { status: 404 } });

@@ -566,7 +566,7 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
     } else if (route === "accepted-snapshot.resolve") {
         if (body.automationId !== grant.automationId
             || body.originSessionId !== undefined || body.resultDelivery !== undefined
-            || body.sourceArtifactId != null || body.visibleTeamId != null) {
+            || body.visibleTeamId != null) {
             return undefined;
         }
     }

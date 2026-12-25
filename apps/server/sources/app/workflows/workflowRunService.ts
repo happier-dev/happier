@@ -1093,7 +1093,11 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
         // the frozen Team even when current grants require a new choice.
         const unresolved = await tx.automationRun.findFirst({ where: {
             id: params.runId, accountId: params.accountId, workflowAcceptedSnapshotEnvelope: null,
-        }, select: { id: true, ...workflowRunConsentSourceSelect } });
+        }, select: { id: true, sourceArtifactId: true, ...workflowRunConsentSourceSelect } });
+        // A computer that holds only this Run may name the Workflow the Run was made for, and no other one.
+        if (grant && unresolved && params.sourceArtifactId != null && params.sourceArtifactId !== unresolved.sourceArtifactId) {
+            throw new WorkflowRunServiceError("run_access_denied");
+        }
         const consentFor = unresolved ? readWorkflowRunConsentFor(unresolved) : null;
         if (unresolved) await withWorkflowRunAccess(() => acquireWorkflowPublicationLocksInTx(tx, {
             accountId: params.accountId, runIds: [params.runId],
