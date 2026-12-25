@@ -589,7 +589,7 @@ function workflowDaemonProcess(input: Readonly<{
   }) : undefined;
   const coordinate = createProductionWorkflowRunCoordinator({
     resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
-    token: 'token',
+    token: credentials.token,
     accountId: input.accountId ?? accountId,
     machineId: workflowMachineId,
     resolveAccountEncryption: async () => input.encryption ?? { kind: 'available', witness: currentness },
@@ -4825,6 +4825,41 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
     expect(replacementBoundary.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
       .toEqual(valid ? ['successor'] : []);
     expect(Boolean(rowFor(restarted, 'successor', runCrypto))).toBe(valid);
+  });
+});
+
+describe('a usage limit in a step', () => {
+  const usageLimit = { kind: 'failed', message: 'Usage limit reached', runtimeIssueV1: {
+    v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 100 } } as const;
+  async function reachLimit(token: string) {
+    const runId = '89898989-8989-4989-8989-898989898989';
+    const directory = await projectDirectory();
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
+      blocks: [step('work'), step('successor')], alwaysAtEnd: [step('cleanup')] };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const sessionInput = sessionInputBoundary({ work: usageLimit });
+    const result = await workflowDaemonProcess({ storage: kit, sessionInput, directory, credentials: { token, encryption: null } })({
+      runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope });
+    expect(openRowProgress(kit, rowFor(kit, 'work')!).reason).toMatchObject({ code: 'session_input_failed', runtimeIssueV1: usageLimit.runtimeIssueV1 });
+    return { kit, result, sent: () => sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)) };
+  }
+
+  it('leaves the Run waiting for the person on their own computer', async () => {
+    const { kit, result, sent } = await reachLimit('token');
+    expect(result).toMatchObject({ state: 'interrupted', reason: 'session_input_failed' });
+    expect(kit.run()).toMatchObject({ state: 'interrupted', workflowCustodyState: 'pending' });
+    expect(sent()).toEqual(['work']);
+  });
+
+  it('ends the Run on a Restricted computer, which no Continue reaches, after the steps for the end', async () => {
+    const { kit, result, sent } = await reachLimit(`e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'sign-in',
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      restrictedMachine: { v: 1, homeId: 'home', machineId, installationId: 'installation' } })).toString('base64url')}.signature`);
+    expect(result).toMatchObject({ state: 'failed', reason: 'session_input_failed' });
+    expect(kit.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
+    expect(rowFor(kit, 'work')?.lifecycle).toBe('failed');
+    expect(sent()).toEqual(['work', 'cleanup']);
   });
 });
 

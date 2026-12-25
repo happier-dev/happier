@@ -155,7 +155,9 @@ Eligible new cloud machines start with **Full** account access in the 0.3
 development build. When Restricted enrollment is available, open **Settings →
 Machines → Machine defaults** and choose **Restricted** under **Account access
 for new cloud Machines**. A Restricted machine never holds your account key.
-Its runs use scoped grants.
+Its runs use scoped grants. You can't retry a step of a Workflow there, so a failed step
+or an Agent's usage limit ends the Run. The steps in **Always at end** still run, unless the
+machine crashed or is gone.
 To change access for a machine you already have, pair it again.
 
 Hetzner, DigitalOcean Droplets, Fly Machines, and Cua BYOC require a selected cloud account. In the 0.3 development build, you can create a Hetzner server or DigitalOcean Droplet from the browser when your Happier account uses Plain storage and your Home supports hosted SSH setup. Use the native app for SSH setup with an encrypted account.

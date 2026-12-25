@@ -31,6 +31,7 @@ import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject } from '@ha
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { parseActionExecuteFailure, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ApprovalProfileIdV1Schema,
@@ -2258,6 +2259,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     secretSources: params.execution.secretSources,
     expoPushSender: createWorkflowRunPushNotificationClient({ token: params.token, encryption: params.execution.credentials.encryption }),
   });
+  // A Restricted computer takes no Continue, not even from its own person (`matchesInstalledRestrictedActionScope`).
+  const cannotBeContinued = readRestrictedMachineCredentialScope(params.token) !== undefined;
   const coordinate = async (claim: WorkflowClaimForCoordination, cancellation?: Readonly<{
     snapshot: RunStorageSnapshot; originalReason?: string;
   }>): Promise<WorkflowClaimCoordinationResult> => {
@@ -3679,6 +3682,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (waitsForCapacity()) await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running' });
       } : undefined;
     const coordinator = createWorkflowCoordinator({
+      cannotBeContinued,
       ...(takeStartCapacity ? { takeStartCapacity } : {}),
       ...(settleActionObservation ? {
         reconcileRetainedUsage: createdAcceptedSnapshot === undefined && workflowMayHaveRetainedPaidWork(accepted),
@@ -4147,6 +4151,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // parent claimable and replaying this same cancellation indefinitely.
         result = cancelledResult;
       }
+      // Nobody could take this Run from here, so what stopped it is its end.
+      if (cannotBeContinued && result.state === 'interrupted') result = { ...result, state: 'failed' };
       let terminalState = result.state === 'succeeded' ? 'succeeded' : result.state;
       const skippedErrorCode = terminalState === 'skipped' ? (result.skippedReason ?? result.reason) : undefined;
       if (terminalState === 'skipped' && (skippedErrorCode !== undefined || result.skippedSummary !== undefined)) {

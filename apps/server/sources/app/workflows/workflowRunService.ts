@@ -4521,8 +4521,7 @@ export async function cancelWorkflowRunTx(
     const needsAnotherClaim = immediate || expiredClaim || current.state === "interrupted";
     // The Home deletes the computer it had made for only this Run, whether that computer hears of the Stop or not.
     const hasOwnComputer = !permanentTargetLoss && await hasOwnBrokerComputerInTx(tx, current);
-    // Such a computer finishes the cleanup of a Run it is working on, but takes no Run a second time.
-    const machine = mayHaveCleanup && machineId && !(hasOwnComputer && needsAnotherClaim) ? await tx.machine.findUnique({ where: { id: machineId },
+    const machine = mayHaveCleanup && machineId ? await tx.machine.findUnique({ where: { id: machineId },
         select: { active: true, lastActiveAt: true, installationId: true, revokedAt: true, replacedByMachineId: true } }) : null;
     const cleanupOnline = mayHaveCleanup && machine !== null && classifyMachineAvailabilityState(machine) === "available"
         && isMachineReachableV1({ machine: serializeMachinePresence(machine), nowMs: now.getTime() });

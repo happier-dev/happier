@@ -1,4 +1,4 @@
-import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
@@ -1125,6 +1125,8 @@ type WorkflowCoordinatorDependencies = Readonly<{
   onInvocationSettled?: (params: Readonly<{ runId: string; invocation: WorkflowCoordinatorInvocation; signal?: AbortSignal }>) => Promise<void>;
   resolveDiscussionReplyParent?: (params: Readonly<{ runId: string; invocation: WorkflowCoordinatorInvocation }>) =>
     Promise<NonNullable<WorkflowProgressEnvelopeV1['discussionReplyTo']>>;
+  /** No Continue reaches this Run's computer: a step that would wait for one fails instead, with the same reason. */
+  cannotBeContinued?: boolean;
 }>;
 
 export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies): Readonly<{
@@ -2061,8 +2063,18 @@ async function executeLeafWithFailureHandler(
     try {
       await body();
     } catch (error) {
-      if (!(error instanceof WorkflowInputResolutionError && error.code === 'referenced_step_did_not_run')) throw error;
-      throw await recordUnrunWorkflowReference(block, scope, context, parentKey, memberOrdinal, error);
+      if (error instanceof WorkflowInputResolutionError && error.code === 'referenced_step_did_not_run') {
+        throw await recordUnrunWorkflowReference(block, scope, context, parentKey, memberOrdinal, error);
+      }
+      if (!context.deps.cannotBeContinued || context.signal?.aborted) throw error;
+      if (error instanceof WorkflowLeafFailure) {
+        if (error.state !== 'interrupted') throw error;
+        throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal, { reason: error.code });
+      }
+      const refusal = parseActionExecuteFailure(error);
+      if (!refusal) throw error;
+      throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal,
+        { reason: refusal.errorCode, reasonMessage: refusal.error, failureCause: projectActionFailureCauseV1(error) });
     }
   };
   if (!handler) {
@@ -2088,6 +2100,15 @@ async function recordUnrunWorkflowReference(
   block: WorkflowBlock, scope: WorkflowInvocationPath['scope'], context: ExecutionContext,
   parentKey: string | undefined, memberOrdinal: string, error: WorkflowInputResolutionError,
 ): Promise<WorkflowLeafFailure> {
+  return await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal,
+    { reason: error.code, reasonMessage: 'Referenced step did not run.' });
+}
+
+/** A reason that the step already has stays: it is the Agent's or the Action's own. */
+async function recordFailedLeaf(
+  block: WorkflowBlock, scope: WorkflowInvocationPath['scope'], context: ExecutionContext,
+  parentKey: string | undefined, memberOrdinal: string, failure: Pick<Parameters<WorkflowCoordinatorStore['commitFact']>[0], 'reasonMessage' | 'failureCause'> & Readonly<{ reason: string }>,
+): Promise<WorkflowLeafFailure> {
   const coordinates = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
   let row = await context.deps.store.readCurrent(coordinates);
   if (!row) {
@@ -2097,11 +2118,10 @@ async function recordUnrunWorkflowReference(
       recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(),
       blockKind: block.kind, path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'pending' });
   }
-  if (row.lifecycle !== 'failed') {
-    await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed',
-      reason: error.code, reasonMessage: 'Referenced step did not run.' });
+  if (!isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)) {
+    await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed', ...failure });
   }
-  return new WorkflowLeafFailure('failed', error.code, true);
+  return new WorkflowLeafFailure('failed', failure.reason, true);
 }
 
 /** One status predicate and failure progression for every ordered Workflow list. */

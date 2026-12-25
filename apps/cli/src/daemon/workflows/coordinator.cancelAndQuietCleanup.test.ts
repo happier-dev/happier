@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
@@ -307,6 +308,27 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
     expect(executed).toEqual(['work-1', 'group-cleanup', 'run-cleanup']);
     expect(baseStore.list().find((row) => row.blockId === 'group')?.lifecycle).toBe('cancelled');
     expect(baseStore.list().some((row) => row.blockId === 'run-failure')).toBe(false);
+  });
+
+  it('keeps what an Action said about its refusal when no Continue reaches the Run, and runs the steps for the end', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const workflow = definition([step('work')], { alwaysAtEnd: [step('run-cleanup')] });
+    const ran: string[] = [];
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, cannotBeContinued: true,
+      prepareStep: async ({ step: current }) => {
+        if (current.id === 'work') throw createActionExecuteFailureError({ ok: false, errorCode: 'account_unavailable', error: 'Sign in to the account again.' });
+        return undefined;
+      },
+      executeStep: async ({ step: current }) => {
+        ran.push(current.id);
+        return { kind: 'completed', result: current.id };
+      },
+    });
+    await expect(coordinator.run({ runId: 'refused-action', definition: workflow, authoredDefinition: workflow, inputs: {},
+      materializedLeaves: materializeStepLeaves(workflow), frozenChildren: {}, workDepth: 0, executionTarget, authorization }))
+      .resolves.toMatchObject({ state: 'failed', reason: 'account_unavailable' });
+    expect(store.list().find(row => row.blockId === 'work')).toMatchObject({ lifecycle: 'failed', reason: 'account_unavailable', reasonMessage: 'Sign in to the account again.' });
+    expect(ran).toEqual(['run-cleanup']);
   });
 
   it('D-R1: Cancel before entering a Group runs root alwaysAtEnd but does NOT run unentered Group always', async () => {

@@ -165,9 +165,9 @@ it('deletes the computer when the person stops a Run that is working', () => run
 
 it('deletes the computer when the person stops a Run whose computer no longer answers', () => runOnBrokerComputer('status first', 'stopped while off'), 300_000);
 
-it('deletes the computer when the person stops a Run that was interrupted', () => runOnBrokerComputer('status first', 'interrupted'), 300_000);
+it('ends the Run with the Agent\'s own reason and deletes the computer at a usage limit', () => runOnBrokerComputer('status first', 'usage limit'), 300_000);
 
-it('deletes the computer when the person stops an interrupted Run that has a cleanup step', () => runOnBrokerComputer('status first', 'interrupted with cleanup'), 300_000);
+it('runs the steps for the end once before it ends such a Run', () => runOnBrokerComputer('status first', 'usage limit with cleanup'), 300_000);
 
 it('deletes the computer when it dies during the cleanup of a stopped Run', () => runOnBrokerComputer('status first', 'dies in cleanup'), 300_000);
 
@@ -179,8 +179,11 @@ it('goes on with a Run whose computer\'s Happier started again before the person
 
 it('goes on with a Run that the person paused and continued', () => runOnBrokerComputer('status first', 'paused'), 300_000);
 
-async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'interrupted' | 'interrupted with cleanup'
-  | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused'): Promise<void> {
+it('runs the steps for the end when the person stops a Run that is paused', () => runOnBrokerComputer('status first', 'stopped while paused'), 300_000);
+
+async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
+  | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'stopped while paused'): Promise<void> {
+  const pauses = course === 'paused' || course === 'stopped while paused';
   const waitsForPerson = course === 'accepted' || course === 'restarted, then accepted';
   const agentInstalls = course !== 'no Agent';
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'broker-due-')));
@@ -222,9 +225,11 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   axios.defaults.adapter = async config => {
     const { pathname, search } = new URL(rawAxios.getUri(config));
     if (!computerAnswers && !String(config.headers.Authorization).endsWith(personToken)) throw new rawAxios.AxiosError('offline', 'ECONNREFUSED', config);
-    const response = await app.inject({ method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
+    // As on the network, a request ends when its program does.
+    const ended = new Promise<never>((_, reject) => { config.signal?.addEventListener?.('abort', () => reject(new rawAxios.CanceledError('ended', undefined, config))); });
+    const response = await Promise.race([ended, app.inject({ method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
       headers: Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name, String(value)])),
-      ...(config.data === undefined ? {} : { payload: String(config.data) }) });
+      ...(config.data === undefined ? {} : { payload: String(config.data) }) })]);
     if (pathname === '/v1/home/governance/get') homeDefaultsAnswers.push(response.statusCode);
     const result = { data: response.body ? response.json() : undefined, status: response.statusCode, statusText: '', headers: {}, config };
     if (!config.validateStatus?.(response.statusCode)) throw new rawAxios.AxiosError(response.body, 'ERR_BAD_REQUEST', config, undefined, result);
@@ -339,8 +344,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     definition: { automationId, templateVersion, presetTarget: { homeId, presetId }, content: { workspace: { directory }, executionTarget: { kind: 'session' },
       inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: [{ kind: 'step', id: 'only',
         document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' }, ...(waitsForPerson ? { pauseForReview: true } : {}) },
-        ...(course === 'paused' ? [{ kind: 'step', id: 'next', document: { text: 'And then', references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] : [])],
-        ...(course === 'interrupted with cleanup' || course === 'dies in cleanup' ? { alwaysAtEnd: [{ kind: 'step', id: 'tidy', document: { text: 'Tidy up', references: [], attachments: [] }, input: [],
+        ...(pauses ? [{ kind: 'step', id: 'next', document: { text: 'And then', references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] : [])],
+        ...(course === 'usage limit with cleanup' || course === 'dies in cleanup' || course === 'stopped while paused' ? { alwaysAtEnd: [{ kind: 'step', id: 'tidy', document: { text: 'Tidy up', references: [], attachments: [] }, input: [],
           execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } : {}) } } } });
   if (!material) throw new Error('Expected the material of this Workflow');
   const { pqRecoveryRotationProofV1 } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
@@ -513,7 +518,10 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   };
   let computer = startHappier();
   const restart = async () => {
-    void computer.stop();
+    const before = (await readRun()).state;
+    await computer.stop();
+    // A program that ends reports nothing about its Run.
+    expect(await readRun()).toMatchObject({ state: before, errorCode: null });
     computer = startHappier();
     await computer.catchUp();
   };
@@ -552,16 +560,48 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // It thinks longer than one lease lasts.
   const claimedUntil = (await readRun()).leaseExpiresAt!.getTime();
   await vi.waitFor(async () => expect((await readRun()).leaseExpiresAt!.getTime()).toBeGreaterThan(claimedUntil), { timeout: 15_000, interval: 200 });
-  const { sessionId, localId } = waiting;
   const authentication = createPresentUserSessionAccessAuthentication();
-  const { workflow: invocation, actionRequestAttributionV1 } = SessionMessageReplyProgressV1Schema.parse(waiting.replyProgress);
-  const { lastActiveAt } = await db.session.update({ where: { id: sessionId }, data: { active: true, lastActiveAt: new Date() } });
-  const publisherAuthority = { accountId, machineId, sessionId, committedFence: lastActiveAt };
-  expect(await materializeNextPendingMessage({ actorUserId: accountId, sessionId, publisherAuthority, deliveryState: 'provider',
-    deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true });
-  expect(await settlePendingInputAdmission({ actorUserId: accountId, sessionId, localId: localId!, publisherAuthority, decision: { kind: 'admit',
-    finalContent: SessionStoredMessageContentSchema.parse(waiting.content), validation: { reply: { mode: 'wait', workflow: invocation,
-      ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) } } } })).toMatchObject({ ok: true });
+  const person = { encryption: { type: 'rotatedContent' as const, contentRoot: deriveAccountContentRootV2(recoverySecret), recoveryLocator: random(32) } };
+  // The Agent's process takes one waiting task and begins its turn.
+  const beginTurn = async (waiting: Awaited<ReturnType<typeof db.sessionPendingMessage.findFirstOrThrow>>) => {
+    const { sessionId, localId } = waiting;
+    const { workflow: invocation, actionRequestAttributionV1 } = SessionMessageReplyProgressV1Schema.parse(waiting.replyProgress);
+    const { lastActiveAt } = await db.session.update({ where: { id: sessionId }, data: { active: true, lastActiveAt: new Date() } });
+    const publisherAuthority = { accountId, machineId, sessionId, committedFence: lastActiveAt };
+    expect(await materializeNextPendingMessage({ actorUserId: accountId, sessionId, publisherAuthority, deliveryState: 'provider',
+      deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true });
+    expect(await settlePendingInputAdmission({ actorUserId: accountId, sessionId, localId: localId!, publisherAuthority, decision: { kind: 'admit',
+      finalContent: SessionStoredMessageContentSchema.parse(waiting.content), validation: { reply: { mode: 'wait', workflow: invocation,
+        ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) } } } })).toMatchObject({ ok: true });
+    const envelope = await db.sessionDataKeyEnvelope.findFirstOrThrow({ where: { sessionId, recipientAccountId: accountId } });
+    const cipher = createSessionDataKeyCipher((await openResourceDataKeyEnvelope({ credentials: person, purpose: 'session',
+      dataEncryptionKey: encodeBase64(new Uint8Array(envelope.encryptedDataKey)) }))!);
+    const input = await db.sessionMessage.findFirstOrThrow({ where: { sessionId, localId } });
+    const turn = { v: 1 as const, sessionId, turnId: `turn-${input.seq}` };
+    expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'begin', action: 'begin', observedAt: Date.now(),
+      startingInputId: localId!, transcriptAnchors: { userMessageSeqs: [input.seq] } } })).toMatchObject({ ok: true });
+    expect(await resolveAcceptedPendingDelivery({ actorUserId: accountId, sessionId, localId: localId!, publisherAuthority,
+      acceptedDelivery: { t: 'encrypted', c: 'accepted' }, acceptedTurn: { kind: 'newTurn', turnId: turn.turnId } })).toMatchObject({ ok: true, didResolve: true });
+    const answer = async () => {
+      const { purpose: _purpose, ...answered } = invocation!;
+      const message = await db.sessionMessage.create({ data: { sessionId, seq: input.seq + 1, messageRole: 'agent', content: { t: 'encrypted',
+        c: await cipher.seal({ role: 'agent', content: { type: 'text', text: answerText }, meta: { [WORKFLOW_ANSWER_META_KEY_V1]: answered } }) } } });
+      await db.session.update({ where: { id: sessionId }, data: { seq: message.seq } });
+      expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'complete', action: 'complete', observedAt: Date.now() + 1,
+        transcriptAnchors: { startSeqInclusive: input.seq, endSeqInclusive: message.seq, finalAssistantMessageSeq: message.seq } } })).toMatchObject({ ok: true });
+    };
+    const reachUsageLimit = async () => expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'fail', action: 'fail', observedAt: Date.now() + 1,
+      issue: { v: 1, scope: 'primary_session', status: 'failed', code: 'FreeUsageLimitError', source: 'usage_limit', occurredAt: Date.now(),
+        sanitizedPreview: 'Usage limit reached' } } })).toMatchObject({ ok: true });
+    return { sessionId, cipher, turn, answer, reachUsageLimit };
+  };
+  const { sessionId, cipher, turn, answer, reachUsageLimit } = await beginTurn(waiting);
+  const finishTidyStep = async () => {
+    const tidy = await vi.waitFor(async () => await db.sessionPendingMessage.findFirstOrThrow({ where: { session: { accountId, id: { not: sessionId } }, status: 'queued' } }),
+      { timeout: 60_000, interval: 100 });
+    expect(await readRun()).toMatchObject({ state: 'running' });
+    await (await beginTurn(tidy)).answer();
+  };
   const expectDeletionAfterStop = async () => {
     await vi.waitFor(async () => { expect(web.sandboxes.size, `${why()} ${JSON.stringify(await readRun())}`).toBe(0); }, { timeout: 45_000, interval: 100 });
     // The hours that were held for it and not used are the person's again.
@@ -581,16 +621,6 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await personStorage.execute({ operation: 'cancel', runId, expectedRevision: (await readRun()).revision });
     await expectDeletionAfterStop();
   };
-  const person = { encryption: { type: 'rotatedContent' as const, contentRoot: deriveAccountContentRootV2(recoverySecret), recoveryLocator: random(32) } };
-  const envelope = await db.sessionDataKeyEnvelope.findFirstOrThrow({ where: { sessionId, recipientAccountId: accountId } });
-  const cipher = createSessionDataKeyCipher((await openResourceDataKeyEnvelope({ credentials: person, purpose: 'session',
-    dataEncryptionKey: encodeBase64(new Uint8Array(envelope.encryptedDataKey)) }))!);
-  const input = await db.sessionMessage.findFirstOrThrow({ where: { sessionId, localId } });
-  const turn = { v: 1 as const, sessionId, turnId: `turn-${input.seq}` };
-  expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'begin', action: 'begin', observedAt: Date.now(),
-    startingInputId: localId!, transcriptAnchors: { userMessageSeqs: [input.seq] } } })).toMatchObject({ ok: true });
-  expect(await resolveAcceptedPendingDelivery({ actorUserId: accountId, sessionId, localId: localId!, publisherAuthority,
-    acceptedDelivery: { t: 'encrypted', c: 'accepted' }, acceptedTurn: { kind: 'newTurn', turnId: turn.turnId } })).toMatchObject({ ok: true, didResolve: true });
   const personActions = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: personStorage, definitions: { get: async () => null },
     resolveEncryption: async signal => await resolveAutomationWorkerAccountEncryption({ token: personToken,
       credentials: { token: personToken, encryption: person.encryption }, signal }) });
@@ -603,20 +633,23 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await stopAndExpectDeletion();
     return;
   }
-  if (course === 'interrupted' || course === 'interrupted with cleanup') {
-    expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'fail', action: 'fail', observedAt: Date.now() + 1,
-      issue: { v: 1, scope: 'primary_session', status: 'failed', code: 'FreeUsageLimitError', source: 'usage_limit', occurredAt: Date.now(),
-        sanitizedPreview: 'Usage limit reached' } } })).toMatchObject({ ok: true });
-    expect(await working).toMatchObject({ state: 'interrupted' });
-    expect(await readRun()).toMatchObject({ state: 'interrupted' });
-    await expectPersonTold('A workflow was interrupted', 'interrupted');
+  if (course === 'usage limit' || course === 'usage limit with cleanup') {
+    await reachUsageLimit();
+    const steps = [{ blockId: 'only', lifecycle: 'failed' }];
+    if (course === 'usage limit with cleanup') {
+      await finishTidyStep();
+      steps.push({ blockId: 'tidy', lifecycle: 'completed' });
+    }
+    // Continue can't reach such a computer, so this is the end and not a wait for the person.
+    expect(await working).toMatchObject({ state: 'failed', reason: 'session_input_failed' });
+    expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'session_input_failed', workflowCustodyState: 'settled' });
     // The person reads why with their key. The Home's own row of the Run says only that the step failed.
-    expect(JSON.stringify(await openSteps())).toContain('"code":"FreeUsageLimitError","source":"usage_limit"');
-    // It waits for the person, so its computer stays.
-    expect(web.sandboxes.size).toBe(1);
-    await stopAndExpectDeletion();
-    // The person sees that the cleanup didn't run.
-    if (course !== 'interrupted') expect((await readRun()).errorCode).toBe('workflow_cleanup_machine_offline');
+    const opened = await openSteps();
+    expect(JSON.stringify(opened)).toContain('"code":"FreeUsageLimitError","source":"usage_limit"');
+    expect(opened.invocationDetails!.flatMap(({ index, progress }) => index.parentRecordId === null ? [] : [{ blockId: progress!.invocationPath.blockId, lifecycle: index.lifecycle }])).toEqual(steps);
+    await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
+    expect(web.state.created).toBe(1);
+    await expectPersonTold('Workflow failed', 'failed');
     return;
   }
   if (course === 'dies in cleanup') {
@@ -639,18 +672,21 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await restart();
     await vi.waitFor(async () => expect(await readRun()).toMatchObject({ state: 'running', attempt: 2 }), { timeout: 30_000, interval: 100 });
   }
-  if (course === 'paused') await personActions.execute({ actionId: 'workflow.run.pause', input: { runId, expectedRevision: (await readRun()).revision }, context: asPerson });
-  const { purpose: _purpose, ...answered } = invocation!;
-  const answer = await db.sessionMessage.create({ data: { sessionId, seq: input.seq + 1, messageRole: 'agent', content: { t: 'encrypted',
-    c: await cipher.seal({ role: 'agent', content: { type: 'text', text: answerText }, meta: { [WORKFLOW_ANSWER_META_KEY_V1]: answered } }) } } });
-  await db.session.update({ where: { id: sessionId }, data: { seq: answer.seq } });
-  expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'complete', action: 'complete', observedAt: Date.now() + 1,
-    transcriptAnchors: { startSeqInclusive: input.seq, endSeqInclusive: answer.seq, finalAssistantMessageSeq: answer.seq } } })).toMatchObject({ ok: true });
+  if (pauses) await personActions.execute({ actionId: 'workflow.run.pause', input: { runId, expectedRevision: (await readRun()).revision }, context: asPerson });
+  await answer();
 
-  if (course === 'paused') {
+  if (pauses) {
     expect(await working).toMatchObject({ state: 'paused' });
     expect(web.sandboxes.size).toBe(1);
     expectResult();
+    if (course === 'stopped while paused') {
+      await personStorage.execute({ operation: 'cancel', runId, expectedRevision: (await readRun()).revision });
+      await finishTidyStep();
+      expect(await working).toMatchObject({ state: 'cancelled' });
+      await expectDeletionAfterStop();
+      expect((await readRun()).errorCode).toBeNull();
+      return;
+    }
     await personActions.execute({ actionId: 'workflow.run.resume', input: { runId, expectedRevision: (await readRun()).revision, mode: 'boundary' }, context: asPerson });
     await vi.waitFor(async () => expect(await db.sessionPendingMessage.count({ where: { session: { accountId, id: { not: sessionId } } } }),
       JSON.stringify(await readRun())).toBe(1), { timeout: 60_000, interval: 100 });
