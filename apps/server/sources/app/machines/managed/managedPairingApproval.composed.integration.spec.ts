@@ -103,6 +103,12 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 });
             }
         });
+        // Runs between the request's authentication and the approval's own transaction.
+        const afterAuthentication: { run?: () => Promise<void> } = {};
+        app.addHook('onRoute', route => {
+            if (route.url !== path) return;
+            route.preHandler = [route.preHandler ?? []].flat().concat(async () => { await afterAuthentication.run?.(); });
+        });
         const terminalAuthPolicy = resolveTerminalAuthRequestPolicyFromEnv(process.env);
         registerTerminalAuthRequestRoutes(app, { terminalAuthPolicy,
             isTerminalAuthExpired: created => Date.now() >= created.getTime() + terminalAuthPolicy.ttlMs });
@@ -181,7 +187,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 .toMatchObject({ response: null, responseAccountId: null });
         };
         return { app, account, host, hostToken, signInId: verified.signIn.id, correlation, signed, guest, approve, approveViaRetry, pending,
-            launch: input.selection.launch, observedAuth };
+            launch: input.selection.launch, observedAuth, afterAuthentication };
     }
     type Fixture = Awaited<ReturnType<typeof fixture>>;
     type Guest = Awaited<ReturnType<Fixture['guest']>>;
@@ -382,6 +388,19 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         const denied = await f.approve(guest);
         expect([401, 403, 409], denied.body).toContain(denied.statusCode);
         await f.pending(guest);
+    });
+
+    it('6: refuses when the approving computer is signed out after the request was authenticated', async () => {
+        const f = await fixture();
+        const guest = await f.guest();
+        f.afterAuthentication.run = () => withdraw(f, 'sign-in-deleted');
+        const denied = await f.approve(guest);
+        expect(denied.statusCode, denied.body).toBe(403);
+        expect(denied.json()).toEqual({ code: 'permission_denied' });
+        await f.pending(guest);
+        const row = await db.managedMachine.findUniqueOrThrow({ where: { id: f.correlation.managedId } });
+        expect(row.admittedInput).not.toHaveProperty('managedPairingBinding');
+        expect(await db.accountSignIn.count({ where: { accountId: f.account.id } })).toBe(0);
     });
 
     it.each(['canceled', 'deleted', 'host-revoked', 'sign-in-deleted', 'epoch'] as const)
