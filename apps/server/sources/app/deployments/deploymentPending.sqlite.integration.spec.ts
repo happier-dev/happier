@@ -30,7 +30,7 @@ import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { auth } from '@/app/auth/auth';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { commitMachineRecipientKeyEnvelopesInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
@@ -45,9 +45,9 @@ import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 // Hop-local server admission test; the sole cross-component composed journey stays with S0.
 describe('protected deployment pending storage', () => {
     const serverId = `srv_${'d'.repeat(32)}`;
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-deployment-pending-', initEncrypt: true, initAuth: true,
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-deployment-pending-', initEncrypt: true, initAuth: true,
             env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '',
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
     }, 180_000);
