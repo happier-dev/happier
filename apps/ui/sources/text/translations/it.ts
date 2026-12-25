@@ -14933,6 +14933,8 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
         approvalHelpBody: "“Chiedi prima” mostra una conferma prima che questa azione venga eseguita da quella superficie. “Consentito” permette l’esecuzione da quella superficie senza richiesta di approvazione.",
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Chiede prima perché “${setting}” è attivo nelle impostazioni del controllo del codice sorgente.`,
+        voiceReadsBack: 'Quando lo chiedi, l’agente vocale lo rilegge ad alta voce, poi lo fa. Ciò che avvia da solo chiede prima.',
+        voiceRunsAtOnce: 'Quando lo chiedi, l’agente vocale lo fa subito. Ciò che avvia da solo chiede prima.',
         managedTargetPlacementAsks: 'Gli agenti chiedono prima di collocare una sessione in uno dei tuoi container. Scegli Consentito per farlo senza chiedere.',
         loosening: {
           databaseAccessMcpTitle: 'I client MCP esterni possono modificare l’accesso al database',
@@ -15080,6 +15082,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
         },
         modes: {
             off: "Disattivato",
+            readBack: 'Rileggi',
             askFirst: "Chiedi prima",
             allowed: "Consentito",
             useDefault: "Usa predefinito",

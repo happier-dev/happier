@@ -35,6 +35,7 @@ import { MachineAdministrationTargetSelector } from '@/components/settings/machi
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { useSetting } from '@/sync/domains/state/storage';
+import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import { t, usePreferredLanguage } from '@/text';
 
 import { ActionApprovalLooseningNotice } from './ActionApprovalLooseningNotice';
@@ -133,6 +134,9 @@ function getTargetSubtitle(
     const subtitle = target.id === 'contextual_ui' && placementTitles.length > 0
         ? placementTitles.join(' · ') : t(target.subtitleKey);
     const withReason = target.reasonKey ? `${subtitle} ${t(target.reasonKey)}` : subtitle;
+    if (controlState.kind === 'approval' && controlState.value === 'default' && controlState.spokenDefault) {
+        return t(controlState.spokenDefault === 'reads_back' ? 'settingsActions.voiceReadsBack' : 'settingsActions.voiceRunsAtOnce');
+    }
     // Default reads as "inherit", so name the Source Control preference that makes the inherited default ask.
     if (controlState.kind === 'approval' && controlState.value === 'default' && controlState.approvalAskedBySourceControl) {
         return `${withReason} ${t('settingsActions.sourceControlAsks', {
@@ -230,6 +234,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
     const { account, settings } = targetSettings;
     const profilePreview = React.useMemo(() => profile ? { account, profile } : undefined, [account, profile]);
     const voiceSettings = useSetting('voice') as Readonly<{ privacy?: { shareDeviceInventory?: boolean } }> | null;
+    const voiceCanApproveRequests = selectVoiceCanApproveRequests({ voice: voiceSettings });
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
     const memorySearchEnabled = useFeatureEnabled('memory.search');
     const voiceEnabled = useFeatureEnabled('voice');
@@ -328,8 +333,9 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
             target: target.definition,
             value,
             scmRemoteConfirmPolicy,
+            voiceCanApproveRequests,
         }));
-    }, [writePolicy, settings, profilePreview, props.actionId, scmRemoteConfirmPolicy]);
+    }, [writePolicy, settings, profilePreview, props.actionId, scmRemoteConfirmPolicy, voiceCanApproveRequests]);
 
     const handleToolExposureChange = React.useCallback((
         target: ActionSettingsTargetEntry,
@@ -503,6 +509,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                             target: target.definition,
                             available,
                             scmRemoteConfirmPolicy,
+                            voiceCanApproveRequests,
                         }),
                     };
                 });

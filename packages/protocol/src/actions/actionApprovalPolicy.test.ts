@@ -6012,3 +6012,21 @@ it('confirms an Asked ownership transfer in place for the present owner and send
   expect(agent).toMatchObject({ required: true, flow: 'deferred' });
   expect(agent.uiConfirmationRequired).toBeUndefined();
 });
+
+it.each([
+  { actionId: 'scm.commit.create', stored: true }, { actionId: 'scm.commit.create', stored: false },
+  { actionId: 'settings.set', stored: true }, { actionId: 'settings.set', stored: false },
+] as const)('tells an Ask the person stored for Voice from a default one ($actionId, stored: $stored)', ({ actionId, stored }) => {
+  const route = (context: ActionExecutorContext, reviewAdmitted?: true, allowed = false) => resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
+    input: actionId === 'settings.set' ? { anchor: 'spaces.enabled', value: false } : { message: 'Fix', scope: { kind: 'all-pending' } },
+    settings: normalizeActionsSettingsV1({ v: 1, actions: stored ? { [actionId]: { approvalRequiredSurfaces: ['voice'] } } : {},
+      ...(allowed ? { approvalWaivedSurfaces: { [actionId]: ['voice'] } } : {}) }),
+    context, ...(reviewAdmitted ? { reviewAdmitted } : {}) });
+  const spoken: ActionExecutorContext = { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' } };
+  expect(route(spoken).askStored).toBe(stored ? true : undefined);
+  // Neither another surface nor a request the person already answered waits for this yes.
+  expect(route({ ...spoken, surface: 'ui' }).askStored).toBeUndefined();
+  expect(route(spoken, true)).toMatchObject({ required: false });
+  expect(route(spoken, true).askStored).toBeUndefined();
+  if (!stored) expect(route(spoken, undefined, true).askStored).toBeUndefined();
+});

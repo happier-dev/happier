@@ -14815,6 +14815,8 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
         approvalHelpBody: '“Perguntar primeiro” mostra uma confirmação antes que esta ação seja executada nessa superfície. “Permitido” deixa a ação executar nessa superfície sem pedir aprovação.',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Pergunta primeiro porque “${setting}” está ativado nas configurações de controle de código.`,
+        voiceReadsBack: 'Quando você pede, o agente de voz lê em voz alta e depois faz. O que ele inicia por conta própria pergunta primeiro.',
+        voiceRunsAtOnce: 'Quando você pede, o agente de voz faz na hora. O que ele inicia por conta própria pergunta primeiro.',
         managedTargetPlacementAsks: 'Os agentes perguntam primeiro antes de colocar uma sessão num dos seus contêineres. Escolha Permitido para que façam isso sem perguntar.',
         loosening: {
           databaseAccessMcpTitle: 'Clientes MCP externos podem alterar o acesso ao banco de dados',
@@ -14962,6 +14964,7 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
         },
         modes: {
             off: 'Desativado',
+            readBack: 'Ler antes',
             askFirst: 'Perguntar primeiro',
             allowed: 'Permitido',
             useDefault: 'Usar padrão',

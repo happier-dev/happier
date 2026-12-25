@@ -15007,6 +15007,8 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
       approvalHelpBody: "「先に確認」では、このサーフェスからアクションを実行する前に確認を表示します。「許可」では、このサーフェスから承認プロンプトなしで実行できます。",
       sourceControlAsks: ({ setting }: { setting: string }) =>
         `ソース管理の設定で「${setting}」がオンのため、先に確認します。`,
+      voiceReadsBack: 'あなたが頼むと、音声エージェントは内容を読み上げてから実行します。自分から始めることは、先に確認します。',
+      voiceRunsAtOnce: 'あなたが頼むと、音声エージェントはすぐに実行します。自分から始めることは、先に確認します。',
       managedTargetPlacementAsks: 'エージェントは、あなたのコンテナにセッションを配置する前に確認します。確認なしで行わせるには「許可」を選んでください。',
       loosening: {
         databaseAccessMcpTitle: '外部の MCP クライアントはデータベースへのアクセスを変更できます',
@@ -15154,6 +15156,7 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
       },
       modes: {
           off: "オフ",
+          readBack: '読み上げ',
           askFirst: "先に確認",
           allowed: "許可",
           useDefault: "デフォルトに戻す",

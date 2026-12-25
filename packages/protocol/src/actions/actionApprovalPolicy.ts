@@ -58,6 +58,8 @@ export type ActionApprovalRoutingDecision = Readonly<{
   uiConfirmationRequired?: true;
   /** The executor can present this exact operation through its bound Session port. */
   sessionConfirmation?: Readonly<{ sessionId: string; preview: unknown }>;
+  /** The person stored "Ask first" for Voice, so their spoken request waits for a yes; a default Ask does not. */
+  askStored?: true;
   /** Actual missing confidential operands or binding choices use their existing acquisition lifecycle. */
   inputRequired?: true;
   flow: ActionApprovalFlow;
@@ -710,7 +712,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     required: unattendedPresetPreparation.kind !== 'unattended_local_preset_preparation',
     flow: resolveActionApprovalFlow(args.spec.approval), result: args.spec.approval.result, unattendedPresetPreparation,
   };
-  const explicitPreference = directReviewInvocation && settings ? readExplicitActionApprovalPreferenceV1(
+  const explicitPreference = (directReviewInvocation || surface === 'voice') && settings ? readExplicitActionApprovalPreferenceV1(
     policyActionId, settings, args.context, args.approvalScope) : undefined;
   // Account settings decide who may change profiles, never the profile being escaped.
   const profileControlRequired = !args.reviewAdmitted && changesApprovalProfile(args)
@@ -750,7 +752,8 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
       args.defaultSafety, args.defaultConfirmation, args.input, args.defaultUiConfirmation,
       args.defaultConfirmation === true ? true : undefined, args.approvedOperation, args.approvalScope);
   };
-  // The person's exact completed review answers Ask, including a saved preference.
+  // The person's exact completed review answers Ask, including a saved preference. Voice's read-back
+  // is no review of a saved preference: `askStored` sends that request to the ordinary question.
   // The executor withholds this admission when a new child consequence needs review.
   const verifierScope = args.actionId === REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1
     ? args.context?.reviewVerification
@@ -893,6 +896,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     required: required === true,
     ...(deciderRequirement ? { deciderRequirement } : {}),
     ...(uiConfirmationRequired ? { uiConfirmationRequired: true as const } : {}),
+    ...(required === true && surface === 'voice' && explicitPreference === true ? { askStored: true as const } : {}),
     ...(sessionId && sessionPreview != null ? { sessionConfirmation: { sessionId, preview: sessionPreview } } : {}),
     ...(args.inputRequired ? { inputRequired: true as const } : {}),
     flow,

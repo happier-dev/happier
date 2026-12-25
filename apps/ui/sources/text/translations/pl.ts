@@ -14534,6 +14534,8 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
         approvalHelpBody: '„Najpierw zapytaj” pokazuje potwierdzenie przed uruchomieniem tej akcji z tej powierzchni. „Dozwolone” pozwala uruchamiać akcję z tej powierzchni bez prośby o zatwierdzenie.',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Najpierw pyta, bo w ustawieniach kontroli wersji włączono „${setting}”.`,
+        voiceReadsBack: 'Gdy o to prosisz, agent głosowy odczytuje to na głos, a potem wykonuje. Gdy zaczyna coś sam, najpierw pyta.',
+        voiceRunsAtOnce: 'Gdy o to prosisz, agent głosowy robi to od razu. Gdy zaczyna coś sam, najpierw pyta.',
         managedTargetPlacementAsks: 'Agenci najpierw pytają, zanim umieszczą sesję w jednym z Twoich kontenerów. Wybierz „Dozwolone”, aby robili to bez pytania.',
         loosening: {
           databaseAccessMcpTitle: 'Zewnętrzni klienci MCP mogą zmieniać dostęp do bazy danych',
@@ -14681,6 +14683,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
         },
         modes: {
             off: 'Wyłączone',
+            readBack: 'Odczytaj',
             askFirst: 'Najpierw zapytaj',
             allowed: 'Dozwolone',
             useDefault: 'Użyj domyślnego',

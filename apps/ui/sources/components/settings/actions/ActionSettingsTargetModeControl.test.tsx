@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_ACTIONS_SETTINGS_V1} from '@happier-dev/protocol/account/settings/accountSettings';
-import { setActionApprovalOverride} from '@happier-dev/protocol/actions/actionSettings';
+import { setActionApprovalOverride, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installNavigationCommonModuleMocks } from '@/components/ui/navigation/navigationTestHelpers';
@@ -97,4 +97,46 @@ describe('ActionSettingsTargetModeControl', () => {
             expect(screen.findByTestId('confirmation:mode:useDefault')).not.toBeNull();
         },
     );
+
+    describe('Voice, when it may answer requests', () => {
+        function VoiceHarness(props: Readonly<{ actionId: ActionId; canApprove?: boolean; onSettings?: (settings: ActionsSettingsV1) => void }>) {
+            const [settings, setSettings] = React.useState<ActionsSettingsV1>(DEFAULT_ACTIONS_SETTINGS_V1);
+            const params = { actionId: props.actionId, targetId: 'voice' as const, voiceCanApproveRequests: props.canApprove !== false };
+            return <ActionSettingsTargetModeControl testIDPrefix="voice" accessibilityLabel="Voice"
+                controlState={resolveActionSettingsTargetControlState({ settings, ...params })}
+                onChange={(value) => {
+                    const next = applyActionSettingsTargetControlState({ settings, ...params, value });
+                    setSettings(next);
+                    props.onSettings?.(next);
+                }} />;
+        }
+        const checked = (screen: Awaited<ReturnType<typeof renderScreen>>) => ['off', 'default', 'ask_first', 'allowed']
+            .filter(id => screen.findByTestId(`voice:mode:${id}`)?.props.accessibilityState.checked);
+
+        it('says that a commit is read back by default, and stores Ask first when the person picks it', async () => {
+            let saved: ActionsSettingsV1 = DEFAULT_ACTIONS_SETTINGS_V1;
+            const screen = await renderScreen(<VoiceHarness actionId="scm.commit.create" onSettings={next => { saved = next; }} />);
+            expect(checked(screen)).toEqual(['default']);
+            await screen.pressByTestIdAsync('voice:mode:ask_first');
+            expect(checked(screen)).toEqual(['ask_first']);
+            expect(saved.actions['scm.commit.create']?.approvalRequiredSurfaces).toEqual(['voice']);
+            await screen.pressByTestIdAsync('voice:mode:default');
+            expect(checked(screen)).toEqual(['default']);
+            expect(saved.actions['scm.commit.create']?.approvalRequiredSurfaces ?? []).toEqual([]);
+        });
+
+        it('says that a harmless Action that asks by default runs when the person asks, and still stores Ask first', async () => {
+            const screen = await renderScreen(<VoiceHarness actionId="links.openExternal" />);
+            expect(checked(screen)).toEqual(['allowed']);
+            await screen.pressByTestIdAsync('voice:mode:ask_first');
+            expect(checked(screen)).toEqual(['ask_first']);
+            expect(screen.findByTestId('voice:mode:useDefault')).not.toBeNull();
+        });
+
+        it('keeps saying Ask first when Voice may not answer requests', async () => {
+            const screen = await renderScreen(<VoiceHarness actionId="scm.commit.create" canApprove={false} />);
+            expect(checked(screen)).toEqual(['ask_first']);
+            expect(screen.findByTestId('voice:mode:default')).toBeNull();
+        });
+    });
 });

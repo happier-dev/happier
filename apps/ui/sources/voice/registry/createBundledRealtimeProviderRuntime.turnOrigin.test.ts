@@ -43,8 +43,8 @@ vi.mock('expo-audio', async () =>
 
 type Opening = 'resumed_after_tap' | 'microphone' | 'after_initial_context' | 'late_microphone' | 'typed' | 'host_text' | 'context' | 'greeting' | 'overlapping_greeting_microphone' | 'missing' | 'older_response' | 'late_previous_microphone' | 'overlapping_host_microphone' | 'continuation' | 'readback' | 'readback_unavailable' | 'readback_overlapping_microphone';
 
-const actionApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1,
-  actions: { 'settings.set': { approvalRequiredSurfaces: ['voice'] } } });
+// Nothing is stored: a stored "Ask first" waits for a spoken yes, also when the person asks.
+const actionApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {} });
 
 function settledToolOutcome(value: unknown) {
   let result = value;

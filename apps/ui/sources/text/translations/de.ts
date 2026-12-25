@@ -14600,6 +14600,8 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
         approvalHelpBody: '„Erst fragen“ zeigt eine Bestätigung, bevor diese Aktion von dieser Oberfläche aus läuft. „Erlaubt“ lässt die Aktion ohne Freigabeabfrage laufen.',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Fragt zuerst, weil „${setting}“ in den Quellcodeverwaltungs-Einstellungen aktiv ist.`,
+        voiceReadsBack: 'Wenn du es verlangst, liest der Voice-Agent es vor und führt es dann aus. Was er von sich aus beginnt, fragt zuerst.',
+        voiceRunsAtOnce: 'Wenn du es verlangst, macht der Voice-Agent es sofort. Was er von sich aus beginnt, fragt zuerst.',
         managedTargetPlacementAsks: 'Agents fragen zuerst, bevor sie eine Session in einem deiner Container platzieren. Wähle „Erlaubt“, damit sie es ohne Nachfrage tun.',
         loosening: {
           databaseAccessMcpTitle: 'Externe MCP-Clients können den Datenbankzugriff ändern',
@@ -14804,6 +14806,7 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
         },
         modes: {
             off: 'Aus',
+            readBack: 'Vorlesen',
             askFirst: 'Erst fragen',
             allowed: 'Erlaubt',
             useDefault: 'Standard verwenden',

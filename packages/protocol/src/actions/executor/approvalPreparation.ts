@@ -155,7 +155,7 @@ async function prepareCrewUpdateApprovalSummary(
 
 /** Project from the same normalized operand that admission and dispatch consume. */
 export function projectPreparedActionOperation(actionId: ActionId, input: unknown,
-  context: ActionExecutorContext, classification: Pick<ActionPreparedOperation, 'safety'>,
+  context: ActionExecutorContext, classification: Pick<ActionPreparedOperation, 'safety'> & Readonly<{ askStored?: true }>,
   retainSessionBirth?: true, scmRepository?: ScmApprovalRepository): ActionPreparedOperation {
   const spec = getActionSpec(actionId);
   const normalizedInput = projectNativeJsonValueForTransport(input);
@@ -174,8 +174,8 @@ export function projectPreparedActionOperation(actionId: ActionId, input: unknow
     summary: buildApprovalPreviewSummary(spec, normalizedInput, scmRepository && { scmRepository }),
     ...(scmRepository ? { scmRepository } : {}),
     ...(classification.safety ? { safety: classification.safety } : {}), irreversible: spec.irreversible === true,
-    // A spoken read-back lacks this review's disclosure, so it takes the approval request instead.
-    canConfirmInFlow: isPresentUserHostInvocation(context) && !isAccountEncryptionDowngradeSettingsInvocationV1(normalizedInput),
+    // A stored "Ask first" waits for a yes, and a read-back lacks the encryption disclosure: both take the approval request.
+    canConfirmInFlow: isPresentUserHostInvocation(context) && !classification.askStored && !isAccountEncryptionDowngradeSettingsInvocationV1(normalizedInput),
     ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}),
     ...(context.agentStartWorkDepth === undefined ? {} : { agentStartAdmission: { workDepth: context.agentStartWorkDepth,
       ...(context.agentStartWorkspaceWrites ? { workspaceWrites: context.agentStartWorkspaceWrites } : {}) } }) };

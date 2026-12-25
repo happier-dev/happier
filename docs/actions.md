@@ -2816,7 +2816,9 @@ automation authority. Agent and plugin requests retain their own authority even
 when an Account credential carries them. Person-class authority alone is not a
 completed confirmation: the shared confirmed front door binds the exact Action,
 normalized input, request, Account, Home and target. It answers a default Ask,
-not an explicit per-surface Ask or an unresolved domain choice.
+not an explicit per-surface Ask or an unresolved domain choice. For Voice the approval
+policy says which one it is (`askStored`): with a stored "Ask first" the person's own
+spoken request is asked once by the ordinary question, and a spoken yes is enough.
 Managed native Actions retain their existing Account transport and installed
 native admission owner. An `account_automation` lowering ceiling remains intact
 on direct origination and re-entry through an already-signed root; the carrier's

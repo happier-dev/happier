@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -60,12 +61,14 @@ const snapshot = { adapterId: 'local_conversation', sessionId: 'asks', status: '
 
 /** One call as it runs: the controller, its tools and the Home are real. Only the model, whose words and tool calls the test supplies, is not. */
 async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, currentSessionId: string | null = null,
-    { canApproveRequests = true } = {}) {
+    { canApproveRequests = true, asksFirst, allows }: { canApproveRequests?: boolean; asksFirst?: ActionId; allows?: ActionId } = {}) {
     const accountId = 'alice';
     const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-asks.test', serverIdentityId: 'srv_voice_asks', accountId, currentAccount: true });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = { t: 'plain', v: { voice: { ...settingsDefaults.voice,
-        providerId: 'local_conversation', canApproveRequests, privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory: true, ...privacy } } } };
+        providerId: 'local_conversation', canApproveRequests, privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory: true, ...privacy } },
+        ...(asksFirst ? { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { [asksFirst]: { approvalRequiredSurfaces: ['voice'] } } }) } : {}),
+        ...(allows ? { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: { [allows]: ['voice'] } }) } : {}) } };
     let version = 1;
     home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version } }) });
     let saving: Promise<void> | null = null;
@@ -704,6 +707,38 @@ describe('What Voice asks aloud before it does something', () => {
             });
         });
 
+        it('asks once before a commit the person set to ask first, and a spoken yes is enough', async () => {
+            await begin(shares, SESSION, { asksFirst: 'scm.commit.create' });
+            call.speakExactWords();
+            const asked = await asks('scm.commit.create', { message: 'Fix the login button', scope: { kind: 'all-pending' } });
+            expect(asked, JSON.stringify(asked)).toMatchObject({ output: { result: { kind: 'approval_request_created', voiceApprovalGuidance: 'spoken_decision' } } });
+            expect(call.readBacks).toEqual([]);
+            expect(git_('log', '--format=%s')).toBe('First');
+            await call.reads();
+            call.personSpeaks();
+            expect(await says(idOf(asked))).toMatchObject({ status: 'success' });
+            // The yes runs it once and brings no second question.
+            expect(git_('log', '--format=%s')).toBe('Fix the login button\nFirst');
+            expect(call.requests()).toMatchObject([{ status: 'executed' }]);
+            expect(call.readBacks).toEqual([]);
+        });
+
+        it('asks nothing about a commit the person allowed', async () => {
+            await begin(shares, SESSION, { allows: 'scm.commit.create' });
+            call.speakExactWords();
+            expect(await asks('scm.commit.create', { message: 'Fix the login button', scope: { kind: 'all-pending' } })).toMatchObject({ status: 'success' });
+            expect(call.requests()).toEqual([]);
+            expect(git_('log', '--format=%s')).toBe('Fix the login button\nFirst');
+        });
+
+        it('asks for a commit that Voice starts by itself', async () => {
+            call = await startCall(shares, SESSION);
+            call.speakExactWords();
+            expect(await asks('scm.commit.create', { message: 'Fix', scope: { kind: 'all-pending' } })).toMatchObject({ output: { result: { kind: 'approval_request_created' } } });
+            expect(call.readBacks).toEqual([]);
+            expect(git_('log', '--format=%s')).toBe('First');
+        });
+
         it('says that no Session is chosen when there is none', async () => {
             await begin(shares);
             expect(await asks('scm.commit.create', { message: 'Fix' })).toMatchObject({ status: 'error', errorCode: 'session_not_selected' });
@@ -719,6 +754,29 @@ describe('What Voice asks aloud before it does something', () => {
         expect(call.readBacks).toEqual([expect.stringContaining('Desk')]);
         expect(home.requests.filter(request => request.method === 'DELETE')).toEqual([]);
         expect(call.requests()).toEqual([]);
+    });
+
+    const turnsOff = () => call.calls('action_execute', { actionId: 'settings.set', input: { anchor: 'spaces.enabled', value: false } });
+    it('changes a harmless setting at once', async () => {
+        await begin();
+        call.speakExactWords();
+        expect(await turnsOff()).toMatchObject({ status: 'success' });
+        expect(call.saved()).toBe(1);
+        expect(call.requests()).toEqual([]);
+    });
+
+    it('asks once before a harmless setting the person set to ask first', async () => {
+        await begin({}, null, { asksFirst: 'settings.set' });
+        call.speakExactWords();
+        const asked = await turnsOff();
+        expect(asked, JSON.stringify(asked)).toMatchObject({ output: { result: { kind: 'approval_request_created' } } });
+        expect(call.saved()).toBe(0);
+        await call.reads();
+        call.personSpeaks();
+        expect(await says((asked.output.result ?? asked.output).artifactId)).toMatchObject({ status: 'success' });
+        expect(call.saved()).toBe(1);
+        expect(call.readBacks).toEqual([]);
+        expect(call.requests()).toMatchObject([{ status: 'executed' }]);
     });
 
     it('takes back a question nobody answered when the call ends', async () => {

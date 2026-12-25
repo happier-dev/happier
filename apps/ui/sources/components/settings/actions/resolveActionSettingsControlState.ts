@@ -18,6 +18,7 @@ import {
     resolveActionSettingsApprovalSurface,
     setActionTargetApprovalRequired,
     type ActionApprovalProfilePreview,
+    type ActionSettingsSpokenDefault,
 } from './actionSettingsTargetApproval';
 import { resolveActionSettingsTargetDefinition, type ActionSettingsTargetDefinition, type ActionSettingsTargetId } from './actionSettingsTargetDefinitions';
 
@@ -77,6 +78,8 @@ export type ActionSettingsTargetControlState =
         approvalAskedBySourceControl: boolean;
         /** The inherited default still asks for a declared input consequence (see Settings copy). */
         approvalAskedForInput?: true;
+        /** Voice only: what the default does when the person asks, so "Ask first" is a choice of its own. */
+        spokenDefault?: ActionSettingsSpokenDefault;
         permissionChanging?: true;
         approvalLooseningNotice?: ActionApprovalLooseningNoticeData;
     }>
@@ -103,6 +106,7 @@ type ResolveActionSettingsTargetControlStateParams = Readonly<{
     available?: boolean;
     /** The Source Control preference, which is the UI default of the remote pull and push Actions. */
     scmRemoteConfirmPolicy?: unknown;
+    voiceCanApproveRequests?: boolean;
 }>;
 
 type ApplyActionSettingsTargetControlStateParams = Readonly<{
@@ -114,6 +118,7 @@ type ApplyActionSettingsTargetControlStateParams = Readonly<{
     target?: ActionSettingsTargetDefinition;
     value: ActionSettingsApprovalControlValue | ActionSettingsBooleanControlValue;
     scmRemoteConfirmPolicy?: unknown;
+    voiceCanApproveRequests?: boolean;
 }>;
 
 function resolveApprovalControlSurface(params: Readonly<{
@@ -165,6 +170,7 @@ export function resolveActionSettingsTargetControlState(
         targetId: params.targetId,
         ...(params.target ? { target: params.target } : {}),
         scmRemoteConfirmPolicy: params.scmRemoteConfirmPolicy,
+        voiceCanApproveRequests: params.voiceCanApproveRequests,
     });
 
     const hostId = ActionIdSchema.safeParse(params.actionId);
@@ -224,10 +230,10 @@ export function resolveActionSettingsTargetPolicyInput(params: ApplyActionSettin
             ) } }
             : { ...params, settings: setActionTargetApprovalRequired({ ...params, approvalRequired: null }) });
         // Choosing a constant inherited answer restores inheritance, including after a waiver.
-        // An explicit choice for an input-dependent default stays explicit.
+        // An explicit choice for an input-dependent default stays explicit, and so does every choice beside Voice's own default.
         // For Agents and plugins Ask first stays too: a step of the person's own Workflow drops the default question, never theirs.
         const asksInOwnWorkflow = value === 'ask_first' && (surface === 'agent' || surface === 'plugin');
-        if (!asksInOwnWorkflow && (value === 'ask_first') === inheritedPolicy.approvalRequiredByPolicy
+        if (!asksInOwnWorkflow && inheritedPolicy.spokenDefault === undefined && (value === 'ask_first') === inheritedPolicy.approvalRequiredByPolicy
             && inheritedPolicy.approvalAskedForInput !== true) value = 'default';
     }
     const target = resolveActionSettingsTargetDefinition(params);

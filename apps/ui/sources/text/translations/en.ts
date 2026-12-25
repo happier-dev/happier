@@ -15750,6 +15750,8 @@ const enSettingsActions = {
     '"Ask first" shows a confirmation before this action runs from that surface. "Allowed" lets the action run from that surface without an approval prompt.',
   sourceControlAsks: ({ setting }: { setting: string }) =>
     `Asks first because “${setting}” is on in Source Control settings.`,
+  voiceReadsBack: 'When you ask, the voice agent reads it back, then does it. What it starts by itself asks first.',
+  voiceRunsAtOnce: 'When you ask, the voice agent does it at once. What it starts by itself asks first.',
   managedTargetPlacementAsks: 'Agents ask first before placing a session in one of your containers. Choose Allowed to let them do it without asking.',
   loosening: {
     databaseAccessMcpTitle: 'External MCP callers can change database access',
@@ -15959,6 +15961,7 @@ const enSettingsActions = {
   },
   modes: {
     off: 'Off',
+    readBack: 'Read back',
     askFirst: 'Ask first',
     allowed: 'Allowed',
     useDefault: 'Use default',

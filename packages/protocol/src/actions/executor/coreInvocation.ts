@@ -31,6 +31,8 @@ export type PreparedCoreAdmission = Readonly<{
     sessionReadSetFailures?: readonly import('../sessionTargetV1.js').ActionSessionReadSetFailureV1[];
     /** Core-resolved review classification, including contextual overrides; never caller input. */
     safety?: ActionSpec['safety'];
+    /** The approval policy found a stored "Ask first" that this Voice request still has to answer. */
+    askStored?: true;
     /** Selected native Review profile facts, shared by policy and dispatch. */
     reviewEngineAdmission?: import('./review/engineAdmission.js').ReviewEngineAdmissionV1;
     /** Exact host-derived scope for this admitted Action; never caller context or persisted. */

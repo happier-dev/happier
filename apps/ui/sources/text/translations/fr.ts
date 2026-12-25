@@ -14542,6 +14542,8 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
         approvalHelpBody: '« Demander d’abord » affiche une confirmation avant que cette action ne s’exécute depuis cette surface. « Autorisé » laisse l’action s’exécuter depuis cette surface sans demande d’approbation.',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Demande d’abord, car « ${setting} » est activé dans les réglages du contrôle de code source.`,
+        voiceReadsBack: 'Quand vous le demandez, l’agent vocal le relit, puis le fait. Ce qu’il lance de lui-même demande d’abord.',
+        voiceRunsAtOnce: 'Quand vous le demandez, l’agent vocal le fait aussitôt. Ce qu’il lance de lui-même demande d’abord.',
         managedTargetPlacementAsks: 'Les agents demandent d’abord avant de placer une session dans l’un de vos conteneurs. Choisissez Autorisé pour qu’ils le fassent sans demander.',
         loosening: {
           databaseAccessMcpTitle: 'Les clients MCP externes peuvent modifier l’accès à la base de données',
@@ -14689,6 +14691,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
         },
         modes: {
             off: 'Désactivé',
+            readBack: 'Relire',
             askFirst: 'Demander d’abord',
             allowed: 'Autorisé',
             useDefault: 'Utiliser la valeur par défaut',

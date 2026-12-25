@@ -52,6 +52,7 @@ export function resolveAccountAnswer(params: Readonly<{
     target?: ActionSettingsTargetDefinition;
     selected?: boolean;
     scmRemoteConfirmPolicy?: unknown;
+    voiceCanApproveRequests?: boolean;
 }>) {
     const { actionId, settings, target } = params;
     const enabled = isActionGloballyEnabledByActionsSettingsV1(actionId, settings, settings.profileActionDefaults

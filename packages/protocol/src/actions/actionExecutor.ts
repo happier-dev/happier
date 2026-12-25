@@ -5736,7 +5736,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // The review projection consumes the classification already resolved here,
     // rather than reclassifying contextual effects from their declaration.
     const reviewClassification = options?.reviewOnly
-      ? { safety: contextualSafety ?? spec.safetyForInput?.(admittedInput) ?? spec.safety } : {};
+      ? { safety: contextualSafety ?? spec.safetyForInput?.(admittedInput) ?? spec.safety,
+        ...(approvalRouting.askStored ? { askStored: true as const } : {}) } : {};
     const retainPreparedAdmission = (input: unknown, context: ActionExecutorContext): PreparedCoreAdmission => ({
       actionId, input, context,
       ...(reviewEngineAdmission ? { reviewEngineAdmission } : {}),

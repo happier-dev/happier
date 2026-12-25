@@ -183,7 +183,8 @@ function readActionPolicyDefaultAnswer(presentation: ApprovalActionFieldsPresent
     const target = readActionPolicyAudienceTarget(valueOf('audience') ?? '');
     if (!actionId.success || !target) return null;
     const policy = getActionTargetApprovalPolicy({ settings: normalizeActionsSettingsV1({}), actionId: actionId.data, targetId: target.id, target });
-    if (policy.approvalAskedForInput || policy.approvalAskedBySourceControl) return null;
+    // For Voice the default depends on who asks and on whether Voice may answer requests.
+    if (target.id === 'voice' || policy.approvalAskedForInput || policy.approvalAskedBySourceControl) return null;
     return t(policy.approvalRequiredByPolicy ? 'settingsActions.modes.askFirst' : 'settingsActions.modes.allowed');
 }
 

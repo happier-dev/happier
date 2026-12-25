@@ -72,6 +72,9 @@ export function getActionTargetApprovalRequired(params: Readonly<{
     return getActionTargetApprovalPolicy(params).approvalRequiredByPolicy;
 }
 
+/** What a default Ask means for Voice when the person asks: a serious Action is read back first, any other runs at once. */
+export type ActionSettingsSpokenDefault = 'reads_back' | 'runs';
+
 export type ActionApprovalProfilePreview = Readonly<{ account: ActionsSettingsV1; profile: ApprovalProfileV1 }>;
 
 /**
@@ -90,8 +93,10 @@ export function getActionTargetApprovalPolicy(params: Readonly<{
     targetId: ActionSettingsTargetId;
     target?: ActionSettingsTargetDefinition;
     scmRemoteConfirmPolicy?: unknown;
+    /** The Account lets Voice answer requests, so a person's own spoken request meets a default Ask without a question. */
+    voiceCanApproveRequests?: boolean;
 }>): Readonly<{ approvalRequiredByPolicy: boolean; approvalWaivable: boolean; approvalAskedBySourceControl: boolean;
-    approvalAskedForInput?: true }> {
+    approvalAskedForInput?: true; spokenDefault?: ActionSettingsSpokenDefault }> {
     const accountSettings = params.profilePreview?.account ?? params.settings;
     const profile = params.profilePreview?.profile;
     const surface = resolveActionSettingsExecutionSurface(params.actionId, params.targetId, params.target);
@@ -132,10 +137,16 @@ export function getActionTargetApprovalPolicy(params: Readonly<{
             || scmRemotePreferenceAsks(params.actionId, { actionsSettingsV1, scmRemoteConfirmPolicy: normalizeScmRemoteConfirmPolicy(scmRemoteConfirmPolicy) }, context);
     };
     const approvalRequiredByPolicy = requiredBy(accountSettings, params.scmRemoteConfirmPolicy);
+    const asksVoiceByDefault = params.voiceCanApproveRequests === true && !profile && !params.scope
+        && resolveActionSettingsApprovalSurface(params.actionId, params.targetId, params.target) === 'voice'
+        && requiredBy(setActionApprovalOverride({ settings: accountSettings, actionId: params.actionId, surface, approvalRequired: null }),
+            params.scmRemoteConfirmPolicy);
+    const serious = params.target?.contributedAction ? contributedApprovalDefault === true : spec.safety === 'danger' || spec.irreversible === true;
     return {
         approvalRequiredByPolicy,
         approvalWaivable: !requiredBy(waivedSettings, params.scmRemoteConfirmPolicy, waivedProfile),
         approvalAskedBySourceControl: approvalRequiredByPolicy && !requiredBy(accountSettings, 'never'),
+        ...(asksVoiceByDefault ? { spokenDefault: serious ? 'reads_back' as const : 'runs' as const } : {}),
         // Input-dependent defaults cannot represent an explicit Ask or Allowed choice.
         ...(hasInputDependentAgentApprovalDefaultV1(params.actionId, context)
             || surface === 'ui' && spec.approvalPolicy?.uiConfirmationForInput !== undefined
