@@ -241,18 +241,26 @@ export async function listHomeComputeMachines(input: Readonly<{ actorAccountId: 
             launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') }, select: { id: true } });
         const rows = await tx.hostedSandboxLease.findMany({ where: { OR: [{ status: { in: ['reserved', 'running'] } },
             { status: 'hibernated', managedMachineId: { in: deleting.map(row => row.id) } }], ...(before ? { id: { lt: before } } : {}) },
-            orderBy: { id: 'desc' }, take: limit + 1, select: { id: true, managedMachineId: true, accountId: true, provider: true, resourceTier: true,
+            orderBy: { id: 'desc' }, take: limit + 1, select: { id: true, managedMachineId: true, accountId: true, teamId: true, provider: true, resourceTier: true,
                 status: true, startedAt: true, createdAt: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });
         const page = rows.slice(0, limit);
+        const teamIds = [...new Set(page.flatMap(row => row.teamId === null ? [] : [row.teamId]))];
+        const teams = teamIds.length > 0 ? await tx.team.findMany({
+            where: { id: { in: teamIds } }, select: { id: true, name: true },
+        }) : [];
+        const teamNames = new Map(teams.map(team => [team.id, team.name]));
         const ending = new Map((await tx.managedMachine.findMany({ where: { id: { in: page.map(row => row.managedMachineId) },
             desired: { in: ['stop', 'delete'] } }, select: { id: true, desired: true } }))
             .map(row => [row.id, row.desired === 'delete' ? 'deleting' as const : 'stopping' as const]));
         const showsSupporters = page.some(row => row.account.supporterRing === true) && await isServerFeatureEnabledForHome('supporter', { tx });
-        return { ok: true, result: { items: page.map(row => ({ managedId: row.managedMachineId, accountId: row.accountId,
-            profile: projectAccountDisplayProfileV1(row.account, showsSupporters), providerId: row.provider, size: hostedComputeSizeForTier(row.resourceTier),
-            status: ending.get(row.managedMachineId) ?? (row.status === 'reserved' ? 'starting' as const : 'running' as const),
-            since: (row.startedAt ?? row.createdAt).getTime() })),
-        nextCursor: rows.length > limit ? encodeKeysetCursorV1({ queryKey: MACHINES_QUERY, parts: [page.at(-1)!.id] }) : null } };
+        return { ok: true, result: { items: page.map(row => {
+            const teamName = row.teamId === null ? undefined : teamNames.get(row.teamId);
+            return { managedId: row.managedMachineId, accountId: row.accountId,
+                profile: projectAccountDisplayProfileV1(row.account, showsSupporters), ...(teamName === undefined ? {} : { teamName }),
+                providerId: row.provider, size: hostedComputeSizeForTier(row.resourceTier),
+                status: ending.get(row.managedMachineId) ?? (row.status === 'reserved' ? 'starting' as const : 'running' as const),
+                since: (row.startedAt ?? row.createdAt).getTime() };
+        }), nextCursor: rows.length > limit ? encodeKeysetCursorV1({ queryKey: MACHINES_QUERY, parts: [page.at(-1)!.id] }) : null } };
     });
 }
 

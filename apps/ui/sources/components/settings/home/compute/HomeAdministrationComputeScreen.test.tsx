@@ -242,6 +242,23 @@ describe('Cloud computers', () => {
         expect(sent('machines/stop')).toEqual([{ managedId: 'm1' }]);
     });
 
+    it('appends the paying Team to the Running row subtitle', async () => {
+        const machine = { accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+            providerId: 'first', size: 'small', status: 'running', since: Date.now() };
+        const home = await openHome({ read: { providers: twoProviders() }, machines: [
+            { ...machine, managedId: 'personal' },
+            { ...machine, managedId: 'team-funded', teamName: 'Research' },
+        ] });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-tab:running');
+        await page.pressByTestIdAsync('home-compute-tab:running');
+        await appears(page, 'home-compute-machine:personal');
+        await appears(page, 'home-compute-machine:team-funded');
+        const subtitle = (id: string) => page.tree.findAll(node => node.props?.testID === `home-compute-machine:${id}` && node.props?.subtitle)[0]!.props.subtitle;
+        expect(subtitle('personal')).toMatch(/^Boat · /);
+        expect(subtitle('team-funded')).toBe(`${subtitle('personal')} · Research`);
+    });
+
     it('says that a computer is being deleted, with nothing left to stop', async () => {
         const home = await openHome({ read: { providers: twoProviders() }, machines: [{ managedId: 'm1', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
             providerId: 'first', size: 'large', status: 'deleting', since: Date.now() - 2 * 3_600_000 }] });

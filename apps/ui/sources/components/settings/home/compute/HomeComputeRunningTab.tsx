@@ -27,7 +27,7 @@ import { t } from '@/text';
 
 import { homeComputeProviderName, homeComputeSizeText } from './homeComputePresentation';
 
-/** The computers this Home pays for that are on: whose, where, how big and for how long, each with Stop. */
+/** The Home’s running computers, with the person, provider, size, paying Team and time on. */
 export function HomeComputeRunningTab(props: Readonly<{ context: HomeAdministrationContext; read: HomeComputeReadV1; onStopped: () => void }>) {
   const { context, read, onStopped } = props;
   const { scope } = context;
@@ -118,7 +118,7 @@ const MachineRow = React.memo(function MachineRow(props: Readonly<{
       mode="info"
       title={person.name}
       leftElement={<Avatar id={machine.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={machine.profile.avatarUrl ?? null} />}
-      subtitle={`${props.provider} · ${homeComputeSizeText(machine.size)}`}
+      subtitle={`${props.provider} · ${homeComputeSizeText(machine.size)}${machine.teamName ? ` · ${machine.teamName}` : ''}`}
       subtitleAccessory={<Text variant="meta" style={styles.quiet}>{state}</Text>}
       subtitleLines={2}
       showChevron={false}

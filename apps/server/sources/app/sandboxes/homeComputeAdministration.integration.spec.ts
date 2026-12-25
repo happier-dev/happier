@@ -12,6 +12,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { recordHomeProviderRefusalInTx } from './homeComputeProviders';
 import { registerHomeComputeRoutes } from './registerHomeComputeRoutes';
 
@@ -174,6 +175,51 @@ it('changes nothing where the deployment sets the providers itself', async () =>
     process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([{ id: 'from-env', provider: e2b, state: 'active' }]);
     expect(await home.read()).toMatchObject({ isDeploymentLocked: true, providers: [{ entry: { id: 'from-env' }, hasKey: false }] });
     expect(await home.connect()).toMatchObject({ status: 409, body: { error: 'home_compute_deployment_locked' } });
+}, 60_000);
+
+it('names only the paying Team in the Running list', async () => {
+    process.env.HAPPIER_SQL_TELEMETRY = '1';
+    process.env.HAPPIER_SQL_TELEMETRY_FINGERPRINTS = '1';
+    const home = await openHome();
+    const team = await db.team.create({ data: { name: 'Research' } });
+    const lease = { accountId: home.owner.id, provider: 'first', resourceTier: 'small', status: 'running',
+        expiresAt: new Date(), reservedCredits: 1, includedReservedCredits: 1, fenceToken: randomUUID() };
+    await db.hostedSandboxLease.createMany({ data: [
+        { ...lease, id: 'z-personal', managedMachineId: 'personal' },
+        { ...lease, id: 'y-team', managedMachineId: 'team-funded', teamId: team.id },
+    ] });
+    const read = async (limit: number) => {
+        const { result: response, summary } = await captureSqlTelemetry(() =>
+            home.owner.post('/v1/home/compute/machines/list', { limit }));
+        expect(response.status, response.text).toBe(200);
+        const items = HomeComputeMachinesListResultV1Schema.parse(response.body).items;
+        const teamReads = summary!.sqlFingerprints!
+            .filter(statement => statement.verb === 'SELECT' && statement.table === 'Team')
+            .reduce((count, statement) => count + statement.count, 0);
+        return { items: new Map(items.map(row => [row.managedId, row])), teamReads };
+    };
+    const first = await read(1);
+    expect([...first.items.keys()]).toEqual(['personal']);
+    expect(first.teamReads).toBe(0);
+    const listed = await read(2);
+    expect(listed.teamReads).toBe(1);
+    expect(listed.items.get('personal')).toMatchObject({ managedId: 'personal' });
+    expect(listed.items.get('personal')).not.toHaveProperty('teamName');
+    expect(listed.items.get('team-funded')).toMatchObject({ teamName: 'Research' });
+
+    const otherTeams = Array.from({ length: 18 }, (_, index) => ({ id: randomUUID(), name: `Team ${index}` }));
+    await db.team.createMany({ data: otherTeams });
+    await db.hostedSandboxLease.createMany({ data: otherTeams.map(({ id }, index) => ({
+        ...lease, id: `x-${index}`, managedMachineId: id, teamId: id,
+    })) });
+    const wide = await read(20);
+    expect(wide.items.size).toBe(20);
+    expect(wide.teamReads).toBe(1);
+
+    await db.team.delete({ where: { id: team.id } });
+    const afterDeletion = await read(2);
+    expect(afterDeletion.items.get('team-funded')).toMatchObject({ managedId: 'team-funded' });
+    expect(afterDeletion.items.get('team-funded')).not.toHaveProperty('teamName');
 }, 60_000);
 
 it('shows a computer that is on, stops it, and only lets go of the provider or its account once no computer is left', async () => {
