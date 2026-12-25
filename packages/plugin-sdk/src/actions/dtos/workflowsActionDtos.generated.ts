@@ -2072,6 +2072,7 @@ export type WorkflowsActionResultById = {
                 approvalProfileChosen?: true | undefined;
                 workspace?: ActionDtoShape_81fd05918aca7fc3;
                 inlineDefinition?: ActionDtoShape_78dd8ffdb327d00d;
+                inlineSavedBy?: ActionDtoShape_21583f7362cf6a1f;
                 workflowTarget?: ActionDtoShape_165ffa88826ec446;
                 startedByBroker?: true | undefined;
                 armedWorkflow?: ActionDtoShape_bc4fa6852dafb503;
@@ -2279,6 +2280,7 @@ export type WorkflowsActionResultById = {
                 approvalProfileChosen?: true | undefined;
                 workspace?: ActionDtoShape_81fd05918aca7fc3;
                 inlineDefinition?: ActionDtoShape_78dd8ffdb327d00d;
+                inlineSavedBy?: ActionDtoShape_21583f7362cf6a1f;
                 workflowTarget?: ActionDtoShape_165ffa88826ec446;
                 startedByBroker?: true | undefined;
                 armedWorkflow?: ActionDtoShape_bc4fa6852dafb503;
@@ -2425,6 +2427,7 @@ export type WorkflowsActionResultById = {
                 approvalProfileChosen?: true | undefined;
                 workspace?: ActionDtoShape_81fd05918aca7fc3;
                 inlineDefinition?: ActionDtoShape_78dd8ffdb327d00d;
+                inlineSavedBy?: ActionDtoShape_21583f7362cf6a1f;
                 workflowTarget?: ActionDtoShape_165ffa88826ec446;
                 startedByBroker?: true | undefined;
                 armedWorkflow?: ActionDtoShape_bc4fa6852dafb503;
@@ -2576,6 +2579,7 @@ export type WorkflowsActionResultById = {
                 approvalProfileChosen?: true | undefined;
                 workspace?: ActionDtoShape_81fd05918aca7fc3;
                 inlineDefinition?: ActionDtoShape_78dd8ffdb327d00d;
+                inlineSavedBy?: ActionDtoShape_21583f7362cf6a1f;
                 workflowTarget?: ActionDtoShape_165ffa88826ec446;
                 startedByBroker?: true | undefined;
                 armedWorkflow?: ActionDtoShape_bc4fa6852dafb503;
