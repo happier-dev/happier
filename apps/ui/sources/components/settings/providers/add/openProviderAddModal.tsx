@@ -203,8 +203,8 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeCh
                         ? await foundContinuation.connectDetectedCandidate(row.found.candidate)
                         : await foundContinuation.startLocalInstallation(row.found.installation);
                     if (result?.status !== 'success') return null;
-                    if (params.onCreated && row.found.kind === 'candidate' && result.connectionId) {
-                        openConnection(result.connectionId, foundLabel.current);
+                    if (params.onCreated && 'connection' in result) {
+                        openConnection(result.connection.connectionId, foundLabel.current);
                         return null;
                     }
                     return { itemId: row.key };

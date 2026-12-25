@@ -49,6 +49,7 @@ import {
     buildProviderCollection,
     filterProviderCollection,
     newProviderRoute,
+    providerConnectionDetailRoute,
     type ProviderCollectionConnectionRow,
     type ProviderCollectionFoundRow,
 } from './collection/providerCollectionModel';

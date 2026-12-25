@@ -132,7 +132,7 @@ async function restoreIdentifiedHome(isShared = false) {
 
 /** The Machine's own answer about this Agent, where the open picker reads it. */
 function publishAgentSignIn(signIn: MachineAgentInventoryItem['signIn'], ownConnection?: string) {
-  const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token;
+  const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token!;
   const accountId = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64').toString()).sub as string;
   machineAgentInventoryStore.publish(serverAccountScopedResourceKey({ serverId, accountId }, 'machine-agents', CUSTOM_PROVIDER_MACHINE), {
     status: 'ready', lastCheckedAt: 1, items: [{ agentId: 'codex', title: 'Codex', installed: true, version: '1', latestVersion: null,
@@ -688,7 +688,7 @@ describe('SessionModelPicker source browsing', () => {
     const browse = vi.fn();
     const setBindingForService = vi.fn();
     const show = vi.spyOn(Modal, 'show').mockReturnValue('add-provider');
-    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token;
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token!;
     const content = (routeSources: boolean) => <InjectedAuthProvider credentials={{ token }}>
       <SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, taken: () => {}, browse }}>
         <NewSessionConnectedServicesSelectionContent nativeAgentTargetKey={AGENT} supportedServiceIds={[]} profileOptionsByServiceId={{}}
@@ -729,7 +729,7 @@ describe('SessionModelPicker source browsing', () => {
       return createProviderModelProjectionGroupFixture({ connectionId, connectionName: id, rows: [{ ...row,
         ref: { ...row.ref, providerConnectionId: connectionId }, descriptor: { ...row.descriptor, upstreamRef } }] });
     };
-    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token;
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token!;
     const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}>
       <SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, taken: () => {}, browse: () => {} }}>
         <NewSessionConnectedServicesSelectionContent nativeAgentTargetKey={AGENT} supportedServiceIds={[]} profileOptionsByServiceId={{}}

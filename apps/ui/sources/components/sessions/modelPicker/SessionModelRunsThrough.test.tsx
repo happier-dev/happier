@@ -161,7 +161,7 @@ describe('SessionModelRunsThrough', () => {
     const screen = await renderScreen(menu(true));
     try {
       const props = () => screen.root.findByType(DropdownMenu).props;
-      const last = props().items.at(-1);
+      const last = props().items.at(-1)!;
       expect(last.title).toBe(t('settingsProvidersCollection.addProvider'));
       await act(async () => props().onSelect(last.id));
       expect(onAddProvider).toHaveBeenCalledTimes(1);

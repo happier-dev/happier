@@ -798,6 +798,48 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(run).toHaveBeenCalledTimes(1);
     });
 
+    it('hands a found server it switched on to the caller that opened the Provider picker', async () => {
+        const query = state.describeReply as { data: ReturnType<typeof createProviderConnectionsDescribeFixture> };
+        query.data = createProviderConnectionsDescribeFixture({ ...query.data, discoveryCandidates: [{
+            v: 1, machineId: machine.id, contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama',
+            endpointTemplateId: 'native', normalizedEndpointUrl: 'http://127.0.0.1:11434',
+            candidateId: 'discovery-candidate:v1:handed-on', evidence: { kind: 'attributed_listener' },
+            ownership: 'adopted', connection: { status: 'enable_default' },
+        }] });
+        run.mockImplementationOnce((request: { connectionId: string }) => ({ status: 'success', action: 'enableDetected',
+            connection: createProviderConnectionViewFixture({ connectionId: request.connectionId }) }));
+        const { openProviderAddModal } = await import('./add/openProviderAddModal');
+        const onCreated = vi.fn();
+        const caller = await renderScreen(React.createElement('Pressable', { testID: 'caller-add',
+            onPress: () => { openProviderAddModal({ onCreated }); } }));
+        const picker = await openProviderPicker(caller, 'caller-add');
+        const found = () => picker.config().catalog.items.find((row: { kind: string }) => row.kind === 'found');
+        await waitForHomeGovernance(() => expect(found()).toBeDefined());
+        await picker.select(found().key);
+        await picker.modal.pressByTestIdAsync('providers.add:primary');
+        await waitForHomeGovernance(() => expect(onCreated).toHaveBeenCalledExactlyOnceWith(
+            { connectionId: run.mock.calls[0]![0].connectionId, label: 'Ollama' }));
+        expect(picker.onClose).toHaveBeenCalledTimes(1);
+        expect(routerPush).not.toHaveBeenCalled();
+    });
+
+    it('opens the connection of a found server that still needs its key', async () => {
+        const query = state.describeReply as { data: { discoveryCandidates: unknown[] } };
+        query.data.discoveryCandidates = [{
+            v: 1, machineId: 'machine-a', contributionKey: 'plugin/ollama', providerName: 'Ollama', endpointTemplateId: 'native',
+            normalizedEndpointUrl: 'http://127.0.0.1:11435', candidateId: 'discovery-candidate:v1:needs-key',
+            evidence: { kind: 'attributed_listener' }, ownership: 'adopted',
+            // Matched on the Machine; this list was read before the connection was in it.
+            connection: { status: 'matched', connectionId: 'pc_not_listed' },
+        }];
+        run.mockResolvedValueOnce({ status: 'error', error: createProviderErrorV1('provider_secret_missing', { machineId: 'machine-a' }) });
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
+        await showFound(screen);
+        await React.act(async () => { await findConnectAction(screen, 'Ollama')?.props.onPress?.(); });
+        await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('/settings/providers/pc_not_listed')));
+    });
+
     it('uses the shared Provider picker for invitation and Custom before real Custom authoring', async () => {
         const query = state.describeReply as { data: { connections: unknown[] } };
         query.data.connections = [];
