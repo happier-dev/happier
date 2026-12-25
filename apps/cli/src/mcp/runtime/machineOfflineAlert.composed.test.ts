@@ -16,6 +16,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { handleActionsCommand } from '@/cli/commands/actions';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonControlApp } from '@/daemon/controlServer';
@@ -118,7 +119,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
       effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
     }) } };
     if (url.endsWith('/v1/account/encryption/currentness')) return currentnessAvailable
-      ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) }
+      ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: accountMode }) }
       : { status: 503, data: { error: 'unavailable' } };
     if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: accountMode, updatedAt: 1 } };
     if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
@@ -170,6 +171,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
       notifyApprovalCreated(id);
       return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
     }
+    if (url === `${serverUrl}/v1/artifacts/read`) return artifactReadResponse(raw, id => artifacts.get(id) ?? null);
     const artifact = artifacts.get(url.split('/').at(-1)!);
     if (artifact) {
       if (!body || typeof body !== 'object') throw new Error('Invalid artifact CAS');
@@ -347,11 +349,9 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
     if (content.t !== 'plain') throw new Error('Expected plain Account fixture');
     content = { t: 'plain', v: { ...content.v, actionsSettingsV1: { v: 1 } } };
     version += 1;
-    let settled = false;
-    const pending = call('settings.set', { anchor, key: machineId, value: true }).then(result => { settled = true; return result; });
-    void pending.catch(() => undefined); // Closing MCP during a failed assertion rejects the outstanding call.
-    await vi.waitFor(() => expect(artifacts.size > 0 || settled).toBe(true));
-    if (artifacts.size === 0) expect(await pending).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    // The Agent gets the request at once; the person decides later, however long that takes.
+    const asked = await call('settings.set', { anchor, key: machineId, value: true });
+    expect(asked).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     const artifactId = await approvalCreated;
     const store = runWithServerHttpBaseUrl(serverUrl, () => createCliApprovalsArtifactStore({ credentials, serverId }));
     const open = await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsGet({ artifactId, serverId }));
@@ -361,8 +361,6 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
     // A person's standalone CLI decision has Account credentials, not the
     // originating runner's live-custody callback. Exercise that real factory.
     expect(await call('settings.get', { anchor, key: machineId })).toEqual({ ok: true, result: { anchor, value: false } });
-    await new Promise(resolve => setTimeout(resolve, 1_500));
-    expect(settled).toBe(false);
     // Advance the clock beyond QA16's 20m46s hold without adding a deadline.
     const delayedNow = Date.now() + 21 * 60_000;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(delayedNow);
@@ -394,9 +392,9 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
       }));
       decision = output.json();
     } finally { output.restore(); process.exitCode = 0; }
-    expect(decision).toMatchObject({ ok: true, data: { status: installationChanged ? 'failed' : 'approved' } });
-    expect(await pending).toMatchObject(installationChanged
-      ? { ok: false, errorCode: 'approval_stale' } : { ok: true, result: { anchor, value: true } });
+    // The deciding command carries the approved change out itself.
+    expect(decision).toMatchObject(installationChanged
+      ? { ok: false, error: { code: 'approval_stale' } } : { ok: true, data: { status: 'executed' } });
     expect(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsGet({ artifactId, serverId })))
       .toMatchObject({ status: installationChanged ? 'failed' : 'executed' });
     currentInstallationId = 'alert-installation';
@@ -430,7 +428,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
     expect(titleReadback?.metadataLayoutVersion).toBe(1);
     expect(JSON.parse(String(titleReadback?.metadata))).toMatchObject({ summary: { text: 'Delayed title' } });
     // A fresh invocation with the ended witness still refuses at admission.
-    expect(await call('settings.get', { anchor, key: machineId })).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(await call('settings.get', { anchor, key: machineId })).toMatchObject({ ok: false, errorCode: 'native_agent_privileged_effect_authority_unavailable' });
     Object.assign(tracked, { agentRuntimeDaemonServiceAdmittedTurnId: witness.turnId,
       agentRuntimeDaemonServiceAdmittedInputId: witness.inputId, agentRuntimeDaemonServiceAdmittedUserMessageSeq: 1,
       agentRuntimeDaemonServiceAdmittedUserMessageSeqs: [1] });
