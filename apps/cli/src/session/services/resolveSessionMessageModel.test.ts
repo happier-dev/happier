@@ -27,6 +27,13 @@ describe('resolveSessionMessageModel', () => {
         modelSelectionInput: selection.ref, nowMs: 42 })).toEqual({ modelId: 'model', selection });
     });
 
+  it('carries explicit native Automatic to the prompt without a legacy model override', () => {
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 42, ref: {
+      source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'default' } });
+    expect(resolveSessionMessageModel({ metadata: { flavor: 'codex' }, sessionActive: true,
+      modelSelectionInput: selection.ref, nowMs: 42 })).toEqual({ modelId: '', selection });
+  });
+
   it('keeps the model of a Session whose own record names its Agent only in the shared part', () => {
     const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 42, ref: {
       source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model' } });

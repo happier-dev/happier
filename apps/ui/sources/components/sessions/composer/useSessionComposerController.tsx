@@ -4359,15 +4359,17 @@ export function useSessionComposerController({
         replaceModelChoice(choice);
         const requested = ref ?? (providerAgentTargetKey
             ? { agentTargetKey: providerAgentTargetKey, providerConnectionId: null, modelId: 'default' } : null);
+        const saved = sessionModelPickerValueFromRef(modelSelectionDisposition?.proposedSelectionV2?.ref
+            ?? modelSelectionDisposition?.proposedSelection ?? modelSelectionDisposition?.activeRouteSelection);
+        const armsChoice = session.active === true && requested !== null
+            && sessionModelSelectionKey(saved) !== sessionModelSelectionKey(requested);
         if (session.active === true && requested) {
             // A computer that is away answers late or never, while Home still shows the Session as
             // running. The choice counts from the press.
-            const saved = sessionModelPickerValueFromRef(modelSelectionDisposition?.proposedSelectionV2?.ref
-                ?? modelSelectionDisposition?.proposedSelection ?? modelSelectionDisposition?.activeRouteSelection);
-            setModelTransitionActionRequired(sessionModelSelectionKey(saved) === sessionModelSelectionKey(requested) ? null : {
+            setModelTransitionActionRequired(armsChoice ? {
                 status: 'armed', unanswered: true, requestedSelection: requested, intentBaselineUpdatedAt,
                 ...(binding ? { connectedAccountBinding: binding } : {}),
-            });
+            } : null);
         }
         try {
             const result = await actionExecutor.execute('session.model.set', input, {
@@ -4421,8 +4423,11 @@ export function useSessionComposerController({
                 });
                 return true;
             }
-            // A message is waiting with this choice: it stays until the computer has saved it.
+            // A message can carry the choice while the computer is away.
             if (choice.carried && result.errorCode === 'owner_unavailable') return true;
+            if (armsChoice && requested && !('source' in requested)
+                && (result.errorCode === 'server_unreachable'
+                    || (result.errorCode === 'owner_unavailable' && machineReachability === 'unreachable'))) return true;
             setModelTransitionActionRequired(null);
             if (presentUnavailableModelTransition(result)) return false;
             Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(result, failureFallback) ?? failureFallback);
@@ -4439,6 +4444,7 @@ export function useSessionComposerController({
         canSelectModel,
         presentUnavailableModelTransition,
         durableModelSelectionIntentUpdatedAt,
+        machineReachability,
         modelSelectionDisposition,
         providerAgentTargetKey,
         session.active,
@@ -8325,20 +8331,18 @@ export function useSessionComposerController({
                                 || durableModelSelectionIntentUpdatedAt <= visibleLocalModelTransitionActionRequired.intentBaselineUpdatedAt)
                             ? visibleLocalModelTransitionActionRequired : null;
                         const unansweredModelRef = newerModelChoice?.unanswered ? newerModelChoice.requestedSelection : null;
-                        // "Automatic" and one exact account have no form in a message.
-                        const messageModelRef = newerModelChoice === null
-                            || isTeamCredentialProviderModelPickerValue(newerModelChoice.requestedSelection)
-                            || 'source' in newerModelChoice.requestedSelection
-                            || (newerModelChoice.requestedSelection.providerConnectionId === null
-                                && newerModelChoice.requestedSelection.modelId === 'default')
-                            ? null : newerModelChoice.requestedSelection;
-                        // Before its computer answers, the message brings the choice itself, unless it changes the source.
-                        const carriedModelRef = unansweredModelRef && outboundDestination.kind === 'sessionAgent' ? messageModelRef : null;
+                        const requestedMessageModel = newerModelChoice?.requestedSelection;
+                        const messageModelRef = !requestedMessageModel
+                            || isTeamCredentialProviderModelPickerValue(requestedMessageModel) || 'source' in requestedMessageModel
+                            ? null : requestedMessageModel.providerConnectionId === null
+                                ? { source: 'native' as const, agentTargetKey: requestedMessageModel.agentTargetKey, modelId: requestedMessageModel.modelId }
+                                : { source: 'account_provider_connection' as const, ...requestedMessageModel };
+                        const carriedModelRef = unansweredModelRef && messageModelRef;
                         const withNewerModelChoice = (meta: Record<string, unknown> | null | undefined) => {
                             if (!newerModelChoice) return meta;
                             if (carriedModelRef && modelChoiceRef.current) modelChoiceRef.current.carried = true;
                             return mergeMessageMetaOverrides(meta, messageModelRef
-                                ? withSessionMessageModelSelectionV1(null, { v: 1, updatedAt: nowServerMs(), ref: messageModelRef })
+                                ? withSessionMessageModelSelectionV1(null, { v: 2, updatedAt: nowServerMs(), ref: messageModelRef })
                                 : { [SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY]: null });
                         };
 

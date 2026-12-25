@@ -107,7 +107,7 @@ function readNativeSessionMessageModelId(selection: SessionModelSelection): stri
 }
 
 export const SessionMessageModelSelectionV1Schema = lazyZodSchema(() => SessionModelSelectionSchema.check(z.superRefine((selection, ctx) => {
-    if (readNativeSessionMessageModelId(selection) === 'default') {
+    if (selection.v === 1 && readNativeSessionMessageModelId(selection) === 'default') {
       ctx.addIssue({
         code: 'custom',
         path: ['ref', 'modelId'],

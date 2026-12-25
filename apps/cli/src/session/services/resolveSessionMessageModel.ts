@@ -59,9 +59,8 @@ export function resolveSessionMessageModel(params: Readonly<{
     && params.modelSelectionInput.agentTargetKey !== agentTargetKey) {
     throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
   }
-  // Every sender shares the native reset semantics before ambient Provider
-  // completion. A reset has no per-message structured ref; an explicitly named
-  // Provider can still publish a literal model called `default`.
+  // An unqualified native reset has no per-message ref. V2 can explicitly
+  // choose the Agent's own model, and a Provider can publish a model called `default`.
   if (params.modelSelectionInput !== undefined
     && !('source' in params.modelSelectionInput)
     && isNativeAutomaticModelSelectionInputV1(params.modelSelectionInput)) {
@@ -78,7 +77,7 @@ export function resolveSessionMessageModel(params: Readonly<{
         throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
       }
       if (selection.ref.source === 'native' && isNativeAutomaticModelSelectionInputV1(selection.ref)) {
-        return { modelId: '', selection: null };
+        return { modelId: '', selection };
       }
       return { modelId: selection.ref.modelId, selection };
     }

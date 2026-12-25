@@ -1624,18 +1624,12 @@ without applying them, including their metadata echoes. Ordinary queued input
 reads that arm from the transition owner when it has no explicit message-level
 model selection. An arm also keeps ordinary mid-turn input in the queue until
 the next prompt rather than steering the active turn through the previous model.
-A pick counts from the press: until its runner answers, the composer shows it as
-armed and an ordinary message carries it as its own model selection, so a computer
-that is away applies it when it returns. With no answer and no message sent, the
-composer takes the pick back and says that the model was not changed. Another
-source, "Automatic" and one exact connected account have no message form: Send then
-waits for the answer to that pick, so the earlier model never answers in its place.
-Until the App's copy of the Session shows the pick, a message names the picked model,
-or none when the pick has no form in a message. It never names the copy's older model,
-because a message's model is saved to the Session.
-Meanwhile it stands in the conversation as sent, and the composer is free for the next text.
-Without a yes, or when the computer or Home is known to be away, it returns to the
-composer, which says that the model was not changed.
+A pick counts from the press. Until the App's copy of the Session catches up,
+an ordinary message carries the personal Provider model or Automatic as an
+explicit V2 selection. Pending preserves that selection, and the transition
+owner applies it before the prompt or reports its refusal. A pick tied to an
+exact connected-account binding waits for the binding transition. The App keeps
+the draft if Home is already unavailable when Send requests Action admission.
 A definite native apply refusal settles the prompt that triggered the model
 change with `session_model_transition_apply_failed`. The transition owner
 restores the incumbent intent if it still owns the selection. Pending can then
@@ -1741,10 +1735,11 @@ without a contributed Provider key. This projection carries no endpoint or crede
 When a caller names a model id but omits the connection, the Session itself completes the tuple: an active Session from the Provider binding actually applied to its running runner, an inactive Session from its persisted canonical intent. That completion has three outcomes, not two. Absent state means native. Valid state means the connection it names. State that is **present but unreadable** means unknown, and the operation is refused with `model_selection_session_provider_state_unreadable` before any transition RPC, metadata CAS, or prompt admission — a corrupted binding or intent is never reported as an explicit native selection.
 
 In development source, ordinary message Actions and Workflow Session sends share
-`resolveSessionMessageModel` for native Automatic/reset input. It resolves that
-reset before ambient Provider completion and emits no per-message structured
-model reference. An explicitly named Provider's literal `default` model remains
-a concrete Provider selection.
+`resolveSessionMessageModel` for native Automatic/reset input. An unqualified
+reset resolves before ambient Provider completion and emits no per-message
+model reference. An explicit V2 native Automatic selection keeps its structured
+reference and omits the legacy `model` field. A Provider's literal `default`
+model remains a concrete Provider selection.
 
 ## Attached child selection (0.3 development)
 

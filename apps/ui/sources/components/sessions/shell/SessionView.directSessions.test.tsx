@@ -6709,14 +6709,14 @@ describe('SessionView (direct sessions)', () => {
       expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
 
       await send(screen, 'answer with the new model');
-      expect(sentMeta()).toMatchObject({ model: chosen.modelId, modelSelectionV1: { v: 1, ref: chosen } });
+      expect(sentMeta()).toMatchObject({ model: chosen.modelId, modelSelectionV1: { v: 2, ref: { source: 'native', modelId: chosen.modelId } } });
 
       await answer(noAnswer());
       // The message already carries the choice, so nothing says that it was not changed.
       expect((await mountSessionModelPicker(screen)).props.notes ?? []).toEqual([]);
       expect((await mountSessionModelPicker(screen)).props.selected).toEqual(chosen);
       await send(screen, 'and the one after it');
-      expect(sentMeta()).toMatchObject({ modelSelectionV1: { v: 1, ref: chosen } });
+      expect(sentMeta()).toMatchObject({ modelSelectionV1: { v: 2, ref: { source: 'native', modelId: chosen.modelId } } });
     });
 
     it('takes the choice back and says so when no answer comes and nothing was sent with it', async () => {
@@ -6740,37 +6740,21 @@ describe('SessionView (direct sessions)', () => {
     describe.each([
       ['Automatic', { ...before, modelId: 'default' }],
       ['another source', { ...before, providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'gpt-5.6-luna' }],
-    ] as const)('and no message can carry it: %s', (_name, ref) => {
-      async function sendWhileUnanswered() {
-        featureEnabledState.providers = true;
-        const chosenWithoutAnswer = await chooseWithoutAnswer(ref);
-        const { screen } = chosenWithoutAnswer;
-        await act(async () => { findAgentInput(screen).props.onChangeText('only for the new model'); });
-        await act(async () => { void findAgentInput(screen).props.onSend(); });
-        await settleDirectSessionView();
-        return chosenWithoutAnswer;
-      }
-      // The page's copy of the Session still names the old model here, and a message that names it would switch back.
-      const expectNotTheOldModel = () => {
-        if (ref.modelId === 'default') {
-          expect(sentMeta()).not.toHaveProperty('modelSelectionV1');
-          expect(sentMeta()).not.toHaveProperty('model');
-        } else expect(sentMeta()).toMatchObject({ modelSelectionV1: { v: 1, ref } });
-      };
-      const staysUnsent = (screen: Awaited<ReturnType<typeof renderSessionView>>) => {
-        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
-        expect(readComposerText(findAgentInput(screen))).toBe('only for the new model');
-      };
+    ] as const)('with a personal model choice: %s', (_name, ref) => {
+      const expectedRef = ref.providerConnectionId === null
+        ? { source: 'native', agentTargetKey: ref.agentTargetKey, modelId: ref.modelId }
+        : { source: 'account_provider_connection', ...ref };
 
-      it('holds the message until the computer has taken the choice', async () => {
-        const { screen, answer } = await sendWhileUnanswered();
-        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
-        expect(storage.getState().sessionPending.s1?.messages).toEqual([expect.objectContaining({ text: 'only for the new model' })]);
-        expect(findAgentInput(screen).props).toMatchObject({ isSending: true, unarmRoutePending: false });
-        await answer(SessionModelTransitionResultV1Schema.parse({ ok: true, status: 'armed', activeSelection: before, requestedSelection: ref }));
-        await waitForHomeGovernance(() => expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1));
+      it('sends the chosen model with the message while the computer has not answered', async () => {
+        featureEnabledState.providers = true;
+        const { screen, answer } = await chooseWithoutAnswer(ref);
+        await send(screen, 'only for the new model');
+        expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1);
+        expect(sentMeta()).toMatchObject({ modelSelectionV1: { v: 2, ref: expectedRef } });
+        expect(sentMeta()).not.toHaveProperty('model');
         expect(readComposerText(findAgentInput(screen))).toBe('');
-        expectNotTheOldModel();
+        await answer(noAnswer());
+        expect((await mountSessionModelPicker(screen)).props.notes ?? []).toEqual([]);
       });
 
       it('sends to the new model before the page has heard that the Session saved it', async () => {
@@ -6778,58 +6762,50 @@ describe('SessionView (direct sessions)', () => {
         const { screen, answer } = await chooseWithoutAnswer(ref);
         await answer(SessionModelTransitionResultV1Schema.parse({ ok: true, status: 'armed', activeSelection: before, requestedSelection: ref }));
         await send(screen, 'right after the answer');
-        expectNotTheOldModel();
+        expect(sentMeta()).toMatchObject({ modelSelectionV1: { v: 2, ref: expectedRef } });
+        expect(sentMeta()).not.toHaveProperty('model');
       });
 
-      it('sends what stood there at Send, once, and keeps what is typed while it waits', async () => {
-        const { screen, answer } = await sendWhileUnanswered();
-        const typed = `${readComposerText(findAgentInput(screen))}and a later thought`;
-        await act(async () => { findAgentInput(screen).props.onChangeText(typed); });
-        await act(async () => { void findAgentInput(screen).props.onSend(); });
-        await settleDirectSessionView();
-        await answer(SessionModelTransitionResultV1Schema.parse({ ok: true, status: 'armed', activeSelection: before, requestedSelection: ref }));
-        await waitForHomeGovernance(() => expect(syncSubmitMessageSpy).toHaveBeenCalled());
-        await settleDirectSessionView();
-        expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1);
-        expect(syncSubmitMessageSpy.mock.calls[0]![0]).toMatchObject({ message: { v: { content: { text: 'only for the new model' } } } });
-        expect(readComposerText(findAgentInput(screen))).toBe('and a later thought');
-      });
-
-      it('puts the message back before what was typed meanwhile when the computer did not take the choice', async () => {
-        const { screen, answer } = await sendWhileUnanswered();
-        await act(async () => { findAgentInput(screen).props.onChangeText('and a later thought'); });
-        await answer(noAnswer());
-        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
-        expect(readComposerText(findAgentInput(screen))).toMatch(/^only for the new model\s+and a later thought$/);
-        expect(storage.getState().sessionPending.s1?.messages ?? []).toEqual([]);
-      });
-
-      it('keeps the message and says so when the computer did not take the choice', async () => {
-        const { screen, answer } = await sendWhileUnanswered();
-        await answer(noAnswer());
-        staysUnsent(screen);
-        expect(findAgentInput(screen).props.isSending).toBe(false);
-        expect((await mountSessionModelPicker(screen)).props.notes)
-          .toEqual([expect.stringContaining('session.providerBinding.modelChangeUnavailableTitle')]);
-      });
-
-      it('says so at Send, without waiting, when the computer is known to be away', async () => {
+      it.each(['Home', 'device outbox'] as const)('queues the chosen model in %s when the computer is unavailable', async destination => {
+        featureEnabledState.providers = true;
+        settingByKeyState.current.sessionMessageSendMode = 'server_pending';
+        storageState.sessions.s1.metadata.version = '0.3.0';
         storageState.machines['machine-1'] = createMachineFixture({ id: 'machine-1', active: false, activeAt: 1 });
-        const { screen } = await sendWhileUnanswered();
-        staysUnsent(screen);
-        expect(findAgentInput(screen).props.isSending).toBe(false);
-        expect((await mountSessionModelPicker(screen)).props.notes)
-          .toEqual([expect.stringContaining('session.providerBinding.modelChangeUnavailableTitle')]);
-      });
+        const { screen, answer } = await chooseWithoutAnswer(ref);
+        const { PENDING_INPUT_PROTOCOL_VERSION_V5 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const features = createRootLayoutFeaturesResponse();
+        features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+        homes.answer(canonicalDraftScope.serverId, '/v1/features', { body: features });
+        homes.answer(canonicalDraftScope.serverId, '/v1/features/authenticated', { body: features });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: canonicalDraftScope.serverId, force: true });
+        const { createSessionPendingHttpBoundary } = await import('@/dev/testkit/harness/sessionPendingHttpBoundary');
+        const pending = createSessionPendingHttpBoundary('s1');
+        homes.answer(canonicalDraftScope.serverId, 'POST /v2/sessions/s1/pending', destination === 'device outbox'
+          ? { dispatchThenFail: true }
+          : { select: async (_input, request) => {
+            const response = pending.handle(request.url, request.init);
+            if (!response) throw new Error('Expected the Session Pending enqueue request');
+            return { body: await response.json() };
+          } });
 
-      it('stops waiting when the Home stops answering meanwhile', async () => {
-        const { screen } = await sendWhileUnanswered();
-        expect(findAgentInput(screen).props.isSending).toBe(true);
-        await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
-        await settleDirectSessionView();
-        staysUnsent(screen);
-        expect(findAgentInput(screen).props).toMatchObject({ isSending: false, armedRouteContinuation: null });
-        await act(async () => { storage.setState({ endpointStatus: 'online' }); });
+        await answer(noAnswer());
+        expect((await mountSessionModelPicker(screen)).props.selected).toEqual(ref);
+        await send(screen, 'wait for the computer with the chosen model');
+
+        const submission = actionExecutions.find(request => request.actionId === 'session.message.send');
+        await expect(submission?.result).resolves.toMatchObject({ ok: true });
+        const { loadPendingOutboxForSession } = await import('@/sync/domains/state/pendingOutboxPersistence');
+        const outbox = await loadPendingOutboxForSession('s1', canonicalDraftScope);
+        const queues = destination === 'device outbox'
+          ? outbox.map(row => JSON.parse(row.request.body))
+          : [...pending.enqueued.values()];
+        expect(queues).toMatchObject([{ content: { t: 'plain', v: {
+          content: { text: 'wait for the computer with the chosen model' },
+          meta: { modelSelectionV1: { v: 2, ref: expectedRef } },
+        } } }]);
+        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+        expect(readComposerText(findAgentInput(screen))).toBe('');
       });
 
       it.each(['before', 'after'] as const)('sends to the old model once the choice is taken back, with the computer answering %s Send', async answered => {
@@ -6849,14 +6825,6 @@ describe('SessionView (direct sessions)', () => {
         expect(findAgentInput(screen).props).toMatchObject({ isSending: false });
         expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
         expect(readComposerText(findAgentInput(screen))).toBe('');
-      });
-
-      it('keeps the message when the person takes the choice back meanwhile', async () => {
-        const { screen } = await sendWhileUnanswered();
-        await act(async () => { findAgentInput(screen).props.onUnarmRoute(); });
-        await settleDirectSessionView();
-        staysUnsent(screen);
-        expect(findAgentInput(screen).props).toMatchObject({ isSending: false, armedRouteContinuation: null });
       });
     });
   });

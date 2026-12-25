@@ -875,10 +875,12 @@ describe('provider model selection contracts', () => {
     },
   );
 
-  it('rejects native V2 default resets while retaining a Team model literally named default', () => {
+  it('round-trips explicit V2 Automatic and a Team model literally named default', () => {
     const native = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 25,
       ref: { source: 'native', agentTargetKey: 'backend:codex', modelId: 'default' } });
-    expect(() => withSessionMessageModelSelectionV1({}, native)).toThrow();
+    const nativeMeta = withSessionMessageModelSelectionV1({ model: 'stale-native' }, native);
+    expect(nativeMeta).toEqual({ modelSelectionV1: native });
+    expect(readSessionMessageModelSelectionV1(nativeMeta)).toEqual({ status: 'valid', selection: native });
     const team = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 25, ref: {
       source: 'team_resource', agentTargetKey: 'backend:codex', modelId: 'default',
       teamId: 'team', resourceId: 'resource', expectedResourceRevision: 3, deliveryMode: 'direct',

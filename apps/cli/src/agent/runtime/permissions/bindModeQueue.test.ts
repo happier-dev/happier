@@ -1129,23 +1129,24 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     ]);
   });
 
-  it('prefers a target-matched structured model selection over the legacy projection', () => {
+  it.each([
+    [1, { providerConnectionId: 'pc_openrouter', modelId: 'default' }],
+    [2, { source: 'account_provider_connection', providerConnectionId: 'pc_work', modelId: 'provider-model' }],
+    [2, { source: 'native', modelId: 'default' }],
+  ] as const)('queues the exact message model for selection v%s (%j)', (v, input) => {
+    const ref = { agentTargetKey: 'agent:happier.agent.opencode/opencode', ...input };
     const harness = createHarness();
 
     harness.emit({
       role: 'user',
-      content: { type: 'text', text: 'use this provider model' },
+      content: { type: 'text', text: 'use this model' },
       localId: 'local-structured-model-1',
       meta: {
         model: 'stale-native-model',
         modelSelectionV1: {
-          v: 1,
+          v,
           updatedAt: 42,
-          ref: {
-            agentTargetKey: 'agent:happier.agent.opencode/opencode',
-            providerConnectionId: 'pc_openrouter',
-            modelId: 'default',
-          },
+          ref,
         },
       },
     } as UserMessage);
@@ -1154,7 +1155,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       {
         type: 'push',
         message: {
-          text: 'use this provider model',
+          text: 'use this model',
           localId: 'local-structured-model-1',
           localIds: ['local-structured-model-1'],
           inputContextBlock: LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK,
@@ -1162,11 +1163,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
         mode: {
           permissionMode: 'default',
           inputContextBlock: LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK,
-          modelSelection: {
-            agentTargetKey: 'agent:happier.agent.opencode/opencode',
-            providerConnectionId: 'pc_openrouter',
-            modelId: 'default',
-          },
+          modelSelection: ref,
         },
       },
     ]);
