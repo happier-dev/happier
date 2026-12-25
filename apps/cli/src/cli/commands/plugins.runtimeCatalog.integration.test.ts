@@ -16,6 +16,7 @@ import { createPluginCompatibilityProjectionV1 } from '@happier-dev/protocol/plu
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration, reloadConfiguration } from '@/configuration';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
@@ -2258,6 +2259,7 @@ describe('handlePluginsCommand', () => {
 
   it('browses only the selected Account source through the generated marketplace alias', async () => {
     const home = await createTempDir('happier-plugin-marketplace-alias-browse-');
+    const homeUrl = 'https://home-without-index.example.test';
     try {
       const listing = await seedExactCuratedMarketplaceListing({ happyHomeDir: home });
       const source = accountMarketplaceUserSourceFixture({ sourceUrl: 'https://catalog.example/team.json' });
@@ -2271,17 +2273,21 @@ describe('handlePluginsCommand', () => {
       vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
         const url = String(input);
         urls.push(url);
+        // This Home has no Community index of its own.
+        if (url === `${homeUrl}/v1/features`) return new Response(null, { status: 404 });
         if (url !== source.url) throw new Error('Unexpected source fetch');
         return new Response(JSON.stringify(catalog), { status: 200 });
       });
 
-      const result = await executeMarketplaceRegistryAlias(['list'], ['--source', source.id, '--query', 'Sample']);
+      const result = await runWithServerHttpBaseUrl(homeUrl, () =>
+        executeMarketplaceRegistryAlias(['list'], ['--source', source.id, '--query', 'Sample']));
       expect(result).toMatchObject({ ok: true, result: { pages: [{
         sourceId: source.id, status: { state: 'ok' }, nextCursor: null,
         items: [{ sourceId: source.id, kind: 'plugin', itemId: SAMPLE_PLUGIN_ID, version: '1.0.0' }],
       }] } });
-      expect(urls).toEqual([source.url]);
-      expect(await executeMarketplaceRegistryAlias(['list'], ['--source', source.id, '--query', 'absent']))
+      expect(urls).toEqual([`${homeUrl}/v1/features`, source.url]);
+      expect(await runWithServerHttpBaseUrl(homeUrl, () =>
+        executeMarketplaceRegistryAlias(['list'], ['--source', source.id, '--query', 'absent'])))
         .toMatchObject({ ok: true, result: { pages: [{ sourceId: source.id, status: { state: 'ok' }, items: [] }] } });
       expect(daemonBoundary.ensureRunning).not.toHaveBeenCalled();
     } finally { await removeTempDir(home); }
