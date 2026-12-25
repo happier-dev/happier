@@ -233,6 +233,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
       if (!turnId) return;
       closeInputTurn(turnId, 'completed');
       const rawText = backendCtrl.buffer.trim();
+      // This answer is written here, so an end of the Run has no text left to keep.
+      backendCtrl.buffer = '';
       const finishedAtMs = args.getNowMs();
       const streamed = streamedAnswer?.turnId === turnId ? streamedAnswer : null;
       await args.publishInputReply?.({ turnId, finishedAtMs, result: streamed?.localId
@@ -677,6 +679,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     backendCtrl.boundedInput = undefined;
 
     const sidechainMessage = describeAnswer(rawText, completion);
+    // Its last line is written from here, so an end of the Run has no text left to keep.
+    backendCtrl.buffer = '';
 
     const streamed =
       Boolean(backendCtrl.streamWriter)

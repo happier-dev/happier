@@ -319,6 +319,33 @@ it('writes the answer of a one-off Run once when its caller only waits for the r
     });
 });
 
+it.each([
+    { end: 'Stop', intent: 'agent', ioMode: 'request_response' }, { end: 'Stop', intent: 'delegate', ioMode: 'request_response' },
+    { end: 'turn failure', intent: 'agent', ioMode: 'request_response' },
+    { end: 'Stop', intent: 'agent', ioMode: 'streaming' },
+] as const)('keeps the text so far of a one-off "$intent" Run once after $end ($ioMode)', { timeout: 90_000 }, async ({ end, intent, ioMode }) => {
+    await withHandedOffTask({ ioMode, ...(intent === 'agent' ? { first: { intent, instructions: 'Check the notes.', intentInput: {} } } : {}) }, async task => {
+        task.native.emit({ kind: 'message-delta', text: 'I read the first' });
+        task.native.emit({ kind: 'message-delta', text: ' of them' });
+        if (end === 'Stop') await task.fixture.bridge!.stop(task.runId);
+        else task.native.fail();
+        await task.waitForEnd();
+        expect(task.readRun()).toMatchObject({ status: end === 'Stop' ? 'cancelled' : 'failed' });
+        expect(task.stored('I read the first of them')).toBe(1);
+        expect(task.sent('I read the first of them')[0]).toContain(`"sidechainId":"${task.sidechainId}"`);
+    });
+});
+
+it('shows no half answer of a one-off Run that owes a fixed form when it is stopped', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ ioMode: 'request_response', first: { intent: 'agent', instructions: 'Repair the issue.', intentInput: {
+        resultSchema: { type: 'object', properties: { fixed: { type: 'boolean' } }, required: ['fixed'], additionalProperties: false } } } }, async task => {
+        task.native.emit({ kind: 'message-delta', text: '{"fixed":' });
+        await task.fixture.bridge!.stop(task.runId);
+        await task.waitForEnd();
+        expect(task.sent(JSON.stringify('{"fixed":').slice(1, -1))).toEqual([]);
+    });
+});
+
 it('handles waiting messages in order after the current turn, before the task counts as finished', { timeout: 90_000 }, async () => {
     await withHandedOffTask({}, async task => {
         await task.send('mention the fix');

@@ -25,12 +25,14 @@ import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPu
 import {
   createExecutionRunTranscriptCustodyError,
   isExecutionRunTranscriptCustodyError,
+  projectSideQuestionTranscriptMeta,
   shouldPublishExecutionRunTranscriptMarker,
 } from './executionRunTranscriptPublisher';
 import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedServicesCleanupReceipt';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { materializeReviewFindings, readExecutionRunWorkflowReviewContext, readReviewFindingsMaterializationError } from './materializeReviewFindings';
 import { projectExecutionRunPublicState } from './publicState';
+import { createExecutionRunSidechainStreamText } from './sidechainStreamText';
 import { projectExecutionRunError, readExecutionRunRuntimeIssue } from './errors';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -218,6 +220,21 @@ export async function finishExecutionRun(args: Readonly<{
     sessionId: updated.sessionId, launchOrigin: updated.launch?.launchOrigin,
     intent: updated.intent, promoted: updated.promoted,
   });
+
+  // A one-off Run that streams nothing writes its answer once, when it is done. Ending before that keeps the text so far.
+  const textSoFar = next.status !== 'succeeded' && existing.runClass === 'bounded' && existing.sessionId !== null
+    && profile && profile.transcriptMaterialization !== 'none' && controller?.kind === 'backend' && !controller.streamWriter
+    ? createExecutionRunSidechainStreamText(profile)(controller.buffer, undefined, controller.turnResultContract)?.trim() : undefined;
+  if (textSoFar) {
+    const meta = projectSideQuestionTranscriptMeta(existing);
+    try {
+      await args.sendAcp(args.parentProvider, { type: 'message', message: textSoFar, sidechainId: existing.sidechainId }, meta ? { meta } : undefined);
+    } catch (error) {
+      logger.warn('[ExecutionRun] The text so far of an ended Run could not be stored', {
+        runId: args.runId, code: projectExecutionRunError(error, { runId: args.runId }).code,
+      });
+    }
+  }
 
   const mergedMeta = (() => {
     const base = toolResult.meta ? { ...toolResult.meta } : {};
