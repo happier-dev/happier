@@ -805,6 +805,10 @@ describe('DesignCanvasEditor', () => {
       expect(editor.button('Tell the agent')).toBeDefined();
       expect(editor.container.querySelector('.dce-tquick .ask')).not.toBeNull();
       expect(editor.container.querySelector('.dce-markbar')!.classList.contains('raised')).toBe(true);
+      // The part's actions came back underneath, so the bar moved up; the mark is still clear of it.
+      const done = 390 + y(editor.container.querySelector<HTMLElement>('.dce-world')!.style.transform) - y(before);
+      expect(done).toBeLessThanOrEqual(464 - 268);
+      expect(done).toBeGreaterThan(110);
     } finally {
       await editor.unmount();
       HTMLElement.prototype.getBoundingClientRect = rect;

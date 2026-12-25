@@ -1913,7 +1913,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           variantIndexOf={variantNumber}
           fit={sheet === 'viewports' ? 'strip' : 'phone'}
           // Top bar above; quick bar and pill below, or a sheet over the lower part of the screen.
-          insets={{ left: 0, right: 0, top: 150, bottom: !strokes.length ? 170 : quickBar ? 268 : 212 }}
+          insets={{ left: 0, right: 0, top: strokes.length ? 110 : 150, bottom: !strokes.length ? 170 : quickBar ? 268 : 212 }}
           reveal={lastStroke ? strokeBounds(lastStroke) : undefined}
           sheetCover={sheet === 'viewports' ? 0.56 : sheet || threadOpen || inserting ? 0.74 : 0}
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
@@ -3404,11 +3404,11 @@ function Canvas(props: CanvasProps) {
   };
   const clearInsets = { ...props.insets, right: props.insets.right + (props.popoverCover ?? 0) };
   /** The one place a selection is brought clear of floating chrome: after a fit, and whenever chrome opens over it. */
-  const revealSelection = () => {
+  const revealSelection = (mark = props.reveal) => {
     const viewport = viewportRef.current;
     const box = viewport?.getBoundingClientRect();
-    const design = props.reveal ?? selectionInDesign();
-    if (!box || box.width === 0 || !design || (!props.reveal && design.width === 0)) return;
+    const design = mark ?? selectionInDesign();
+    if (!box || box.width === 0 || !design || (!mark && design.width === 0)) return;
     const camera = store.camera();
     const insets = clearInsets;
     const next = designClearCamera(
@@ -3468,12 +3468,16 @@ function Canvas(props: CanvasProps) {
   const insetsKey = `${insetLeft}|${insetRight}|${insetTop}|${insetBottom}`;
   const lastInsets = useRef(insetsKey);
   const revealKey = JSON.stringify(props.reveal);
+  const lastReveal = useRef(props.reveal);
   useLayoutEffect(() => {
     const insetsChanged = lastInsets.current !== insetsKey;
     lastInsets.current = insetsKey;
+    // Putting the pencil down brings chrome back around the mark that was just drawn.
+    const mark = props.reveal ?? (insetsChanged ? lastReveal.current : undefined);
+    lastReveal.current = props.reveal;
     if (props.fit === 'strip') return;
     if (insetsChanged && props.fit !== 'phone' && untouched()) fit();
-    else if (covered) revealSelection();
+    else if (covered) revealSelection(mark);
   }, [insetsKey, props.sheetCover, props.selectionKey, revealKey, feedbackFrame, feedbackLayer, feedbackPlacement]); // eslint-disable-line react-hooks/exhaustive-deps
   const resizeFit = useRef<(box: DOMRectReadOnly) => void>(() => undefined);
   resizeFit.current = ({ width, height }) => {
