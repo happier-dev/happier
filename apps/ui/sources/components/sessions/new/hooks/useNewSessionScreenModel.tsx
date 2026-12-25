@@ -1671,12 +1671,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         router,
     });
     const isCreating = isCreatingLocally || isCreatingFromOperation;
+    // The getting-started owner's "this Home has a machine" fact (unknown stays `null`): the composer's
+    // machine and folder chips and status line read it to ask where to run before any machine exists (58d AF1).
+    const hasMachine = useHasMachineForGettingStartedGuidance();
     const modelSurfacePresented = newSessionRouteIsFocused && newSessionLayoutPresented && hostDemanded;
     const modelPickerDemanded = modelSurfacePresented && (agentInventoryDemanded || (useEnhancedSessionWizard && wizardModelPickerOpen));
     const {
         backendTarget,
         authoredBackendTarget,
         isDeviceDefault: agentIsDeviceDefault,
+        awaitsDefaultAgent,
         previewStart,
         setBackendTarget,
         selectedCatalogAgentId: staticAgentId,
@@ -1699,7 +1703,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         tempAgentType: agentTypeParam,
         projectionPhase: daemonMergedProjection.phase,
         machineTarget: { machineId: selectedMachineId, serverId: capabilityServerId, load: backgroundDetailsDemanded,
-            inventoryDemanded: agentInventoryDemanded },
+            inventoryDemanded: agentInventoryDemanded, machinesUnknown: hasMachine === null },
     });
     const selectedBackendTargetKey = React.useMemo(() => resolveBackendTargetKeyV2(backendTarget), [backendTarget]);
     // What the chosen Preset, or the lead of the chosen Crew (`row`), starts with.
@@ -5133,9 +5137,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requiresLocalAgent,
         resolvedHostAgentTargetKey: creationProfile?.modelCatalog ? creationProfile.agentTargetKey : null,
     });
-    // The getting-started owner's "this Home has a machine" fact (unknown stays `null`): the composer's
-    // machine and folder chips and status line read it to ask where to run before any machine exists (58d AF1).
-    const hasMachine = useHasMachineForGettingStartedGuidance();
     const selectedMachineMissing = useMachineMissing(targetServerId ?? null, selectedMachineId);
     const createAdmission = resolveNewSessionCreateAdmission([
         { ready: !profileLaunchFailure, reason: profileLaunchFailure?.message ?? null },
@@ -5163,6 +5164,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: (poolMaySupplyLaunchRoute && !authoredBackendTarget)
             || backendTarget.kind !== 'backend' || !backendTarget.configuredBackendId || acpCatalogReady,
             reason: agentLaunchBlockedReason ?? `${t('settings.acpCatalog')} · ${t('common.unavailable')}` },
+        // What follows judges the Agent on screen, which nobody chose and which may still change.
+        { ready: !awaitsDefaultAgent, reason: null, awaitsAgent: true },
         resolveNewSessionCredentialDefaultsRequirement({ status: poolMaySupplyLaunchRoute ? 'ready' : connectedAccountDefaultsStatus,
             unavailableReason: `${t('settings.connectedServices')} · ${t('common.unavailable')}` }),
         { ready: hostBoundMachineId !== null || managedSessionDefaults.read.status === 'ready',
@@ -5196,12 +5199,22 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const canCreate = createAdmission.canCreate;
     // With no computer on the Home, Send opens "Which Machine should join?"; the message stays in the composer.
     const asksForMachine = createAdmission.asksForMachine === true;
-    const canSend = canCreate || asksForMachine;
+    const awaitsAgent = createAdmission.awaitsAgent === true;
+    const canSend = canCreate || asksForMachine || awaitsAgent;
+    const [heldSubmission, setHeldSubmission] = React.useState<Readonly<{ options: Parameters<typeof handleCreateSession>[0] }> | null>(null);
     const submitSession = React.useCallback<typeof handleCreateSession>(async (options) => {
+        if (awaitsAgent) return setHeldSubmission({ options });
         if (!asksForMachine) return handleCreateSession(options);
         onOpenAddMachine();
         options?.onAfterCreatedSettled?.({ status: 'rejected' });
-    }, [asksForMachine, handleCreateSession, onOpenAddMachine]);
+    }, [asksForMachine, awaitsAgent, handleCreateSession, onOpenAddMachine]);
+    React.useEffect(() => {
+        // The Agent is known now: the existing creation owner consumes this press once, or the line above the card says why not.
+        if (!heldSubmission || awaitsAgent || (!canCreate && createAdmission.disabledReason === null)) return;
+        setHeldSubmission(null);
+        if (canCreate) void handleCreateSession(heldSubmission.options);
+        else heldSubmission.options?.onAfterCreatedSettled?.({ status: 'rejected' });
+    }, [awaitsAgent, canCreate, createAdmission.disabledReason, handleCreateSession, heldSubmission]);
     React.useEffect(() => {
         // Selection commits before the existing creation owner consumes this press once.
         if (!managedMachineSubmission || managedMachineSubmission.draft !== managedMachineSelection) return;
@@ -5376,7 +5389,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const managedCreationStopping = managedMachineCreationProgress.kind === 'acquiring' && managedMachineCreationProgress.stopping === true;
     const startingText = describeNewSessionStart(selectedMachineStartsOnSend ? composerMachineName : null);
     const launchStatus = React.useMemo(
-        () => buildNewSessionLaunchStatus({ isCreating: isCreating || temporaryComputerLaunchActive, launchPresentation,
+        () => buildNewSessionLaunchStatus({ isCreating: isCreating || heldSubmission !== null || temporaryComputerLaunchActive, launchPresentation,
             stopping: managedCreationStopping,
             disabledReason: createAdmission.disabledReason
                 ?? (launchPreparationFailure === 'target_changed' ? t('newSession.startTargetChanged') : null),
@@ -5390,9 +5403,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     machineName: composerMachineName,
                     requesterMachine: requesterDisclosure,
                 }), wrapText: true }
-                : startFailureLine ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
+                : startFailureLine ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready && !awaitsDefaultAgent ? agentStartBlock : null),
             requesterDisclosure }),
-        [isCreating, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
+        [isCreating, heldSubmission, awaitsDefaultAgent, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
             agentLaunchRefusal, startFailureLine, selectedMachineId, composerMachineName, agentStartBlock, credentialDefaultsBlockLine,
             teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
@@ -5699,6 +5712,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             isAgentSelectable,
             agentType: selectedUiAgentType,
             agentLabel,
+            agentPending: awaitsDefaultAgent,
             setAgentType,
             agentPickerOptions,
             agentPickerSelectedOptionId,
@@ -5809,7 +5823,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             newSessionAfterSendMode,
             registerTemporaryComputerReplacementLaunch,
             canCreate: canSend,
-            isCreating,
+            isCreating: isCreating || heldSubmission !== null,
             pendingLaunchAttempt,
             launchPendingPreviewText: launchPresentation === 'machine' ? startingText : null,
             providerLaunchError,
@@ -5871,7 +5885,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             newSessionAfterSendMode,
             registerTemporaryComputerReplacementLaunch,
             canCreate: canSend,
-            isCreating,
+            isCreating: isCreating || heldSubmission !== null,
             pendingLaunchAttempt,
             launchPendingPreviewText: launchPresentation === 'machine' ? startingText : null,
             providerLaunchError,
@@ -5891,6 +5905,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             sourceContextPresentation: sourceContextState.presentation,
             agentType: selectedUiAgentType,
             agentLabel,
+            agentPending: awaitsDefaultAgent,
             handleAgentClick,
             agentPickerOptions,
             agentPickerSelectedOptionId,

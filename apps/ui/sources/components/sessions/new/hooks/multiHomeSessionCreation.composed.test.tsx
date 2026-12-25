@@ -1815,6 +1815,12 @@ describe('multi-Home Session creation composition', () => {
                     await screen.pressByTestIdAsync(row);
                 }
                 screen.pressByTestId('new-session-composer-send');
+                if (index === 0) {
+                    // Which Agent this computer can run is still open: the Send is held until it answered.
+                    await act(async () => { await Promise.resolve(); });
+                    expect(born).toHaveLength(0);
+                    inventory.resolve();
+                }
                 await vi.waitFor(() => {
                     expect(born.length + modalBoundary.confirm.mock.calls.length, composer().props.connectionStatus?.text).toBeGreaterThan(index);
                 }, { timeout: 5000 });

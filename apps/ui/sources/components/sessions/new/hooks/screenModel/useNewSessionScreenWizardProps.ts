@@ -77,6 +77,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'isAgentSelectable'
         | 'agentType'
         | 'agentLabel'
+        | 'agentPending'
         | 'setAgentType'
         | 'agentPickerOptions'
         | 'onAgentPickerSelect'

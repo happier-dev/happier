@@ -161,6 +161,8 @@ export interface NewSessionWizardAgentProps {
     isAgentSelectable: (agentId: AgentId) => boolean;
     agentType: string;
     agentLabel?: string;
+    /** Nobody chose an Agent and the default one is still being read: the chip waits instead of naming one. */
+    agentPending?: boolean;
     setAgentType: (agent: AgentId) => void;
     agentPickerTitle?: React.ComponentProps<typeof AgentInput>['agentPickerTitle'];
     agentPickerOptions?: React.ComponentProps<typeof AgentInput>['agentPickerOptions'];
@@ -845,6 +847,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         inputMaxHeight={inputMaxHeight}
                                         agentType={agentType}
                                         agentLabel={props.agent.agentLabel}
+                                        {...(props.agent.agentPending ? { engineUnselected: true, engineLabel: t('common.loading') } : {})}
                                         onAgentClick={props.agent.agentPickerOptions ? undefined : handleAgentInputAgentClick}
                                         agentPickerOptions={props.agent.agentPickerOptions}
                                         agentPickerSelectedOptionId={props.agent.agentPickerSelectedOptionId}

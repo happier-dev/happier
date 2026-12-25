@@ -1666,6 +1666,61 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         expect(input()?.props.value).toBe(prompt);
     });
 
+    it.each([
+        { answer: 'only Codex can run there', installed: ['codex'] },
+        { answer: 'nothing can run there', installed: [] },
+    ])('names no Agent on a device without a last choice, and holds an early Send until the Machine answered: $answer', async ({ installed }) => {
+        const fixture = await restoreCatalogAuthoringFixture({ name: `first-agent-${installed.length}`, target: bundledTarget, seedDraft: false, includeCodex: true });
+        const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+        const { t } = await import('@/text');
+        const machineId = 'first-agent-devbox';
+        rememberLastUsedBackendSelection(fixture.scope, { lastUsedAgent: null, lastUsedBackendTarget: null });
+        storage.getState().applyMachines([createMachineFixture({ id: machineId, activeAt: Date.now() })], false, { sourceServerId: fixture.scope.serverId });
+        const original = rpc.getMockImplementation();
+        if (!original) throw new Error('Expected Machine RPC fixture');
+        const asked = createDeferred<void>();
+        rpc.mockImplementation(async (request: { method: string }) => {
+            if (request.method !== RPC_METHODS.CAPABILITIES_DETECT) return original(request);
+            await asked.promise;
+            return { protocolVersion: 1, results: Object.fromEntries(['claude', 'codex', 'kiro'].map(agentId => [`cli.${agentId}`, { ok: true, checkedAt: Date.now(),
+                data: installed.includes(agentId) ? nativeFacts('signedIn') : { ...nativeFacts('signedOut'), installed: false, version: null,
+                    platform: { supported: false, reason: 'os' } } }])) };
+        });
+        const spawn = vi.fn<NonNullable<React.ComponentProps<typeof NewSessionEmbeddedHostProvider>['host']['executeSpawnAction']>>()
+            .mockResolvedValue({ ok: true, result: { type: 'error', code: 'agent_signed_out', agentId: 'codex', retryable: false } });
+        const host = { kind: 'sideChat' as const, createdSessionPresentation: 'inPlace' as const,
+            params: { machineId, directory: '/repo' }, targetServerId: fixture.scope.serverId, executeSpawnAction: spawn,
+            setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, demanded: true };
+        function Composer() {
+            const model = useNewSessionScreenModel({ draftId: fixture.draftId });
+            return model.variant === 'simple' ? <NewSessionSimplePanel {...model.simpleProps} /> : null;
+        }
+        const screen = await renderScreen(<NewSessionEmbeddedHostProvider host={host}><Composer /></NewSessionEmbeddedHostProvider>);
+        onTestFinished(async () => { asked.resolve(); await screen.unmount(); });
+        const chip = () => screen.tree.findHostByTestId('agent-input-agent-chip');
+        const input = () => screen.tree.findHostByTestId('new-session-composer-input');
+        const send = 'new-session-composer-send';
+        await vi.waitFor(() => expect(input()).not.toBeNull());
+        await act(async () => screen.tree.changeTextByTestId('new-session-composer-input', 'Start where I work'));
+        await vi.waitFor(() => expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+        expect(chip()?.props.accessibilityLabel).toContain(t('common.loading'));
+        expect(screen.getTextContent()).not.toContain('Claude');
+        await screen.pressByTestIdAsync(send);
+        await flushHookEffects();
+        expect(spawn).not.toHaveBeenCalled();
+        expect(input()?.props.value).toBe('Start where I work');
+        await act(async () => { asked.resolve(); });
+        if (installed.length > 0) {
+            await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+            expect(JSON.stringify(spawn.mock.calls[0])).toContain('happier.agent.codex');
+            expect(JSON.stringify(spawn.mock.calls[0])).not.toContain('happier.agent.claude');
+        } else {
+            await vi.waitFor(() => expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(true));
+            expect(spawn).not.toHaveBeenCalled();
+            expect(input()?.props.value).toBe('Start where I work');
+        }
+    });
+
     it('keeps projected Agent options across unrelated launcher renders and updates favorite actions', async () => {
         const fixture = await restoreCatalogAuthoringFixture({ name: 'picker-reprojection', target: bundledTarget, includeCodex: true, mutableSettings: true, providersEnabled: true });
         const builds = vi.spyOn(await import('./screenModel/buildNewSessionAgentPickerOptions'), 'buildNewSessionAgentPickerOptions');

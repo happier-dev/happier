@@ -303,6 +303,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         submitAccessibilityLabel={props.submitAccessibilityLabel}
                         agentType={props.agentType}
                         agentLabel={props.agentLabel}
+                        {...(props.agentPending ? { engineUnselected: true, engineLabel: t('common.loading') } : {})}
                         onAgentClick={props.agentPickerOptions === undefined ? props.handleAgentClick : undefined}
                         agentPickerOptions={props.agentPickerOptions}
                         agentPickerSelectedOptionId={props.agentPickerSelectedOptionId}

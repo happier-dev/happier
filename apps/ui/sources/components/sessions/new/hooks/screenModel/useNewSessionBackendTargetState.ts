@@ -17,6 +17,7 @@ import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '@/agents/back
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildLastUsedBackendTargetSettings } from '@/agents/backendCatalog/buildLastUsedBackendTargetSettings';
 import { useMachineAgents, useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
 import { readPurposeDefaultTargets, resolveRunnableDefaultTarget } from '@/agents/backendCatalog/defaultSessionTarget';
 
 function findEntryByTarget(
@@ -63,12 +64,16 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     }>) => ReturnType<typeof resolveSessionStartV1> | null;
     isSending?: boolean;
     projectionPhase?: 'idle' | 'loading' | 'ready' | 'unsupported' | 'error';
-    machineTarget?: Readonly<{ machineId: string | null; serverId: string; load?: boolean; inventoryDemanded?: boolean }>;
+    machineTarget?: Readonly<{ machineId: string | null; serverId: string; load?: boolean; inventoryDemanded?: boolean;
+        /** The Home's machine list has not arrived, so no machine could be chosen yet. */
+        machinesUnknown?: boolean }>;
 }>): Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
     authoredBackendTarget: PersistedBackendTargetRefV2 | null;
     /** The Agent shown is only this device's guess: used last, or the default. */
     isDeviceDefault: boolean;
+    /** Nobody chose an Agent, and what decides the default is still being read: `backendTarget` may change by itself. */
+    awaitsDefaultAgent: boolean;
     previewStart: ReturnType<typeof resolveSessionStartV1> | null;
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     selectedCatalogAgentId: AgentId | null;
@@ -94,7 +99,7 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     const followsAccountPurposeDefault = !hasExplicitUserSelection && !explicitRouteTarget
         && !params.tempBackendTarget && !params.persistedBackendTarget && !params.tempAgentType
         && !params.managedBackendTarget;
-    const { binding } = useServerCredentialAccountScopeBinding(params.machineTarget?.serverId ?? expectedSettingsScope?.serverId);
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(params.machineTarget?.serverId ?? expectedSettingsScope?.serverId);
     const purposeCatalog = useConnectedAccountCatalog('purposes', binding?.scope ?? null, {
         enabled: followsAccountPurposeDefault,
     });
@@ -165,15 +170,31 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         && !backendTargetKeysMatch(baseTarget, initialBackendTarget)) {
         setBackendTargetState(initialBackendTarget);
     }
+    // This device's memory and the Account's defaults decide the first Agent. They can arrive after the box opened.
+    const awaitsRememberedAgent = followsAccountPurposeDefault && (resolution.kind === 'resolving'
+        || binding !== null && (expectedSettingsScope === null || purposeCatalog.status === 'loading'));
+    const [rememberedAgentRead, setRememberedAgentRead] = React.useState(!awaitsRememberedAgent);
+    if (!rememberedAgentRead && !awaitsRememberedAgent) {
+        setRememberedAgentRead(true);
+        if (followsAccountPurposeDefault && !params.isSending && !backendTargetKeysMatch(baseTarget, initialBackendTarget)) {
+            setBackendTargetState(initialBackendTarget);
+        }
+    }
     // Nobody chose this Agent. When the Machine says it can't run there, start on one that can.
     const isBuiltInDefault = followsAccountPurposeDefault && purposeDefaultTargets.length === 0
         && !lastUsedAgent && !lastUsedBackendTarget;
-    const observedAgents = useObservedMachineAgents({ serverId: params.machineTarget?.serverId,
-        machineId: isBuiltInDefault ? params.machineTarget?.machineId : null }).agents;
+    const observed = useObservedMachineAgents({ serverId: params.machineTarget?.serverId,
+        machineId: isBuiltInDefault ? params.machineTarget?.machineId : null });
+    const observedAgents = observed.agents;
     const { cannotRun: defaultCannotRun, runnable: runnableTarget } = React.useMemo(() => isBuiltInDefault
         ? resolveRunnableDefaultTarget({ entries: params.entries, target: baseTarget, observedAgents })
         : { cannotRun: false, runnable: null }, [baseTarget, isBuiltInDefault, observedAgents, params.entries]);
     if (runnableTarget && !params.isSending) setBackendTargetState(runnableTarget);
+    const defaultAgent = isBuiltInDefault ? findMachineAgentForBackendTargetKey(observedAgents, resolveBackendTargetKeyV2(baseTarget)) : undefined;
+    const awaitsMachineAnswer = isBuiltInDefault && (params.machineTarget?.machineId
+        ? observed.status === 'loading' ? !defaultAgent || defaultAgent.stale || defaultAgent.state === 'checking' || defaultCannotRun
+            : observed.status === 'idle' && params.machineTarget.load === false
+        : params.machineTarget?.machinesUnknown === true);
     const setBackendTarget = React.useCallback<React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>>((next) => {
         if (params.isSending) return;
         setHasExplicitUserSelection(true);
@@ -224,8 +245,8 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         [backendTarget, params.entries],
     );
     const selectedInventoryAgentId = matched && matched.kind !== 'configuredBackend' ? matched.agentId : undefined;
-    // Probe the displayed choice; alternatives are demanded when the picker opens.
-    const inventoryDemanded = params.machineTarget?.inventoryDemanded === true || defaultCannotRun;
+    // Probe the displayed choice; alternatives are demanded when the picker opens, or when the Machine's answer picks the Agent.
+    const inventoryDemanded = params.machineTarget?.inventoryDemanded === true || isBuiltInDefault;
     const machineAgents = useMachineAgents({
         machineId: params.machineTarget?.machineId ?? null,
         serverId: params.machineTarget?.serverId,
@@ -296,6 +317,7 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         backendTarget,
         authoredBackendTarget,
         isDeviceDefault: followsAccountPurposeDefault && purposeDefaultTargets.length === 0 && backendTarget === baseTarget,
+        awaitsDefaultAgent: backendTarget === baseTarget && ((awaitsRememberedAgent && !lastUsedAgent && !lastUsedBackendTarget) || awaitsMachineAnswer),
         previewStart,
         setBackendTarget,
         selectedCatalogAgentId,

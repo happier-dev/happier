@@ -76,6 +76,7 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         | 'sourceContextPresentation'
         | 'agentType'
         | 'agentLabel'
+        | 'agentPending'
         | 'handleAgentClick'
         | 'agentPickerOptions'
         | 'onAgentPickerSelect'

@@ -100,6 +100,8 @@ export type NewSessionSimplePanelProps = Readonly<{
     sourceContextPresentation?: AgentInputExtraActionPresentation | null;
     agentType: React.ComponentProps<typeof AgentInput>['agentType'];
     agentLabel?: React.ComponentProps<typeof AgentInput>['agentLabel'];
+    /** Nobody chose an Agent and the default one is still being read: the chip waits instead of naming one. */
+    agentPending?: boolean;
     handleAgentClick: React.ComponentProps<typeof AgentInput>['onAgentClick'];
     agentPickerTitle?: React.ComponentProps<typeof AgentInput>['agentPickerTitle'];
     agentPickerOptions?: React.ComponentProps<typeof AgentInput>['agentPickerOptions'];

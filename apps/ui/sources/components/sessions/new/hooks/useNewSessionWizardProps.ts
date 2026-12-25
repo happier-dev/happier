@@ -88,6 +88,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     isAgentSelectable: (agentId: AgentId) => boolean;
     agentType: string;
     agentLabel?: string;
+    agentPending?: boolean;
     setAgentType: (agent: AgentId) => void;
     agentPickerTitle?: NewSessionWizardAgentProps['agentPickerTitle'];
     agentPickerOptions?: NewSessionWizardAgentProps['agentPickerOptions'];
@@ -411,6 +412,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             isAgentSelectable: params.isAgentSelectable,
             agentType: params.agentType,
             agentLabel: params.agentLabel,
+            agentPending: params.agentPending,
             setAgentType: params.setAgentType,
             agentPickerTitle: params.agentPickerTitle,
             agentPickerOptions: params.agentPickerOptions,
@@ -472,6 +474,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     }, [
         params.agentType,
         params.agentLabel,
+        params.agentPending,
         params.agentPickerOptions,
         params.agentPickerSelectedOptionId,
         params.agentPickerTitle,

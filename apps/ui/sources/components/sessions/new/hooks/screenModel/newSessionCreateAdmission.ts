@@ -9,6 +9,8 @@ export type NewSessionCreateRequirement = Readonly<{
     reason: string | null;
     /** The Home has no machine to run on: Send asks which one should join, rather than being off without a reason. */
     asksForMachine?: true;
+    /** Nobody chose an Agent and the default one is still being read: Send keeps the message until it is known. */
+    awaitsAgent?: true;
 }>;
 
 /** The screen's ordered admission requirements, including their user-visible reason. */
@@ -16,10 +18,12 @@ export function resolveNewSessionCreateAdmission(requirements: ReadonlyArray<New
     canCreate: boolean;
     disabledReason: string | null;
     asksForMachine?: true;
+    awaitsAgent?: true;
 }> {
     const blocker = requirements.find(requirement => !requirement.ready);
     return blocker
-        ? { canCreate: false, disabledReason: blocker.reason, ...(blocker.asksForMachine ? { asksForMachine: true as const } : {}) }
+        ? { canCreate: false, disabledReason: blocker.reason, ...(blocker.asksForMachine ? { asksForMachine: true as const } : {}),
+            ...(blocker.awaitsAgent ? { awaitsAgent: true as const } : {}) }
         : { canCreate: true, disabledReason: null };
 }
 

@@ -297,6 +297,74 @@ describe('useNewSessionBackendTargetState', () => {
         await hook.unmount();
         await row.unmount();
     });
+    async function openWithoutLastAgent(accountId: string) {
+        const home = await network.addHome(`https://${accountId}.test`, accountId);
+        const { getActiveServerId, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        const previousServerId = getActiveServerId();
+        await setActiveServerId(home.id);
+        onTestFinished(async () => { await setActiveServerId(previousServerId); });
+        const scope = { serverId: home.id, accountId };
+        const machine = createAnsweredMachineFixture({ id: `${accountId}-machine`, activeAt: Date.now() });
+        const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+        applyConnectedAccountCatalogSnapshot(scope, 'purposes', {
+            status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } },
+        }, true);
+        const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+        const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+        const candidates = (['claude', 'codex'] as const).map(agentId => resolvedEntryFixture({
+            ...configuredPreferredEntries[0]!, backendTarget: { kind: 'backend', backendId: agentId },
+            backendTargetKey: `agent:happier.agent.${agentId}/${agentId}`, backendId: agentId, agentId,
+            catalogAgentId: agentId, builtInAgentId: agentId, iconAgentId: agentId, title: agentId, subtitle: agentId,
+        }));
+        storage.setState({ profileScope: scope, settingsScope: scope, machineListByServerId: { [home.id]: [machine] } });
+        const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
+        const publish = (status: 'loading' | 'ready' | 'offline', installed: readonly string[]) => act(async () => machineAgentInventoryStore.publish(key, {
+            status, lastCheckedAt: status === 'ready' ? 1 : null, descriptors: candidates.map(entry => ({ agentId: entry.agentId, title: entry.title })),
+            items: status === 'loading' ? [] : candidates.map(entry => MachineAgentInventoryItemSchema.parse({ agentId: entry.agentId, title: entry.title,
+                installed: installed.includes(entry.agentId), version: null, latestVersion: null,
+                update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+                platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] })),
+        }));
+        const open = () => renderHook(() => useNewSessionBackendTargetState({ entries: candidates, projectionPhase: 'ready',
+            machineTarget: { machineId: machine.id, serverId: home.id, load: false } }));
+        return { scope, publish, open };
+    }
+    it.each([
+        { answer: 'ready', installed: ['codex'], expected: 'codex' },
+        { answer: 'ready', installed: ['claude', 'codex'], expected: 'claude' },
+        { answer: 'offline', installed: [], expected: 'claude' },
+    ] as const)('names no Agent before the Machine told a device without a last Agent what runs there, then $expected ($answer)', async ({ answer, installed, expected }) => {
+        const { publish, open } = await openWithoutLastAgent(`first-agent-${answer}-${installed.length}`);
+        await publish('loading', []);
+        const hook = await open();
+        expect(hook.getCurrent().awaitsDefaultAgent).toBe(true);
+        await publish(answer, installed);
+        expect(hook.getCurrent().awaitsDefaultAgent).toBe(false);
+        expect(hook.getCurrent().selectedCatalogAgentId).toBe(expected);
+        await hook.unmount();
+    });
+    it('starts on the Agent used last when this device reads it after the box opened', async () => {
+        const { scope, publish, open } = await openWithoutLastAgent('late-memory');
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'codex', lastUsedBackendTarget: null });
+        rememberLastUsedBackendSelection(null, { lastUsedAgent: null, lastUsedBackendTarget: null });
+        storage.setState({ settingsScope: null });
+        await publish('ready', ['claude', 'codex']);
+        const hook = await open();
+        expect(hook.getCurrent().awaitsDefaultAgent).toBe(true);
+        await act(async () => storage.setState({ settingsScope: scope }));
+        expect(hook.getCurrent().awaitsDefaultAgent).toBe(false);
+        expect(hook.getCurrent().selectedCatalogAgentId).toBe('codex');
+        await hook.unmount();
+    });
+    it('never waits once the Agent is known', async () => {
+        const { scope, publish, open } = await openWithoutLastAgent('known-agent');
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'codex', lastUsedBackendTarget: null });
+        await publish('loading', []);
+        const hook = await open();
+        expect(hook.getCurrent().awaitsDefaultAgent).toBe(false);
+        expect(hook.getCurrent().selectedCatalogAgentId).toBe('codex');
+        await hook.unmount();
+    });
     it.each([
         { name: 'asks the Machine itself while nobody chose an Agent', lastUsedAgent: null, asked: true },
         { name: 'asks no Machine once the person used an Agent', lastUsedAgent: 'claude', asked: false },
