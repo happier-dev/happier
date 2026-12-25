@@ -12,6 +12,7 @@ import { requireUpdatedMcpServerCatalogMutation } from '@/sync/api/account/apiMc
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { usePinnedServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
+import { withMcpServerTransport } from '../McpServerConfigurationSection';
 import type { useMcpServersSettings } from '../useMcpServersSettings';
 
 type Catalog = Pick<ReturnType<typeof useMcpServersSettings>, 'settings' | 'snapshot' | 'scope' | 'writable' | 'mutate'>;
@@ -55,6 +56,12 @@ function createDraftServer(existingNames: ReadonlySet<string>): McpServerCatalog
     const name = createDefaultServerName(existingNames);
     const now = Date.now();
     return { id: randomUUID(), name, transport: 'stdio', stdio: { command: '', args: [] }, env: {}, createdAt: now, updatedAt: now };
+}
+
+/** Choosing how the server is reached fills nothing in: a draft is compared with the blank form of the same transport. */
+function isServerUntouched(server: McpServerCatalogEntryV1, initial: McpServerCatalogEntryV1): boolean {
+    return sameStrictJsonValue({ ...server, updatedAt: 0 }, { ...withMcpServerTransport(initial, server.transport), updatedAt: 0 },
+        { omitUndefinedObjectMembers: true });
 }
 
 export type McpAddBinding = Readonly<{
@@ -109,7 +116,7 @@ export function useMcpServerDraft(catalog: Catalog, binding: McpAddBinding): Mcp
         const server = update(previous.server);
         if (sameStrictJsonValue({ ...previous.server, updatedAt: 0 }, { ...server, updatedAt: 0 })) return;
         const dirty = !sameStrictJsonValue(reachRulesToDraftsV1(liveReach.current.rules), initialReach)
-            || !sameStrictJsonValue({ ...server, updatedAt: 0 }, { ...initial, updatedAt: 0 });
+            || !isServerUntouched(server, initial);
         store.setState({ server, dirty, error: null });
     }, [initial, initialReach, isCurrent, store]);
     const changeReach = React.useCallback<typeof reach.onChange>(async change => {
@@ -117,7 +124,7 @@ export function useMcpServerDraft(catalog: Catalog, binding: McpAddBinding): Mcp
         const result = await liveReach.current.onChange(change);
         if (result.ok) store.setState(current => {
             const dirty = !sameStrictJsonValue(change.rules, initialReach)
-                || !sameStrictJsonValue({ ...current.server, updatedAt: 0 }, { ...initial, updatedAt: 0 });
+                || !isServerUntouched(current.server, initial);
             return current.dirty === dirty ? current : { ...current, dirty };
         });
         return result;

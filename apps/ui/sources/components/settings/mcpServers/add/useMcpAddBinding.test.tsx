@@ -5,7 +5,8 @@ import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
-import { useMcpAddBinding } from './useMcpServerDraft';
+import { withMcpServerTransport } from '../McpServerConfigurationSection';
+import { useMcpAddBinding, useMcpDraftDirty, useMcpServerDraft } from './useMcpServerDraft';
 
 const homes: Array<Readonly<{ id: string; serverUrl: string }>> = [];
 const credentials = (accountId: string) => ({
@@ -79,4 +80,27 @@ describe('the MCP Add binding across a credential recheck', () => {
         await vi.waitFor(() => expect(hook.getCurrent().displayed).toBe(false));
         expect(hook.getCurrent().isCurrent()).toBe(false);
     });
+});
+
+it('counts a Custom server as changed only once something is filled in, whichever way in is chosen', async () => {
+    const home = await signedInHome('https://mcp-add-untouched.example.test', 'account-a');
+    const scope = { serverId: home.id, accountId: 'account-a' };
+    type Catalog = Parameters<typeof useMcpServerDraft>[0];
+    const settings: Catalog['settings'] = { v: 1, servers: [], bindings: [] } as never;
+    const hook = await renderHook(() => {
+        const binding = useMcpAddBinding(scope);
+        const draft = useMcpServerDraft({ settings, scope, writable: settings, snapshot: { revision: 0 }, mutate: async () => ({}) } as never, binding);
+        return { binding, draft, dirty: useMcpDraftDirty(draft) };
+    });
+    await vi.waitFor(() => expect(hook.getCurrent().binding.current).toBe(true));
+    const change = async (update: Parameters<ReturnType<typeof useMcpServerDraft>['changeServer']>[0]) =>
+        act(async () => { hook.getCurrent().draft.changeServer(update); });
+    await change(server => withMcpServerTransport(server, 'http'));
+    expect(hook.getCurrent().draft.store.getState().server.transport).toBe('http');
+    expect(hook.getCurrent().dirty).toBe(false);
+    await change(server => ({ ...server, remote: { ...server.remote!, url: 'https://mcp.example.test' } }));
+    expect(hook.getCurrent().dirty).toBe(true);
+    await change(server => ({ ...server, remote: { ...server.remote!, url: '' } }));
+    await change(server => withMcpServerTransport(server, 'stdio'));
+    expect(hook.getCurrent().dirty).toBe(false);
 });
