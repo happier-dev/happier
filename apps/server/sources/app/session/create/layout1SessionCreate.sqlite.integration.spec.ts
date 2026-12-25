@@ -6,7 +6,6 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from "@happier-dev
 import { resolveRoleDefinitionV1 } from "@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1";
 import { RoleInstructionsOverrideV1Schema } from "@happier-dev/protocol/prompts/roles/rolesV1";
 import { projectSessionSpawnStartV1 } from "@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1";
-import { SessionSpawnNewActionInputV2Schema } from "@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2";
 import { SessionInitialTriggerV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -520,8 +519,8 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         if (!resolvedRole.ok) throw new Error(resolvedRole.refusal.code);
         const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: "review", name: "Review",
             automations: [automation], createdAt: 1, updatedAt: 1 });
-        const input = SessionSpawnNewActionInputV2Schema.parse({ agentTarget: target, executionTarget: placement,
-            directory: { kind: "managed" }, profileId: preset.id });
+        const input: Parameters<typeof projectSessionSpawnStartV1>[0] = { agentTarget: target, executionTarget: placement,
+            directory: { kind: "managed" }, profileId: preset.id };
         const projected = projectSessionSpawnStartV1(input, { documents: { role: resolvedRole.selection, preset },
             managed: {}, routingFor: () => routing });
         if (!projected.ok) throw new Error(projected.refusal.code);

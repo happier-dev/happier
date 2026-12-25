@@ -1,3 +1,4 @@
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { injectJson } from "@/testkit/injectJson";
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -2359,7 +2360,7 @@ describe('current Source deployment authority', () => {
             actionId: ACTION_INVOKE_ACTION_ID_V1,
             action: parseQualifiedPluginActionId(TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)!,
             telemetryCollector: { serverId, environmentIds: [environment.id] },
-        } as const;
+        };
         const makeBinding = (accountId: string) => ({
             accountId, custodianAccountId: owner.id, serverIdentityId: serverId,
             machineId: collector.id, installationId: collector.installationId!,
@@ -2387,7 +2388,7 @@ describe('current Source deployment authority', () => {
         const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Guests' } });
         await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
             teamMembershipId: guestMembership.id, nativeContribution: true } });
-        const createSource = async (accountId: string, audience: Parameters<typeof createProjectSourceInTx>[2]['audience']) => {
+        const createSource = async (accountId: string, audience: ProjectSourceV1['audience']) => {
             const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
                 serverId, requestKey: crypto.randomUUID(), name: 'Telemetry Source', audience }));
             if (!source.ok) throw new Error(source.error);
@@ -2517,7 +2518,7 @@ describe('current Source deployment authority', () => {
             actionId: ACTION_INVOKE_ACTION_ID_V1,
             action: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_SET_ACTION_ID_V1)!,
             telemetryCollector: { serverId, environmentIds: [environment.id] },
-        } as const;
+        };
         const makeBinding = (accountId: string) => ({
             accountId, custodianAccountId: owner.id, serverIdentityId: serverId,
             machineId: collector.id, installationId: collector.installationId!,

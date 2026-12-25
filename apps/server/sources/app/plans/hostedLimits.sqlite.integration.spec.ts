@@ -38,6 +38,7 @@ import {
     readHostedTeamLimitsInTx,
     readTeamLimitsInTx,
     reserveHostedGrowthUsageInTx,
+    type HostedGrowthMetric,
     TEAM_LIMIT_SCALING_DIMENSION,
 } from "./accountPlanEntitlement";
 import { readEffectiveAccountPlanPageInTx } from "./accountEntitlementSql";
@@ -241,7 +242,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         const pro = await db.account.create({ data: { publicKey: randomUUID(), plan: "pro" } });
         const free = await db.account.create({ data: { publicKey: randomUUID() } });
         const teammate = await db.account.create({ data: { publicKey: randomUUID() } });
-        const reserve = (accountId: string, metric: Parameters<typeof reserveHostedGrowthUsageInTx>[1]["metric"],
+        const reserve = (accountId: string, metric: HostedGrowthMetric,
             units: number, planEnv: NodeJS.ProcessEnv = env) =>
             inTx(tx => reserveHostedGrowthUsageInTx(tx, { accountId, env: planEnv, now, metric, units }));
 

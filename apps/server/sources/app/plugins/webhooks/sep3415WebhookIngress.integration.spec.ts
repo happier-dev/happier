@@ -799,7 +799,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         const storeRetainedExpiry = async (endpoint: (typeof endpoints)[number], expiresAt: string) => {
             const policy = endpoint.routingPolicy;
             if (!policy || typeof policy !== "object" || Array.isArray(policy)) throw new Error("Missing fixture routing policy");
-            const subscription = policy.sep3415Subscription;
+            const subscription = "sep3415Subscription" in policy ? policy.sep3415Subscription : undefined;
             if (!subscription || typeof subscription !== "object" || Array.isArray(subscription)) {
                 throw new Error("Missing fixture subscription");
             }
@@ -1101,9 +1101,9 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             if (!routingPolicy || typeof routingPolicy !== "object" || Array.isArray(routingPolicy)) {
                 throw new Error("Expected persisted webhook routing policy");
             }
-            const grant = routingPolicy.sep3415Subscription;
+            const grant = "sep3415Subscription" in routingPolicy ? routingPolicy.sep3415Subscription : undefined;
             if (!grant || typeof grant !== "object" || Array.isArray(grant)) throw new Error("Expected persisted SEP-3415 grant");
-            expect(grant.expiresAt).toBe(refreshBefore);
+            expect(grant).toHaveProperty("expiresAt", refreshBefore);
             await db.pluginWebhookEndpoint.update({
                 where,
                 data: { routingPolicy: { ...routingPolicy, sep3415Subscription: storedGrant === "malformed expiry"

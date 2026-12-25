@@ -8,6 +8,7 @@ import { Context } from "@/context";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createApiServer } from "../../apiServer";
+import type { Fastify } from "../../types";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { enableErrorHandlers } from "../../utils/enableErrorHandlers";
@@ -89,7 +90,7 @@ describe("external identity disconnect route", () => {
             actorAccountId: owner.id,
             write: { expectedRevision: 0, values: { HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: true } },
         })).toMatchObject({ status: "applied" });
-        const app = createApiServer().withTypeProvider<ZodTypeProvider>();
+        const app = createApiServer().withTypeProvider<ZodTypeProvider>() as unknown as Fastify;
         try {
             enableSchemaValidation(app);
             enableErrorHandlers(app);

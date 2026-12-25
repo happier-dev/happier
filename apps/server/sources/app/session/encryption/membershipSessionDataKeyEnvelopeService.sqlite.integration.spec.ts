@@ -165,7 +165,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
                 teamId: team.id, accountId: target.id, role: "member", historyAccess: "all_existing",
             }),
         }));
-        if (!admitted.manager.ok || !admitted.target.ok) throw new Error("team admission failed");
+        if (!admitted.manager.ok || !admitted.target.ok || admitted.target.outcome === "seat_pending") throw new Error("team admission failed");
 
         const targetMembershipId = admitted.target.membership.teamMembershipId;
         const subject: MembershipSessionDataKeyEnvelopeSubject = {
@@ -280,7 +280,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
                 teamId: team.id, accountId: target.id, role: "member", historyAccess: "from_membership",
             }),
         }));
-        if (!admitted.manager.ok || !admitted.target.ok) throw new Error("team admission failed");
+        if (!admitted.manager.ok || !admitted.target.ok || admitted.target.outcome === "seat_pending") throw new Error("team admission failed");
         const group = await db.teamGroup.create({ data: {
             teamId: team.id, name: storedPlainPrivateLabel("Historical readers"),
         } });
@@ -611,7 +611,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
                 teamId: team.id, accountId: pending.id, role: "member", historyAccess: "all_existing",
             }),
         }));
-        if (!admitted.manager.ok || !admitted.target.ok) throw new Error("team admission failed");
+        if (!admitted.manager.ok || !admitted.target.ok || admitted.target.outcome === "seat_pending") throw new Error("team admission failed");
         const subject: MembershipSessionDataKeyEnvelopeSubject = {
             kind: "team", teamId: team.id, teamMembershipId: admitted.target.membership.teamMembershipId,
         };

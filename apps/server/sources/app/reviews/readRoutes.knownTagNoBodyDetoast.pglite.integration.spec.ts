@@ -21,6 +21,14 @@ import type { DriverStatement } from '@/storage/prismaDriverAdapters';
 import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
 
 import { readAdmittedReviewGetInTx } from './readRoutes';
+import type { projectArtifactHttpHeaderRead, projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
+
+/** The answer carries either the document or the word that the reader's copy is still the current one. */
+const readReview = (...args: Parameters<typeof readAdmittedReviewGetInTx>): Promise<Readonly<{
+    contentArtifact?: ReturnType<typeof projectArtifactHttpRead>;
+    contentArtifactUnchanged?: true;
+    headerArtifact?: ReturnType<typeof projectArtifactHttpHeaderRead> | null;
+}>> => readAdmittedReviewGetInTx(...args);
 
 type ExplainPlanNode = {
     'Node Type': string;
@@ -220,7 +228,7 @@ describe('PDH2-REVIEW-TOAST: review.get knownContentArtifactTag PostgreSQL TOAST
             // 2. Cold read (absent knownContentArtifactTag) returns full >= 32 KiB body in 1 Artifact SELECT.
             const { result: cold, statements: coldStatements } = await captureStatements(() =>
                 inReadSnapshot((tx) =>
-                    readAdmittedReviewGetInTx(tx, {
+                    readReview(tx, {
                         actorAccountId: owner.id,
                         reviewId,
                         includeContentArtifact: true,
@@ -239,7 +247,7 @@ describe('PDH2-REVIEW-TOAST: review.get knownContentArtifactTag PostgreSQL TOAST
             const ownerTag = computeReviewContentArtifactTagV1(cold.contentArtifact!);
             const { result: retained, statements: retainedStatements } = await captureStatements(() =>
                 inReadSnapshot((tx) =>
-                    readAdmittedReviewGetInTx(tx, {
+                    readReview(tx, {
                         actorAccountId: owner.id,
                         reviewId,
                         includeContentArtifact: true,
@@ -267,7 +275,7 @@ describe('PDH2-REVIEW-TOAST: review.get knownContentArtifactTag PostgreSQL TOAST
             try {
                 await expect(
                     inReadSnapshot((tx) =>
-                        readAdmittedReviewGetInTx(tx, {
+                        readReview(tx, {
                             actorAccountId: outsider.id,
                             reviewId,
                             includeContentArtifact: true,
@@ -294,7 +302,7 @@ describe('PDH2-REVIEW-TOAST: review.get knownContentArtifactTag PostgreSQL TOAST
             });
             const { result: granteeWithOwnerTag, statements: granteeStatements } = await captureStatements(() =>
                 inReadSnapshot((tx) =>
-                    readAdmittedReviewGetInTx(tx, {
+                    readReview(tx, {
                         actorAccountId: grantee.id,
                         reviewId,
                         includeContentArtifact: true,
@@ -317,7 +325,7 @@ describe('PDH2-REVIEW-TOAST: review.get knownContentArtifactTag PostgreSQL TOAST
                 granteeSavedTag = computeReviewContentArtifactTagV1(granteeWithOwnerTag.contentArtifact!);
                 const { result: granteeWarm, statements: granteeWarmStatements } = await captureStatements(() =>
                     inReadSnapshot((tx) =>
-                        readAdmittedReviewGetInTx(tx, {
+                        readReview(tx, {
                             actorAccountId: grantee.id,
                             reviewId,
                             includeContentArtifact: true,
@@ -344,7 +352,7 @@ describe('PDH2-REVIEW-TOAST: review.get knownContentArtifactTag PostgreSQL TOAST
             try {
                 await expect(
                     inReadSnapshot((tx) =>
-                        readAdmittedReviewGetInTx(tx, {
+                        readReview(tx, {
                             actorAccountId: grantee.id,
                             reviewId,
                             includeContentArtifact: true,
@@ -360,7 +368,7 @@ describe('PDH2-REVIEW-TOAST: review.get knownContentArtifactTag PostgreSQL TOAST
             // 7. Mismatched knownContentArtifactTag still delivers full exact >= 32 KiB body inside same inReadSnapshot.
             const { result: mismatched, statements: mismatchedStatements } = await captureStatements(() =>
                 inReadSnapshot((tx) =>
-                    readAdmittedReviewGetInTx(tx, {
+                    readReview(tx, {
                         actorAccountId: owner.id,
                         reviewId,
                         includeContentArtifact: true,
@@ -384,7 +392,7 @@ describe('PDH2-REVIEW-TOAST: review.get knownContentArtifactTag PostgreSQL TOAST
             });
             const { result: refreshed, statements: refreshedStatements } = await captureStatements(() =>
                 inReadSnapshot((tx) =>
-                    readAdmittedReviewGetInTx(tx, {
+                    readReview(tx, {
                         actorAccountId: owner.id,
                         reviewId,
                         includeContentArtifact: true,
@@ -411,7 +419,7 @@ describe('PDH2-REVIEW-TOAST: review.get knownContentArtifactTag PostgreSQL TOAST
                 });
                 const { result: rekeyed } = await captureStatements(() =>
                     inReadSnapshot((tx) =>
-                        readAdmittedReviewGetInTx(tx, {
+                        readReview(tx, {
                             actorAccountId: owner.id,
                             reviewId,
                             includeContentArtifact: true,

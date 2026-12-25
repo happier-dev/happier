@@ -7,9 +7,11 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { computeExternalActionRequestEnvelopeDigestV1, createExternalActionDaemonDispatchResponseV1, ExternalActionDaemonDispatchRequestSchema,
     prepareExternalActionResponseEnvelopeV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions';
+import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
+import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from '../testkit/socketHarness';
@@ -24,6 +26,17 @@ describe('requester handoff placement and exact signed ingress', () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-fx14-handoff-',
         initAuth: true, env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0' } }); }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    /** The receiving computer as Home's own front door admits it before it dispatches the signed request. */
+    async function admitMachine(actorAccountId: string, actionId: string, envelope: ExternalActionRequestEnvelope) {
+        const target = envelope.target;
+        if (target?.kind !== 'machine') throw new Error('Expected a computer as the target');
+        const admission = await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId,
+            machineId: target.machineId, actionId, carrier: 'home_relay', envelope });
+        if (admission.kind !== 'admitted') throw new Error(admission.code);
+        const { kind: _kind, ...admittedMachine } = admission;
+        return admittedMachine;
+    }
 
     async function fixture() {
         const alice = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -54,6 +67,7 @@ describe('requester handoff placement and exact signed ingress', () => {
             machineRuntimeDemand: readExternalActionMachineRuntimeDemandV1('session.handoff', envelope),
             target: envelope.target, handoffAdmission: { ...envelope.handoffAdmission,
                 sourceInstallationId: source.installationId!, targetInstallationId: target.installationId! } }, { input: envelope.input });
+        const admittedMachine = await admitMachine(bob.id, 'session.handoff', envelope);
         const compatibility = evaluateAccountStoredContentSocketCompatibility(currentAccountStoredContentCompatibilitySocketAuth).evaluation;
         const effect = vi.fn(async (_event: string, payload: unknown) => {
             const method = (payload as { method: string }).method;
@@ -77,7 +91,7 @@ describe('requester handoff placement and exact signed ingress', () => {
         const io = createSocketRoomDiscoveryHarness(read);
         const dispatch = createExternalActionDaemonDispatcher({ io });
         const relay = (alreadyAdmitted = true) => dispatch({ actionId: 'session.handoff', envelope, principal,
-            ...(alreadyAdmitted ? { executionAuthorization: authorization } : {}) });
+            ...(alreadyAdmitted ? { executionAuthorization: authorization, admittedMachine } : {}) });
         const listOperations = async () => {
             const operationEnvelope = { v: 1 as const, requestId: randomUUID(), target: envelope.target,
                 input: { serverId: authorization.binding.serverIdentityId, machineId: source.id } };
@@ -89,7 +103,8 @@ describe('requester handoff placement and exact signed ingress', () => {
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(operationEnvelope), target: operationEnvelope.target },
             { input: operationEnvelope.input });
             return await dispatch({ actionId: 'action.operations.list', envelope: operationEnvelope,
-                principal: operationPrincipal, executionAuthorization: operationAuthorization });
+                principal: operationPrincipal, executionAuthorization: operationAuthorization,
+                admittedMachine: await admitMachine(alice.id, 'action.operations.list', operationEnvelope) });
         };
         return { alice, bob, keys, source, target, grant, session, envelope, authorization, compatibility, effect, discovery, daemon, io, relay, listOperations };
     }

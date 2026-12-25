@@ -1,5 +1,5 @@
 import { readTeamCredentialActionDeclaration } from './actionDeclarationAdmission';
-import { PluginManifestV2Schema, type PluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/v2';
+import { PluginManifestV2Schema, type ParsedPluginManifestV2, type PluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { computeCanonicalDomainSeparatedDigest, encodePlainMachineStoredContent, decodeBase64,
     MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, computeTeamCredentialConnectedAccountSourceVersionV1,
@@ -16,7 +16,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 
 /** Real two-Account sharing fixture; the containing SQLite harness owns cleanup. */
 export async function createTeamDirectActionMaterialFixture(options: Readonly<{
-    manifest?: PluginManifestV2;
+    manifest?: PluginManifestV2 | ParsedPluginManifestV2;
     actionId?: string;
     purposeId?: string;
     serviceId?: string;

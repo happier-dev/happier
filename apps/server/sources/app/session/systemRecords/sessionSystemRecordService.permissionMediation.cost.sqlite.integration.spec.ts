@@ -88,6 +88,7 @@ describe("Permission mediation records SQL & transaction cost contract", () => {
         }));
         expect(created.result.ok).toBe(true);
         if (!created.result.ok) throw new Error("expected create ok");
+        const createdRevision = created.result.record.revision;
         expect(created.inTxCalls).toBe(1);
 
         // 2. Update: 1 inTx (was 2) AND 1 SessionSystemRecord SELECT (was 2: pre-update + post-update re-read!)
@@ -99,11 +100,12 @@ describe("Permission mediation records SQL & transaction cost contract", () => {
             request: {
                 kind: "remote_settlement.v1",
                 content: { t: "plain", v: { step: "updated" } },
-                expectedRevision: created.result.record.revision,
+                expectedRevision: createdRevision,
             },
         }));
         expect(updated.result.ok).toBe(true);
         if (!updated.result.ok) throw new Error("expected update ok");
+        const updatedRevision = updated.result.record.revision;
         expect(updated.result.record.content).toEqual({ t: "plain", v: { step: "updated" } });
         expect(updated.result.record.revision).not.toBe(created.result.record.revision);
         expect(updated.inTxCalls).toBe(1);
@@ -140,7 +142,7 @@ describe("Permission mediation records SQL & transaction cost contract", () => {
             sessionId: session.id,
             authentication,
             identity,
-            request: { expectedRevision: updated.result.record.revision },
+            request: { expectedRevision: updatedRevision },
         }));
         expect(pruned.result.ok).toBe(true);
         expect(pruned.inTxCalls).toBe(1);

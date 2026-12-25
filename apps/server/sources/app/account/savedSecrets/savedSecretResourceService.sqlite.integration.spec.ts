@@ -1621,7 +1621,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 UNRELATED: { ref: 'unrelated-personal' },
             } },
         } };
-        const sealForOwner = (id: string, content: typeof privateContent, seed: number, copyDataKey?: Uint8Array) =>
+        const sealForOwner = (id: string, content: ManagedMachinePresetContentV1, seed: number, copyDataKey?: Uint8Array) =>
             ownerMaterial
                 ? sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content,
                     homeId: ownerMaterial.homeId, actor: null, recipientCensus: [ownerMaterial.presetCensus],

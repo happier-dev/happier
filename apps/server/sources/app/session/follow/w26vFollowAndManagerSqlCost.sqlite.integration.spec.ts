@@ -29,7 +29,7 @@ describe('W26-V follow rule & session manager SQL cost contracts (SQLite)', () =
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-w26v-follow-sqlcost-',
             initAuth: false,
-            env: { HAPPIER_SQL_TELEMETRY: '1' },
+            env: { HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' },
         });
     }, 180_000);
 
@@ -105,7 +105,7 @@ describe('W26-V follow rule & session manager SQL cost contracts (SQLite)', () =
         expect(candidateWhere.summary?.ormCount).toBe(1);
     });
 
-    it('batches session access checks in getSessionManagerOptions instead of 3 separate access passes', async () => {
+    it('reads the access of all offered lead Sessions together', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const child = await db.session.create({
             data: { accountId: owner.id, tag: `child-${randomUUID()}`, metadata: '{}', encryptionMode: 'plain' },
@@ -134,23 +134,22 @@ describe('W26-V follow rule & session manager SQL cost contracts (SQLite)', () =
             authentication,
         });
 
-        // Measure Session + Account table reads inside getSessionManagerOptions:
-        // BEFORE: 3 separate access resolution passes (source + lead + batch candidates) -> 3+ Session.findUnique/findMany passes.
-        // AFTER: 1 batched resolveEffectiveSessionAccessForSessionsInTx pass + 1 pairwise check!
-        const measured = await captureSqlTelemetry(() => getSessionManagerOptions({
-            accountId: owner.id,
-            sessionId: child.id,
-            candidateSessionIds: [lead.id, alt.id],
-            authentication,
-        }));
-        expect(measured.result.currentManagerSessionId).toBe(lead.id);
-        expect(measured.result.candidates).toEqual([
-            { sessionId: lead.id, allowed: true },
-            { sessionId: alt.id, allowed: true },
-        ]);
-        const sessionReads = (measured.summary?.byModelAndAction ?? [])
-            .filter((entry) => entry.model === 'Session')
-            .reduce((total, entry) => total + entry.count, 0);
-        expect(sessionReads).toBeLessThanOrEqual(2);
+        // The access of every offered Session is read together, so offering more of them costs no further statement.
+        const measure = async (candidateSessionIds: readonly string[]) => {
+            const measured = await captureSqlTelemetry(() => getSessionManagerOptions({
+                accountId: owner.id, sessionId: child.id, candidateSessionIds, authentication,
+            }));
+            expect(measured.result).toMatchObject({ currentManagerSessionId: lead.id,
+                candidates: candidateSessionIds.map(sessionId => ({ sessionId, allowed: true })) });
+            const statements = measured.summary?.sqlFingerprints;
+            if (!statements) throw new Error('Expected the statements of the measured read');
+            return statements.filter(entry => entry.verb === 'SELECT').reduce((total, entry) => total + entry.count, 0);
+        };
+        const moreSessionIds = await Promise.all(Array.from({ length: 6 }, async () => (await db.session.create({
+            data: { accountId: owner.id, tag: `more-${randomUUID()}`, metadata: '{}', encryptionMode: 'plain' },
+        })).id));
+        const forTwo = await measure([lead.id, alt.id]);
+        expect(forTwo).toBeGreaterThan(0);
+        expect(await measure([lead.id, alt.id, ...moreSessionIds])).toBe(forTwo);
     });
 });

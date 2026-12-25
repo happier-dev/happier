@@ -430,7 +430,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             accountId: owner.id, ref: account, authenticationModeId, expectedCredentialRevision: null,
             ...(authenticationModeId === 'token' ? {
                 content: { t: 'plain', v: { token: 'synthetic-credential' } } as const,
-                metadata: { kind: 'token' } as const,
+                metadata: { kind: 'token' as const, scopes: [] },
                 directExportContract: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
                 contributionContractVersion: 'test-contribution',
             } : {

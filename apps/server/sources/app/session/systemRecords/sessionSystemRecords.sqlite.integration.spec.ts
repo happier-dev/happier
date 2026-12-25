@@ -105,7 +105,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
                 records: USAGE_SESSION_FACT_KINDS.map(kind => ({
                     address: getUsageSessionFactRecordAddress(kind),
                     content: row.encryptionMode === 'e2ee' ? { t: 'encrypted', c: 'AQID' } : { t: 'plain', v:
-                        createUsageSessionFactRecordsV1({ ...row, createdAt: row.createdAt.getTime(), metadata: null, agentState: null }, {
+                        createUsageSessionFactRecordsV1({ ...row, createdAt: row.createdAt.getTime(), metadata: null, ownerMetadata: null, agentState: null }, {
                             status: 'available', acceptedInputs: [], phaseEvents: [],
                         }).find(fact => fact.kind === kind)! }, expectedRevision: null,
                 })),

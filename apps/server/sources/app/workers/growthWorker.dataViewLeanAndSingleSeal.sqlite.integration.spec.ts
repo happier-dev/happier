@@ -702,7 +702,7 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
             cells: sampleProjection.columns.map(() => ({ type: 'text', value: `row-${index}-${'x'.repeat(40)}` })),
         }));
         const sent: FormData[] = [];
-        vi.stubGlobal('fetch', async (url: URL | RequestInfo, init?: RequestInit) => {
+        vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
             const address = new URL(String(url));
             if (address.origin === BROKER_ORIGIN) return Response.json({ ok: true, result: { kind: 'database_query', rowCount: rows.length,
                 projection: { ...sampleProjection, rows, completeness: { complete: true } } } });

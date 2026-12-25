@@ -516,7 +516,8 @@ describe('Growth worker SQLite execution', () => {
                     trigger: 'deployment', startedAt: timestamp, finishedAt: timestamp, servingUrl: origin,
                     environmentId: null, deploymentId, deploymentObservedAt: timestamp, receiptRevision: 1, commitSha: null,
                 }, { state: 'succeeded', failureCode: null, discovery: 'links', sitemapStatus: 'absent',
-                    truncated: false, robots: null, llms: null, pages, links: new Map() });
+                    truncated: false, robots: { status: 'absent', bots: [] },
+                    llms: { experimental: true, status: 'absent', brokenLinks: [] }, pages, links: new Map() });
                 const rows = cloudCrawlRows(crawl);
                 const id = randomUUID();
                 const url = `${origin}/compared`;
