@@ -129,7 +129,7 @@ describe('W28-G Pass 3 UI Hop cost contracts (send, stream, open)', () => {
             return item;
         });
 
-        const projection = resolveTranscriptRenderWindowProjection({
+        const projection = resolveTranscriptRenderWindowProjection<(typeof items)[number] | TranscriptWindowGapItem>({
             createWindowGapItem: makeGapItem,
             items,
             listOrientation: 'standard',
