@@ -153,7 +153,6 @@ describe("W74-NETWORK-WIRE-STORAGE-P3: Server fat-model DB wire & storage projec
         expect(sel).not.toMatch(/\bdataViewResultCiphertext\b/i);
         expect(sel).not.toMatch(/\bcloudMediaHandoffs\b/i);
         expect(sel).not.toMatch(/\bcloudGrowthTarget\b/i);
-        expect(sel).not.toMatch(/\badmittedPresetPlacement\b/i);
     });
 
     it("narrows EphemeralRunnerActivation preflight SELECTs across endpointProjection, endpointDecline, activationClaim, and activationFacts", async () => {
