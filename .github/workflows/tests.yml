@@ -2427,6 +2427,9 @@ jobs:
           HAPPIER_DB_PROVIDER: postgres
           DATABASE_URL: postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/happier?sslmode=disable
           HAPPIER_TEST_POSTGRES_DATABASE_URL: postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/happier?sslmode=disable
+          # Each file starts from its own copy of the migrated database, as in run-extended-db-docker.mjs.
+          HAPPIER_DB_CONTRACT_CONTAINER_ID: ${{ job.services.postgres.id }}
+          HAPPIER_DB_CONTRACT_TEMPLATE_URL: postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/happier?sslmode=disable
         run: pnpm --dir apps/server run test:server:db-contract
 
   cli:
