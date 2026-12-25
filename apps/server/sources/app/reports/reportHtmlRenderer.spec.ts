@@ -36,6 +36,82 @@ const snapshot = {
 } as const;
 
 describe('renderReportSnapshotHtml', () => {
+    const renderPdf = async (roots: readonly unknown[], name = 'Revenue board') => {
+        const widgets = roots.map((root, index) => {
+            const documentPreview = projectWidgetSnapshotPreviewV1({ document: { version: 1, root }, frozenByPath: new Map(), asOf: snapshot.asOf, provenance: [] });
+            if (!documentPreview) throw new Error('expected frozen document');
+            return { ...snapshot.widgets[0], ref: { ...snapshot.widgets[0].ref, instanceId: `widget-${index}` }, preview: documentPreview };
+        });
+        const { attachments } = await renderReportSnapshotHtml(ReportSnapshotV1Schema.parse({ ...snapshot, board: { ...snapshot.board, name }, widgets }), { pdf: true });
+        const file = attachments.find(attachment => attachment.mime === 'application/pdf');
+        if (!file) throw new Error('expected a PDF');
+        const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        const pdf = await getDocument({ data: Uint8Array.from(file.bytes) }).promise;
+        const pages = await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
+            const page = await pdf.getPage(index + 1);
+            const text = (await page.getTextContent()).items.map(item => 'str' in item ? item.str + (item.hasEOL ? ' ' : '') : '').join('');
+            return { text, operations: (await page.getOperatorList()).fnArray };
+        }));
+        return { file, pages, OPS };
+    };
+
+    it('adds the same report as a PDF with real text and drawn charts', async () => {
+        const { file, pages, OPS } = await renderPdf([document.root], 'Revenue: Q4/2026');
+        expect(file.filename).toBe('Revenue Q4 2026 2026-12-07.pdf');
+        expect(file.cid).toBeUndefined();
+        expect(pages).toHaveLength(1);
+        for (const words of ['Revenue: Q4/2026', 'Captured Dec 7, 2026, 10:00 AM UTC', 'Revenue: 4,200 USD', 'Since last week: 3,000',
+            'Daily revenue', 'Tue: 4,200 (Still collecting)', 'Incomplete results', 'Widget', '1 / 1']) expect(pages[0]!.text).toContain(words);
+        expect(pages[0]!.operations).toContain(OPS.constructPath);
+        expect(pages[0]!.operations).not.toContain(OPS.paintImageXObject);
+    });
+
+    it('repeats the head of a long table on every page and says that it was shortened', async () => {
+        const rows = Array.from({ length: 200 }, (_, index) => ({ item: `Order ${index + 1}`, note: index === 40 ? 'long words '.repeat(900) : 'paid', total: index }));
+        const { pages } = await renderPdf([{ kind: 'table', label: 'Only the first 200 rows', data: { kind: 'value', value: rows }, rows: [],
+            columns: [{ label: 'Order name', field: { path: ['item'], type: 'string' } }, { label: 'Note', field: { path: ['note'], type: 'string' } },
+                { label: 'Total', field: { path: ['total'], type: 'number' } }] }]);
+        expect(pages.length).toBeGreaterThan(4);
+        for (const [index, page] of pages.entries()) {
+            expect(page.text).toContain('Order name');
+            expect(page.text).toContain(`${index + 1} / ${pages.length}`);
+        }
+        const all = pages.map(page => page.text).join(' ');
+        expect(all).toContain('Only the first 200 rows');
+        for (let index = 1; index <= 200; index += 1) expect(all).toMatch(new RegExp(`Order ${index}(?!\d)`, 'u'));
+        expect(all.match(/long/gu)).toHaveLength(900);
+    });
+
+    it('writes the letters of every App language as text', async () => {
+        const languages = ['Größe übermäßig', 'Übersicht señal año', 'Chiffre d’affaires – été', 'Città più', 'Zażółć gęślą jaźń', 'Situação não',
+            'Vendes l·l ç', 'Выручка за неделю', '売上レポート、日次の売上', '收入报告：每日收入', '營收報告：每日營收'];
+        const { pages } = await renderPdf([{ kind: 'stack', children: languages.map(text => ({ kind: 'text', text })) }], '売上 Выручка');
+        // Extracted text shows the letters are there; the sample beside the plan shows they are drawn.
+        for (const text of ['売上 Выручка', ...languages]) expect(pages[0]!.text).toContain(text);
+    });
+
+    it('lets the Home answer others while it lays out a long table', async () => {
+        const rows = Array.from({ length: 200 }, (_, index) => Object.fromEntries(Array.from({ length: 6 }, (_, column) => [`c${column}`, `Order ${index} ${column}`])));
+        await renderPdf([document.root]);
+        let turns = 0;
+        let running = true;
+        const count = () => { turns += 1; if (running) setImmediate(count); };
+        const { renderReportPdf } = await import('./reportPdfRenderer');
+        const markup = `<main><h1>Orders</h1><table>${rows.map(row => `<tr>${Object.values(row).map(value => `<td>${value}</td>`).join('')}</tr>`).join('')}</table></main>`;
+        setImmediate(count);
+        await renderReportPdf({ markup, asOf: snapshot.asOf });
+        running = false;
+        // Its rows are measured once and drawn once; both passes give way.
+        expect(turns).toBeGreaterThan(20);
+    });
+
+    it('says in words that a widget is missing', async () => {
+        const failed = ReportSnapshotV1Schema.parse({ ...snapshot, widgets: [{ kind: 'failure', ref: snapshot.widgets[0].ref, title: 'Sales', errorCode: 'widget_definition_unavailable' }] });
+        const { html } = await renderReportSnapshotHtml(failed);
+        expect(html).toContain('This widget couldn’t be included.');
+        expect(html).not.toContain('widget_definition_unavailable');
+    });
+
     const renderDocument = async (root: unknown) => {
         const documentPreview = projectWidgetSnapshotPreviewV1({ document: { version: 1, root }, frozenByPath: new Map(), asOf: snapshot.asOf, provenance: [] });
         if (!documentPreview) throw new Error('expected frozen document');
@@ -80,6 +156,26 @@ describe('renderReportSnapshotHtml', () => {
         expect(areas.map(([, , fill]) => fill)).not.toContain('none');
         // Gamma has one period only, so it has no width to fill.
         expect(areas).toHaveLength(2);
+    });
+
+    const series = (style: 'bar' | 'line', values: readonly number[]) => ({ kind: 'chart', label: 'Signups', style,
+        data: { kind: 'value', value: values.map((total, index) => ({ day: `Day ${index}`, total })) },
+        rows: [], x: { path: ['day'], type: 'string' }, y: { path: ['total'], type: 'number' } });
+
+    it.each([
+        ['a line far from zero', series('line', [1_234_567, 2_500_000]), ['1.23M', '2.5M'], false],
+        ['a line through zero', series('line', [-20, 40]), ['-20', '40'], true],
+        ['bars', series('bar', [1200, 4200]), ['0', '4,200'], true],
+        ['bars that are all zero', series('bar', [0, 0]), ['0'], true],
+    ])('writes the lowest and highest value of %s, with a zero line only where zero is', async (_case, root, values, zeroLine) => {
+        const { svg } = await renderDocument(root);
+        expect([...svg.matchAll(/<text\b[^>]*text-anchor="end"[^>]*>([^<]+)</gu)].map(match => match[1])).toEqual(values);
+        expect(svg.includes('<line')).toBe(zeroLine);
+    });
+
+    it('writes the same values beside the chart in the PDF', async () => {
+        const { pages } = await renderPdf([series('line', [1_234_567, 2_500_000])]);
+        for (const value of ['1.23M', '2.5M']) expect(pages[0]!.text).toContain(value);
     });
 
     it('marks a bar still being collected and keeps the words a snapshot froze', async () => {

@@ -31,6 +31,8 @@ export type BoardDigestValue = Readonly<{
     project: WorkflowRunsOnTargetV1 | null;
     /** Board widget instance ids, always saved, so a widget added later is never sent unchosen. */
     widgets: readonly string[];
+    /** Sends the report as a PDF file too. */
+    attachPdf: boolean;
     /** Only offered on an end-to-end encrypted Account; plain Homes already read what they render. */
     discloseToHome: boolean;
 }>;
@@ -51,6 +53,7 @@ type DigestInput = Readonly<{
     channels?: readonly string[];
     channelDestinations?: readonly NotificationSendTo[];
     message?: string;
+    attachPdf?: true;
     discloseSnapshotToHomeForRender?: true;
 }>;
 
@@ -60,6 +63,7 @@ function buildDigestInput(boardId: string, value: BoardDigestValue): DigestInput
         widgets: value.widgets.map(widgetId => ({ widgetId })),
         ...writeNotificationSendTo(value.channels),
         ...(value.message.trim() === '' ? {} : { message: value.message }),
+        ...(value.attachPdf ? { attachPdf: true as const } : {}),
         ...(value.discloseToHome ? { discloseSnapshotToHomeForRender: true as const } : {}),
     };
 }
@@ -111,6 +115,7 @@ function readSheetValue(set: WorkflowTriggerSetV1, boardId: string): Readonly<{ 
         message: typeof input['message'] === 'string' ? input['message'] : '',
         project: set.project,
         widgets: readWidgetIds(input['widgets']),
+        attachPdf: input['attachPdf'] === true,
         discloseToHome: input['discloseSnapshotToHomeForRender'] === true,
     };
     // Exactly what the sheet writes, or it is someone's edit: compare with the sheet's own write.

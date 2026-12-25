@@ -15,6 +15,7 @@ export type ReportSnapshotArtifactRenderResult =
 export async function renderReportSnapshotArtifact(input: Readonly<{
   encryptionMode: 'plain' | 'e2ee';
   body: Uint8Array;
+  pdf?: boolean;
 }>): Promise<ReportSnapshotArtifactRenderResult> {
   if (input.encryptionMode !== 'plain') {
     return { kind: 'unavailable', errorCode: 'report_render_disclosure_required' };
@@ -23,7 +24,7 @@ export async function renderReportSnapshotArtifact(input: Readonly<{
     const envelope = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(input.body));
     if (typeof envelope.body !== 'string') return { kind: 'unavailable', errorCode: 'report_snapshot_unavailable' };
     const snapshot = BoardReportSnapshotV1Schema.parse(JSON.parse(envelope.body));
-    const rendered = await renderReportSnapshotHtml(snapshot);
+    const rendered = await renderReportSnapshotHtml(snapshot, input);
     return { kind: 'rendered', ...rendered };
   } catch {
     return { kind: 'unavailable', errorCode: 'report_snapshot_unavailable' };

@@ -5146,6 +5146,12 @@ const pt: BoardsTranslations = {
         testSentIncomplete: "Resumo de teste enviado, mas não foi possível ler todos os widgets",
         testFailed: "Não foi possível enviar o teste",
         saveFailed: "Não foi possível guardar o resumo",
+        attachPdf: "Anexar um PDF",
+        downloadPdf: "Descarregar PDF",
+        pdfDisclosure: "A sua conta está encriptada. Para criar o PDF, o seu Home lê este relatório uma vez e não o guarda.",
+        pdfFailed: "Não foi possível criar o PDF. Tente novamente.",
+        pdfEmpty: "Nada do que é mostrado aqui pode ir para um PDF",
+        pdfWaiting: ({ widgets }) => `A aguardar ${widgets}. Prima novamente para continuar sem.`,
     },
     settings: {
         title: 'Configurações do quadro',

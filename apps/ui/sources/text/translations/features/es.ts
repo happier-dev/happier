@@ -5047,6 +5047,12 @@ const es: BoardsTranslations = {
         testSentIncomplete: "Resumen de prueba enviado, pero no se pudieron leer todos los widgets",
         testFailed: "No se pudo enviar la prueba",
         saveFailed: "No se pudo guardar el resumen",
+        attachPdf: "Adjuntar un PDF",
+        downloadPdf: "Descargar PDF",
+        pdfDisclosure: "Tu cuenta está cifrada. Para crear el PDF, tu Home lee este informe una vez y no lo guarda.",
+        pdfFailed: "No se pudo crear el PDF. Inténtalo de nuevo.",
+        pdfEmpty: "Nada de lo que se muestra aquí puede ir en un PDF",
+        pdfWaiting: ({ widgets }) => `Esperando a ${widgets}. Pulsa otra vez para seguir sin ello.`,
     },
     settings: {
         title: 'Ajustes del tablero',

@@ -31,6 +31,7 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
       { path: 'channelDestinations', title: 'Channel destinations', widget: 'json',
         description: 'Saved Channels selections. When supplied, these replace the channel list.' },
       { path: 'message', title: 'Message', widget: 'textarea', description: 'Text sent with the digest. When empty, it says the Board’s digest is ready.' },
+      { path: 'attachPdf', title: 'Attach a PDF', widget: 'boolean', description: 'Attaches the report as a PDF file. Destinations that take text only get the message.' },
       { path: 'discloseSnapshotToHomeForRender', title: 'Allow one-time Home rendering', widget: 'boolean',
         description: 'Home sees the frozen report snapshot plaintext in transit for this one render. It is not stored, and the persisted report Artifact stays encrypted.' },
     ] },

@@ -424,6 +424,33 @@ describe('createCliReportBoardDigestAction', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it('asks for the PDF only when the digest is set up with one, and hands it to the channels', async () => {
+    vi.mocked(axios.post).mockClear();
+    const pdf = { filename: 'Revenue 2026-12-21.pdf', mime: 'application/pdf', bytesBase64: 'JVBERi0=' };
+    const action = createCliReportBoardDigestAction({
+      accountId: 'owner', serverHttpBaseUrl: 'https://home.example',
+      boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture(board) },
+      widgetDefinitionArtifacts: { get: async () => null },
+      artifactStore: { readCreateMode: async () => 'plain' as const, create: async () => ({ artifactId: 'report-artifact' }) },
+      resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer requester' }),
+      // The plugin runtime and its resource reader are the external Machine boundary under test.
+      acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource: async () => ({
+        kind: 'json', contentType: 'application/json', digest: 'resource-digest', bytes: new TextEncoder().encode('{"total":42}'),
+      }) }, release: async () => {} })) as never,
+    });
+    const context = { surface: 'agent', actionRequestId: 'pdf-digest', authority: 'account_automation' } as const;
+
+    vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [pdf] } });
+    await expect(action({ boardId: 'revenue', channels: ['acme.email/digest'], attachPdf: true }, context))
+      .resolves.toMatchObject({ notification: { html: '<p>Revenue</p>', attachments: [pdf] } });
+    vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
+    await action({ boardId: 'revenue', channels: ['acme.email/digest'] }, { ...context, actionRequestId: 'plain-digest' });
+
+    expect(vi.mocked(axios.post).mock.calls.map(call => call[1])).toEqual([
+      { artifactId: 'report-artifact', pdf: true }, { artifactId: 'report-artifact' },
+    ]);
+  });
+
   it('uses the admitted requester host and refuses Boards visible only to the installed Account', async () => {
     const release = vi.fn(async () => {});
     const boardAccess = workBoardAccessFixture(board, true);

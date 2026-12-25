@@ -8,7 +8,7 @@ export type RenderedReportHtml = Readonly<{
 }>;
 
 /** Render one immutable report snapshot; every attachment is derived from those exact frozen bytes. */
-export async function renderReportSnapshotHtml(input: ReportSnapshotV1): Promise<RenderedReportHtml> {
+export async function renderReportSnapshotHtml(input: ReportSnapshotV1, options: Readonly<{ pdf?: boolean }> = {}): Promise<RenderedReportHtml> {
     const snapshot = ReportSnapshotV1Schema.parse(input);
     const chartCid = 'board-report-chart.png';
     const { renderReportSnapshotBody } = await import('../account/profile/render/publicProfileRenderer.generated.mjs');
@@ -18,6 +18,13 @@ export async function renderReportSnapshotHtml(input: ReportSnapshotV1): Promise
         const sharp = await loadSharp();
         const bytes = await sharp(Buffer.from(rendered.chartSvg)).flatten({ background: '#ffffff' }).ensureAlpha().png().toBuffer();
         attachments.push({ cid: chartCid, filename: chartCid, mime: 'image/png', bytes: new Uint8Array(bytes) });
+    }
+    if (options.pdf) {
+        const { renderReportPdf } = await import('./reportPdfRenderer');
+        const { title, bytes } = await renderReportPdf({ ...rendered, asOf: snapshot.asOf });
+        // A name every computer can save: Windows refuses these characters.
+        const filename = `${title.replace(/[\\/:*?"<>|\p{Cc}\s]+/gu, ' ').trim()} ${snapshot.asOf.slice(0, 10)}.pdf`;
+        attachments.push({ filename, mime: 'application/pdf', bytes });
     }
     return {
         html: `<!doctype html><html><head><meta charset="utf-8"><style>${rendered.css.replaceAll('<', '\\3c ')}</style></head><body>${rendered.markup}</body></html>`,

@@ -3356,12 +3356,14 @@ describe('Board digest sheet over the Account trigger owner', () => {
         expect(screen.findByTestId('board-digest.message.field')?.props.placeholder).toBe('Business digest is ready.');
         // Typed and not committed: pressing Start sending still saves what the field shows.
         await act(async () => screen.changeTextByTestId('board-digest.message.field', 'Monday numbers'));
+        expect(checked(screen, 'board-digest.attach-pdf')).toBe(false);
+        await screen.pressByTestIdAsync('board-digest.attach-pdf');
         await screen.pressByTestIdAsync('board-digest.submit');
         await waitForHomeGovernance(() => expect(rows).toHaveLength(1));
         const saved = rows[0]!;
         expect(savedDigestRecipe(saved.id).display?.name).toBe('Business');
         // Every sendable widget is checked, and the list is still explicit: a widget added later is never sent unchosen.
-        expect(savedDigestInput(saved.id)).toMatchObject({ boardId: 'board-1', message: 'Monday numbers', widgets: [{ widgetId: 'mrr' }] });
+        expect(savedDigestInput(saved.id)).toMatchObject({ boardId: 'board-1', message: 'Monday numbers', attachPdf: true, widgets: [{ widgetId: 'mrr' }] });
         await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.submit')).toBeNull());
         await screen.unmount();
 
@@ -3370,6 +3372,8 @@ describe('Board digest sheet over the Account trigger owner', () => {
         expect(checked(reopened, 'board-digest.widget.mrr')).toBe(true);
         expect(checked(reopened, 'board-digest.widget.signups')).toBe(false);
         expect(reopened.findByTestId('board-digest.message.field')?.props.value).toBe('Monday numbers');
+        expect(checked(reopened, 'board-digest.attach-pdf')).toBe(true);
+        await reopened.pressByTestIdAsync('board-digest.attach-pdf');
         await act(async () => reopened.changeTextByTestId('board-digest.message.field', ''));
         await reopened.pressByTestIdAsync('board-digest.widget.signups');
         await reopened.pressByTestIdAsync('board-digest.submit');
@@ -3382,7 +3386,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
     });
 
     it('shows saved widgets that left the Board or cannot be sent, and leaves both out on save', async () => {
-        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr', 'gone', 'status'], discloseToHome: false }, false);
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr', 'gone', 'status'], attachPdf: false, discloseToHome: false }, false);
         if (!built.ready) throw new Error('Expected a digest write');
         const { write } = built;
         await addTrigger(write);
@@ -3544,7 +3548,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
 
     it('lets the person pick between two digests an agent saved for the same Board', async () => {
         for (const widgetIds of [['mrr'], ['mrr', 'teams']]) {
-            const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: widgetIds, discloseToHome: false }, false);
+            const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: widgetIds, attachPdf: false, discloseToHome: false }, false);
             if (!built.ready) throw new Error('Expected a digest write');
             const { write } = built;
             await addTrigger(write);
@@ -3564,7 +3568,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
     });
 
     it.each(['time', 'workflow', 'project'] as const)('keeps a digest\'s automatic approval through the person\'s own edit in the Workflow editor (%s changed)', async changed => {
-        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], discloseToHome: false }, false);
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, false);
         if (!built.ready) throw new Error('Expected a digest write');
         await addTrigger(built.write);
         const saved = rows[0]!;
@@ -3594,7 +3598,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
 
     /** A saved digest, approved for its schedule, open in the Workflow editor. */
     const openSavedDigest = async () => {
-        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], discloseToHome: false }, false);
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, false);
         if (!built.ready) throw new Error('Expected a digest write');
         await addTrigger(built.write);
         const saved = rows[0]!;
@@ -3644,7 +3648,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
     });
 
     it('opens a digest edited in the Workflow editor there instead of overwriting it', async () => {
-        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], discloseToHome: false }, false);
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, false);
         if (!built.ready) throw new Error('Expected a digest write');
         const { write } = built;
         if (write.target.kind !== 'inline') throw new Error('Expected an inline digest write');

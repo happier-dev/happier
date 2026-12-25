@@ -12,13 +12,18 @@ export const REPORT_SNAPSHOT_RENDER_PATH_V1 = '/v1/reports/board-digest/render';
  * E2EE content is disclosed only when the Machine explicitly carries the frozen snapshot
  * in this one request; it is never written back to server storage.
  */
-export const ReportSnapshotRenderRequestV1Schema = lazyZodSchema(() => z.strictObject({
+export const ReportSnapshotRenderRequestV1Schema = lazyZodSchema(() => z.union([z.strictObject({
   artifactId: id,
   oneTimeSnapshot: z.optional(z.strictObject({
     consent: z.literal('machine_discloses_snapshot_for_one_time_home_render'),
     snapshot: BoardReportSnapshotV1Schema,
   })),
-}));
+  /** Adds the report as one PDF file to the attachments. */
+  pdf: z.optional(z.boolean()),
+}), z.strictObject({
+  /** What the person's App shows right now, sent for one PDF to download. The menu entry says what that means for an encrypted Account. */
+  shownSnapshot: BoardReportSnapshotV1Schema,
+})]));
 export type ReportSnapshotRenderRequestV1 = z.infer<typeof ReportSnapshotRenderRequestV1Schema>;
 
 export const ReportSnapshotRenderedAttachmentV1Schema = lazyZodSchema(() => z.strictObject({

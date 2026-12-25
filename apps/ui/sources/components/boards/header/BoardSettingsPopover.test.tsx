@@ -104,6 +104,41 @@ describe('Board settings picked items', () => {
             if (disposition !== 'applied') expect(home.boundary.read(board.id)).not.toBeNull();
         } finally { await standardCleanup(); await disconnectActiveServerConnection(); await home.dispose(); confirmation.mockRestore(); }
     });
+    it('says under Download PDF what it means, then names the widgets it waits for and takes a second press', async () => {
+        const download = vi.fn(() => new Promise<void>(() => {}));
+        const button = (pdfWaitingFor: readonly string[]) => <BoardSettingsButton
+            board={createWorkBoardV1({ id: 'board', name: 'Board' })}
+            homes={{ activeServerId: null, mountedServerIds: [], isHomeMounted: () => false }}
+            pickedCards={[]} canvasAvailable dispatch={async () => ({ status: 'applied', boards: { v: 1, boards: [] } })}
+            onRemoveItem={() => {}} onDeleted={() => {}} open onOpenChange={() => {}} onAddByHand={() => {}}
+            onDownloadPdf={download} pdfNote="The Home reads it once" pdfWaitingFor={pdfWaitingFor}
+        />;
+        const screen = await renderScreen(button([]), layout);
+        expect(screen.getTextContent()).toContain('The Home reads it once');
+        await screen.pressByTestIdAsync('board-settings.download-pdf');
+        await screen.update(button(['Orders', 'Sales']));
+        expect(screen.getTextContent()).toContain('Orders, Sales');
+        await screen.pressByTestIdAsync('board-settings.download-pdf');
+        expect(download).toHaveBeenCalledTimes(2);
+    });
+    it('downloads the Board as a PDF once per press and closes when the file is saved', async () => {
+        let saved = () => {};
+        const download = vi.fn(() => new Promise<void>(resolve => { saved = resolve; }));
+        const onOpenChange = vi.fn();
+        const screen = await renderScreen(<BoardSettingsButton
+            board={createWorkBoardV1({ id: 'board', name: 'Board' })}
+            homes={{ activeServerId: null, mountedServerIds: [], isHomeMounted: () => false }}
+            pickedCards={[]} canvasAvailable dispatch={async () => ({ status: 'applied', boards: { v: 1, boards: [] } })}
+            onRemoveItem={() => {}} onDeleted={() => {}} open onOpenChange={onOpenChange} onAddByHand={() => {}} onDownloadPdf={download}
+        />, layout);
+        await screen.pressByTestIdAsync('board-settings.download-pdf');
+        expect(download).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('board-settings.download-pdf')?.props.disabled).toBe(true);
+        expect(onOpenChange).not.toHaveBeenCalledWith(false);
+        await act(async () => { saved(); });
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
     it('keeps settings short and removes picks through a separate navigable list', async () => {
         const cards: BoardCard[] = Array.from({ length: 40 }, (_, index) => {
             const ref = { kind: 'workflow' as const, qualifiedId: { serverId: 'home', id: `w${index}` } };

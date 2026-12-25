@@ -57,6 +57,12 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
     onAddByHand: () => void;
     /** Present only on a Board with a context to digest; the header keeps its lab actions (boards B1–B5, data-views v4). */
     onScheduleDigest?: () => void;
+    /** Present only on a Board with widgets. Settles when the file is saved or the person was told why not. */
+    onDownloadPdf?: () => Promise<void>;
+    /** What making the PDF means for an encrypted Account. */
+    pdfNote?: string;
+    /** The widgets a pressed Download PDF still waits for; pressing again goes on without them. */
+    pdfWaitingFor?: readonly string[];
     /** Present only for who may share the Board; the sheet hangs from the ⋯ it came from. */
     onShare?: (anchor: ShareSheetAnchor) => void;
 }>) {
@@ -112,6 +118,9 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
                                     onRemoveItem={props.onRemoveItem}
                                     onAddByHand={() => { close(); props.onAddByHand(); }}
                                     onScheduleDigest={props.onScheduleDigest ? () => { close(); props.onScheduleDigest?.(); } : undefined}
+                                    onDownloadPdf={props.onDownloadPdf}
+                                    pdfNote={props.pdfNote}
+                                    pdfWaitingFor={props.pdfWaitingFor}
                                     onShare={props.onShare ? () => { close(); props.onShare?.({ kind: 'view', ref: anchorRef }); } : undefined}
                                     onDelete={props.onDeleted ? async () => {
                                         const confirmed = await Modal.confirm(
@@ -158,12 +167,17 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     onRemoveItem: (ref: BoardItemRefV1) => void;
     onAddByHand: () => void;
     onScheduleDigest: (() => void) | undefined;
+    onDownloadPdf: (() => Promise<void>) | undefined;
+    pdfNote: string | undefined;
+    pdfWaitingFor: readonly string[] | undefined;
     onShare: (() => void) | undefined;
     onDelete: (() => void) | undefined;
 }>) {
     const { board, dispatch } = props;
     const [name, setName] = React.useState(board.name);
     const [managingPicks, setManagingPicks] = React.useState(false);
+    const [makingPdf, setMakingPdf] = React.useState(false);
+    const pdfWaits = makingPdf && (props.pdfWaitingFor?.length ?? 0) > 0;
     // The name field stands in for a row, so it starts where the rows' text does.
     const rowInset = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity()];
     const commitName = () => {
@@ -347,13 +361,28 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                     )}
                 />
             </ItemGroup>
-            {props.onShare || props.onScheduleDigest ? (
+            {props.onShare || props.onScheduleDigest || props.onDownloadPdf ? (
                 <ItemGroup surface="none">
                     {props.onShare ? <Item testID="board-settings.share" title={t('common.share')} onPress={props.onShare} /> : null}
                     {props.onScheduleDigest ? <Item
                         testID="board-settings.schedule-digest"
                         title={t('boards.digest.menu')}
                         onPress={props.onScheduleDigest}
+                    /> : null}
+                    {props.onDownloadPdf ? <Item
+                        testID="board-settings.download-pdf"
+                        title={t('boards.digest.downloadPdf')}
+                        subtitle={pdfWaits ? t('boards.digest.pdfWaiting', { widgets: props.pdfWaitingFor!.join(', ') }) : props.pdfNote}
+                        showChevron={false}
+                        loading={makingPdf}
+                        disabled={makingPdf && !pdfWaits}
+                        onPress={() => {
+                            // Pressed again while it waits, the first press goes on and closes the menu.
+                            const download = props.onDownloadPdf?.();
+                            if (makingPdf) return;
+                            setMakingPdf(true);
+                            void download?.finally(props.onRequestClose);
+                        }}
                     /> : null}
                 </ItemGroup>
             ) : null}

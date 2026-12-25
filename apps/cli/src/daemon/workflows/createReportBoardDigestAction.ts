@@ -150,6 +150,7 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
         renderArtifact: async (artifactId, snapshot) => {
           const body = {
             artifactId,
+            ...(input.attachPdf === true ? { pdf: true } : {}),
             ...(input.discloseSnapshotToHomeForRender === true ? {
               oneTimeSnapshot: { consent: 'machine_discloses_snapshot_for_one_time_home_render' as const, snapshot },
             } : {}),

@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/workBoardArtifactV1';
-import { buildWorkBoardItemKeyV1, createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WidgetDefinitionV1Schema, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
@@ -32,6 +32,9 @@ vi.mock('react-native', async () => ({
 }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/boards/qa43-board' }).module);
 
+// Saving a file is the platform's own effect.
+vi.mock('@/sync/runtime/files/saveFileBytes', () => ({ saveFileBytes: vi.fn(async () => 'saved') }));
+
 // The Account fixture's real readiness graph belongs to collection, not a UI interaction deadline.
 await import('@/sync/syncEngine');
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,7 +52,7 @@ afterEach(async () => {
 
 async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: string) => void,
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1,
-    sharedAccess: 'view' | 'edit' = 'edit') {
+    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board) {
     if (desktop) { viewport.width = 1440; viewport.height = 900; }
     // This fixture admits an Account directly instead of starting unrelated cold Sync
     // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
@@ -60,10 +63,10 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
     await restoreConnectionToActiveServer(credentials);
     prepare?.(home.home.id);
     const board: WorkBoardV1 = { ...createWorkBoardV1({ id: 'qa43-board', name: 'QA43 Board' }), ...(desktop ? { mode: 'by_status' as const } : {}), ...(source ? { source } : {}) };
-    const storedBoard: WorkBoardV1 = sharedWidget ? { ...board, widgets: [{ kind: 'widget', size: 'medium',
+    const storedBoard: WorkBoardV1 = arrange(sharedWidget ? { ...board, widgets: [{ kind: 'widget', size: 'medium',
         ref: { surface: { serverId: home.home.id, accountId: 'owner', owner: { kind: 'workBoard', boardId: board.id } }, instanceId: sharedWidget.id },
         instance: { v: 1, id: sharedWidget.id, definition: { kind: 'inline', definition: sharedWidget }, bindings: {} },
-    }] } : board;
+    }] } : board);
     home.boundary.replaceStoredRow({
         id: board.id, header: encodePlainArtifactStoredContent(buildWorkBoardArtifactHeaderV1(storedBoard)),
         body: encodePlainArtifactStoredContent({ body: JSON.stringify(storedBoard) }),
@@ -114,6 +117,38 @@ it('renders the shared inline widget inside a Work Board opened by another Accou
             await act(async () => {});
             expect(screen.find(cardId)?.textContent).toContain('The shared body rendered');
         });
+    } finally { await screen.dispose(); }
+});
+
+it('downloads a Board as a PDF with the widget nobody scrolled to', async () => {
+    const near = sharedTextWidget();
+    const far = WidgetDefinitionV1Schema.parse({ ...near, id: 'far-widget', name: 'Far widget',
+        body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Far below the fold' } } } });
+    const sent: string[] = [];
+    const screen = await mountBoard(undefined, undefined, async (path, init) => {
+        if (path !== '/v1/reports/board-digest/render') return null;
+        sent.push(String(init?.body));
+        return Response.json({ html: '', attachments: [{ filename: 'QA43 Board.pdf', mime: 'application/pdf', bytesBase64: 'JVBERi0=' }] });
+    }, true, near, 'edit', board => {
+        const [placed] = board.widgets!;
+        const farRef = { ...placed!.ref, instanceId: far.id };
+        return { ...board, mode: 'canvas', widgets: [placed!, { ...placed!, ref: farRef, instance: { ...placed!.instance, id: far.id, definition: { kind: 'inline', definition: far } } }],
+            positionsByItemRef: { [buildWorkBoardWidgetKeyV1(placed!.ref)]: { x: 0, y: 0 }, [buildWorkBoardWidgetKeyV1(farRef)]: { x: 0, y: 40_000 } } };
+    });
+    try {
+        await screen.expectReady(`board-widget:${far.id}`);
+        await screen.measure();
+        await waitForHomeGovernance(async () => {
+            await act(async () => {});
+            expect(document.body.textContent).toContain('The shared body rendered');
+        });
+        expect(document.body.textContent).not.toContain('Far below the fold');
+        await screen.press('board-header.settings');
+        await screen.expectReady('board-settings.download-pdf');
+        await screen.press('board-settings.download-pdf');
+        await waitForHomeGovernance(async () => { await act(async () => {}); expect(sent, document.body.textContent).toHaveLength(1); });
+        expect(JSON.parse(sent[0]!).shownSnapshot.widgets.map((widget: { kind: string }) => widget.kind)).toEqual(['snapshot', 'snapshot']);
+        expect(sent[0]).toContain('Far below the fold');
     } finally { await screen.dispose(); }
 });
 

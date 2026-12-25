@@ -7,13 +7,18 @@ import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access
 import type { Fastify } from '@/app/api/types';
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
-import { renderReportSnapshotHtml } from './reportHtmlRenderer';
+import { renderReportSnapshotHtml, type RenderedReportHtml } from './reportHtmlRenderer';
 import { renderReportSnapshotArtifact } from './reportSnapshotArtifactRenderer';
 
 type ReportRenderArtifactRead =
   | Readonly<{ kind: 'unavailable' }>
   | Readonly<{ kind: 'e2ee' }>
   | Readonly<{ kind: 'plain'; body: Uint8Array }>;
+
+const reportAnswer = (rendered: RenderedReportHtml) => ({ html: rendered.html, attachments: rendered.attachments.map(attachment => ({
+  ...(attachment.cid ? { cid: attachment.cid } : {}), filename: attachment.filename, mime: attachment.mime,
+  bytesBase64: privacyKit.encodeBase64(attachment.bytes),
+})) });
 
 /** Authenticated Artifact read plus HTML/CID rendering for a Machine-captured Board report. */
 export function registerReportRoutes(app: Fastify): void {
@@ -27,9 +32,12 @@ export function registerReportRoutes(app: Fastify): void {
       },
     },
   }, async (request, reply) => {
-    const readInput = { actorAccountId: request.userId, artifactId: request.body.artifactId,
+    // A person downloads the report their App shows. It is theirs already, so nothing is read or kept here.
+    if ('shownSnapshot' in request.body) return reply.send(reportAnswer(await renderReportSnapshotHtml(request.body.shownSnapshot, { pdf: true })));
+    const { artifactId, oneTimeSnapshot, pdf } = request.body;
+    const readInput = { actorAccountId: request.userId, artifactId,
       authentication: readSessionAccessAuthenticationFromRequest(request) };
-    const read: ReportRenderArtifactRead = request.body.oneTimeSnapshot
+    const read: ReportRenderArtifactRead = oneTimeSnapshot
       ? await captureReadSnapshot<ReportRenderArtifactRead>(async tx => {
           const header = await readArtifactForCallerInTx(tx, { ...readInput, projection: 'headers' });
           if (!header.ok || header.artifact.kindHint !== REPORT_SNAPSHOT_ARTIFACT_KIND_V1) return { kind: 'unavailable' };
@@ -47,18 +55,11 @@ export function registerReportRoutes(app: Fastify): void {
     // An authenticated Machine deliberately carries a frozen E2EE snapshot only for this render.
     // The server authorizes the referenced Artifact first and never persists the disclosed content.
     if (read.kind === 'e2ee') {
-      if (!request.body.oneTimeSnapshot) return reply.code(409).send({ error: 'report_render_disclosure_required' });
-      const rendered = await renderReportSnapshotHtml(request.body.oneTimeSnapshot.snapshot);
-      return reply.send({ html: rendered.html, attachments: rendered.attachments.map(attachment => ({
-        ...(attachment.cid ? { cid: attachment.cid } : {}), filename: attachment.filename, mime: attachment.mime,
-        bytesBase64: privacyKit.encodeBase64(attachment.bytes),
-      })) });
+      if (!oneTimeSnapshot) return reply.code(409).send({ error: 'report_render_disclosure_required' });
+      return reply.send(reportAnswer(await renderReportSnapshotHtml(oneTimeSnapshot.snapshot, { pdf })));
     }
-    const rendered = await renderReportSnapshotArtifact({ encryptionMode: 'plain', body: read.body });
+    const rendered = await renderReportSnapshotArtifact({ encryptionMode: 'plain', body: read.body, pdf });
     if (rendered.kind === 'unavailable') return reply.code(409).send({ error: rendered.errorCode });
-    return reply.send({ html: rendered.html, attachments: rendered.attachments.map(attachment => ({
-      ...(attachment.cid ? { cid: attachment.cid } : {}), filename: attachment.filename, mime: attachment.mime,
-      bytesBase64: privacyKit.encodeBase64(attachment.bytes),
-    })) });
+    return reply.send(reportAnswer(rendered));
   });
 }

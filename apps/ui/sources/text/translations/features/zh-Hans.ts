@@ -5051,6 +5051,12 @@ const zhHans: BoardsTranslations = {
         testSentIncomplete: "测试摘要已发送，但部分小组件无法读取",
         testFailed: "无法发送测试",
         saveFailed: "无法保存摘要",
+        attachPdf: "附上 PDF",
+        downloadPdf: "下载 PDF",
+        pdfDisclosure: "你的账户已加密。为生成 PDF，Home 会读取这份报告一次，且不会保留。",
+        pdfFailed: "无法生成 PDF，请重试。",
+        pdfEmpty: "这里显示的内容都无法放入 PDF",
+        pdfWaiting: ({ widgets }) => `正在等待 ${widgets}。再按一次即可跳过并继续。`,
     },
     settings: {
         title: '看板设置',

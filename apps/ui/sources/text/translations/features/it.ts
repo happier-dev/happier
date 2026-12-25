@@ -5160,6 +5160,12 @@ const it: BoardsTranslations = {
         testSentIncomplete: "Riepilogo di prova inviato, ma non è stato possibile leggere tutti i widget",
         testFailed: "Impossibile inviare la prova",
         saveFailed: "Impossibile salvare il riepilogo",
+        attachPdf: "Allega un PDF",
+        downloadPdf: "Scarica PDF",
+        pdfDisclosure: "Il tuo account è crittografato. Per creare il PDF, il tuo Home legge questo report una sola volta e non lo conserva.",
+        pdfFailed: "Impossibile creare il PDF. Riprova.",
+        pdfEmpty: "Niente di ciò che è mostrato qui può andare in un PDF",
+        pdfWaiting: ({ widgets }) => `In attesa di ${widgets}. Premi di nuovo per continuare senza.`,
     },
     settings: {
         title: 'Impostazioni della bacheca',

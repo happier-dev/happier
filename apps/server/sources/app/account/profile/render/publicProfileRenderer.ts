@@ -22,6 +22,7 @@ import { publicProfileBrand, publicProfilePageLabels, publicProfileWithdrawalLab
 import { createPublicProfileAgentPresentation } from './publicProfileAgentPresentation';
 import { publicProfileUsageLabels } from './publicProfileUsageLabels';
 import type { PublicProfileHeroData } from './publicProfileHero';
+import { REPORT_CHART_LAYOUT } from '../../../reports/reportChartLayout';
 
 export type PublicProfileBodyInput = Readonly<{
     result: PublicProfileReadResultV1;
@@ -105,7 +106,7 @@ export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readon
     },
     createElement('h2', { style: { margin: '0 0 12px', fontSize: 18 } }, widget.title),
     widget.kind === 'failure'
-        ? createElement('p', { style: { margin: 0, color: '#8a2d25' } }, `Unavailable: ${widget.errorCode}`)
+        ? createElement('p', { style: { margin: 0, color: '#8a2d25' } }, 'This widget couldn’t be included.')
         : createElement('div', null,
             widget.preview.asOf === snapshot.asOf ? null : createElement('p', null, `Captured ${formatReportInstant(widget.preview.asOf)}`),
             widget.preview.provenance.map((source, sourceIndex) =>
@@ -224,13 +225,12 @@ function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<type
 }
 
 function renderReportChartsSvg(charts: readonly ReportChart[]): string {
-    const width = 640;
-    const chartHeight = 220;
-    return renderToStaticMarkup(createElement('svg', { xmlns: 'http://www.w3.org/2000/svg', fontFamily: 'Inter, Arial, sans-serif', width, height: charts.length * (chartHeight + 36), viewBox: `0 0 ${width} ${charts.length * (chartHeight + 36)}` },
+    const { width, bandHeight, nameY, marksY, plotX, plotWidth, plotHeight } = REPORT_CHART_LAYOUT;
+    return renderToStaticMarkup(createElement('svg', { xmlns: 'http://www.w3.org/2000/svg', fontFamily: 'Inter, Arial, sans-serif', width, height: charts.length * bandHeight, viewBox: `0 0 ${width} ${charts.length * bandHeight}` },
         charts.map((chart, chartIndex) => {
-            const geometry = resolveHappierSeriesGeometry(chart.series, { width: width - 48, height: chartHeight - 36, variant: chart.style, fitLine: true });
-            const originY = chartIndex * (chartHeight + 36) + 28;
-            const slot = (width - 48) / Math.max(1, geometry.buckets.length);
+            const geometry = resolveHappierSeriesGeometry(chart.series, { width: plotWidth, height: plotHeight, variant: chart.style, fitLine: true });
+            const originY = chartIndex * bandHeight + marksY;
+            const slot = plotWidth / Math.max(1, geometry.buckets.length);
             const barWidth = Math.max(2, Math.min(HAPPIER_DATA_METRICS.barMaxWidthPx, slot - HAPPIER_DATA_METRICS.barGapPx));
             const stacked = chart.series.length > 1;
             // The shared geometry owns every extent, so a report stacks, fills and marks what the live chart does.
@@ -239,7 +239,7 @@ function renderReportChartsSvg(charts: readonly ReportChart[]): string {
                 const partialIds = new Set(series.points.filter(point => point.annotation).map(point => point.id));
                 const points = geometry.buckets.map((bucket, index) => {
                     const { value, lower, upper } = bucket.values[seriesIndex]!;
-                    return value === null ? null : { id: bucket.id, value, x: 36 + geometry.xAt(index), y: originY + geometry.yAt(upper), base: originY + geometry.yAt(lower) };
+                    return value === null ? null : { id: bucket.id, value, x: plotX + geometry.xAt(index), y: originY + geometry.yAt(upper), base: originY + geometry.yAt(lower) };
                 });
                 if (chart.style === 'bar') {
                     const hatch = `partial-${chartIndex}-${seriesIndex}`;
@@ -249,7 +249,7 @@ function renderReportChartsSvg(charts: readonly ReportChart[]): string {
                         ...points.map((point, index) => {
                             if (!point) return null;
                             const height = Math.max(point.value === 0 ? HAPPIER_DATA_METRICS.barStubPx : 0, Math.abs(point.base - point.y));
-                            return createElement('rect', { key: `${series.id}-${index}`, x: 36 + slot * (index + 0.5) - barWidth / 2,
+                            return createElement('rect', { key: `${series.id}-${index}`, x: plotX + slot * (index + 0.5) - barWidth / 2,
                                 y: point.value < 0 ? point.base : point.base - height, width: barWidth, height, fill: partialIds.has(point.id) ? `url(#${hatch})` : color });
                         }),
                     ];
@@ -273,14 +273,28 @@ function renderReportChartsSvg(charts: readonly ReportChart[]): string {
                     ? createElement('circle', { key: `${series.id}-partial-${point.id}`, cx: point.x, cy: point.y, r: 3.5, fill: '#ffffff', stroke: color, strokeWidth: 1.6 })
                     : null)];
             });
+            // Without a scale a line that starts far from zero reads as a line from zero.
+            const hasValues = geometry.buckets.some(bucket => bucket.values.some(({ value }) => value !== null));
+            const allZero = geometry.buckets.every(bucket => bucket.values.every(({ value }) => !value));
+            const extremes = !hasValues ? [] : allZero ? [0] : [...new Set([geometry.min, geometry.max])];
+            const zeroY = originY + geometry.yAt(0);
             return createElement('g', { key: chartIndex },
-                createElement('text', { x: 36, y: originY - 10, fill: '#24222a', fontSize: 14, fontWeight: 600 }, chart.label),
-                createElement('line', { x1: 36, x2: width - 12, y1: originY + geometry.yAt(0), y2: originY + geometry.yAt(0), stroke: '#d7d2dc' }),
+                createElement('text', { x: plotX, y: chartIndex * bandHeight + nameY, fill: '#24222a', fontSize: 14, fontWeight: 600 }, chart.label),
+                geometry.min <= 0 && geometry.max >= 0 ? createElement('line', { x1: plotX, x2: plotX + plotWidth, y1: zeroY, y2: zeroY, stroke: '#d7d2dc' }) : null,
+                extremes.map(value => createElement('text', { key: value, x: plotX - 4, y: originY + geometry.yAt(value) + 3, textAnchor: 'end', fill: '#5f5d64', fontSize: 9 }, formatReportAxisValue(value))),
                 marks);
         })));
 }
 
 const PUBLIC_PROFILE_REPORT_NUMBER_FORMAT = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15 });
+
+const REPORT_AXIS_NUMBER_FORMAT = new Intl.NumberFormat('en-US', { notation: 'compact', maximumSignificantDigits: 3 });
+
+/** The room beside the marks holds six characters; a longer number is shortened, and the exact one is in the list below. */
+function formatReportAxisValue(value: number): string {
+    const exact = formatReportValue(value);
+    return exact.length <= 6 ? exact : REPORT_AXIS_NUMBER_FORMAT.format(value);
+}
 
 /** A report is read in any time zone, so its one capture time names the zone it is written in. */
 const PUBLIC_PROFILE_REPORT_INSTANT_FORMAT = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short', year: 'numeric',

@@ -106,6 +106,12 @@ export type BoardsTranslations = Readonly<{
         testSentIncomplete: string;
         testFailed: string;
         saveFailed: string;
+        attachPdf: string;
+        downloadPdf: string;
+        pdfDisclosure: string;
+        pdfFailed: string;
+        pdfEmpty: string;
+        pdfWaiting: (params: Readonly<{ widgets: string }>) => string;
     }>;
     settings: Readonly<{
         title: string;
@@ -279,6 +285,12 @@ export const en: BoardsTranslations = {
         testSentIncomplete: "Test digest sent, but not every widget could be read",
         testFailed: "Couldn't send the test",
         saveFailed: "Couldn't save the digest",
+        attachPdf: "Attach a PDF",
+        downloadPdf: "Download PDF",
+        pdfDisclosure: "Your account is encrypted. To make the PDF, your Home reads this report once and doesn't keep it.",
+        pdfFailed: "Couldn't make the PDF. Try again.",
+        pdfEmpty: "Nothing shown here can go into a PDF",
+        pdfWaiting: ({ widgets }) => `Waiting for ${widgets}. Press again to go on without.`,
     },
     settings: {
         title: 'Board settings',

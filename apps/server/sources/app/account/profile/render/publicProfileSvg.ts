@@ -4,9 +4,9 @@ import { glyphFrame, planetGlyphLayer, type GlyphFrame, glyphLatticeRadius, glyp
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 import * as privacyKit from 'privacy-kit';
 import { loadSharp } from '@/storage/blob/sharpRuntime';
-import { readPublicProfileFont, readPublicProfilePlanetFont } from './publicProfileFonts';
+import { publicProfileFontRuns, readPublicProfileFont, readPublicProfilePlanetFont } from './publicProfileFonts';
 import { renderPublicProfileBackdrop } from './publicProfileBackdrop';
-import { PUBLIC_PROFILE_FONT_COVERAGE, PUBLIC_PROFILE_FONT_FAMILIES } from './publicProfileFontCoverage.generated';
+import { PUBLIC_PROFILE_FONT_FAMILIES } from './publicProfileFontCoverage.generated';
 
 export type PublicProfileBadgeMetric = 'tokens' | 'agent-time' | 'merged-prs' | 'streak' | 'peak-parallel';
 export type PublicProfileAssetMetric = PublicProfileBadgeMetric | 'active-days';
@@ -239,8 +239,6 @@ async function renderBadge(result: PublicProfileReadResultV1, options: PublicPro
 }
 
 type FontFace = 'regular' | 'medium' | 'semiBold';
-type ShippedFace = keyof typeof PUBLIC_PROFILE_FONT_FAMILIES;
-const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
 let registeredFallbacks: Promise<unknown> | undefined;
 
 async function shapeText(text: string, primary: FontFace): Promise<{ markup: string; path: string; family: string }> {
@@ -254,17 +252,7 @@ async function shapeText(text: string, primary: FontFace): Promise<{ markup: str
     }));
     await registeredFallbacks;
     const font = await readPublicProfileFont(primary);
-    const order: readonly ShippedFace[] = [primary, 'cjk', 'arabic', 'emoji'];
-    const runs: { face: ShippedFace; text: string }[] = [];
-    for (const { segment } of graphemes.segment(text)) {
-        const points = [...segment].filter(char => !/\p{Default_Ignorable_Code_Point}/u.test(char)).map(char => char.codePointAt(0)!);
-        const selected = order.find(face => points.every(point => PUBLIC_PROFILE_FONT_COVERAGE[face]
-            .some(([first, last]) => point >= first && point <= last))) ?? primary;
-        const last = runs.at(-1);
-        if (last?.face === selected) last.text += segment;
-        else runs.push({ face: selected, text: segment });
-    }
-    return { path: font.path, family: PUBLIC_PROFILE_FONT_FAMILIES[primary], markup: runs
+    return { path: font.path, family: PUBLIC_PROFILE_FONT_FAMILIES[primary], markup: publicProfileFontRuns(text, primary)
         .map(run => `<span font_family="${xml(PUBLIC_PROFILE_FONT_FAMILIES[run.face])}" fallback="false">${xml(run.text)}</span>`).join('') };
 }
 

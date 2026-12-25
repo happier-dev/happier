@@ -5187,6 +5187,12 @@ const fr: BoardsTranslations = {
         testSentIncomplete: "Résumé de test envoyé, mais certains widgets n’ont pas pu être lus",
         testFailed: "Impossible d'envoyer le test",
         saveFailed: "Impossible d'enregistrer le résumé",
+        attachPdf: "Joindre un PDF",
+        downloadPdf: "Télécharger le PDF",
+        pdfDisclosure: "Votre compte est chiffré. Pour créer le PDF, votre Home lit ce rapport une seule fois et ne le conserve pas.",
+        pdfFailed: "Impossible de créer le PDF. Réessayez.",
+        pdfEmpty: "Rien de ce qui est affiché ici ne peut aller dans un PDF",
+        pdfWaiting: ({ widgets }) => `En attente de ${widgets}. Appuyez de nouveau pour continuer sans.`,
     },
     settings: {
         title: 'Réglages du tableau',

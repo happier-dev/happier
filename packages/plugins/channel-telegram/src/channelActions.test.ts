@@ -289,9 +289,10 @@ describe('Telegram Channel provider actions', () => {
     }
   });
 
-  it('delivers Telegram notification text and photos, and refuses unsupported files before sending', async () => {
+  it('delivers Telegram notification text, photos and files', async () => {
     const effects: unknown[] = [];
     const photos: string[] = [];
+    const documents: string[] = [];
     const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
       if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id: 456, type: 'private' } });
       if (input.url.endsWith('/sendMessage')) {
@@ -301,6 +302,10 @@ describe('Telegram Channel provider actions', () => {
       if (input.url.endsWith('/sendPhoto')) {
         photos.push(new TextDecoder().decode(input.body));
         return response({ ok: true, result: { message_id: 89 } });
+      }
+      if (input.url.endsWith('/sendDocument')) {
+        documents.push(new TextDecoder().decode(input.body));
+        return response({ ok: true, result: { message_id: 90 } });
       }
       throw new Error('Unexpected Telegram notification request');
     }) };
@@ -316,10 +321,10 @@ describe('Telegram Channel provider actions', () => {
       [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }])).toMatchObject({ kind: 'delivered' });
     expect(photos).toHaveLength(1);
     expect(photos[0]).toContain('name="photo"; filename="chart.png"');
-    const requestCount = http.request.mock.calls.length;
     expect(await deliverTelegramHostMessage(report, context,
-      [{ filename: 'report.pdf', mime: 'application/pdf', bytes: Uint8Array.from([1, 2, 3]) }])).toMatchObject({ kind: 'notReady' });
-    expect(http.request).toHaveBeenCalledTimes(requestCount);
+      [{ filename: 'report.pdf', mime: 'application/pdf', bytes: Uint8Array.from([1, 2, 3]) }])).toMatchObject({ kind: 'delivered' });
+    expect(documents).toHaveLength(1);
+    expect(documents[0]).toContain('name="document"; filename="report.pdf"');
   });
   it.each([
     { botId: 123, cancelDuringIdentity: false },

@@ -165,6 +165,7 @@ function initialValue(record: Extract<BoardDigestRecord, { kind: 'sheet' }> | nu
         project: null,
         // A new digest starts with what it can send without names; the person adds the rest.
         widgets: widgets.filter(widget => widget.reach === 'sends').map(widget => widget.id),
+        attachPdf: false,
         discloseToHome: false,
     };
 }
@@ -270,6 +271,10 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     value={value.message} committedValue={record?.value.message ?? ''} allowEmpty
                     placeholder={boardDigestDefaultMessageV1(props.boardName)}
                     onDraftChange={message => change({ message })} onCommit={message => change({ message })} />
+                <Item testID="board-digest.attach-pdf" title={t('boards.digest.attachPdf')}
+                    leftElement={<SelectionCheckGlyph state={value.attachPdf ? 'checked' : 'unchecked'} />}
+                    accessibilityRole="checkbox" accessibilityChecked={value.attachPdf} showChevron={false}
+                    onPress={() => change({ attachPdf: !value.attachPdf })} />
                 <TriggerRunsOnRow testID="board-digest.runs-on" target={value.project} onChange={next => change({ project: next })}
                     description={t('boards.digest.runsOnDescription')} />
             </FieldCardRowsContext.Provider>

@@ -72,6 +72,16 @@ describe('Report snapshot render route (real SQLite Artifact read)', () => {
             expect(rendered.json()).toMatchObject({ html: expect.stringContaining('Sales'),
                 attachments: [expect.objectContaining({ cid: 'board-report-chart.png', mime: 'image/png' })] });
 
+            const withPdf = await app.inject({ method: 'POST', url: REPORT_SNAPSHOT_RENDER_PATH_V1,
+                headers: { 'x-test-user-id': plainOwner.id }, payload: { artifactId: plainArtifactId, pdf: true } });
+            expect(withPdf.json().attachments.map((file: { filename: string }) => file.filename)).toEqual(['board-report-chart.png', 'Sales board 2026-12-07.pdf']);
+
+            const downloaded = await app.inject({ method: 'POST', url: REPORT_SNAPSHOT_RENDER_PATH_V1,
+                headers: { 'x-test-user-id': plainOwner.id }, payload: { shownSnapshot: reportSnapshot() } });
+            expect(downloaded.statusCode).toBe(200);
+            const pdf = downloaded.json().attachments.find((file: { mime: string }) => file.mime === 'application/pdf');
+            expect(Buffer.from(pdf.bytesBase64, 'base64').subarray(0, 5).toString()).toBe('%PDF-');
+
             const refused = await app.inject({ method: 'POST', url: REPORT_SNAPSHOT_RENDER_PATH_V1,
                 headers: { 'x-test-user-id': encryptedOwner.id }, payload: { artifactId: encryptedArtifactId } });
             expect(refused.statusCode).toBe(409);

@@ -5072,6 +5072,12 @@ const zhHant: BoardsTranslations = {
         testSentIncomplete: "測試摘要已傳送，但部分小工具無法讀取",
         testFailed: "無法傳送測試",
         saveFailed: "無法儲存摘要",
+        attachPdf: "附上 PDF",
+        downloadPdf: "下載 PDF",
+        pdfDisclosure: "你的帳戶已加密。為產生 PDF，Home 會讀取這份報告一次，且不會保留。",
+        pdfFailed: "無法產生 PDF，請再試一次。",
+        pdfEmpty: "這裡顯示的內容都無法放入 PDF",
+        pdfWaiting: ({ widgets }) => `正在等待 ${widgets}。再按一次即可略過並繼續。`,
     },
     settings: {
         title: '看板設定',

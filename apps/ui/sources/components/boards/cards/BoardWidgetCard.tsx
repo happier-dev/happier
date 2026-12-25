@@ -16,7 +16,7 @@ import { renderWidgetSizeMenuSection, stepWidgetSizeControl, type WidgetSizeCont
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { widgetGroupSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
-import { WidgetSnapshotCaptureContext, type WidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
+import { useWidgetSnapshotCaptureAvailable, WidgetSnapshotCaptureContext, type WidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { useWidgetInstanceBindingLabel } from '@/components/widgets/surface/useWidgetInstanceBindingLabel';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { readWidgetSourcePluginName, resolveWidgetInstanceTitle, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
@@ -69,6 +69,10 @@ export type BoardWidgetCardProps = Readonly<{
     fresh?: boolean;
     /** The Board's capture slot for this card, so the Board's digest can read what it shows. */
     snapshotSlot?: WidgetSnapshotCaptureSlot;
+    /** Saves what this card shows as a PDF; offered once its body can be read. */
+    onDownloadPdf?: (instanceId: string) => Promise<void>;
+    /** What making that PDF means for an encrypted Account. */
+    pdfNote?: string;
     testID: string;
 }>;
 
@@ -132,9 +136,13 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
         } : undefined),
         [candidate, choices.defaultSize, choices.sizes, edit, readOnly, size],
     );
+    const capturable = useWidgetSnapshotCaptureAvailable(definition.snapshotSlot);
+    const { onDownloadPdf, pdfNote } = props;
     const actions = React.useMemo((): ItemAction[] => {
         const onMention = scope ? () => { void mention({ kind: 'work-board-widget', scope: { serverId: scope.serverId, accountId: scope.accountId }, boardId, instanceId: instance.id }, title); } : undefined;
-        const about = buildWidgetDefinitionActions({ onAbout: definition.about });
+        const about = [...(onDownloadPdf && capturable ? [{ id: 'downloadPdf', title: t('boards.digest.downloadPdf'), icon: 'download' as const,
+            ...(pdfNote ? { subtitle: pdfNote } : {}),
+            onPress: () => { void onDownloadPdf(placement.ref.instanceId); } }] : []), ...buildWidgetDefinitionActions({ onAbout: definition.about })];
         if (readOnly) return orderWidgetMenu({ instance: buildWidgetInstanceActions({ onMention }), definition: about });
         return orderWidgetMenu({
             instance: buildWidgetInstanceActions({ editInputs: inputs.editInputs, onRename: rename.begin, onMention }),
@@ -154,7 +162,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
             remove: [{ id: 'remove', title: t('boards.widgets.remove'), icon: 'trash', destructive: true,
                 onPress: () => { void edit({ kind: 'widget_remove' }); } }],
         });
-    }, [boardId, definition.about, edit, inputs.editInputs, instance.id, mention, placement.frameStyle, scope, sizeControl, props.count, props.index, readOnly, rename.begin, surfaceDefault, title]);
+    }, [boardId, capturable, definition.about, edit, inputs.editInputs, instance.id, mention, onDownloadPdf, pdfNote, placement.frameStyle, placement.ref.instanceId, scope, sizeControl, props.count, props.index, readOnly, rename.begin, surfaceDefault, title]);
 
     // Leaving the Board keeps each card's place: the body's last height stays while it holds no reads.
     const [bodyHeight, setBodyHeight] = React.useState(0);

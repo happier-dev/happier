@@ -1087,7 +1087,6 @@ export async function deliverTelegramHostMessage(input: unknown, context: Telegr
   hosted?: Readonly<{ report?: TelegramNotificationAttachment }>,
 ): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
-  if (attachments?.some(attachment => !attachment.mime.startsWith('image/'))) return { kind: 'notReady', reason: 'unsupported' };
   if (request.newThread !== undefined && (request.endpoint.kind !== 'shared' || request.endpoint.audience !== 'shared')) {
     return { kind: 'notReady', reason: 'unsupported' };
   }

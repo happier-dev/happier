@@ -1,6 +1,7 @@
 import { access, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PUBLIC_PROFILE_FONT_COVERAGE } from './publicProfileFontCoverage.generated';
 
 export const PUBLIC_PROFILE_FONT_FILES = { regular: 'Inter-Regular.ttf', medium: 'Inter-Medium.ttf', semiBold: 'Inter-SemiBold.ttf',
     cjk: 'NotoSansCJKsc-Regular.otf', arabic: 'NotoSansArabic-Regular.ttf', emoji: 'NotoEmoji[wght].ttf' } as const;
@@ -8,6 +9,23 @@ export type PublicProfileFontFace = keyof typeof PUBLIC_PROFILE_FONT_FILES;
 
 export function publicProfileFontFaceForFilename(filename: string): PublicProfileFontFace | undefined {
     return (Object.keys(PUBLIC_PROFILE_FONT_FILES) as PublicProfileFontFace[]).find(face => PUBLIC_PROFILE_FONT_FILES[face] === filename);
+}
+
+const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
+
+/** Split text into the shipped faces that can draw it, so no renderer asks the computer for a font. */
+export function publicProfileFontRuns(text: string, primary: 'regular' | 'medium' | 'semiBold'): readonly Readonly<{ face: PublicProfileFontFace; text: string }>[] {
+    const order: readonly PublicProfileFontFace[] = [primary, 'cjk', 'arabic', 'emoji'];
+    const runs: { face: PublicProfileFontFace; text: string }[] = [];
+    for (const { segment } of graphemes.segment(text)) {
+        const points = [...segment].filter(char => !/\p{Default_Ignorable_Code_Point}/u.test(char)).map(char => char.codePointAt(0)!);
+        const selected = order.find(face => points.every(point => PUBLIC_PROFILE_FONT_COVERAGE[face]
+            .some(([first, last]) => point >= first && point <= last))) ?? primary;
+        const last = runs.at(-1);
+        if (last?.face === selected) last.text += segment;
+        else runs.push({ face: selected, text: segment });
+    }
+    return runs;
 }
 
 /** Source servers and bundled servers use the same shipped faces, never a system-font lookup. */

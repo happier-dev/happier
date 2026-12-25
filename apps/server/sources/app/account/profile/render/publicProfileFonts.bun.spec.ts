@@ -21,31 +21,46 @@ function resolveBunExecutable(): string | null {
 const bunExecutable = resolveBunExecutable();
 const runtimeIt = bunExecutable ? it : it.skip;
 
+async function runCompiledProbe(lines: readonly string[]): Promise<Record<string, unknown>> {
+    const tempDir = await mkdtemp(join(tmpdir(), "happier-public-profile-fonts-bun-"));
+    try {
+        const probePath = join(tempDir, "probe.ts");
+        await writeFile(probePath, lines.join("\n"), "utf8");
+        const executable = join(tempDir, process.platform === "win32" ? "probe.exe" : "probe");
+        await promisify(execFile)(bunExecutable!, ["build", "--compile", probePath, "--outfile", executable], { cwd: tempDir });
+        await stagePublicProfileAssets({ outDir: tempDir });
+        const { stdout } = await promisify(execFile)(executable, [], { cwd: tmpdir() });
+        return JSON.parse(stdout.trim().split(/\r?\n/u).at(-1) ?? "{}") as Record<string, unknown>;
+    } finally {
+        await rm(tempDir, { recursive: true, force: true });
+    }
+}
+
 describe("public profile fonts in a Bun-compiled server executable", () => {
     // A compiled executable's import.meta.url is Bun's virtual /$bunfs root, so module-relative
     // and source-tree font paths do not exist there. The payload stages the faces beside the
     // executable, through the same staging owner as the esbuild runtime.
     runtimeIt("reads every shipped face from the assets staged beside the executable", async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), "happier-public-profile-fonts-bun-"));
-        try {
-            const ownerPath = fileURLToPath(new URL("./publicProfileFonts.ts", import.meta.url));
-            const probePath = join(tempDir, "probe.ts");
-            await writeFile(probePath, [
-                `import { PUBLIC_PROFILE_FONT_FILES, readPublicProfileFont } from ${JSON.stringify(ownerPath)};`,
-                "const read: string[] = [];",
-                "for (const face of Object.keys(PUBLIC_PROFILE_FONT_FILES) as (keyof typeof PUBLIC_PROFILE_FONT_FILES)[]) {",
-                "  try { if ((await readPublicProfileFont(face)).bytes.length > 0) read.push(face); } catch {}",
-                "}",
-                "console.log(JSON.stringify({ read }));",
-            ].join("\n"), "utf8");
-            const executable = join(tempDir, process.platform === "win32" ? "probe.exe" : "probe");
-            await promisify(execFile)(bunExecutable!, ["build", "--compile", probePath, "--outfile", executable], { cwd: tempDir });
-            await stagePublicProfileAssets({ outDir: tempDir });
-            const { stdout } = await promisify(execFile)(executable, [], { cwd: tmpdir() });
-            const result = JSON.parse(stdout.trim().split(/\r?\n/u).at(-1) ?? "{}") as { read?: string[] };
-            expect(result.read?.length).toBe(Object.keys(PUBLIC_PROFILE_FONT_FILES).length);
-        } finally {
-            await rm(tempDir, { recursive: true, force: true });
-        }
+        const ownerPath = fileURLToPath(new URL("./publicProfileFonts.ts", import.meta.url));
+        const result = await runCompiledProbe([
+            `import { PUBLIC_PROFILE_FONT_FILES, readPublicProfileFont } from ${JSON.stringify(ownerPath)};`,
+            "const read: string[] = [];",
+            "for (const face of Object.keys(PUBLIC_PROFILE_FONT_FILES) as (keyof typeof PUBLIC_PROFILE_FONT_FILES)[]) {",
+            "  try { if ((await readPublicProfileFont(face)).bytes.length > 0) read.push(face); } catch {}",
+            "}",
+            "console.log(JSON.stringify({ read }));",
+        ]);
+        expect(result.read).toHaveLength(Object.keys(PUBLIC_PROFILE_FONT_FILES).length);
+    }, 120_000);
+
+    // pdfkit 0.21 reads data files beside its own modules, which a bundled Home does not have.
+    runtimeIt("draws a report PDF with the staged faces", async () => {
+        const rendererPath = fileURLToPath(new URL("../../../reports/reportPdfRenderer.ts", import.meta.url));
+        const result = await runCompiledProbe([
+            `import { renderReportPdf } from ${JSON.stringify(rendererPath)};`,
+            "const { bytes } = await renderReportPdf({ asOf: '2026-12-21T08:00:00.000Z', markup: '<h1>Отчёт 株式会社 上海</h1>' });",
+            "console.log(JSON.stringify({ head: new TextDecoder().decode(bytes.subarray(0, 5)) }));",
+        ]);
+        expect(result.head).toBe("%PDF-");
     }, 120_000);
 });

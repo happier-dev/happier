@@ -141,7 +141,8 @@ who gets it, the Machine that reads the Board, and which widgets to include.
 Widgets that would send text from your data, such as names, start unchecked and
 say so. Add a message to send with the digest, or leave it empty to say the
 digest is ready. Email gets the report with its charts; Slack, Discord and Telegram get the message
-and the chart picture. A webhook, ntfy, Teams, Mattermost, Gotify or Pushover gets
+and the chart picture. Check **Attach a PDF** to add the same report as a PDF file; email, Slack, Discord
+and Telegram receive it. A webhook, ntfy, Teams, Mattermost, Gotify or Pushover gets
 the message. A phone alert only says something arrived. **Send a test** sends one now. **Start sending** saves an ordinary
 Workflow you can open and edit later; opening the sheet again shows and changes
 that same digest. A widget added to the Board later isn't sent until you check
@@ -150,6 +151,13 @@ and still sends the others. For an end-to-end encrypted account, check **Let Hom
 render it**. You can't send a test or start sending until you do. The Machine shares that run's snapshot with Home for rendering, and
 the saved snapshot stays encrypted. When the Machine is offline, the scheduled
 digest can miss that period.
+
+To keep a report yourself, choose **Download PDF** from the Board's **⋯** menu, or from one widget's **⋯**
+menu for just that widget. The PDF holds what the Board shows: charts, tables over as many pages as they
+need, and text you can select. A widget that is out of date reads its data again first. While widgets are
+still loading, the menu names them; choose **Download PDF** again to go on without them. For an end-to-end
+encrypted account, Home reads the report once to draw it and doesn't keep it. The menu says so under
+**Download PDF**.
 
 ## Keep a board near your sessions
 

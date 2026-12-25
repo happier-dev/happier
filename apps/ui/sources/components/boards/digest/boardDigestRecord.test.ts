@@ -3,7 +3,7 @@ import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
 import { createWidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
 
-import { buildBoardDigestWrite, readBoardDigestWidgetReach, type BoardDigestValue } from './boardDigestRecord';
+import { buildBoardDigestTestInput, buildBoardDigestWrite, readBoardDigestWidgetReach, type BoardDigestValue } from './boardDigestRecord';
 
 const installed: WidgetInstanceV1 = { v: 1, id: 'view', bindings: {},
     definition: { kind: 'installed', surface: { pluginId: 'happier.analytics-views', localId: 'view' } } } as WidgetInstanceV1;
@@ -37,7 +37,7 @@ describe('what a Board digest would send from each widget', () => {
 
 describe('what keeps a Board digest from being sent', () => {
     const ready = { when: { kind: 'schedule', schedule: null, expression: '0 9 * * *', timezone: null }, channels: [], message: '',
-        project: { kind: 'machine', machineId: 'm1' }, widgets: ['w1'], discloseToHome: false } as unknown as BoardDigestValue;
+        project: { kind: 'machine', machineId: 'm1' }, widgets: ['w1'], attachPdf: false, discloseToHome: false } as unknown as BoardDigestValue;
 
     it('names the first thing a digest still needs, and asks an encrypted Account for its consent last', () => {
         const missing = (value: BoardDigestValue, encrypted = true) => {
@@ -52,5 +52,18 @@ describe('what keeps a Board digest from being sent', () => {
         expect(missing({ ...ready, discloseToHome: true })).toBeNull();
         // A plain Home already reads what it renders.
         expect(missing(ready, false)).toBeNull();
+    });
+
+    it('asks for the PDF only when the person chose it, in the schedule and in the test alike', () => {
+        const withPdf = { ...ready, attachPdf: true };
+        const inputOf = (value: BoardDigestValue) => {
+            const built = buildBoardDigestWrite('board', value, false);
+            if (!built.ready || built.write.target.kind !== 'inline') throw new Error('Expected a digest to write');
+            const step = built.write.target.definition.blocks[0];
+            return step?.kind === 'action' ? step.input : undefined;
+        };
+        expect(inputOf(withPdf)).toMatchObject({ attachPdf: { kind: 'literal', value: true } });
+        expect(inputOf(ready)).not.toHaveProperty('attachPdf');
+        expect(buildBoardDigestTestInput('board', { ...withPdf, project: { kind: 'machine', machineId: 'm1' } as never })).toMatchObject({ attachPdf: true });
     });
 });

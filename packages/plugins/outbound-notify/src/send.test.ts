@@ -30,10 +30,11 @@ describe('outbound notification provider contracts', () => {
       });
     expect(http).not.toHaveBeenCalled();
   });
-  it.each(Object.keys(senders) as (keyof typeof senders)[])('%s sends the text of a message whose picture belongs to its HTML', async provider => {
+  it.each(Object.keys(senders) as (keyof typeof senders)[])('%s sends the text of a message whose picture and PDF belong to its HTML', async provider => {
     const { http, context } = boundary();
     expect(await senders[provider]({ ...request, html: '<p>Revenue</p><img src="cid:chart.png">', attachments: [{ cid: 'chart.png',
-      filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] }, context)).toMatchObject({ status: 'accepted' });
+      filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) },
+      { filename: 'Revenue.pdf', mime: 'application/pdf', bytes: Uint8Array.from([1, 2, 3]) }] }, context)).toMatchObject({ status: 'accepted' });
     expect(http).toHaveBeenCalledOnce();
     expect(new TextDecoder().decode(http.mock.calls[0]![0].body)).toContain(request.body);
   });

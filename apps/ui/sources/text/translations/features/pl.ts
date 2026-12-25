@@ -5176,6 +5176,12 @@ const pl: BoardsTranslations = {
         testSentIncomplete: "Wysłano testowe podsumowanie, ale nie udało się odczytać wszystkich widżetów",
         testFailed: "Nie udało się wysłać testu",
         saveFailed: "Nie udało się zapisać podsumowania",
+        attachPdf: "Dołącz PDF",
+        downloadPdf: "Pobierz PDF",
+        pdfDisclosure: "Twoje konto jest zaszyfrowane. Aby utworzyć PDF, Home odczyta ten raport jeden raz i go nie zachowa.",
+        pdfFailed: "Nie udało się utworzyć pliku PDF. Spróbuj ponownie.",
+        pdfEmpty: "Nic z tego, co tu widać, nie może trafić do pliku PDF",
+        pdfWaiting: ({ widgets }) => `Oczekiwanie na: ${widgets}. Naciśnij ponownie, aby kontynuować bez tego.`,
     },
     settings: {
         title: 'Ustawienia tablicy',

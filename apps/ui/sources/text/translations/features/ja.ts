@@ -5111,6 +5111,12 @@ const ja: BoardsTranslations = {
         testSentIncomplete: "テストダイジェストを送信しましたが、一部のウィジェットを読み取れませんでした",
         testFailed: "テストを送信できませんでした",
         saveFailed: "ダイジェストを保存できませんでした",
+        attachPdf: "PDF を添付",
+        downloadPdf: "PDF をダウンロード",
+        pdfDisclosure: "アカウントは暗号化されています。PDF を作成するために Home がこのレポートを一度だけ読み取り、保存はしません。",
+        pdfFailed: "PDF を作成できませんでした。もう一度お試しください。",
+        pdfEmpty: "ここに表示されているもので PDF にできるものはありません",
+        pdfWaiting: ({ widgets }) => `${widgets} を待っています。もう一度押すと、それなしで続けます。`,
     },
     settings: {
         title: 'ボードの設定',

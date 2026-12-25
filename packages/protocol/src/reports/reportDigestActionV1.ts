@@ -21,6 +21,8 @@ export const ReportsBoardDigestInputV1Schema = lazyZodSchema(() => z.strictObjec
     widgetId: WidgetInstanceRefV1Schema.shape.instanceId,
     excludeFields: z.optional(z.array(PluginDeclarativeDataFieldV1Schema.shape.path)),
   }))),
+  /** Attaches the report as a PDF file too. */
+  attachPdf: z.optional(z.boolean()),
   /** An E2EE digest needs this consent before its frozen content crosses to Home for rendering. */
   discloseSnapshotToHomeForRender: z.optional(z.boolean()),
   /** Retained Workflow admission for the exact resource launch operands. */

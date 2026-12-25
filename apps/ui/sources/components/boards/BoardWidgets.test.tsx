@@ -230,7 +230,7 @@ describe('WorkBoard widgets', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('lends its capture slot to the mounted declarative body, so Send a digest reads what the card shows', async () => {
+    it('lends its capture slot to the mounted declarative body, so Send a digest and Download PDF read what the card shows', async () => {
         const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'signups', name: 'Weekly signups',
             sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
             inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
@@ -246,11 +246,17 @@ describe('WorkBoard widgets', () => {
             await b.store.refresh();
             const slot = createWidgetSnapshotCaptureSlot();
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
-            await renderScreen(<InjectedAuthProvider credentials={credentials}><UniversalSearchRuntimeProvider value={searchRuntime}>
-                <BoardWidgetCard boardId="b1" placement={placed} scope={signedIn} descriptor={null} size={placed.size}
+            const download = vi.fn(async () => {});
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><UniversalSearchRuntimeProvider value={searchRuntime}>
+                <BoardWidgetCard boardId="b1" placement={placed} scope={signedIn} descriptor={null} size={placed.size} onDownloadPdf={download}
                     index={0} count={1} dispatch={b.store.queue.dispatch} active snapshotSlot={slot} testID="board-widget:signups" />
             </UniversalSearchRuntimeProvider></InjectedAuthProvider>);
             await vi.waitFor(() => expect(slot.capture()?.document.root).toMatchObject({ kind: 'metric', value: { type: 'number' } }), { timeout: 10000 });
+            const menu = screen.tree.findAll(node =>
+                (node.props as { overflowTriggerTestID?: string }).overflowTriggerTestID === 'board-widget:signups.menu').at(-1)!;
+            const actions = (menu.props as { actions: ReadonlyArray<{ id: string; onPress: () => void }> }).actions;
+            await act(async () => { actions.find(action => action.id === 'downloadPdf')!.onPress(); });
+            expect(download).toHaveBeenCalledWith('signups');
         } finally { await standardCleanup(); await home.dispose(); }
     });
 

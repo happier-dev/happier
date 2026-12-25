@@ -5164,6 +5164,12 @@ const de: BoardsTranslations = {
         testSentIncomplete: "Test-Zusammenfassung gesendet, aber nicht alle Widgets konnten gelesen werden",
         testFailed: "Der Test konnte nicht gesendet werden",
         saveFailed: "Die Zusammenfassung konnte nicht gespeichert werden",
+        attachPdf: "Als PDF anhängen",
+        downloadPdf: "PDF herunterladen",
+        pdfDisclosure: "Dein Konto ist verschlüsselt. Um das PDF zu erstellen, liest dein Home diesen Bericht einmal und bewahrt ihn nicht auf.",
+        pdfFailed: "Das PDF konnte nicht erstellt werden. Versuche es noch einmal.",
+        pdfEmpty: "Nichts, was hier zu sehen ist, passt in ein PDF",
+        pdfWaiting: ({ widgets }) => `Wartet auf ${widgets}. Drücke noch einmal, um ohne fortzufahren.`,
     },
     settings: {
         title: 'Board-Einstellungen',

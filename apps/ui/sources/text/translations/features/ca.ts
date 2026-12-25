@@ -5152,6 +5152,12 @@ const ca: BoardsTranslations = {
         testSentIncomplete: "Resum de prova enviat, però no s’han pogut llegir tots els ginys",
         testFailed: "No s'ha pogut enviar la prova",
         saveFailed: "No s'ha pogut desar el resum",
+        attachPdf: "Adjunta un PDF",
+        downloadPdf: "Baixa el PDF",
+        pdfDisclosure: "El teu compte està xifrat. Per crear el PDF, el teu Home llegeix aquest informe una vegada i no el desa.",
+        pdfFailed: "No s'ha pogut crear el PDF. Torna-ho a provar.",
+        pdfEmpty: "Res del que es mostra aquí pot anar en un PDF",
+        pdfWaiting: ({ widgets }) => `S'està esperant ${widgets}. Torna a prémer per continuar sense.`,
     },
     settings: {
         title: 'Configuració del tauler',

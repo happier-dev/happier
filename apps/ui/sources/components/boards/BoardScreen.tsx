@@ -50,6 +50,7 @@ import { BoardCanvas, type BoardCanvasLayoutSnapshot, type BoardCanvasWidget, ty
 import { BoardWidgetCard } from './cards/BoardWidgetCard';
 import { readBoardDigestWidgetReach } from './digest/boardDigestRecord';
 import { showBoardDigestSheet } from './digest/BoardDigestSheet';
+import { useBoardReportPdf } from './digest/useBoardReportPdf';
 import { AddToBoardButton, AddToBoardPopover } from './header/AddToBoardPopover';
 import { BoardSettingsButton } from './header/BoardSettingsPopover';
 import { BoardWidgetFilters } from './header/BoardWidgetFilters';
@@ -69,6 +70,7 @@ import { BoardUndeterminedLine } from './BoardUndeterminedLine';
 import { BoardsInboxBoundary } from './BoardsInboxBoundary';
 import { BOARDS_ROUTE } from './boardsRoutes';
 import { BoardSaveFailureLine, describeBoardSaveFailure } from './BoardSaveFailureLine';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { PopoverScope } from '@/components/ui/popover';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
@@ -398,6 +400,21 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                 capture: captureSlots.get(placement.ref.instanceId) }),
         })) });
     };
+    const { download: saveReportPdf, waitingFor: pdfWaitingFor, giveUp: giveUpPdf } = useBoardReportPdf();
+    React.useEffect(() => { if (!settingsOpen) giveUpPdf(); }, [giveUpPdf, settingsOpen]);
+    // The press is the yes, so the entry itself says that an encrypted Account's Home reads the report. Unknown counts as encrypted.
+    const accountMode = useAccountEncryptionMode({ enabled: widgets.length > 0 });
+    const pdfNote = accountMode === 'plain' ? undefined : t('boards.digest.pdfDisclosure');
+    const downloadPdf = React.useCallback((instanceId?: string) => {
+        const chosen = widgets.flatMap((placement, index) => instanceId === undefined || placement.ref.instanceId === instanceId ? [{
+            ref: placement.ref,
+            title: resolveWidgetInstanceTitle(placement.instance, widgetDescriptors[index]),
+            capture: readBoardDigestWidgetReach({ instance: placement.instance, bodyKind: widgetCandidateBodyKind(widgetDescriptors[index]), capture: undefined }) === 'unsendable'
+                ? undefined : captureSlots.get(placement.ref.instanceId),
+        }] : []);
+        return saveReportPdf({ boardId: board.id, wait: instanceId === undefined, name: instanceId === undefined ? board.name : chosen[0]?.title ?? board.name, widgets: chosen,
+            revision: { headerVersion: boardArtifact?.headerVersion ?? 0, bodyVersion: boardArtifact?.bodyVersion ?? 0 } });
+    }, [board.id, board.name, boardArtifact?.bodyVersion, boardArtifact?.headerVersion, captureSlots, saveReportPdf, widgetDescriptors, widgets]);
     const arrivals = useBoardWidgetArrivals(board.id, ownAdds.current, dispatchIntent);
     const hasArrivals = arrivals.pending.length > 0;
     useCurrentUiContextLocalCommands(hasArrivals ? [{
@@ -418,12 +435,15 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             count={widgets.length}
             dispatch={dispatchIntent}
             grip={state.grip}
-            active={routeFocused && state.active}
+            // Send a digest and Download PDF, both in the Board's ⋯, read every widget: while it is open none waits to be scrolled to.
+            active={routeFocused && (state.active || settingsOpen)}
             fresh={arrivals.arrived.has(widget.placement.instance.id)}
             snapshotSlot={captureSlotFor(widget.placement.ref.instanceId)}
+            onDownloadPdf={downloadPdf}
+            pdfNote={pdfNote}
             testID={`board-widget:${widget.placement.instance.id}`}
         />
-    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, dispatchIntent, routeFocused, widgetDescriptors, widgetSurface, widgets]);
+    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, dispatchIntent, downloadPdf, routeFocused, widgetDescriptors, widgetSurface, widgets, pdfNote, settingsOpen]);
 
     const onRemoveItem = React.useCallback((ref: BoardItemRefV1) => {
         dispatch({
@@ -498,6 +518,9 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             onOpenChange={setSettingsOpen}
                             onAddByHand={() => setAddOpen(true)}
                             onScheduleDigest={boardContext ? sendDigest : undefined}
+                            onDownloadPdf={widgets.length > 0 ? downloadPdf : undefined}
+                            pdfNote={pdfNote}
+                            pdfWaitingFor={pdfWaitingFor}
                             onShare={canShare ? share : undefined}
                             onDeleted={canDelete ? () => router.replace(BOARDS_ROUTE as never) : undefined}
                         /> : null}
