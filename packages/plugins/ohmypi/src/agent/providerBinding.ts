@@ -16,24 +16,25 @@ export const OH_MY_PI_PROVIDER_BINDING_ADAPTER = {
   v: 1, adapterVersion: 1,
   prepare: () => ({ v: 1, materialization: 'configFile' }),
   materialize(input) {
-    if (input.credential.kind !== 'apiKey') throw new Error('Oh My Pi requires a credential for its selected Provider');
     const { protocol, normalizedUrl } = input.binding.endpoint;
     const anthropic = protocol === 'anthropic';
     // OMP sends a custom Anthropic endpoint only a bearer key unless x-api-key is configured.
-    const xApiKey = anthropic && readAnthropicNativeCredentialOptionV1(input.credential.transport.destination) === 'apiKey';
+    const xApiKey = anthropic && input.credential.kind === 'apiKey'
+      && readAnthropicNativeCredentialOptionV1(input.credential.transport.destination) === 'apiKey';
     const publicHeaders = Object.entries(input.binding.endpoint.publicHeaders);
     // Native string configuration treats an empty environment value as a missing reference.
     if (publicHeaders.some(([, value]) => value === '')) {
       throw new Error('Oh My Pi cannot preserve an empty public header value');
     }
     const model = input.binding.selection.model;
-    const credential = input.credential.value;
+    // OMP refuses a model without a key; an open endpoint ignores this one.
+    const credential = input.credential.kind === 'apiKey' ? input.credential.value : 'no-key';
     const headers = publicHeaders.map(([name, value], index) => ({
       name, value, reference: `HAPPIER_OH_MY_PI_PROVIDER_HEADER_${index}`,
     }));
     const headerEnvironment = Object.fromEntries(headers.map(header => [header.reference, header.value]));
     const config = {
-      api: anthropic ? 'anthropic-messages' : 'openai-responses',
+      api: anthropic ? 'anthropic-messages' : protocol === 'openai-chat' ? 'openai-completions' : 'openai-responses',
       // OMP's Anthropic client appends /v1/messages itself.
       baseUrl: anthropic ? projectAnthropicNativeBasePath(normalizedUrl).replace(/\/$/u, '') : normalizedUrl,
       headers: { ...Object.fromEntries(headers.map(header => [header.name, header.reference])), ...(xApiKey ? { 'x-api-key': SECRET_ENV_KEY } : {}) },

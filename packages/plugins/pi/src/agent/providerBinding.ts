@@ -27,20 +27,21 @@ export const PI_PROVIDER_BINDING_ADAPTER = {
   v: 1, adapterVersion: 1,
   prepare: () => ({ v: 1, materialization: 'configFile' }),
   materialize(input) {
-    if (input.credential.kind !== 'apiKey') throw new Error('Pi requires a credential for its selected Provider');
     const model = input.binding.selection.model;
     const { protocol, normalizedUrl } = input.binding.endpoint;
     const anthropic = protocol === 'anthropic';
     // Pi's Anthropic client appends /v1/messages itself and sends the key as x-api-key.
-    const anthropicBearer = anthropic && readAnthropicNativeCredentialOptionV1(input.credential.transport.destination) === 'authToken';
+    const anthropicBearer = anthropic && input.credential.kind === 'apiKey'
+      && readAnthropicNativeCredentialOptionV1(input.credential.transport.destination) === 'authToken';
     // Claude models that offer the effort "max" refuse the older thinking budget Pi sends by default.
     const adaptiveThinking = anthropic && readProviderReasoningEffortOption(model)?.options?.some(({ value }) => value === 'max') === true;
-    const credential = input.credential.value;
+    // Pi refuses a model without a key; an open endpoint ignores this one.
+    const credential = input.credential.kind === 'apiKey' ? input.credential.value : 'no-key';
     return {
       v: 1, kind: 'configFile', nativeHome: true,
       env: [...PI_PROVIDER_OWNED_ENV_KEYS, ...PI_DIRECT_AUTH_ENV_KEYS].map(name => ({ name, value: name === SECRET_ENV_KEY ? credential : null, source: 'provider' as const })),
       files: [{ relativePath: PI_PROVIDER_MODELS_FILE, utf8: JSON.stringify({ providers: { [PI_PROVIDER_ID]: {
-        api: anthropic ? 'anthropic-messages' : 'openai-responses',
+        api: anthropic ? 'anthropic-messages' : protocol === 'openai-chat' ? 'openai-completions' : 'openai-responses',
         baseUrl: anthropic ? projectAnthropicNativeBasePath(normalizedUrl).replace(/\/$/u, '') : normalizedUrl,
         apiKey: '${HAPPIER_PI_PROVIDER_API_KEY}',
         ...(anthropicBearer ? { authHeader: true } : {}),
@@ -52,7 +53,9 @@ export const PI_PROVIDER_BINDING_ADAPTER = {
           ...(model.capabilities?.reasoningControls === 'supported' ? { reasoning: true }
             : model.capabilities?.reasoningControls === 'unsupported' ? { reasoning: false } : {}),
           ...(model.contextWindowTokens === undefined ? {} : { contextWindow: model.contextWindowTokens }),
-          ...(adaptiveThinking ? { compat: { forceAdaptiveThinking: true } } : {}),
+          ...(adaptiveThinking ? { compat: { forceAdaptiveThinking: true } }
+            // Pi would send a reasoning model's instructions in OpenAI's "developer" role, which other servers refuse.
+            : protocol === 'openai-chat' ? { compat: { supportsDeveloperRole: false } } : {}),
         }],
       } } }) }],
     };

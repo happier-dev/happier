@@ -227,6 +227,27 @@ describe('provider binding host materialization', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('keeps what Oh My Pi learned about a model for the next Session', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'happier-omp-model-memory-'));
+    const compose = async (sessionId: string) => {
+      const composed = await composeProviderBindingMaterialization({
+        materialization: { v: 1, kind: 'configFile', nativeHome: true, env: [], files: [{ relativePath: 'provider.mjs', utf8: '' }] },
+        nativeHome: { descriptor: { providerId: 'ohMyPi', ...OH_MY_PI_STATE_SHARING }, sourceEnvironment: {}, homeDir: base },
+        materializationBaseDir: join(base, 'materialized'), sessionId });
+      if (composed.launchMaterialization.kind !== 'configFile') throw new Error('Expected native home');
+      return { memory: join(composed.launchMaterialization.rootPath, 'models.db'), cleanup: () => composed.cleanup?.() };
+    };
+    try {
+      const first = await compose('first');
+      // Oh My Pi asks an unknown model seven test questions and stores the result in this file.
+      await writeFile(first.memory, 'learned');
+      first.cleanup();
+      const second = await compose('second');
+      try { expect(await readFile(second.memory, 'utf8')).toBe('learned'); }
+      finally { second.cleanup(); }
+    } finally { await rm(base, { recursive: true, force: true }); }
+  });
+
   it('uses each concurrent Session native home and directory while preserving explicit source environments', async () => {
     const base = await mkdtemp(join(tmpdir(), 'happier-provider-session-scope-'));
     const envScope = createEnvKeyScope(['HOME', 'USERPROFILE', 'CODEX_HOME', 'CODEX_SQLITE_HOME']);

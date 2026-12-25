@@ -108,6 +108,43 @@ describe('Oh My Pi selected Provider binding', () => {
     } finally { await fixture.dispose(); }
   });
 
+  // Each entry lists the kinds in the order of the connection; the Agent's own order decides.
+  it.each([
+    { kinds: ['openai-chat'], key: true, chosen: 'openai-chat' },
+    { kinds: ['openai-responses', 'openai-chat'], key: false, chosen: 'openai-chat' },
+    { kinds: ['openai-chat', 'anthropic'], key: true, chosen: 'anthropic' },
+    { kinds: ['openai-chat', 'anthropic', 'openai-responses'], key: true, chosen: 'openai-responses' },
+  ] as const)('uses $chosen of a connection with $kinds (key: $key)', ({ kinds, key, chosen }) => {
+    const transport = { id: 'key', protocols: [...kinds], uses: ['runtime' as const], destination: { kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const } };
+    expect(resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey: 'agent:happier.agent.ohmypi/ohmypi',
+      endpoints: kinds.map(protocol => ({ id: protocol, protocol, baseUrl: 'https://gateway.example.test/v1',
+        capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'supported' } })),
+      credential: key ? { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [transport] } : undefined,
+      agent: AgentProviderRequirementsV1Schema.parse(PLUGIN_MANIFEST.contributes.agents[0]?.providerRequirements),
+      model: { id: 'selected', name: 'Selected model', capabilities: { toolRoundTrips: 'supported' } } }).result).toMatchObject({ status: 'experimental', selectedProtocol: chosen });
+  });
+
+  it.each([{ key: 'fake-downstream-only', sent: 'fake-downstream-only' }, { key: null, sent: 'no-key' }])('hands an OpenAI Chat connection to Oh My Pi (key: $key)', async ({ key, sent }) => {
+    const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const adapter = fixture.registration('agents', 'ohmypi')?.providerBinding;
+      if (!adapter) throw new Error('Expected selected Provider adapter');
+      const input = materializeInput(adapter, {});
+      const transport = { id: 'key', protocols: ['openai-chat'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } as const;
+      const materialized = await adapter.materialize({ ...input,
+        binding: { ...input.binding, runtimeCredentialTransport: key ? transport : null,
+          endpoint: { ...input.binding.endpoint, protocol: 'openai-chat', normalizedUrl: 'http://127.0.0.1:11434/v1' } },
+        credential: key ? { kind: 'apiKey', transport, value: key } : { kind: 'none' } });
+      if (materialized.kind !== 'configFile') throw new Error('Expected private extension');
+      const registration: unknown[][] = [];
+      const extension = await import(/* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(materialized.files[0]!.utf8).toString('base64')}`);
+      await extension.default({ registerProvider: (...args: unknown[]) => registration.push(args) });
+      expect(registration).toEqual([['happier-provider', expect.objectContaining({ api: 'openai-completions',
+        baseUrl: 'http://127.0.0.1:11434/v1', apiKey: 'HAPPIER_OH_MY_PI_PROVIDER_API_KEY', headers: {} })]]);
+      expect(materialized.env).toContainEqual({ name: 'HAPPIER_OH_MY_PI_PROVIDER_API_KEY', value: sent, source: 'provider' });
+    } finally { await fixture.dispose(); }
+  });
+
   it.each(['create', 'resume'] as const)('launches the selected model on the native %s ACP route', async (kind) => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const factory = fixture.registration('agents', 'ohmypi')?.factory;

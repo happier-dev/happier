@@ -9,7 +9,7 @@ export const ohMyPiConnectedServiceStateSharingDescriptor = Object.freeze({
     materializedRootOverlay: {
       // Preserve native YAML, extensions and skills without inheriting login or model selection.
       privateEntries: ['.env', 'models.yml', 'auth.json', 'agent.db', 'agent.db-wal', 'agent.db-shm',
-        'history.db', 'history.db-wal', 'history.db-shm', 'sessions'],
+        'history.db', 'history.db-wal', 'history.db-shm', 'models.db', 'models.db-wal', 'models.db-shm', 'sessions'],
     },
   },
   providerSupportStatus: 'supported',
@@ -22,7 +22,11 @@ export const ohMyPiConnectedServiceStateSharingDescriptor = Object.freeze({
   state: {
     supported: true,
     modes: ['isolated', 'shared'],
-    entries: [{ path: 'sessions', mode: 'linked', createIfMissing: 'directory' }],
+    entries: [
+      { path: 'sessions', mode: 'linked', createIfMissing: 'directory' },
+      // OMP asks each unknown model seven paid test questions once, and remembers the result here.
+      { path: 'models.db', mode: 'linked', createIfMissing: 'file' },
+    ],
     sharedStatePrivacyRiskAcknowledgementRequired: true,
     symlinkUnavailableDegradePolicy: 'block_continuity',
   },

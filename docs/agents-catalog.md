@@ -464,7 +464,11 @@ substitution syntax in catalog data is escaped or refused where it would expand
 an environment variable or file; only the adapter authors credential references.
 
 Pi and Oh My Pi accept credentialed OpenAI Responses and Anthropic Messages
-bindings in 0.3 development.
+bindings in 0.3 development, and OpenAI Chat with or without a key. A connection
+with several kinds uses them in that order. Both programs leave out a model
+without a key, so a connection without one gets a placeholder key. Oh My Pi asks
+each model it doesn't know seven test questions and keeps the result in
+`models.db`; every private home links the person's own copy, so they are asked once.
 Pi's MCP extension bounds flattened provider tool names to the published
 [OpenAI function-name limit of 64 characters](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),
 also observed on Muse Spark. Oversized names receive a readable prefix and a

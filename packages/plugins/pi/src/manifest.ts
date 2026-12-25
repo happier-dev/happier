@@ -114,11 +114,16 @@ export const PI_PLUGIN = definePlugin({
         })),
         providerRequirements: {
           supportsReasoningEffort: true,
-          acceptsProtocols: ['openai-responses', 'anthropic'],
+          acceptsProtocols: ['openai-responses', 'anthropic', 'openai-chat'],
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: {
-            supportsNoAuth: false,
-            apiKeyTransports: [OPENAI_RESPONSES_BEARER_TRANSPORT_V1, ...Object.values(ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1)],
+            supportsNoAuth: true,
+            noAuthProtocols: ['openai-chat'],
+            apiKeyTransports: [
+              OPENAI_RESPONSES_BEARER_TRANSPORT_V1,
+              ...Object.values(ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1),
+              { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
+            ],
           },
           authIsolation: {
             suppressConnectedServiceIds: PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.map(row => buildQualifiedPluginContributionKey(row.service)),
