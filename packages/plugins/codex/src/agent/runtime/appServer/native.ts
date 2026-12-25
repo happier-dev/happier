@@ -826,6 +826,9 @@ function createCodexNativeAppServerConversationRuntime(
           { failureCause: readCodexAppServerFailureCause(error), ...readBoundedRuntimeAuthDiagnosticDetails(error) },
         );
         publishAgentSessionInputCustody(request, { kind: 'unknown', diagnostic: failure }, emit);
+        // Codex itself ended during the send: the host must still learn it, or it waits for this turn forever.
+        const ended = queued.find(({ event }) => event.kind === 'runtime-ended' && event.cause === 'providerEnded');
+        if (ended) emit(ended.event, ended.emittedAtMs);
         return {
           status: 'unavailable',
           retryable: true,

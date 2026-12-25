@@ -1770,6 +1770,27 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     expect(events.filter((event) => event.kind === 'session-ended')).toHaveLength(1);
   });
 
+  it.each(['before', 'after'] as const)('reports that Codex ended %s the interrupted send failed, after the unknown input', async (order) => {
+    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(), 'session-1');
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    clientState.deferTurnStartForPrompt('exit while sending');
+    const sending = runtime.send({ inputIds: ['input-exit'], input: { text: 'exit while sending' },
+      delivery: { kind: 'newTurn', turnId: 'host-turn-exit' } });
+    await vi.waitFor(() => expect(clientState.requests.some(request => request.method === 'turn/start')).toBe(true));
+    const exit = () => clientState.emitExit({ exitCode: 17, signal: null, stdout: '', stderr: '' });
+    if (order === 'before') exit();
+    clientState.rejectDeferredTurnStart(new Error('Codex app-server connection closed'));
+    await expect(sending).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'codex_send_outcome_unknown' } });
+    if (order === 'after') exit();
+    expect(events.filter(event => event.kind !== 'provider-session-id')).toEqual([
+      expect.objectContaining({ kind: 'input-custody-unknown', inputIds: ['input-exit'] }),
+      expect.objectContaining({ kind: 'runtime-ended', cause: 'providerEnded', retryable: false,
+        diagnostic: expect.objectContaining({ code: 'codex_runtime_ended', message: 'codex_app_server_unexpected_exit' }) }),
+    ]);
+    await runtime.dispose();
+  });
+
   it('ends unresolved tool rows from the active and previous turns when the app-server exits', async () => {
     const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
