@@ -1177,9 +1177,11 @@ export function DesignMarkupBar(props: {
   pending?: boolean;
   failure?: string | null;
   waitingForApproval?: boolean;
+  /** A phone's selection bar stands under it. */
+  raised?: boolean;
 }) {
   return (
-    <div className="dce-flt dce-markbar" role="region" aria-label={say('plugins.design.ui.markup', 'Markup')}>
+    <div className={`dce-flt dce-markbar${props.raised ? ' raised' : ''}`} role="region" aria-label={say('plugins.design.ui.markup', 'Markup')}>
       <span className="cnt">
         <i />
         {sayCount(props.count, ['plugins.design.ui.1Mark', '1 mark'], ['plugins.design.ui.marks', '{count} marks'])}
@@ -1396,13 +1398,14 @@ input[type=range].dce-range::-moz-range-thumb{box-sizing:border-box;width:var(--
 .dce-markbar .cnt i{width:8px;height:8px;border-radius:4px;background:#FF3B30}
 .dce-markbar .dce-btn{height:36px;border-radius:18px}
 .dce-touch .dce-markbar{bottom:92px}
-/* Phone: the bar becomes a footer (lab draw:*): the note on its own line, Tell the agent full width, Clear quiet under it. */
+.dce-touch .dce-markbar.raised{bottom:148px}
+/* Phone: the bar becomes a footer: the note on its own line, then Clear beside Tell the agent, so the drawing keeps its room. */
 @media (max-width:520px){
 .dce-markbar{flex-wrap:wrap;width:calc(100% - 16px);height:auto;border-radius:16px;gap:8px;padding:10px}
-.dce-markbar .dce-prompt{flex:1 1 0;min-width:0}
-.dce-markbar .dce-btn.primary{order:1;flex:1 0 100%;height:44px;border-radius:12px;justify-content:center}
-.dce-markbar .dce-btn.ghost{order:2;flex:1 0 100%;height:32px;justify-content:center}
-.dce-markbar>[role]{order:3}
+.dce-markbar .dce-prompt{flex:1 1 calc(100% - 110px);min-width:0}
+.dce-markbar .dce-btn{height:44px;border-radius:12px;justify-content:center}
+.dce-markbar .dce-btn.primary{flex:1 1 0}
+.dce-markbar>[role]{flex:1 0 100%}
 .dce-penpill{top:64px}
 .dce-penpill .lbl,.dce-penpill .lbl+.dce-dv{display:none}
 }

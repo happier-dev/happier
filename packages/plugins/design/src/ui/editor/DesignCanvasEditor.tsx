@@ -36,7 +36,7 @@ import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/
 import { FloatingWindowResizeEdges, useFloatingWindowPointerGesture, usePublishCurrentUiContext, type FloatingWindowResizeEdge } from '@happier-dev/plugin-ui';
 import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 import type { DesignRepoSaveBasis } from '../../actions/designRepoContracts.js';
-import { designLayerLockHolder } from '../../artifacts/designWorkV1.js';
+import { designLayerLockFor, designLayerLockHolder } from '../../artifacts/designWorkV1.js';
 import type {
   DesignLayerEditV1,
   DesignLayerTreeV1,
@@ -562,6 +562,15 @@ function useStudioRailsFit(leftPx: (windowWidth: number) => number, rightPx: num
     subscribeWindowWidth,
     () => window.innerWidth >= leftPx(window.innerWidth) + rightPx + CANVAS_TOOLS_PX,
   );
+}
+
+/** The box around a mark, in the canvas units it was drawn in. */
+function strokeBounds({ points }: DesignMarkupStroke) {
+  const xs = points.map(([x]) => x);
+  const ys = points.map(([, y]) => y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
 export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
@@ -1661,6 +1670,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const sendMarkup = props.onSendMarkup;
   const markupBar = strokes.length ? (
     <DesignMarkupBar
+      raised={chrome === 'touch' && Boolean(selectedId) && live && tool !== 'draw'}
       count={strokes.length}
       note={markNote}
       pending={markupSending}
@@ -1837,7 +1847,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const pillActive = sheet === 'layers' ? 'layers' : sheet === 'inspector' && inspectorTab === 'tokens' ? 'tokens' : tool;
     const threadOpen = Boolean(threadPopover) && !sheet;
     const covered = Boolean(sheet || threadOpen || inserting);
-    const quickBar = selectedId && !strokes.length && live;
+    // While drawing, the marks' own bar stands in for the selection's; afterwards both are there.
+    const quickBar = selectedId && live && !(strokes.length && tool === 'draw');
+    const lastStroke = !covered && tool === 'draw' ? strokes.at(-1) : undefined;
     const canExport = Boolean(live && exportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
       || collaboration || props.checkout?.onOpenFile
@@ -1900,12 +1912,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           variantIndexOf={variantNumber}
           fit={sheet === 'viewports' ? 'strip' : 'phone'}
           // Top bar above; quick bar and pill below, or a sheet over the lower part of the screen.
-          insets={{ left: 0, right: 0, top: 150, bottom: 170 }}
+          insets={{ left: 0, right: 0, top: 150, bottom: !strokes.length ? 170 : quickBar ? 268 : 212 }}
+          reveal={lastStroke ? strokeBounds(lastStroke) : undefined}
           sheetCover={sheet === 'viewports' ? 0.56 : sheet || threadOpen || inserting ? 0.74 : 0}
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
         >
           {markupLayer}
-          {strokes.length && !sheet ? markupBar : null}
+          {covered ? null : markupBar}
           {sheet === 'history' ? <div ref={setHistoryPreviewHost} /> : null}
         </Canvas>
         {proposalChip}
@@ -2695,6 +2708,8 @@ type CanvasProps = {
   readOnlyFrameIds?: ReadonlySet<string>;
   /** Chrome floating over the canvas, in viewport pixels; frames fit and the selection pans clear of it. */
   insets: DesignCanvasInsets;
+  /** What the person just drew, in canvas units: kept clear of that chrome in place of the selection. */
+  reveal?: Readonly<{ x: number; y: number; width: number; height: number }>;
   /** The share of the canvas height a phone sheet covers (0 when none is open). */
   sheetCover?: number;
   /** How far an open popover reaches in from the right: frames fit clear of it, the canvas's own chrome stays put. */
@@ -2953,7 +2968,11 @@ function Canvas(props: CanvasProps) {
           geometry?.layerId === layerId ? geometry.width : box.width / zoom;
         const height =
           geometry?.layerId === layerId ? geometry.height : box.height / zoom;
-        em.textContent = `${Math.round(width)} × ${Math.round(height)}`;
+        const frame = latest.current.work.frames[current.placement.frameId];
+        const lock = frame && layerId ? designLayerLockFor(frame.layerTree, layerId) : undefined;
+        const size = `${Math.round(width)} × ${Math.round(height)}`;
+        // The card's own words for a part the person protected.
+        em.textContent = !lock ? size : `${size} · ${lock === 'full' ? say('plugins.design.ui.keptUnchanged', 'Kept unchanged') : say('plugins.design.ui.positionStyleLocked', 'Position & style locked')}`;
         paintResolved(width, height);
         const twin = [...renderers.current.values()].find(
           ({ placement }) =>
@@ -3387,8 +3406,8 @@ function Canvas(props: CanvasProps) {
   const revealSelection = () => {
     const viewport = viewportRef.current;
     const box = viewport?.getBoundingClientRect();
-    const design = selectionInDesign();
-    if (!box || box.width === 0 || !design || design.width === 0) return;
+    const design = props.reveal ?? selectionInDesign();
+    if (!box || box.width === 0 || !design || (!props.reveal && design.width === 0)) return;
     const camera = store.camera();
     const insets = clearInsets;
     const next = designClearCamera(
@@ -3447,13 +3466,14 @@ function Canvas(props: CanvasProps) {
   const covered = insetLeft + insetRight + insetTop + insetBottom > 0 || (props.sheetCover ?? 0) > 0;
   const insetsKey = `${insetLeft}|${insetRight}|${insetTop}|${insetBottom}`;
   const lastInsets = useRef(insetsKey);
+  const revealKey = JSON.stringify(props.reveal);
   useLayoutEffect(() => {
     const insetsChanged = lastInsets.current !== insetsKey;
     lastInsets.current = insetsKey;
     if (props.fit === 'strip') return;
     if (insetsChanged && props.fit !== 'phone' && untouched()) fit();
     else if (covered) revealSelection();
-  }, [insetsKey, props.sheetCover, props.selectionKey, feedbackFrame, feedbackLayer, feedbackPlacement]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [insetsKey, props.sheetCover, props.selectionKey, revealKey, feedbackFrame, feedbackLayer, feedbackPlacement]); // eslint-disable-line react-hooks/exhaustive-deps
   const resizeFit = useRef<(box: DOMRectReadOnly) => void>(() => undefined);
   resizeFit.current = ({ width, height }) => {
     const last = fitted.current;

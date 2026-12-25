@@ -775,6 +775,57 @@ describe('DesignCanvasEditor', () => {
     }
   });
 
+  it('Phone: brings a mark clear of the bar that sends it, and Done gives the selected part its actions back', async () => {
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    // Layout boundary: the canvas of a Board card on a 390 px phone.
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.classList.contains('dce-canvas') ? DOMRect.fromRect({ x: 0, y: 0, width: 322, height: 464 }) : rect.call(this);
+    };
+    const work = createPricingWork();
+    const editor = await mount({ work, chrome: 'touch', onAskAgent: vi.fn(async () => undefined), initialSelection: {
+      frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team'),
+    } });
+    try {
+      await act(async () => editor.button('Draw')!.click());
+      const svg = editor.container.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
+      Object.defineProperty(svg, 'setPointerCapture', { value: () => {}, configurable: true });
+      const before = editor.container.querySelector<HTMLElement>('.dce-world')!.style.transform;
+      await act(async () => {
+        for (const [type, x, y] of [['pointerdown', 100, 360], ['pointermove', 140, 390], ['pointerup', 140, 390]] as const) {
+          const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 });
+          Object.defineProperty(event, 'pointerId', { value: 7 }); svg.dispatchEvent(event);
+        }
+      });
+      const after = editor.container.querySelector<HTMLElement>('.dce-world')!.style.transform;
+      const y = (transform: string) => Number(transform.match(/translate3d\([^,]+,\s*(-?[\d.]+)px/)![1]);
+      // The mark ended at 390; the bar over the tools takes the lower 212.
+      expect(390 + y(after) - y(before)).toBeLessThanOrEqual(464 - 212);
+      expect(editor.button('Tell the agent')).toBeDefined();
+      await act(async () => editor.button('Done')!.click());
+      expect(editor.button('Tell the agent')).toBeDefined();
+      expect(editor.container.querySelector('.dce-tquick .ask')).not.toBeNull();
+      expect(editor.container.querySelector('.dce-markbar')!.classList.contains('raised')).toBe(true);
+    } finally {
+      await editor.unmount();
+      HTMLElement.prototype.getBoundingClientRect = rect;
+    }
+  });
+
+  it('Phone: a part kept unchanged says so where it is selected', async () => {
+    const work = createPricingWork();
+    const layerId = layerIdByName(work, 'pricing-page', 'Start a Team');
+    const drawn = async (lock?: 'full') => {
+      const layer = work.frames['pricing-page']!.layerTree.nodes[layerId]!;
+      if (lock && layer.kind === 'element') layer.attributes['data-design-lock'] = lock;
+      const editor = await mount({ work, chrome: 'touch', initialSelection: { frameId: 'pricing-page', layerId } });
+      const label = editor.container.querySelector('.dce-selbox em')?.textContent;
+      await editor.unmount();
+      return label;
+    };
+    expect(await drawn()).not.toContain('Kept unchanged');
+    expect(await drawn('full')).toContain('Kept unchanged');
+  });
+
   it('Phone: Escape closes a menu, then its sheet, and focus goes back to the button that opened the sheet', async () => {
     const work = createPricingWork();
     const editor = await mount({ work, chrome: 'touch', initialSelection: {
