@@ -102,7 +102,7 @@ export function parseNotificationTap(params: Readonly<{
         const session = route;
         const press = readPluginButtonPress(actionIdentifier, session.data.pluginNotification);
         if (actionIdentifier !== params.defaultActionIdentifier && !press) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
-        const home = resolveNotificationSavedHome(session.data);
+        const home = resolveNotificationSavedHome({ serverId: session.data.serverId, serverUrl: session.data.serverUrl ?? '' });
         if (!home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
         return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId: session.data.accountId,
             route: createActivitySurfaceSessionRoute(session.data.sessionId, home.id), defaultSessionId: session.data.sessionId,

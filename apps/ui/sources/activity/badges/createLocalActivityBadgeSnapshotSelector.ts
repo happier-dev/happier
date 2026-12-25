@@ -69,7 +69,7 @@ function joinSignatureParts(parts: readonly unknown[]): string {
     }).join('');
 }
 
-function hasNonEmptyArrayValue(record: Readonly<Record<string, readonly unknown[] | undefined>> | null | undefined): boolean {
+function hasNonEmptyArrayValue(record: Readonly<Record<string, readonly unknown[] | null | undefined>> | null | undefined): boolean {
     if (!record) return false;
     for (const key in record) {
         if (!Object.prototype.hasOwnProperty.call(record, key)) continue;

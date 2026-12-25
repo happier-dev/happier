@@ -687,7 +687,7 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
   const action = useMountedActionExecution(scope);
   const [name, setName] = React.useState('');
   const [instructions, setInstructions] = React.useState('');
-  const [owner, setOwner] = React.useState<ArtifactTeamOwner>(fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined);
+  const [owner, setOwner] = React.useState<ArtifactTeamOwner | undefined>(fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined);
   const collectionPath = fromTeam ? teamSharedKindPath(fromTeam, 'roles') : ROLES_COLLECTION_ROOT;
   const [saving, setSaving] = React.useState(false);
   React.useEffect(

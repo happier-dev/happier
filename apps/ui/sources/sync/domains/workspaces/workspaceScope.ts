@@ -36,7 +36,8 @@ export function normalizeWorkspaceRootPath(value: unknown, homeDir?: string): st
     return spelling === null ? null : normalizeWorkspaceRootPathV1(resolveAbsolutePath(spelling, homeDir));
 }
 
-export function normalizeWorkspaceScopeBase(input: WorkspaceScopeBase): WorkspaceScopeBase | null {
+/** A stored remote Workspace names no Machine of its own; without one there is no scope. */
+export function normalizeWorkspaceScopeBase(input: Omit<WorkspaceScopeBase, 'machineId'> & Readonly<{ machineId?: string }>): WorkspaceScopeBase | null {
     const serverId = resolveServerProfileScopeIdForIdentifier(normalizeId(input.serverId));
     const machineId = normalizeId(input.machineId);
     const rootPath = normalizeWorkspaceRootPath(input.rootPath);

@@ -19,6 +19,7 @@ import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountR
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
 import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceDisplayLabel } from '@/sync/domains/workspaces/workspaceLabel';
+import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -63,7 +64,7 @@ export function useReachProjects(serverId?: string | null) {
       const ref = group.items[0]!;
       const organization = organizationByProjectKey.get(group.projectKey.projectKey);
       return { projectKey: group.projectKey.projectKey,
-        name: organization?.value.label ?? resolveWorkspaceDisplayLabel({ scope: ref, workspaceRef: ref,
+        name: organization?.value.label ?? resolveWorkspaceDisplayLabel({ scope: workspaceScopeFromProject(ref, ref.rootPath), workspaceRef: ref,
           fallbackPathLabel: resolveWorkspacePathBasenameV1(ref.rootPath) ?? ref.rootPath }),
         machineCount: new Set(group.items.map(item => item.machineId)).size };
     });

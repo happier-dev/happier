@@ -411,7 +411,7 @@ export function useUsageAnalyticsView(
   ]);
   // A later remount sees the latest admitted envelope. Let it share the same
   // retained model through the incumbent response cache as mounted readers do.
-  if (view && slice.accounting && slice.accounting !== accounting) {
+  if (view && slice?.accounting && slice.accounting !== accounting) {
     usageBodyProjections(slice.accounting).set(key, view);
   }
   return view;

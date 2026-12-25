@@ -235,7 +235,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
             let sourceMessages: readonly Message[] = readStoredSessionMessages(state, sourceSessionId) ?? [];
             const currentFacts = buildSessionListRowFilterFacts(session, input.lifetime.scope.serverId, {
                 nowMs: Date.now(), viewerAccountId: input.lifetime.scope.accountId,
-                workspaceRefs, workspaceRefsServerId: state.profileScope.serverId, sessionProjectKeyResolver,
+                workspaceRefs, workspaceRefsServerId: state.profileScope?.serverId, sessionProjectKeyResolver,
                 tagIds: state.sessionOrganizationTagAssignmentsBySessionKey[organizationKey]?.tagIds,
                 section: folder === undefined ? undefined : folder.folderId === null ? null
                     : { serverId: input.lifetime.scope.serverId, sectionId: folder.folderId },

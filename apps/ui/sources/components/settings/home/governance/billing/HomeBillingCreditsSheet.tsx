@@ -75,7 +75,7 @@ function meterAmount(
  */
 function currentNumbers(
   quota: AccountPlanQuotaV1 | null,
-  locale: string,
+  locale: ReturnType<typeof getPreferredLanguage>,
 ): Readonly<Partial<Record<PrepaidCreditMeter, string>>> {
   const rows = [
     ...buildQuotaMonthRows(quota, locale),

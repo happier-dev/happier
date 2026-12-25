@@ -727,7 +727,8 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
     }: Readonly<{ item: ExternalSessionsIntegrationVirtualizedRow }>) => {
         if (item.kind === 'supplemental') return item.render();
         if (item.kind === 'integrations_offline') return <IntegrationsOfflineGroup />;
-        if (item.kind === 'sync_group' && props.syncGroup) {
+        if (item.kind === 'sync_group') {
+            if (!props.syncGroup) return null;
             // The account preference and each source's automatic adding are one section (providers-gaps r1 es-b).
             return (
                 <ItemGroup title={props.syncGroup.title} description={props.syncGroup.description}>

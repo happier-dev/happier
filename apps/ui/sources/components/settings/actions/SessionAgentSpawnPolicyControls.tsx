@@ -313,7 +313,7 @@ export const AgentStartRulesLink = React.memo(function AgentStartRulesLink(props
                 title={t('settingsActions.spawnPolicy.governed.row')}
                 subtitle={t(MACHINE_REACH_DESCRIPTION_KEYS[reach])}
                 showChevron
-                onPress={route ? () => router.push(route) : undefined}
+                onPress={typeof route === 'string' ? () => router.push(route) : undefined}
             />
         </ItemGroup>
     );

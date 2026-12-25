@@ -29,8 +29,8 @@ export function advanceWorkerCopyStatusRevisions(previous: CopyRows, next: CopyR
         const oldTarget = oldCopy && beforeRefs.get(oldCopy.targetWorkspaceRefId);
         const newTarget = newCopy && afterRefs.get(newCopy.targetWorkspaceRefId);
         if (before === after && oldTarget?.id === newTarget?.id && oldTarget?.machineId === newTarget?.machineId && oldTarget?.rootPath === newTarget?.rootPath) return;
-        if (oldCopy && oldTarget) affected.add(workerCopyStatusKey(oldCopy.sourceWorkspaceRefId, oldTarget.machineId));
-        if (newCopy && newTarget) affected.add(workerCopyStatusKey(newCopy.sourceWorkspaceRefId, newTarget.machineId));
+        if (oldCopy && oldTarget?.machineId) affected.add(workerCopyStatusKey(oldCopy.sourceWorkspaceRefId, oldTarget.machineId));
+        if (newCopy && newTarget?.machineId) affected.add(workerCopyStatusKey(newCopy.sourceWorkspaceRefId, newTarget.machineId));
     };
     beforeRelationships.forEach((relationship, id) => changed(relationship, afterRelationships.get(id)));
     afterRelationships.forEach((relationship, id) => { if (!beforeRelationships.has(id)) changed(undefined, relationship); });

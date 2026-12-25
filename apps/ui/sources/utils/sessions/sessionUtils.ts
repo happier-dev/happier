@@ -58,6 +58,7 @@ import { isSessionContentReadable, isSessionContentUnsettled, readSessionContent
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatSessionPath, readSessionPathName } from './formatPathRelativeToHome';
 import { useUnistyles } from 'react-native-unistyles';
+import type { SessionPersonalAttentionProjectionV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { withOthersMessageAttention } from '@/sync/domains/session/readState/sessionViewerAttention';
 export { formatPathRelativeToHome } from './formatPathRelativeToHome';
 
@@ -77,7 +78,8 @@ export type SessionAwarenessPresentationV1 = Readonly<{
 }>;
 
 type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts & UiSessionAwarenessContentFacts
-    & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting' | 'waitsForOwner' | 'unreachedAgentId'>;
+    & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting' | 'waitsForOwner' | 'unreachedAgentId'>
+    & Readonly<{ viewer?: Readonly<{ attention: Pick<SessionPersonalAttentionProjectionV1, 'primary'> }> }>;
 
 export function presentSessionGoalLabelV1(title: string): string {
     return t('session.workState.badge.goal', { title });

@@ -1,4 +1,4 @@
-import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readProjectSessionAuthoringOrigin } from '@/sync/domains/workspaces/readProjectSessionAuthoringOrigin';
@@ -8,7 +8,7 @@ type ProjectAuthoringSessionInput = Readonly<{ sessionId: string; checkoutKey: s
 export type ProjectAuthoringSessionInputs = Readonly<Record<string, ProjectAuthoringSessionInput>>;
 export const EMPTY_PROJECT_AUTHORING_SESSION_INPUTS: ProjectAuthoringSessionInputs = Object.freeze({});
 
-export function projectAuthoringCheckoutKey(workspace: WorkspaceAddressV1, accountId: string): string | null {
+export function projectAuthoringCheckoutKey(workspace: WorkspaceAddressV2, accountId: string): string | null {
     const scope = normalizeWorkspaceScopeBase(workspace);
     return scope ? JSON.stringify([accountId, workspace.workspaceId, scope.serverId, scope.machineId, scope.rootPath]) : null;
 }

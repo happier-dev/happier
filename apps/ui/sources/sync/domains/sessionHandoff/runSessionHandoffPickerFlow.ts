@@ -251,7 +251,7 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             return result;
         }
         showAdmittedProgress();
-        if (result.ok && !progressDismissed && isPickerOpen()) {
+        if (result.ok && 'result' in result && !progressDismissed && isPickerOpen()) {
             ensureProgress().showResult(result.result);
         }
         if (!result.ok && !progressDismissed && isPickerOpen()) {
