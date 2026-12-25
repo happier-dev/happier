@@ -69,7 +69,7 @@ it('merges daemon-applied native factory readiness with requester physical inven
   } });
 }, 120_000);
 
-it.each(['session', 'detached_run'] as const)('completes an owner Workflow %s through the installed coordinator and first conversation, with member no-effect refusals', async target => {
+it.each(['session', 'detached_run'] as const)('completes an owner Workflow %s through the installed coordinator and first conversation, and lets only people with a share start their own', async target => {
   const before = await f.home.readWorkflowSessionEffects();
   const context = { surface: 'rpc' as const, authority: 'present_user' as const, serverId: f.serverId,
     externalActionTarget: { kind: 'machine' as const, machineId: f.machineId,
@@ -124,17 +124,31 @@ it.each(['session', 'detached_run'] as const)('completes an owner Workflow %s th
       finalAssistantMessageSeq: assistant.at(-1)?.seq,
     });
   }
+  // On a computer `view` is the stored level of "Can use": both levels start their own work there, under their own Account.
+  const ownerEffects = () => f.home.readWorkflowSessionEffects().then(({ runs, ...rest }) => ({ ...rest,
+    runs: runs.filter(run => run.accountId === f.home.accountId) }));
+  const ownerBefore = await ownerEffects();
   for (const accessLevel of ['view', 'admin'] as const) {
     const member = await f.home.createMachineMember(accessLevel);
-    const result = await f.createActionExecutor(member).execute('workflow.run.start', request(randomUUID()), context);
-    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
-    const after = await f.home.readWorkflowSessionEffects();
-    expect(after.sessions).toEqual(effects.sessions);
-    expect(after.messages).toEqual(effects.messages);
-    expect(after.runs).toEqual(effects.runs);
-    expect(after.turns).toEqual(effects.turns);
-    expect(after.pending).toEqual(effects.pending);
+    const memberRunId = randomUUID();
+    const memberActions = f.createActionExecutor(member);
+    const memberStarted = await memberActions.execute('workflow.run.start', request(memberRunId), context);
+    expect(memberStarted, `${accessLevel}: ${JSON.stringify(memberStarted)}`)
+      .toMatchObject({ ok: true, result: { run: { id: memberRunId, ownerAccountId: member.accountId } } });
+    const memberSettled = await memberActions.execute('workflow.run.wait', { runId: memberRunId, timeoutSeconds: 60 }, context);
+    expect(memberSettled, `${accessLevel}: ${JSON.stringify(memberSettled)}`)
+      .toMatchObject({ ok: true, result: { observation: 'terminal', run: { id: memberRunId, state: 'succeeded' } } });
+    expect(await ownerEffects()).toEqual(ownerBefore);
   }
+  const stranger = await f.home.createForeignAccount();
+  const strangerRunId = randomUUID();
+  const refused = await f.createActionExecutor(stranger).execute('workflow.run.start', request(strangerRunId), context);
+  const missing = await f.createActionExecutor(stranger).execute('workflow.run.start', request(randomUUID()),
+    { ...context, externalActionTarget: { kind: 'machine', machineId: 'no-such-machine', project: { machineId: 'no-such-machine', directory: f.directory } } });
+  // The same answer as for a computer that doesn't exist, so nobody learns that it does.
+  expect(refused).toEqual(missing);
+  expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
+  expect((await f.home.readWorkflowSessionEffects()).runs.some(run => run.id === strangerRunId)).toBe(false);
   if (target === 'session') {
     // Observe only the HTTP boundary in the actual daemon process. The real
     // Action ingress, feature owner, capability publication and input path run.
