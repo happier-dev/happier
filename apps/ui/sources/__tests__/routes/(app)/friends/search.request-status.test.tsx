@@ -109,7 +109,7 @@ describe('SearchFriendsScreen', () => {
 
             expect(screen.findAllByType('KeyboardAwareScrollView' as any)).toHaveLength(1);
             expect(screen.findAllByType('KeyboardAvoidingView' as any)).toHaveLength(0);
-            const addFriendButton = screen.tree.findAllByType('TouchableOpacity')[0];
+            const addFriendButton = screen.tree.findAllByProps({ accessibilityRole: 'button', accessibilityLabel: 'friends.addFriend' })[0];
             expect(addFriendButton).toBeTruthy();
             await pressTestInstanceAsync(addFriendButton, 'friends.addFriend');
 

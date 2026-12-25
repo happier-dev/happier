@@ -30,25 +30,10 @@ export function UserSearchResult({
     const displayName = formatAccountDisplayName(user) ?? t('accountDisplay.unnamed');
     const avatarUrl = user.avatar?.url || user.avatar?.path;
     
-    // Determine button state based on relationship status
-    const getButtonContent = () => {
-        if (isProcessing) {
-            // Processing locks the button onto its disabled fill; the spinner takes that fill's ink, not a fixed white.
-            return <ActivitySpinner size="small" color={theme.colors.text.secondary} />;
-        }
-        
-        switch (user.status) {
-            case 'friend':
-                return <Text style={styles.buttonTextDisabled}>{t('friends.alreadyFriends')}</Text>;
-            case 'pending': // They asked first: adding them accepts.
-                return <Text style={styles.buttonText}>{t('friends.acceptRequest')}</Text>;
-            case 'requested':
-                return <Text style={styles.buttonTextDisabled}>{t('friends.requestSent')}</Text>;
-            default:
-                return <Text style={styles.buttonText}>{t('friends.addFriend')}</Text>;
-        }
-    };
-    
+    const label = user.status === 'friend' ? t('friends.alreadyFriends')
+        : user.status === 'pending' ? t('friends.acceptRequest') // They asked first: adding them accepts.
+        : user.status === 'requested' ? t('friends.requestSent')
+        : t('friends.addFriend');
     const isDisabled = isProcessing || user.status === 'friend' || user.status === 'requested';
 
     return (
@@ -76,8 +61,13 @@ export function UserSearchResult({
                     ]}
                     onPress={onAddFriend}
                     disabled={isDisabled}
+                    accessibilityRole="button"
+                    accessibilityLabel={label}
+                    accessibilityState={{ disabled: isDisabled, busy: isProcessing }}
                 >
-                    {getButtonContent()}
+                    {/* Processing locks the button onto its disabled fill; the spinner takes that fill's ink, not a fixed white. */}
+                    {isProcessing ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
+                        : <Text style={isDisabled ? styles.buttonTextDisabled : styles.buttonText}>{label}</Text>}
                 </TouchableOpacity>
             </View>
         </Pressable>
