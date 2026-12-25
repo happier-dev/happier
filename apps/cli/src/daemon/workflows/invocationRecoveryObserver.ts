@@ -454,13 +454,13 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
   }
 }
 
-/** Exact observation/stop adapter. It never sends, starts, or resolves a provider handle. */
 /** Adds an ended child Run's total. One that can't be read stays unknown and never holds up the result. */
 export async function withEndedWorkflowRunUsage(run: WorkflowRunSummaryV1, read: () => Promise<unknown>): Promise<WorkflowRunSummaryV1> {
   const total = WorkflowRunGetResultV1Schema.safeParse(await read().catch(() => null));
   return total.success && total.data.usage ? { ...run, usageSummary: total.data.usage } : run;
 }
 
+/** Exact observation/stop adapter. It never sends, starts, or resolves a provider handle. */
 export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
   credentials: StoredCredentials;
   machineId: string;
