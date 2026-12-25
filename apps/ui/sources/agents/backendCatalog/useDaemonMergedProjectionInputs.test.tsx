@@ -1009,7 +1009,7 @@ describe('useDaemonMergedProjectionInputs', () => {
         }
     });
 
-    it('does not issue a Home Browser action after its real credential lifetime retires and preserves an already-issued acknowledgement', async () => {
+    it('does not issue a Home Browser action after its Account leaves, and keeps an already-issued acknowledgement through a renewed sign-in', async () => {
         const serverIdentityId = 'srv_projection_browser_action_b';
         const homeB = await network.addHome('https://projection-browser-action-home-b.example.test', 'account-b', { serverIdentityId });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -1021,7 +1021,11 @@ describe('useDaemonMergedProjectionInputs', () => {
         // This case needs the real parser, device custody and mutation fanout, not the
         // network harness's shortcut credential getter. Storage uses the canonical OS boundary.
         vi.mocked(TokenStorage.getCredentialsForServerUrl).mockRestore();
-        const credentialsB = { token: createAccountTokenForTests('account-b', { currentAccount: true }) };
+        const { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } = await import('@/dev/testkit/fixtures/accountToken');
+        const signInB = { currentAccount: true, signInId: 'sign-in-b' } as const;
+        const credentialsB = { token: createAccountTokenForTests('account-b', signInB) };
+        const renewedCredentialsB = { token: createAccountTokenForTests('account-b',
+            { ...signInB, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }) };
         const credentialsC = { token: createAccountTokenForTests('account-c', { currentAccount: true }) };
         const serveHomeB = async (execute: Parameters<typeof servePluginActionRelay>[0]['execute']) => network.setHttpResponder(
             await servePluginActionRelay({ serverUrl: homeB.serverUrl, serverIdentityId, accountId: 'account-b', machineId: 'shared-machine', execute }));
@@ -1054,6 +1058,27 @@ describe('useDaemonMergedProjectionInputs', () => {
             // refusal cannot make an empty issuance record look like correct fencing.
             expect(await execute()).toEqual({ ok: true, result: { preview: 'opened' } });
             expect(dispatched).toEqual(['account-b']);
+            // The same Account stays: its renewed sign-in never costs a sent write its answer.
+            const renewalIssued = createDeferred<string | null>();
+            const renewalAcknowledgement = createDeferred<void>();
+            await serveHomeB(async (_input, { requestHeaders }) => {
+                renewalIssued.resolve(readRequestAccount(requestHeaders));
+                await renewalAcknowledgement.promise;
+                return { preview: 'opened' };
+            });
+            const renewalPending = execute();
+            try {
+                expect(await renewalIssued.promise).toBe('account-b');
+                await act(async () => {
+                    expect(await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id }, renewedCredentialsB)).toBe(true);
+                });
+            } finally {
+                renewalAcknowledgement.resolve(undefined);
+            }
+            expect(await renewalPending).toEqual({ ok: true, result: { preview: 'opened' } });
+            await vi.waitFor(() => expect(hook.getCurrent().binding?.isCurrent()).toBe(true));
+            lifetimeB = hook.getCurrent().binding!;
+            const outcomeUnknown = { ok: false, reason: 'plugin_ui_action_outcome_unknown' };
             const knownIssued = createDeferred<string | null>();
             const knownAcknowledgement = createDeferred<void>();
             await serveHomeB(async (_input, { requestHeaders }) => {
@@ -1071,10 +1096,10 @@ describe('useDaemonMergedProjectionInputs', () => {
             } finally {
                 knownAcknowledgement.resolve(undefined);
             }
-            expect(await knownPending).toEqual({ ok: true, result: { preview: 'opened' } });
+            // The Account that asked has left this device, so its open request is cut and nobody reads the answer.
+            expect(await knownPending).toMatchObject(outcomeUnknown);
             await vi.waitFor(() => expect(hook.getCurrent().binding?.scope.accountId).toBe('account-c'));
-            // The next invocation is an independent action from a newly admitted
-            // B source, not a retry of the physical effect whose ACK was consumed.
+            // The next invocation is an independent action from a newly admitted B source, not a retry.
             await act(async () => {
                 expect(await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id }, credentialsB)).toBe(true);
             });
@@ -1086,8 +1111,6 @@ describe('useDaemonMergedProjectionInputs', () => {
             const issued: Array<Readonly<{ accountId: string | null; sourceCurrent: boolean }>> = [];
             await serveHomeB(async (_input, { requestHeaders }) => {
                 issued.push({ accountId: readRequestAccount(requestHeaders), sourceCurrent: lifetimeB.isCurrent() });
-                // An already-issued known ACK stays authoritative even if credentials retire
-                // while that external reply is in flight. No server effect is cancelled here.
                 await mutationCompleted.promise;
                 return { preview: 'opened' };
             });
@@ -1106,7 +1129,7 @@ describe('useDaemonMergedProjectionInputs', () => {
             expect(issued.filter((request) => !request.sourceCurrent)).toEqual([]);
             if (issued.length > 0) {
                 expect(issued).toEqual([{ accountId: 'account-b', sourceCurrent: true }]);
-                expect(outcome).toEqual({ ok: true, result: { preview: 'opened' } });
+                expect(outcome).toMatchObject(outcomeUnknown);
             } else {
                 expect(outcome).toMatchObject({ ok: false });
             }
