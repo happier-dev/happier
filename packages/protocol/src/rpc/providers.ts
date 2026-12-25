@@ -657,9 +657,11 @@ export const DaemonProviderConnectionMutationRequestV1Schema = lazyZodSchema(() 
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderConnectionMutationBaseV1Schema, {
     action: z.literal('enableDetected'),
+    // Left out: a connection found again keeps its id, a new one gets its id where it is created.
+    connectionId: z.optional(ProviderConnectionIdSchema),
     candidateId: ProviderDiscoveryCandidateIdV1Schema,
-    displayName: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
-    savedSecretId: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
+    displayName: z._default(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))), null),
+    savedSecretId: z._default(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))), null),
   })),
   z.strictObject({
     action: z.literal('startLocal'),

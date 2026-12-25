@@ -96,7 +96,7 @@ export function createProviderConnectionService(deps: ProviderConnectionServiceD
     create: (input: Parameters<typeof authoring.create>[0]) =>
       normalizeMutationResult(input.connectionId, () => authoring.create(input)),
     enableDetected: (input: Parameters<typeof local.enableDetected>[0]) =>
-      normalizeMutationResult(input.connectionId, () => local.enableDetected(input)),
+      normalizeMutationResult(input.connectionId ?? '', () => local.enableDetected(input)),
     startLocal: (input: Parameters<typeof local.startLocal>[0]) =>
       normalizeMutationResult(input.connectionId ?? '', () => local.startLocal(input)),
     setEndpointOverride: (input: Parameters<typeof authoring.setEndpointOverride>[0]) =>

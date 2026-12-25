@@ -2213,6 +2213,29 @@ describe('provider connection service', () => {
     expect(h.updateProviderSettings).toHaveBeenCalledTimes(1);
   });
 
+  it('makes the id of a detected connection when none is given, and names it in the answer', async () => {
+    const h = harness({ dnsEvidence: new Map([['http://127.0.0.1:22434/v1', ['127.0.0.1']]]) });
+    h.providersByContributionKey.set(contributionKey, localContribution());
+    const normalizedEndpointUrl = 'http://127.0.0.1:22434/v1';
+    const candidateId = createProviderDiscoveryCandidateIdV1({
+      machineId: 'machine-a', contributionKey, endpointTemplateId: 'chat', normalizedEndpointUrl,
+    });
+    const found = { v: 1, machineId: 'machine-a', contributionKey, providerName: 'Local', endpointTemplateId: 'chat',
+      normalizedEndpointUrl, candidateId, evidence: { kind: 'attributed_listener' }, ownership: 'adopted' } as const;
+    h.discoveryCandidates.mockResolvedValue([{ ...found, connection: { status: 'enable_default' } }]);
+    const enable = () => h.service.enableDetected({ action: 'enableDetected', machineId: 'machine-a', candidateId,
+      displayName: null, savedSecretId: null });
+
+    const result = await enable();
+    expect(result).toMatchObject({ status: 'success', connectionId: expect.stringMatching(/^pc_/), authorized: true });
+    if (result.status !== 'success') throw new Error('expected a connection');
+    expect(readRetainedProviderSettingsFixture(h.getRaw()).settings.connections.map(({ id }) => id)).toEqual([result.connectionId]);
+
+    h.discoveryCandidates.mockResolvedValue([{ ...found, connection: { status: 'matched', connectionId: ProviderConnectionIdSchema.parse(result.connectionId) } }]);
+    await expect(enable()).resolves.toMatchObject({ status: 'success', connectionId: result.connectionId });
+    expect(readRetainedProviderSettingsFixture(h.getRaw()).settings.connections).toHaveLength(1);
+  });
+
   it('binds a current shared Saved Secret through the detected-listener authoring choke point', async () => {
     const h = harness({
       includeSecret: false,

@@ -112,7 +112,8 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
       roleModels: connectionInput('update').shape.roleModels });
   }),
   'providers.connections.create_custom': lazyZodSchema(() => accountInput(connectionInput('createCustom'))),
-  'providers.connections.enable_detected': connectionInput('enableDetected'),
+  'providers.connections.enable_detected': lazyZodSchema(() => z.extend(connectionInput('enableDetected'), {
+    action: z._default(z.literal('enableDetected'), 'enableDetected') })),
   'providers.connections.start_local': connectionInput('startLocal'),
   'providers.connections.update': lazyZodSchema(() => accountInput(connectionInput('update'))),
   'providers.connections.endpoint.set': lazyZodSchema(() => accountInput(connectionInput('setEndpointOverride'))),

@@ -21,3 +21,7 @@ export const ACTION_CLI_COMPILER_OWNED_FLAGS: readonly string[] = Object.freeze(
   ACTION_CLI_WHOLE_INPUT_FLAG,
 ]);
 
+/** A command in a Session's shell runs where that Session runs; every such command refuses another place in these words. */
+export function sessionPlacementRefusal(flag: string): string {
+  return `This command runs in a Session and uses that Session's Home, computer and Project. Run it again without ${flag}, or start a Session where it should run.`;
+}

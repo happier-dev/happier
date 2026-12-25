@@ -345,10 +345,27 @@ describe('Agent tools Session MCP authority', () => {
     try {
       await handleActionsCommand(['invoke', 'deployments.deploy', '--input-json', JSON.stringify(deploymentInput),
         flag, target, '--json'], { readCredentialsFn, getServerProfileFn });
-      expect(output.json(), output.chunks.join('')).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+      expect(output.json(), output.chunks.join('')).toMatchObject({ ok: false, error: { code: 'invalid_arguments', message: expect.stringContaining(`without ${flag}`) } });
       expect(boundary.calls).toEqual([]);
       expect(readCredentialsFn).not.toHaveBeenCalled();
       expect(getServerProfileFn).not.toHaveBeenCalled();
+    } finally { output.restore(); process.exitCode = previousExitCode; await boundary.close(); }
+  });
+
+  it.runIf(process.platform === 'linux').each([['--machine-id', 'other-computer'], ['--machine-id=other-computer']])(
+    'takes %s as the computer of an Action that names one', async (...typed) => {
+    const boundary = await openSessionMcpBoundary();
+    const readCredentialsFn = vi.fn(async (): Promise<never> => { throw new Error('Person credentials must not be read'); });
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await handleActionsCommand(['invoke', 'providers.connections.enable_detected', ...typed,
+        '--candidate-id', 'discovery-candidate:v1:found', '--json'], { readCredentialsFn });
+      expect(boundary.calls, output.chunks.join('')).toMatchObject([{ name: 'action_execute', arguments: {
+        actionId: 'providers.connections.enable_detected',
+        input: { action: 'enableDetected', machineId: 'other-computer', candidateId: 'discovery-candidate:v1:found' } } }]);
+      expect(readCredentialsFn).not.toHaveBeenCalled();
     } finally { output.restore(); process.exitCode = previousExitCode; await boundary.close(); }
   });
 
@@ -370,7 +387,7 @@ describe('Agent tools Session MCP authority', () => {
     try {
       await runCompiledActionCliCommand({ command,
         argv: [...command.path, '--input-json', JSON.stringify(input), flag, value, '--json'], deps: { readCredentialsFn } });
-      expect(output.json(), output.chunks.join('')).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+      expect(output.json(), output.chunks.join('')).toMatchObject({ ok: false, error: { code: 'invalid_arguments', message: expect.stringContaining(`without ${flag}`) } });
       expect(boundary.calls).toEqual([]);
       expect(readCredentialsFn).not.toHaveBeenCalled();
     } finally { output.restore(); process.exitCode = previousExitCode; await boundary.close(); }

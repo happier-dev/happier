@@ -38,6 +38,7 @@ import {
   requiresTopLevelStringField,
   stripCliOwnedFlags,
 } from '@/cli/actions/parseCommandInput';
+import { sessionPlacementRefusal } from '@/cli/actions/flags';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { assertCommandArguments, argvBeforeOptionTerminator, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -107,6 +108,12 @@ function hasInvokeOption(args: readonly string[], ...flags: readonly string[]): 
     if (flags.includes(token)) return true;
   }
   return false;
+}
+
+function renameOption(args: readonly string[], from: string, to: string): string[] {
+  const end = args.indexOf('--');
+  return args.map((token, index) => (end >= 0 && index >= end) || (token !== from && !token.startsWith(`${from}=`))
+    ? token : `${to}${token.slice(from.length)}`);
 }
 
 type InvokeCompiledFields =
@@ -388,6 +395,9 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     await renderInvokeDefinitionHelp(actionSpecToActionDefinitionV1(localInvocation.spec, { surface: 'cli' }), localInvocation.invokeFields);
     return;
   }
+  // Where a Session's command runs is settled, so a typed computer is the one the Action names, as in its own command.
+  const machineField = sessionMcp ? localInvocation?.invokeFields.fields.find(field => field.path === 'machineId') : undefined;
+  if (machineField) args = renameOption(args, ACTION_CLI_MACHINE_ID_FLAG, machineField.flag);
   let localInput = localInvocation
     ? resolveInvokeActionInput(args, localInvocation.invokeFields, { deferTransportServerId: !sessionMcp })
     : undefined;
@@ -412,10 +422,9 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   if ((isUpload || isDownload) && !readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG)) invalidInvokeArguments(`${ACTION_CLI_MACHINE_ID_FLAG} is required for filesystem transfer.`, supportsWait);
 
   const requestedServerId = readActionCliServerId(args, true);
-  if (sessionMcp && (requestedServerId !== null || readRawFlagValue(args, ACTION_CLI_SESSION_TARGET_FLAG) !== null || INVOKE_TRANSPORT_VALUE_FLAGS.some(flag =>
-    flag !== ACTION_CLI_REQUEST_ID_FLAG && readRawFlagValue(args, flag) !== null))) {
-    invalidInvokeArguments('Session MCP selects the Home and execution context. Supply resource targets in the Action input.');
-  }
+  const placementFlag = sessionMcp ? [ACTION_CLI_SESSION_TARGET_FLAG, ...INVOKE_TRANSPORT_VALUE_FLAGS].find(flag =>
+    flag !== ACTION_CLI_REQUEST_ID_FLAG && readRawFlagValue(args, flag) !== null) : undefined;
+  if (placementFlag) invalidInvokeArguments(sessionPlacementRefusal(placementFlag));
   if ((isUpload || isDownload) && requestedServerId === null) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, supportsWait);
   if (!sessionMcp && localInvocation?.requiresServerId && requestedServerId === null) {
     throw Object.assign(

@@ -179,6 +179,13 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
     { path: 'purpose', title: 'Declared gateway purpose', widget: 'text' },
     { path: 'machineId', title: 'Installed contribution Machine', widget: 'text' },
   ];
+  if (id === 'providers.connections.enable_detected') return [
+    { path: 'machineId', title: 'Computer', description: 'The computer that found the Provider.', widget: 'text', required: true },
+    { path: 'candidateId', title: 'Found Provider', description: 'Its candidateId in the discoveryCandidates of providers.connections.describe for that computer.',
+      widget: 'text', required: true },
+    { path: 'connectionId', title: 'Provider connection', description: 'Leave it out to get a new id. The answer names it.', widget: 'text' },
+    { path: 'displayName', title: 'Connection name', description: 'Only for a found Provider with the status requires_named_connection.', widget: 'text' },
+  ];
   const target = [
     { path: 'connectionId', title: 'Provider connection', widget: 'text' },
     { path: 'machineId', title: 'Computer', widget: 'text' },
@@ -200,7 +207,6 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
       { path: 'gatewayPlacement', title: 'Gateway runs on', widget: 'json' }, { path: 'roleModels', title: 'Additional models', widget: 'json' },
       { path: 'modelSettings', title: 'Model generation settings', widget: 'json' },
     ],
-    'providers.connections.enable_detected': [{ path: 'displayName', title: 'Connection name', widget: 'text' }],
     'providers.connections.endpoint.set': [
       { path: 'endpointTemplateId', title: 'Endpoint', widget: 'text' }, { path: 'baseUrl', title: 'Provider address', widget: 'json' },
       { path: 'scope', title: 'Scope', widget: 'text' },

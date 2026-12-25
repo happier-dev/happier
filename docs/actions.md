@@ -12264,10 +12264,11 @@ for a process holding a captured context. Without a Session context, CLI Actions
 retain the person's existing CLI behavior. The existing local transport supports
 Linux and macOS; this change adds no Windows transport.
 
-The Session bridge selects its Home and execution context. Generic Session
-invocations reject standalone CLI transport selectors such as `--server-id`,
-`--machine-id` and `--project-directory`; resource targets belong in the Action
-input. Local file-transfer flags and CI-step generation require a person CLI.
+The Session bridge selects its Home and execution context. Session invocations
+reject standalone CLI transport selectors such as `--server-id`,
+`--project-directory` and `--machine-id`, and say that the command runs where the
+Session runs. If the Action itself has a `machineId`, `--machine-id` fills it.
+Local file-transfer flags and CI-step generation require a person CLI.
 The broad runner daemon bearer is never projected into the shell environment.
 
 Approval profiles govern Happier Action admission, not arbitrary shell access.

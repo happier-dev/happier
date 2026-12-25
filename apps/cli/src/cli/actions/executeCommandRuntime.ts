@@ -70,6 +70,7 @@ import {
   hasFlagBeforeTerminator,
   readTransportMachineId,
 } from './executeCommand';
+import { sessionPlacementRefusal } from './flags';
 
 type Executor = Pick<
   ReturnType<typeof createCliActionExecutorFromCredentials>,
@@ -333,9 +334,11 @@ export async function runParsedActionCliCommand(params: Readonly<{
   let followUpUseSharedTransport = false;
   let resolvedOperationServerId: string | undefined;
   if (isSessionMcp) {
-    if (hasFlagBeforeTerminator(actionCliCommandInputArgv(command, params.argv), new Set(commandTransportValueFlags(command)))) {
+    const inputArgv = actionCliCommandInputArgv(command, params.argv);
+    const placementFlag = commandTransportValueFlags(command).find(flag => hasFlagBeforeTerminator(inputArgv, new Set([flag])));
+    if (placementFlag) {
       await reportFailure({ json, kind, failure: { errorCode: 'invalid_arguments',
-        errorMessage: 'Session MCP selects the Home and execution context. Supply resource targets in the Action input.' },
+        errorMessage: sessionPlacementRefusal(placementFlag) },
         extraFields: null, humanSuffix: null, unexpected: false, help: null });
       return;
     }

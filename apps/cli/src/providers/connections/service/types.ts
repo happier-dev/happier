@@ -64,7 +64,7 @@ export type ProviderConnectionCreateInput =
 export type ProviderDetectedEnableInput = Readonly<{
   action: 'enableDetected';
   machineId: string;
-  connectionId: string;
+  connectionId?: string;
   candidateId: string;
   displayName: string | null;
   savedSecretId: string | null;

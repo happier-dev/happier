@@ -10,6 +10,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readStoredCredentials } from '@/persistence';
+import { createProviderConnectionId } from '@/providers/connections/connectionId';
 import type { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
 import { resolveCliFeatureDecisionForServer } from '@/features/featureDecisionService';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -116,7 +117,7 @@ export async function resolveProviderCliDependencies(requestOptions: Readonly<{ 
       }
     },
     loadSnapshot,
-    allocateConnectionId: () => `pc_${randomUUID()}`,
+    allocateConnectionId: createProviderConnectionId,
     readJsonFile: async (path) => {
       const data = await readFile(path);
       if (data.byteLength > MAX_ADVANCED_JSON_BYTES) {

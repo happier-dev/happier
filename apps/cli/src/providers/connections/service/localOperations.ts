@@ -5,6 +5,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { QualifiedConnectedAccountPurposeBindingsV1, ProviderConnectionV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 import { createProviderManagedRuntimeBindingEqualityKeyV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 
+import { createProviderConnectionId } from '../connectionId';
 import { buildProviderDiscoveryEndpointOverrides } from '@/providers/discovery/bridge';
 import { resolveProviderContributionRegistryView } from '@/providers/registry';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -97,7 +98,7 @@ export function createProviderLocalOperations(context: ProviderConnectionService
         { connectionId: input.connectionId, machineId: input.machineId },
       ) };
     }
-    const allocatedConnectionId = matchedConnectionId ?? input.connectionId;
+    const allocatedConnectionId = matchedConnectionId ?? input.connectionId ?? createProviderConnectionId();
     const endpointOverrides = buildProviderDiscoveryEndpointOverrides({
       contribution: contribution.definition,
       endpointTemplateId: candidate.endpointTemplateId,
@@ -121,14 +122,14 @@ export function createProviderLocalOperations(context: ProviderConnectionService
           settings,
           source: { kind: 'contribution', contributionKey: resolved.contributionKey,
             definition: contribution.definition, displayName: input.displayName },
-          connectionId: input.connectionId,
+          connectionId: allocatedConnectionId,
           savedSecretId: null,
           endpointOverrides: { values: endpointOverrides, machineId: input.machineId },
           now: deps.now(),
         });
         if (requireCreate && !mutation.created) {
           throw createProviderErrorV1('provider_authorization_changed', {
-            connectionId: input.connectionId, machineId: input.machineId,
+            connectionId: allocatedConnectionId, machineId: input.machineId,
           });
         }
         settings = mutation.settings;

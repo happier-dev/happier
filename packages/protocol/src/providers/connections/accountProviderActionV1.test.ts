@@ -18,6 +18,7 @@ import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
 import { parseProviderSettingsV1Narrow } from '../settings/v1.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
 import { normalizeActionsSettingsV1 } from '../../actions/actionSettings.js';
+import { getActionSpec } from '../../actions/actionSpecs.js';
 import { createProviderActionExecuteV1 } from '../executeProviderActionV1.js';
 import { budgetInlineCompletionContext } from '../../models/descriptor.js';
 import { changesNothingAtProviderEndpointV1, prepareProviderEndpointPolicyReviewFromViewV1 } from './endpointPolicyReviewV1.js';
@@ -1090,6 +1091,17 @@ describe('shared Provider Account Action producer', () => {
     expect(await prepare(true)).toMatchObject({ preview: { summary: expect.stringContaining('Its saved key will be used there.') } });
     // A Provider that is gone by now has nothing to ask about.
     expect(await prepare(false, null, 'discovery-candidate:v1:gone')).toMatchObject({ ok: false, errorCode: 'provider_authorization_changed' });
+  });
+
+  it('needs only the computer and the found Provider to enable it, and says so', () => {
+    const id = 'providers.connections.enable_detected';
+    const spec = getActionSpec(id);
+    const needed = { machineId: 'machine', candidateId: 'discovery-candidate:v1:found' };
+    expect(spec.inputSchema.parse(needed)).toEqual({ action: 'enableDetected', ...needed, displayName: null, savedSecretId: null });
+    expect(spec.inputSchema.parse({ ...needed, connectionId: 'pc_mine' })).toMatchObject({ connectionId: 'pc_mine' });
+    const required = (spec.inputHints?.fields ?? []).filter(field => field.required).map(field => field.path);
+    expect(required.sort()).toEqual(Object.keys(needed).sort());
+    for (const field of required) expect(spec.inputSchema.safeParse({ ...needed, [field]: undefined }).success).toBe(false);
   });
 
   it('asks nothing when the address is already set, and still asks before it drops a set address', async () => {
