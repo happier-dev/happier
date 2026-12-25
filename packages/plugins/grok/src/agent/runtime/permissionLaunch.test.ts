@@ -23,13 +23,13 @@ async function launch(permission: AgentPermissionIntent, allowedTools?: readonly
 
 // Grok 0.2: the option before `agent` wins over `permission_mode` and `yolo` in the person's own config.
 it.each([
-  ['read-only', undefined, true],
-  ['plan', undefined, true],
-  ['default', ['Read'], true],
-  ['default', undefined, false],
-  ['safe-yolo', undefined, false],
-  ['yolo', undefined, false],
-] as const)('starts Grok under %s with the tool list %j over its own approval setting: %s', async (permission, tools, over) => {
+  ['read-only', undefined, 'default'],
+  ['plan', undefined, 'default'],
+  ['default', ['Read'], 'default'],
+  ['default', undefined, null],
+  ['safe-yolo', undefined, null],
+  ['yolo', undefined, 'bypassPermissions'],
+] as const)('starts Grok under %s with the tool list %j in its own permission mode %s', async (permission, tools, own) => {
   const { args = [] } = await launch(permission, tools);
-  expect(args).toEqual(['--no-auto-update', ...(over ? ['--permission-mode', 'default'] : []), 'agent', 'stdio']);
+  expect(args).toEqual(['--no-auto-update', ...(own ? ['--permission-mode', own] : []), 'agent', 'stdio']);
 });

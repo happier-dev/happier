@@ -22,12 +22,13 @@ function buildGrokSkillArgs(skills: AgentSessionSkillDelivery | undefined): stri
 }
 
 // Grok's own `permission_mode` or `yolo` answers for the person in Ask. A limit chosen for this Session or Run is
-// narrower, and only this option, before `agent`, wins over that setting.
+// narrower, and only this option, before `agent`, wins over that setting. YOLO is Grok's own answer too.
 function withGrokPermission(args: string[], configuration: AgentSessionOpenRequest['configuration']): string[] {
   const permission = configuration?.permissionIntent.value;
   const limited = permission === 'read-only' || permission === 'plan'
     || (configuration?.unlistedTools === 'deny' && Boolean(configuration.allowedTools?.length));
-  return limited ? args.toSpliced(args.indexOf('agent'), 0, '--permission-mode', 'default') : args;
+  const own = limited ? 'default' : permission === 'yolo' ? 'bypassPermissions' : null;
+  return own ? args.toSpliced(args.indexOf('agent'), 0, '--permission-mode', own) : args;
 }
 
 export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
