@@ -352,7 +352,7 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     'localServices.actions.restartManaged': { daemonIngressSurfaces: ['cli', 'ui'] },
     // The SOURCE admits, reviews and confirms the person's Move; the UI forwards its carried
     // review and the person's CLI enters the same SOURCE ingress.
-    'projects.service.relocate': { daemonIngressSurfaces: ['cli', 'ui'] },
+    'projects.service.relocate': { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_manage' },
   },
   confirmationFacts: {
     'localServices.publicPreview.revoke': { irreversible: true },
