@@ -342,6 +342,7 @@ it.each([
   { home: 'has a page on its features', path: '/v1/features', answer: page(401) },
   { home: 'is behind a page', answer: page(401) },
   { home: 'is behind a page (403)', answer: page(403) },
+  { home: 'is behind a page (200)', answer: page(200, '<html>We are back soon</html>') },
   { home: 'is behind a page (404)', answer: page(404, '404 page not found', 'text/plain') },
 ])('keeps the runner while its Home $home', { timeout: 60_000 }, async ({ path, answer }) => {
   const runner = await openRunner('guest');

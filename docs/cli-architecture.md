@@ -9659,7 +9659,8 @@ Only the Home's own answer about the sign-in counts as such a refusal: the socke
 401 or 403, or the readiness check's (`createLoopbackReadinessProbe`), whose body names the
 reason. An outage, a 5xx or a proxy's page only reconnects. The same holds for every other 4xx
 of the readiness check, on `/v1/features` too: without the Home's own JSON `error` it is a page
-of something in front of the Home, and the connection asks again at its usual pace. When a single request of a Session
+of something in front of the Home, and the connection asks again at its usual pace. So is a 200
+on `/v1/features` that isn't JSON; JSON this CLI can't read stays final. When a single request of a Session
 gets a 401 or 403, the readiness check decides (`initializeSessionClientConnection`).
 
 Not yet built: per-Session memory ceilings and stderr inside the host. Session MCP

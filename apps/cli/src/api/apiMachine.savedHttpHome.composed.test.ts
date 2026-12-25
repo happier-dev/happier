@@ -187,7 +187,7 @@ it('sends nothing to another Home that took the address, then reconnects when th
 }, 90_000);
 
 // Nothing is saved about this address, as for an https Home: no hold names the Home that should answer.
-it.each(['forbidden-page', 'not-found'] as const)('goes on after a proxy answered with a page for a while (%s)', async device => {
+it.each(['forbidden-page', 'not-found', 'html'] as const)('goes on after a proxy answered with a page for a while (%s)', async device => {
   await withTempDir('happier-proxy-page-', async homeDir => {
     const token = madeUpToken();
     const first = await listen(0, { identity: RIGHT, accepts: token }, [token]);

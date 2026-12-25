@@ -521,7 +521,7 @@ preserves `HOME_FEATURES_UNREADABLE` and `HOME_FEATURES_ENDPOINT_MISSING` throug
 the connection supervisor's existing non-retryable failure metadata. The public
 identity probe settles that refusal before authenticated readiness, rather than
 retrying it as a network outage. A missing endpoint counts only with the Home's own JSON
-`error`; a proxy's 404 page is retried like an outage. Use a compatible CLI/controller, or repair the Home endpoint,
+`error`, an unreadable one only as JSON; a proxy's page is retried like an outage. Use a compatible CLI/controller, or repair the Home endpoint,
 then retry. Development package version strings alone do not identify the
 loaded source payload.
 

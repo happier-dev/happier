@@ -1,9 +1,9 @@
 import { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
-import { decodeServerFeaturesResponseBody } from './serverFeaturesParse';
+import { decodeBoundedJsonResponseBody } from './serverFeaturesParse';
 
-describe('decodeServerFeaturesResponseBody', () => {
+describe('decodeBoundedJsonResponseBody', () => {
   it('cancels an over-budget byte stream before JSON parsing or reading a later chunk', async () => {
     let chunksRead = 0;
     const destroy = vi.fn();
@@ -20,7 +20,7 @@ describe('decodeServerFeaturesResponseBody', () => {
     };
     const parse = vi.spyOn(JSON, 'parse');
 
-    await expect(decodeServerFeaturesResponseBody(source)).resolves.toBeNull();
+    await expect(decodeBoundedJsonResponseBody(source, undefined, FEATURES_RESPONSE_MAX_UTF8_BYTES_V1)).resolves.toBeNull();
 
     expect(chunksRead).toBe(2);
     expect(destroy).toHaveBeenCalledOnce();

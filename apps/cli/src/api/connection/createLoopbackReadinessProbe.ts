@@ -104,7 +104,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
       params.signal?.throwIfAborted();
 
       if (snapshot.status === 'unsupported') {
-        if (snapshot.reason === 'endpoint_missing' && !snapshot.homeRefused) return answeredByAnother('identity', 'a missing page');
+        if (!snapshot.homeRefused) return answeredByAnother('identity', snapshot.reason === 'invalid_payload' ? 'a page' : 'a missing page');
         readTerminalAuthHomeIdentity(snapshot);
       }
 

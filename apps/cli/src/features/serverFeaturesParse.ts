@@ -1,4 +1,3 @@
-import { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol/features/payload/responseLimits';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { FeaturesResponse as ServerFeatures } from '@happier-dev/protocol';
 
@@ -56,18 +55,6 @@ function responseBodyReader(body: unknown): ServerFeaturesBodyReader | null {
  * streams. Bytes are charged before UTF-8 decoding, JSON parsing, or schema
  * interpretation, and a declared length is never trusted as the only bound.
  */
-export async function decodeServerFeaturesResponseBody(
-  body: unknown,
-  declaredContentLength?: unknown,
-): Promise<ServerFeatures | null> {
-  const raw = await decodeBoundedJsonResponseBody(
-    body,
-    declaredContentLength,
-    FEATURES_RESPONSE_MAX_UTF8_BYTES_V1,
-  );
-  return raw === null ? null : parseServerFeatures(raw);
-}
-
 export async function decodeBoundedJsonResponseBody(
   body: unknown,
   declaredContentLength: unknown,

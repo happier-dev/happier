@@ -159,7 +159,7 @@ describe('daemon Home startup verification', () => {
   });
 
   it.each([
-    [200, 'HOME_FEATURES_UNREADABLE', 'unreadable-home-features'],
+    [200, 'HOME_FEATURES_UNREADABLE', '{"features":"unreadable"}'],
     [404, 'HOME_FEATURES_ENDPOINT_MISSING', '{"error":"Not found"}'],
   ] as const)('settles unsupported HTTP %s Home verification without authentication, publication or automatic retries', async (status, code, body) => {
     vi.useFakeTimers();
@@ -188,7 +188,7 @@ describe('daemon Home startup verification', () => {
   it('retains an unreadable Iroh Home refusal without falling back to HTTPS', async () => {
     vi.useFakeTimers();
     const fetchBoundary = vi.fn<typeof fetch>(async url => String(url).startsWith('https://ingress.example.test/')
-      ? new Response('', { status: 503 }) : new Response('unreadable-home-features'));
+      ? new Response('', { status: 503 }) : new Response('{"features":"unreadable"}'));
     vi.stubGlobal('fetch', fetchBoundary);
     const runtime = await createDaemonMachineIrohRuntime({ happyHomeDir: '/unused-native-fixture',
       identity: 'ephemeral', relayConfig: { relayPolicy: 'disabled', relayUrls: [] }, native: {

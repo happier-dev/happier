@@ -27,7 +27,7 @@ describe('createLoopbackReadinessProbe', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each([400, 401, 403, 404, 405])('takes a gateway page with %s for an outage, sends no sign-in and claims no missing certificate', async status => {
+  it.each([200, 400, 401, 403, 404, 405])('takes a gateway page with %s for an outage, sends no sign-in and claims no missing certificate', async status => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('Request refused by gateway', { status })));
     const readiness = await createLoopbackReadinessProbe({
       serverUrl: 'https://gateway.example.test/home',
@@ -251,7 +251,7 @@ describe('createLoopbackReadinessProbe', () => {
   });
 
   it.each([
-    [200, 'HOME_FEATURES_UNREADABLE', 'private-response-content'],
+    [200, 'HOME_FEATURES_UNREADABLE', JSON.stringify({ features: 'private-response-content' })],
     [404, 'HOME_FEATURES_ENDPOINT_MISSING', JSON.stringify({ error: 'Not found', path: 'private-response-content' })],
   ] as const)('retains HTTP %s unsupported Home features as a non-retryable refusal before authentication', async (status, code, privateResponseBody) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(privateResponseBody, { status })));

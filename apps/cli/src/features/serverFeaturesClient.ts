@@ -9,7 +9,7 @@ import { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol/featu
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
-import { decodeBoundedJsonResponseBody, decodeServerFeaturesResponseBody } from './serverFeaturesParse';
+import { decodeBoundedJsonResponseBody, parseServerFeatures } from './serverFeaturesParse';
 import { isHomeRefusalBody } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
@@ -32,7 +32,7 @@ export type CliServerFeaturesSnapshot =
       reason: 'network' | 'timeout' | 'response_status';
       httpStatus?: number;
       presentUserApprovalRequired?: true;
-      /** The Home itself refused, and not something in front of it. Only with `readHomeRefusal`. */
+      /** The Home itself answered so, and not something in front of it. Only with `readHomeRefusal`. */
       homeRefused?: true;
       transportCategory?: 'tls_error';
       /** When the server said how long it will be unavailable (Retry-After on a non-OK response). */
@@ -218,12 +218,10 @@ async function requestServerFeaturesSnapshot(
           };
       }
 
-      const parsed = await decodeServerFeaturesResponseBody(
-        response.body,
-        response.headers.get('content-length'),
-      );
+      const body = await decodeBoundedJsonResponseBody(response.body, response.headers.get('content-length'), FEATURES_RESPONSE_MAX_UTF8_BYTES_V1);
+      const parsed = body === null ? null : parseServerFeatures(body);
       signal.throwIfAborted();
-      if (!parsed) return { status: 'unsupported', reason: 'invalid_payload' };
+      if (!parsed) return { status: 'unsupported', reason: 'invalid_payload', ...(params.readHomeRefusal && body !== null ? { homeRefused: true as const } : {}) };
 
       const ready: Extract<CliServerFeaturesSnapshot, { status: 'ready' }> = { status: 'ready', features: parsed, provenance, observedServerUrl };
       if (conditionalPublic && projection === 'public') {
