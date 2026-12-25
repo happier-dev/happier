@@ -10397,7 +10397,7 @@ localTailscale: {
         agent_cli_update_required: 'このセッションにはエージェントの CLI が古すぎます。CLI を更新して、もう一度お試しください。',
         AGENT_RESUME_PROVIDER_STATE_MISSING: "再開に必要なエージェントのネイティブ状態が見つかりません。続けるには新しいセッションを開始してください。",
         agent_resume_session_in_use: "このネイティブセッションは別のプロセスで開いています。そのプロセスで閉じてから、ここで再開してください。",
-        cloud_permission_policy_unsupported: "このクラウドエージェントは、このセッションの権限モードでは動作できません。自分のコンピューターでデフォルトモードの新しいセッションを開始するか、YOLOを選んでください。",
+        cloud_permission_policy_unsupported: "このクラウドエージェントは、このメッセージに選ばれた権限を守れません。別の権限を選び、メッセージを編集して送り直すか、自分のコンピューターで新しいセッションを開始してください。",
         agent_tool_list_unsupported: "この設定では、このエージェントは使えるツールをリストの範囲に限定できません。別の権限モードか別のエージェントを選ぶか、リストなしで開始してください。",
         acp_permission_intent_unsupported: "このエージェントは、この権限モードでは動作できません。別のモードか別のエージェントを選んでください。",
         codex_cloud_github_origin_required: "Codex Cloud を使うには、選択したチェックアウトの origin が GitHub.com を指している必要があります。GitHub のチェックアウトを選ぶか、保存済みの環境 ID を入力してください。",

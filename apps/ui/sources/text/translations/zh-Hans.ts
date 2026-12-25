@@ -9777,7 +9777,7 @@ export const zhHans: TranslationStructure = {
         agent_cli_update_required: '此会话需要更新版本的智能体 CLI。请更新智能体 CLI 后重试。',
         AGENT_RESUME_PROVIDER_STATE_MISSING: "缺少恢复所需的智能体原生状态。请开始新的会话以继续。",
         agent_resume_session_in_use: "此原生会话已在另一个进程中打开。请先在那里关闭，然后回到这里继续。",
-        cloud_permission_policy_unsupported: "此云端 Agent 无法在此会话的权限模式下工作。请在你自己的电脑上以默认模式开始新会话，或选择 YOLO。",
+        cloud_permission_policy_unsupported: "此云端 Agent 无法遵守为此消息选择的权限。请选择其他权限并编辑消息以重新发送，或在你自己的电脑上开始新会话。",
         agent_tool_list_unsupported: "在当前设置下，此 Agent 无法只使用列表中的工具。请选择其他权限模式或其他 Agent，或不带列表开始。",
         acp_permission_intent_unsupported: "此 Agent 无法在此权限模式下工作。请选择其他模式或其他 Agent。",
         codex_cloud_github_origin_required: "Codex Cloud 要求所选工作副本的 origin 指向 GitHub.com。请选择 GitHub 工作副本，或输入已保存的环境 ID。",

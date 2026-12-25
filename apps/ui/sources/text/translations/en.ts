@@ -10760,7 +10760,7 @@ const enSession = {
       agent_cli_update_required: 'The agent’s CLI is too old for this Session. Update the agent’s CLI and try again.',
       AGENT_RESUME_PROVIDER_STATE_MISSING: 'The native agent state needed to resume is missing. Start a new Session to continue.',
       agent_resume_session_in_use: 'This native Session is open in another process. Close it there, then resume here.',
-      cloud_permission_policy_unsupported: "This cloud Agent can’t work in this session’s permission mode. Start a new session in Default mode on your own computer, or choose YOLO.",
+      cloud_permission_policy_unsupported: "This cloud Agent can’t follow the permission chosen for this message. Choose another permission and edit the message to send it again, or start a new session on your own computer.",
       agent_tool_list_unsupported: "This Agent can’t keep to a tool list with these settings. Choose another permission mode or another Agent, or start without the list.",
       acp_permission_intent_unsupported: "This Agent can’t work in this permission mode. Choose another mode or another Agent.",
       codex_cloud_github_origin_required: "Codex Cloud needs a GitHub.com origin on the selected checkout. Choose a GitHub checkout or enter a saved environment ID.",
