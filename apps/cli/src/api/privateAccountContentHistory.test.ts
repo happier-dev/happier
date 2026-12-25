@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import fastify, { type FastifyRequest } from 'fastify';
+import fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -30,7 +30,7 @@ const homeId = 'srv_12345678901234567890123456789012';
 const accountId = 'private-content-owner';
 const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'private-history-test' })).toString('base64url')}.sig`;
 
-async function privateContentHome(app: ReturnType<typeof fastify>) {
+async function privateContentHome(app: FastifyInstance) {
   const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
   const state = { replaced: false, historyReads: 0 };
   const currentness = () => state.replaced ? account.currentness : account.originalCurrentness;

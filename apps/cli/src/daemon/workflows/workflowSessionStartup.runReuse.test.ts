@@ -308,7 +308,7 @@ function installHomeAndMachineBoundaries(credentials: persistence.StoredCredenti
 }
 
 function countAuthenticatedFeaturesCalls(spy: ReturnType<typeof vi.spyOn>): number {
-  return spy.mock.calls.filter(call => Boolean((call[0] as { token?: string } | undefined)?.token)).length;
+  return spy.mock.calls.filter((call: readonly unknown[]) => Boolean((call[0] as { token?: string } | undefined)?.token)).length;
 }
 
 describe('a Run step started with an API token', () => {

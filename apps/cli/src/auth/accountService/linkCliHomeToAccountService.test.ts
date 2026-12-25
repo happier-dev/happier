@@ -1,7 +1,7 @@
 import type { CliAccountServiceRestrictedCredential } from './cliAccountServiceSession';
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import tweetnacl from 'tweetnacl';
 
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -92,7 +92,7 @@ vi.mock('./cliAccountServiceSession', () => ({
 }));
 
 describe('linkCliHomeToAccountService production adapter', () => {
-  let census: ReturnType<typeof fastify>;
+  let census: FastifyInstance;
   let restoreCensus: () => void;
   beforeEach(() => {
     census = fastify();

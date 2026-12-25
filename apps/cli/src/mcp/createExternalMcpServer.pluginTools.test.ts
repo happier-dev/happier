@@ -4,7 +4,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { ACTION_IDS } from '@happier-dev/protocol/actions/actionIds';
 import { PUBLIC_ACTION_INPUT_SCHEMAS, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { writeStoredCredentialsForServerId } from '@/persistence';
@@ -30,7 +30,7 @@ describe('createExternalMcpServer plugin tools', () => {
     encryption: null, credentialProvenance: 'stored_session' as const,
   };
   let homeDir: string;
-  let app: ReturnType<typeof fastify>;
+  let app: FastifyInstance;
   let declaredActionInputSchema: ProjectedPluginToolCatalogEntry['inputSchema'];
   let admittedInputs: unknown[];
   beforeEach(async () => {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
 import tweetnacl from 'tweetnacl';
 
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -21,7 +21,7 @@ const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
 const accountRecipientCensusPath = '/v1/account/private-labels/recipient-census';
 
 describe('CLI private label Account boundary', () => {
-  let app: ReturnType<typeof fastify>;
+  let app: FastifyInstance;
   let restore: () => void;
   beforeEach(() => {
     app = fastify();

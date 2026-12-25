@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
-import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 
@@ -30,7 +30,7 @@ function installLegacyAuthRequestRoute(params: Readonly<{
   token: string;
   rows: Map<string, LegacyRequestRow>;
   strictUnknownKeys?: boolean;
-  app: ReturnType<typeof fastify>;
+  app: FastifyInstance;
 }>): void {
   params.app.post('/v1/auth/request', async (req: FastifyRequest, reply: FastifyReply) => {
     const body = req.body as Record<string, unknown> | undefined;

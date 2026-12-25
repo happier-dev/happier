@@ -2,7 +2,7 @@ import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClie
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import axios from 'axios';
 import { Readable } from 'node:stream';
 import { readFile } from 'node:fs/promises';
@@ -62,7 +62,7 @@ const terminalBearer = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', 
   provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
 })).toString('base64url')}.signature`;
 
-function installNativeAuthTransport(app: ReturnType<typeof fastify>, mode: 'plain' | 'e2ee' = 'plain', failRegistration = false, older = false, reportedAddress?: string): () => void {
+function installNativeAuthTransport(app: FastifyInstance, mode: 'plain' | 'e2ee' = 'plain', failRegistration = false, older = false, reportedAddress?: string): () => void {
   // Only the Home HTTP boundary is substituted; both transports see the same routes.
   const origin = 'http://account.test';
   const features = {

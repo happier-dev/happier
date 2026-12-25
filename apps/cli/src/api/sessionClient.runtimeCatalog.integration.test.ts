@@ -322,7 +322,7 @@ async function waitForNextTick(): Promise<void> {
 }
 
 function getSessionMessagesGetCalls(getSpy: ReturnType<typeof vi.spyOn>, sessionId: string): any[][] {
-    return getSpy.mock.calls.filter(([url]) =>
+    return getSpy.mock.calls.filter(([url]: readonly unknown[]) =>
         typeof url === 'string' && url.includes(`/v1/sessions/${sessionId}/messages`),
     );
 }

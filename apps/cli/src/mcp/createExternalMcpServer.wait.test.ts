@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
@@ -18,7 +18,7 @@ const credentials = {
   encryption: null, credentialProvenance: 'stored_session' as const,
 };
 let homeDir: string;
-let app: ReturnType<typeof fastify>;
+let app: FastifyInstance;
 beforeEach(async () => {
   homeDir = await createTempDir('happier-mcp-wait-');
   app = fastify();

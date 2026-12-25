@@ -60,7 +60,7 @@ async function createPeer(extraTools: readonly unknown[] = [], beforeWatchRespon
     const response = await handler.fetch(request);
     if (request.headers.get('mcp-method') === 'subscriptions/listen') await beforeWatchResponse?.();
     if (extraTools.length > 0 && request.headers.get('mcp-method') === 'tools/list') {
-      const body = await response.json() as { result: { tools: unknown[] } };
+      const body = z.looseObject({ result: z.looseObject({ tools: z.array(z.unknown()) }) }).parse(await response.json());
       body.result.tools.push(...extraTools);
       return Response.json(body);
     }

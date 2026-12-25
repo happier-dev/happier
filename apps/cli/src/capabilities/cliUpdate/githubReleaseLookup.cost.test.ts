@@ -8,7 +8,7 @@ import { withAgentCliUpdates } from './agentCliUpdates';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 
 type GitHubReleaseFetch = NonNullable<Parameters<typeof fetchGitHubLatestRelease>[0]['fetchImpl']>;
-type GitHubReleaseFetchMock = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+type GitHubReleaseFetchMock = (input: Parameters<typeof fetch>[0], init?: RequestInit) => Promise<Response>;
 
 describe('GitHub release lookup demand and cost', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });

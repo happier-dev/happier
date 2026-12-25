@@ -356,7 +356,7 @@ describe('requestDaemonSelfRestart', () => {
       })).resolves.toBe(true);
 
       expect(fetchSpy).toHaveBeenCalledTimes(1);
-      const headers = new Headers(observedHeaders[0] as HeadersInit);
+      const headers = new Headers(observedHeaders[0] as ConstructorParameters<typeof Headers>[0]);
       expect(headers.get('content-type')).toBe('application/json');
       expect(headers.get('connection')).toBeNull();
       expect(headers.get('x-happier-daemon-token')).toBe('control-token');

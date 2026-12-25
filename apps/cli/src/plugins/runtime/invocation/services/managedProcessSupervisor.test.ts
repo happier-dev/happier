@@ -58,7 +58,7 @@ const CLEAN_EXIT: PluginProcessResult = Object.freeze({
 });
 
 type TestFetchBoundary = (
-    input: RequestInfo | URL,
+    input: Parameters<typeof fetch>[0],
     init?: RequestInit,
 ) => Promise<Response>;
 
@@ -1813,7 +1813,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         const paths: string[] = [];
         const authorizationValues: string[] = [];
         const isCurrent = vi.fn(async () => true);
-        const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const fetch = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
             paths.push(new URL(String(input)).pathname);
             authorizationValues.push(new Headers(init?.headers).get('authorization') ?? '');
             return responses.shift() ?? new Response('', { status: 500 });
@@ -1881,7 +1881,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
             };
         });
         const requests: Array<{ path: string; authorization: string | null }> = [];
-        const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const fetch = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
             requests.push({
                 path: new URL(String(input)).pathname,
                 authorization: new Headers(init?.headers).get('authorization'),
@@ -3250,7 +3250,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
 
     it('bounds an unresponsive HTTP probe by the requested startup deadline', async () => {
         const exec = createExec();
-        const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => await new Promise<Response>((_resolve, reject) => {
+        const fetch = vi.fn(async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => await new Promise<Response>((_resolve, reject) => {
             init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
         }));
         const host = createManagedServiceProcessSupervisorHost({

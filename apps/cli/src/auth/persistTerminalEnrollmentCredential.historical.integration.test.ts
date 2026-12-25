@@ -27,7 +27,7 @@ it('stores a refresh credential with a newly paired token-only Machine before en
     const renewed = `e30.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'paired-signin', exp: Math.floor(Date.now() / 1000) + 86400,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
     })).toString('base64url')}.sig`;
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       expect(new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).pathname)
         .toBe('/v1/auth/refresh/bootstrap');
       expect(init?.headers).toMatchObject({ Authorization: `Bearer ${initial}` });

@@ -26,7 +26,7 @@ function missingParentOutputFile(): string {
 }
 
 function watcherDebugMessages(debugSpy: ReturnType<typeof vi.spyOn>): string[] {
-  return debugSpy.mock.calls.map(([message]) => String(message));
+  return debugSpy.mock.calls.map(([message]: readonly unknown[]) => String(message));
 }
 
 describe('startFileWatcher', () => {

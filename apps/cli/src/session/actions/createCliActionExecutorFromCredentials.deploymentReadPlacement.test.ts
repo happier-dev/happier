@@ -42,7 +42,7 @@ describe('deployment read placement from a CLI on another Machine', () => {
             const requestId = `native-postgres-${mode}`;
             writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
                 controlToken: 'fixture-control-token', machineId, accountId: 'owner' });
-            const daemon = vi.fn(async (url: RequestInfo | URL) => {
+            const daemon = vi.fn(async (url: Parameters<typeof fetch>[0]) => {
                 if (String(url).endsWith('/ping')) return Response.json({ status: 'ok' });
                 return Response.json({ matched: true, result: {
                     ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied',

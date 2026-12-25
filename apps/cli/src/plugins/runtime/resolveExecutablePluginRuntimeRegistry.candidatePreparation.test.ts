@@ -566,7 +566,7 @@ describe('Collection candidate preparation runtime owner', () => {
                                 return await dependencies.http!.post(url, body);
                             }
                             return { status: 200, data: { intent: { pluginId, desiredVersion: null, enabled: true,
-                                offlineUiHosting: 'disabled', writableCollections: [ref(writable)], revision: '1' },
+                                offlineUiHosting: 'disabled', writableCollections: [{ pluginId, collectionId, schemaVersion: writable.schemaVersion, contractDigest: writable.contractDigest }], revision: '1' },
                                 ...(JSON.parse(body).prepare ? { preparation: [] } : {}) } };
                         },
                     },

@@ -4,6 +4,7 @@ import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
 import { createSessionRecordFixture } from '@/testkit';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { StoredCredentials } from '@/persistence';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
