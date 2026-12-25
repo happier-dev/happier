@@ -17,21 +17,16 @@ import { CLI_SOURCE_ONLY_PREPARATION } from '../../apps/cli/scripts/vitestPrepar
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { getForegroundCommandResult, redactFailureDiagnostic, runCaptureResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { classifyDevTargetSshDiagnostic } from '../../apps/stack/scripts/utils/dev_targets/ssh_transport.mjs';
-import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, callerHoldsWorkspaceBundleLock,
-  isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
-import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
-import { workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import {
-  affectsBundledPluginCompile, readCommitTreeWorkspacePackages, selectCommitTreeEntryGraphs,
-  ROLLING_ENTRY_LOAD_RESULT, reportRollingEntryLoadDiskRefusal,
-} from './commitTreeEntryLoads.mjs';
+  callerHoldsWorkspaceBundleLock, isWorkspaceBundleLockActive, withWorkspaceBundleLock,
+} from './workspaceBundleLock.mjs';
+import { workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { affectsBundledPluginCompile, readCommitTreeWorkspacePackages } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES } from './controllerDiskFloorBytes.mjs';
 import { createFileChangeObserver } from '../../packages/cli-common/fileChangeObserver.mjs';
 
-const ROLLING_NOTICE_OWNER = 'P03 ORCH';
-const ROLLING_INFO_AGE_MS = 30 * 60 * 1000;
 const rollingHeadSuperseded = Symbol('rolling HEAD superseded');
 const WORKER_ROUND_SUPERSEDED = 'worker-round-superseded';
 const BROAD_REPLAY_PATH = /^(?:(?:apps|packages|scripts)\/.*\.(?:[cm]?[jt]sx?|json)$|pnpm-(?:lock|workspace)\.yaml$|[^/]+\.(?:json|d\.[cm]?ts)$|\.npmrc$|\.github\/feature-policy\/|patches\/)/u;
@@ -372,192 +367,6 @@ function prepareExactTreeFeaturePolicies(worktree, env, stateDir = existsSync(jo
 
 
 
-function rollingVerdictIsOld(git, head) {
-  return Date.now() - Number(git(['show', '-s', '--format=%ct', head]).trim()) * 1000 > ROLLING_INFO_AGE_MS;
-}
-
-function postRollingVerdict({ repo, git, head, kind, status, rows, subject, body, lane,
-  noticeRevision = head, sender = 'P03-COMMIT-CHECKS', now = Date.now,
-  priority = rollingVerdictIsOld(git, head) ? 'INFO'
-    : status === 'RED' ? 'URGENT' : status === 'INCOMPLETE' ? 'HOLD' : 'CLAIM',
-  post = entry => postBoardEntry(repo, entry) }) {
-  const rowKeys = [...new Set(rows.map(row => JSON.stringify(row)))].sort();
-  const key = createHash('sha256').update(JSON.stringify([kind, noticeRevision, status, rowKeys])).digest('hex');
-  const stamp = new Date(now()).toISOString().replace('T', ' ').slice(0, 16);
-  return post(`### ${stamp} UTC — ${sender} → ${lane || ROLLING_NOTICE_OWNER} — ${priority} — ${subject}\n\n`
-    + `${body.trimEnd()}\n\n<!-- rolling-verdict:${key} -->\n\n`);
-}
-
-function postBoardEntry(repo, entry) {
-  const temp = mkdtempSync(join(tmpdir(), 'happier-rolling-typecheck-post-'));
-  try {
-    writeFileSync(join(temp, 'entry.md'), entry);
-    execFileSync(process.execPath, [join(repo, 'scripts/board/postBoardEntry.mjs'), join(repo, BOARD_PATH), join(temp, 'entry.md')], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'] });
-  } finally {
-    rmSync(temp, { recursive: true, force: true });
-  }
-}
-
-
-/** The last checked HEAD; without a usable one (first run, rewritten history) the newest commit's parent. */
-function rollingBase(repo, recorded, head) {
-  const ancestor = recorded && spawnSync('git', ['merge-base', '--is-ancestor', recorded, head], { cwd: repo, env: gitEnv() }).status === 0;
-  return ancestor ? recorded : gitAt(repo)(['rev-parse', `${head}^`]).trim();
-}
-
-const runtimeEntryVerdictPath = state => join(state, 'rolling-runtime-entry-loads.json');
-
-class RollingEntryLoadAdmissionBlocked extends Error {}
-
-// Both notices share the runtime verdict owner's lock. The file survives commit-triggered kicks.
-async function publishRuntimeEntryLoadEpisode({ repo, state, head, baseline, error, env, post, log }) {
-  const path = join(state, 'runtime-entry-loads-stall.json');
-  let episode;
-  try { episode = JSON.parse(readFileSync(path, 'utf8')); }
-  catch (readError) { if (readError.code !== 'ENOENT') throw readError; }
-  const write = () => {
-    writeFileSync(`${path}.tmp`, JSON.stringify(episode));
-    renameSync(`${path}.tmp`, path);
-  };
-  if (!episode) {
-    if (!error) return;
-    const base = rollingBase(repo, baseline, head);
-    episode = {
-      firstHead: head,
-      backlog: Number(gitAt(repo)(['rev-list', '--count', '--first-parent', `${base}..${head}`]).trim()),
-      blocked: error instanceof RollingEntryLoadAdmissionBlocked,
-      detail: redactFailureDiagnostic(error.message, env).replace(/\s+/gu, ' ').slice(0, 600),
-      posted: false,
-    };
-    write();
-  }
-  const git = gitAt(repo);
-  const { firstHead, backlog } = episode;
-  try {
-    if (!episode.posted) {
-      const subject = episode.blocked ? 'blocked on worker admission/HOLD' : 'stalled';
-      await postRollingVerdict({ repo, git, head: firstHead, kind: 'runtime entry-load stall', status: 'INCOMPLETE',
-        rows: [episode.detail], post, subject: `Runtime entry-load verdict ${subject} at ${firstHead.slice(0, 11)}`,
-        body: `INCOMPLETE. First stalled revision: ${firstHead}. Backlog at onset: ${backlog} commit${backlog === 1 ? '' : 's'}. `
-          + `${episode.detail} See the rolling log.` });
-      episode.posted = true;
-      write();
-    }
-    if (!error) {
-      await postRollingVerdict({ repo, git, head, kind: 'runtime entry-load recovery', status: 'CLEAN',
-        rows: [firstHead], post, subject: `Runtime entry-load verdict recovered at ${head.slice(0, 11)}`,
-        body: `The verifier recorded a verdict for ${head}. The stall began at ${firstHead}.` });
-      rmSync(path);
-    }
-  } catch (postError) {
-    log(`[rolling-entry-loads] could not synchronize the stall notice for ${firstHead}: ${postError.message}`);
-  }
-}
-
-export function readRollingRuntimeEntryVerdict({ repo, env = process.env }) {
-  try { return JSON.parse(readFileSync(runtimeEntryVerdictPath(commitPackageTypecheckStateDir(repo, env)), 'utf8')); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
-}
-
-/** Verify the newest exact tree. On red, probe the introducing commit against its own parent. */
-export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, log = console.error,
-  post = entry => postBoardEntry(repo, entry), onAttribution, isCurrent = () => true, probe, transport }) {
-  const state = commitPackageTypecheckStateDir(repo, env);
-  const git = gitAt(repo);
-  const prior = readRollingRuntimeEntryVerdict({ repo, env });
-  const base = rollingBase(repo, prior?.status === 'RED' ? prior.base : prior?.revision, head);
-  const headTree = git(['rev-parse', `${head}^{tree}`]).trim();
-  const rollingOwnsOutputs = git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === 'refs/heads/v0.3';
-  const run = probe ?? runtimeEntryLoadWorker({ repo, state, env, log, toolingTree: headTree, transport, rollingOwnsOutputs });
-  mkdirSync(state, { recursive: true });
-  const episode = error => publishRuntimeEntryLoadEpisode({ repo, state, head, env, error, log, post,
-    baseline: prior?.status === 'RED' && !prior.culprit ? prior.base : prior?.revision });
-  const reason = value => redactFailureDiagnostic(value, env).replace(/\s+/gu, ' ').slice(0, 600);
-  const record = (verdict, finding) => {
-    const path = runtimeEntryVerdictPath(state);
-    writeFileSync(`${path}.tmp`, JSON.stringify(verdict));
-    renameSync(`${path}.tmp`, path);
-    const introduced = verdict.culprit ? ` introduced by ${verdict.culprit}` : '';
-    log(`[rolling-entry-loads] ${verdict.status} ${head}${introduced}${finding ? `: ${reason(finding)}` : ''}`);
-  };
-  let exactRed = false;
-  try {
-    // A first run has no verified base. While red, recheck the full graph set
-    // so an unrelated commit cannot skip an inherited failure.
-    const current = await run(base, head, prior?.status === 'GREEN' ? undefined : 'all');
-    const failure = current.findings[0] ?? current.preexisting?.[0];
-    let culprit;
-    if (current.results.some(row => row.status === 'failed')) {
-      if (!failure) throw new Error('an incomplete diagnostic cannot be attributed');
-      const graph = current.results.find(row => row.status === 'failed' && failure.startsWith(`${row.graph}:`))?.graph;
-      if (!graph) throw new Error(`could not match a failed graph to ${failure}`);
-      record({ revision: head, base, status: 'RED' }, failure);
-      exactRed = true;
-      const judged = new Map([[headTree, current]]);
-      let announced = false;
-      const verdictAt = async revision => {
-        if (!isCurrent()) return;
-        const tree = git(['rev-parse', `${revision}^{tree}`]).trim();
-        if (!judged.has(tree)) {
-          if (!announced) {
-            onAttribution?.(graph);
-            announced = true;
-          }
-          judged.set(tree, await run(revision, revision, [graph]));
-        }
-        return judged.get(tree);
-      };
-      const hasFailure = verdict => [...verdict.findings, ...(verdict.preexisting ?? [])].includes(failure);
-      let parent;
-      let exact = current;
-      if (prior && (prior.status === 'GREEN' || prior.culprit) && base !== head) {
-        const revisions = git(['rev-list', '--first-parent', '--reverse', `${base}..${head}`]).trim().split('\n');
-        let low = 0;
-        let high = revisions.length - 1;
-        while (low < high) {
-          const mid = Math.floor((low + high) / 2);
-          const verdict = await verdictAt(revisions[mid]);
-          if (!verdict) return 10;
-          if (hasFailure(verdict)) high = mid;
-          else low = mid + 1;
-        }
-        culprit = revisions[low];
-        parent = git(['rev-parse', `${culprit}^`]).trim();
-        exact = await verdictAt(culprit);
-        const previous = await verdictAt(parent);
-        if (!exact || !previous) return 10;
-        if (!hasFailure(exact) || hasFailure(previous)) {
-          throw new Error(`unconfirmed first-parent transition for ${failure}`);
-        }
-      } else {
-        // With no verified green, find a clear parent to seed the next range.
-        for (culprit = head; ; culprit = parent) {
-          [, parent] = git(['rev-list', '--first-parent', '--max-count=2', culprit]).trim().split('\n');
-          if (!parent) break;
-          const previous = await verdictAt(parent);
-          if (!previous) return 10;
-          if (!hasFailure(previous)) break;
-          exact = previous;
-        }
-      }
-      if (!isCurrent()) return 10;
-      if (prior?.culprit !== culprit) {
-        const rows = [...exact.findings, ...(exact.preexisting ?? [])];
-        await postRollingVerdict({ repo, git, head: culprit, kind: 'runtime entry loads', status: 'RED', rows, post,
-          lane: commitLane(git, culprit), subject: `Runtime entry loads failed for ${culprit.slice(0, 11)}`,
-          body: `Fix forward from exact commit ${culprit}${parent ? `, checked against ${parent}` : ''}. The QA green pointer stays on the prior revision.\n`
-            + rows.map(finding => `- ${finding.replace(/\s+/gu, ' ').slice(0, 350)}\n`).join('') });
-      }
-    }
-    record({ revision: head, base, ...(culprit ? { status: 'RED', culprit } : { status: 'GREEN' }) }, culprit && failure);
-    await episode();
-    return culprit ? 10 : 0;
-  } catch (error) {
-    log(`[rolling-entry-loads] ${exactRed ? 'attribution incomplete' : 'not run'} ${head}: ${reason(error.message)}`);
-    await episode(error);
-    return exactRed ? 10 : 75;
-  }
-}
 
 const WORKER_STATE = '.happier-stack/cache/commit-typecheck-worker';
 
@@ -575,7 +384,7 @@ async function typecheckWorkerConnections(primary, env, resourceClass, includeDi
     const policy = await resolvePackageCommandPolicy(APP_TYPECHECK_COMMAND, { repoRoot: primary, cwd: join(primary, rankingScope), env });
     resourceClass = policy.placementHeavyClass || policy.heavyClass;
   }
-  const resourceFloors = includeDiskFloor || resourceClass === 'gate-entry-loads';
+  const resourceFloors = includeDiskFloor;
   const query = includeExecutorRepo ? '--execution-worker-endpoints'
     : resourceFloors ? '--execution-workers-with-resource-floors' : '--execution-workers-with-memory-floor';
   const queryArgument = `${query}=${resourceClass}`;
@@ -744,7 +553,6 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     'export HAPPIER_DEV_TARGET_EXECUTION=1',
     ...(streamOutput ? ['export HAPPIER_GIT_WORKER_REPOSITORY="$repository"'] : []),
     ...(streamOutput ? [`export HAPPIER_STACK_STORAGE_DIR=${posixQuote(resolveRemoteStackStorageDir(ssh.cliHomeDir))}`] : []),
-    ...(args.includes('--worker-runtime-entry-loads') ? ['export HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR=1'] : []),
     ...(Number.isSafeInteger(ssh.hostDiskFloorBytes)
       ? [`export HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES=${ssh.hostDiskFloorBytes}`] : []),
     ...(gateArrival ? [`export HAPPIER_COMMIT_GATE_ARRIVED_AT=${posixQuote(gateArrival)}`] : []),
@@ -756,8 +564,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     remoteCommand, sshArgs: ['-F', ssh.config, '-o', 'ConnectTimeout=20'], tty: false,
   });
   const sshArgs = sshCommand(command);
-  const workerRuntimeEntries = args.includes('--worker-runtime-entry-loads');
-  const capturesRefusal = workerRuntimeEntries || args.includes('--worker-coherence');
+  const capturesRefusal = args.includes('--worker-coherence');
   const serviceOutput = streamOutput && env.HAPPIER_EXACT_TREE_SERVICE === '1';
   signal?.throwIfAborted();
   // The standalone exact runner has one terminal SSH dispatch and no result
@@ -801,7 +608,6 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     // EOF gives remote custody time to tear down the execution before the next dispatch.
     const release = () => child.stdin.end();
     signal?.addEventListener('abort', release, { once: true });
-    let diagnostic;
     let refusal;
     const observeRefusal = line => {
       const detail = line.trim().replace(/^Error: /u, '');
@@ -810,9 +616,6 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
           ?? (/^ssh: (?:connect to host |Could not resolve hostname )/u.test(detail) ? 'worker-unreachable' : undefined);
       if (detail.startsWith('[preferred-execution] HSTACK_SCOPE_OOM: ')) refusal = { code: 'HSTACK_SCOPE_OOM' };
       if (code) refusal ??= { code, detail: redactFailureDiagnostic(detail, env) };
-      if (workerRuntimeEntries && (code || detail.startsWith('commit tree entry loads unavailable:'))) {
-        diagnostic ??= redactFailureDiagnostic(detail, env);
-      }
     };
     if (record) {
       for (const stream of ['stdout', 'stderr']) child[stream].on('data', data => record({ stream, data }));
@@ -835,7 +638,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     child.on('error', error => { failure = error; });
     child.on('close', (status, exitSignal) => {
       signal?.removeEventListener('abort', release);
-      resolveResult({ status, signal: exitSignal, stdout: output.join(''), failure, diagnostic,
+      resolveResult({ status, signal: exitSignal, stdout: output.join(''), failure,
         ...(refusal ? { refusal } : {}) });
     });
     if (signal?.aborted) release();
@@ -1470,14 +1273,6 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
   };
 }
 
-/** Worker side of workerTreeRows: compile the shipped tree in this host's warm worktree under its own broker. A lane
- * (`--lane=gate`) has its own worktree, lock and incremental state under the slug, beside the shared bare repository. */
-/** Exact entry-load reports use the same selected-graph worker as the rolling verdict. */
-export async function workerCommitEntryLoads({ repo, base, tree, selected, phase, env, signal }) {
-  const state = commitPackageTypecheckStateDir(repo, env);
-  return await runtimeEntryLoadWorker({ repo, state, env, log: console.error, phase, workers: ['nl3'], signal })(base, tree, selected);
-}
-
 // Keep the first slot's existing warm checkout and lock. Older workers can
 // finish on it while the remaining slots start under the same worker broker.
 function exactGateWorktreeSlots(state) {
@@ -1576,58 +1371,6 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal,
   return { clone, materialize, reused, policies: performance.now() - started };
 }
 
-function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit',
-  workers: selectedWorkers, signal, rollingOwnsOutputs = false }) {
-  const git = gitAt(repo);
-  // These execution targets can run the entry-load payload under Linux's job scope.
-  const preferred = selectedWorkers ?? env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_GIT_WORKERS;
-  const workers = [...new Set(preferred)].filter(worker => LINUX_GIT_WORKERS.includes(worker));
-  return async (base, head, forcedGraphs) => {
-    mkdirSync(state, { recursive: true });
-    const plan = await selectCommitTreeEntryGraphs({ repo, base, tree: head, phase,
-      fullCommitScope: forcedGraphs === 'all', rollingOwnsOutputs });
-    const selected = Array.isArray(forcedGraphs) ? plan.graphs.filter(graph => forcedGraphs.includes(graph)) : plan.selected;
-    if (!selected.length) return { findings: [], results: [] };
-    const trees = git(['rev-parse', `${base}^{tree}`, `${head}^{tree}`]).trim().split('\n');
-    const blocked = [];
-    const incomplete = [];
-    for (const worker of workers) {
-      const dispatch = gitTreeWorker({ repo, state, env, log, workers: [worker], transport,
-        entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', lane: RUNTIME_ENTRY_LANE });
-      const run = await dispatch([...new Set(trees)], { label: `entry loads ${head}`, unavailable: code => code, toolingTree, signal,
-        args: ['--worker-runtime-entry-loads', `--phase=${phase}`, `--base=${trees[0]}`, `--tree=${trees[1]}`, `--graphs=${JSON.stringify(selected)}`] });
-      if (run === 'worker-unavailable') continue;
-      if (typeof run === 'string') {
-        incomplete.push(`${worker}: ${run}`);
-        continue;
-      }
-      const line = run.stdout?.split('\n').find(row => row.startsWith(ROLLING_ENTRY_LOAD_RESULT));
-      try {
-        const result = line ? JSON.parse(line.slice(ROLLING_ENTRY_LOAD_RESULT.length)) : null;
-        if (run.status === 75 && typeof result?.admissionBlocked === 'string') {
-          blocked.push(`${worker}: ${result.admissionBlocked}`);
-          log(`[rolling-entry-loads] ${head} worker admission refused: ${blocked.at(-1)}`);
-          continue;
-        }
-        if (run.status === 0 && Array.isArray(result?.results)) {
-          const judged = new Map(result.results.map(row => [row.graph, row.status]));
-          if (selected.every(graph => ['passed', 'failed'].includes(judged.get(graph)))) return result;
-        }
-        const detail = run.diagnostic ? `: ${run.diagnostic}` : '';
-        incomplete.push(`${worker}: no complete verdict (exit ${run.status ?? run.signal})${detail}`);
-      } catch (error) {
-        incomplete.push(`${worker}: invalid verdict (${error.message})`);
-      }
-    }
-    if (!incomplete.length) {
-      throw new RollingEntryLoadAdmissionBlocked(blocked.join(' | ') || 'No eligible Linux worker in the executor pool.');
-    }
-    throw new Error([...blocked, ...incomplete].join(' | '));
-  };
-}
-
-const EXACT_GATE_INSTALL_REQUIRED = 76;
-
 function admittedExactGateWorktree(slots, env = process.env) {
   const leases = JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES ?? '[]');
   const slot = slots.find(({ lockPath }) => leases.some(lease => callerHoldsWorkspaceBundleLock(lockPath, lease)));
@@ -1643,78 +1386,6 @@ function exactGateWorktreeAdmissionLocks(slots) {
     .map(({ lockPath }) => lockPath);
   const [path, ...alternativePaths] = paths;
   return `--workspace-locks=${JSON.stringify([{ path, alternativePaths, timeoutMs: null }])}`;
-}
-
-async function workerRuntimeEntryLoads(argv, entry) {
-  if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') return 75;
-  const option = name => argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
-  const slug = option('slug');
-  const ref = option('ref');
-  const base = option('base');
-  const tree = option('tree');
-  const controllerTree = option('tooling-tree');
-  const graphs = option('graphs');
-  const phase = option('phase') ?? 'commit';
-  if (!['commit', 'deferred', 'report'].includes(phase) || !slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, RUNTIME_ENTRY_LANE)
-    || !graphs || ![base, tree, controllerTree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
-  const slugState = join(homedir(), WORKER_STATE, slug);
-  const repo = join(slugState, 'repo.git');
-  const pool = join(slugState, `lane-${RUNTIME_ENTRY_LANE}`);
-  mkdirSync(pool, { recursive: true });
-  const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
-  try { assertCommitGateDisk(process.env, pool); }
-  catch (error) {
-    if (!reportRollingEntryLoadDiskRefusal(error)) throw error;
-    console.error(error.message);
-    return 75;
-  }
-  const slots = exactGateWorktreeSlots(pool);
-  const stage = option('worker-entry-load-slot');
-  if (stage !== undefined) {
-    const state = admittedExactGateWorktree(slots);
-    const worktree = join(state, 'worktree');
-    const prepare = treeDependencyPreparer({ repo, state, worktreeRev: ref, log: console.error });
-    if (stage === 'prepare') {
-      prepare(controllerTree);
-      return 0;
-    }
-    if (stage !== 'execute') return 75;
-    if (!prepare.prepared(controllerTree)) return EXACT_GATE_INSTALL_REQUIRED;
-    // Keep this rolling runtime check within its admitted worktree lease.
-    if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== controllerTree) {
-      moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, controllerTree);
-    }
-    const payload = [join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'),
-      '--repo', repo, '--base', base, '--tree', tree, '--install-dir', worktree, '--rolling-runtime', '--phase', phase, '--graphs', graphs];
-    const child = spawn(process.execPath, payload, { cwd: worktree, stdio: ['ignore', 'inherit', 'inherit'] });
-    const [status] = await once(child, 'close');
-    return status ?? 75;
-  }
-
-  const admissionEnv = {
-    ...process.env,
-    HAPPIER_COMMIT_GATE_ARRIVED_AT: process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT || String(Date.now()),
-  };
-  const runStage = async (stage, className) => {
-    const command = admittedCommand(pool, [process.execPath, entry, ...argv, `--worker-entry-load-slot=${stage}`],
-      false, undefined, className, undefined, undefined, [
-        exactGateWorktreeAdmissionLocks(slots),
-        `--identity-arg=${process.execPath}`,
-        `--identity-arg=${stage === 'prepare' ? 'scripts/workspaces/commitPackageTypecheck.mjs' : 'scripts/workspaces/commitTreeEntryLoads.mjs'}`,
-      ]);
-    const child = spawn(command[0], command.slice(1), { stdio: 'inherit', env: admissionEnv });
-    const [status] = await once(child, 'close');
-    return status ?? 75;
-  };
-
-  // Installation and execution have different resource classes. Settle each
-  // admitted attempt completely before entering the next class's queue.
-  for (;;) {
-    const status = await runStage('execute', 'gate-entry-loads');
-    if (status !== EXACT_GATE_INSTALL_REQUIRED) return status;
-    const prepared = await runStage('prepare', 'dependency-install');
-    if (prepared !== 0) return prepared;
-  }
 }
 
 async function workerCoherence(argv, entry) {
@@ -1840,42 +1511,6 @@ function admittedCommand(repo, payload, cached, projects, className = 'compilati
     '--exec-admitted', '--', ...payload];
 }
 
-async function rollingEntryLoads(repo) {
-  const env = process.env;
-  const state = commitPackageTypecheckStateDir(repo, env);
-  const head = () => gitAt(repo)(['rev-parse', 'HEAD']).trim();
-  const log = console.error;
-  const post = entry => postBoardEntry(repo, entry);
-  for (;;) {
-    let attempted;
-    try {
-      await withWorkspaceBundleLock(async () => {
-        attempted = head();
-        const verdict = readRollingRuntimeEntryVerdict({ repo, env });
-        if (verdict?.revision === attempted && (verdict.status === 'GREEN' || verdict.culprit)) {
-          await publishRuntimeEntryLoadEpisode({ repo, state, head: attempted, env, log, post });
-          return;
-        }
-        try {
-          await rollingRuntimeEntryLoads({
-            repo, head: attempted, env, post, log, isCurrent: () => head() === attempted,
-            onAttribution: graph => log(`[rolling-entry-loads] ${attempted} attribution pending for ${graph}`),
-          });
-        } catch (error) {
-          await publishRuntimeEntryLoadEpisode({ repo, state, head: attempted, env, log, post, error,
-            baseline: verdict?.status === 'RED' && !verdict.culprit ? verdict.base : verdict?.revision });
-          throw error;
-        }
-      }, { lockPath: join(state, 'runtime-entry-loads.lock'), timeoutMs: null, wait: false });
-    } catch (error) {
-      if (error?.code === WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) return 0;
-      throw error;
-    }
-    // A commit can arrive while the previous lock holder is releasing the lock.
-    if (attempted === head()) return 0;
-  }
-}
-
 
 
 /** Run the comparison in its own process. Importing the checker here would deadlock: it imports this entry. */
@@ -1945,17 +1580,12 @@ async function followRollingRef(repo, head, revision, run, watchedRef = 'HEAD') 
 
 export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(import.meta.url)) {
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete process.env[name];
-  if (argv.includes('--worker-runtime-entry-loads')) return await workerRuntimeEntryLoads(argv, entry);
   if (argv.includes('--worker-coherence')) return await workerCoherence(argv, entry);
-  if (argv.includes('--rolling-entry-loads')) {
-    return await rollingEntryLoads(execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim());
-  }
   console.error('runExactTree.mjs and checkCommitTypeCoherence.mjs start this file; it has no use by hand');
   return 2;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  if (process.connected && process.argv[2]?.startsWith('--rolling')) process.disconnect();
   try {
     process.exitCode = await commitPackageTypecheckMain(process.argv.slice(2));
   } catch (error) {
