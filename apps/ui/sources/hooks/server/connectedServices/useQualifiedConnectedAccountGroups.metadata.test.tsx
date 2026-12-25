@@ -2,7 +2,6 @@ import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { installConnectedServicesCommonModuleMocks } from '@/components/settings/connectedServices/connectedServicesTestHelpers';
 import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
@@ -30,18 +29,18 @@ vi.mock('socket.io-client', async importOriginal => (
 installDisconnectedServerSocketBoundary();
 
 const navigationBoundary = vi.hoisted(() => ({ events: [] as string[], onPending: null as (() => Promise<void>) | null }));
-installConnectedServicesCommonModuleMocks({
-    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+// Declared here, because the Account harness above loads the modal and the router before a shared installer could.
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
         confirmResult: true,
         spies: {
             alert: () => { navigationBoundary.events.push('pending'); },
             alertAsync: async () => { navigationBoundary.events.push('pending'); await navigationBoundary.onPending?.(); },
         },
-    }).module,
-    router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
         router: { canGoBack: () => false, replace: () => { navigationBoundary.events.push('navigate'); } },
-    }).module,
-});
+    }).module);
 const auth = vi.hoisted(() => ({ credentials: null as AuthCredentials | null }));
 // The UI's authenticated bearer is the same genuine device credential admitted by the Home harness.
 vi.mock('@/auth/context/AuthContext', () => ({ useAuth: () => auth }));
