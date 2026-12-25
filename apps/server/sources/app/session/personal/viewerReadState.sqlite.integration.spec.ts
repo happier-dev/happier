@@ -38,7 +38,7 @@ import { SessionViewerProjectionV1Schema } from "@happier-dev/protocol/sessions/
 import { registerSessionReadBatchRoute } from "@/app/api/routes/session/registerSessionReadBatchRoute";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { SessionReadBatchResponseV1Schema } from "@happier-dev/protocol/sessions/read/sessionReadBatchV1";
-import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { observeSqliteRequests, selectsField } from "@/testkit/observeSqliteRequests";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -514,6 +514,55 @@ describe("private viewer read state (SQLite integration)", () => {
         }));
         expect(await db.accountSessionReadState.count({ where: { accountId: collaborator.id, sessionId: session.id } })).toBe(0);
         expect(await db.accountChange.count({ where: { accountId: collaborator.id, sessionId: session.id } })).toBe(0);
+    });
+
+    it.each(["HTTP", "socket"] as const)("acknowledges a saved %s cursor when notification cannot read its projection", async (entry) => {
+        const { owner, session } = await createSharedSession({ seq: 5 });
+        await db.session.update({ where: { id: session.id }, data: { seq: 9 } });
+        const headers = { "x-test-user-id": owner.id, "x-happier-account-stored-content-protocol": "4" };
+        await withAuthenticatedTestApp(registerSessionReadStateRoutes, async app => {
+            let failedProjectionRead = false;
+            const restore = observeSqliteRequests({ before: request => {
+                if (!failedProjectionRead && request.model === "Session" && request.action === "findFirst"
+                    && selectsField(request, "accountReadStates") && selectsField(request, "sessionPins")) {
+                    failedProjectionRead = true;
+                    throw new Error("test database unavailable for read-cursor notification");
+                }
+            } });
+            const callback = vi.fn();
+            let response: { statusCode: number; body: string; json(): unknown } | undefined;
+            try {
+                if (entry === "HTTP") {
+                    response = await app.inject({
+                        method: "POST", url: `/v2/sessions/${session.id}/read-state`, headers, payload: { state: "read" },
+                    });
+                } else {
+                    const sender = createAuthenticatedFakeSocket({ id: "cursor-sender" });
+                    const socket = sender as unknown as Socket;
+                    sessionUpdateHandler(owner.id, socket, { connectionType: "user-scoped", userId: owner.id, socket });
+                    await getSocketHandler(sender, "update-read-cursor")({ sid: session.id, operation: "mark-read" }, callback);
+                }
+            } finally { restore(); }
+            expect(failedProjectionRead).toBe(true);
+            await withAuthenticatedTestApp(registerSessionReadBatchRoute, async secondDevice => {
+                const reopened = await secondDevice.inject({ method: "POST", url: "/v2/sessions/read-batch", headers,
+                    payload: { sessionIds: [session.id], accessProjectionVersion: 1, includeSnapshot: true,
+                        includeTurns: false, includeMessages: false } });
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                expect(SessionReadBatchResponseV1Schema.parse(reopened.json()).results[0]?.detail).toMatchObject({
+                    status: 200, body: { session: { viewer: { readState: { state: "tracking", lastViewedSessionSeq: 9, unreadSince: null } } } },
+                });
+            });
+            if (entry === "HTTP") {
+                if (!response) throw new Error("Missing HTTP read cursor response");
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ success: true, state: "read", lastViewedSessionSeq: 9, didChange: true });
+            } else {
+                expect(callback).toHaveBeenCalledWith(expect.objectContaining({
+                    result: "success", readState: "read", lastViewedSessionSeq: 9, didChange: true,
+                }));
+            }
+        });
     });
 
     it("does not repair missing tracking initialization through an automatic or composed cursor write", async () => {
