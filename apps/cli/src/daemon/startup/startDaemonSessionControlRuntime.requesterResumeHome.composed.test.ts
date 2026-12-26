@@ -203,7 +203,7 @@ it('cancels the pool-recovery internal Resume before spawning under the requeste
 });
 
 it.each(['activity read', 'idle Stop confirmation', 'shutdown during read', 'cancellation during read'] as const)(
-  'holds cold Resume during %s and settles it from the daemon admission outcome', async cause => {
+  'settles cold Resume during %s from the daemon admission outcome', async cause => {
     const home = 'srv_ordinary_resume';
     const drain = createDaemonAdmissionDrain();
     const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
@@ -224,11 +224,12 @@ it.each(['activity read', 'idle Stop confirmation', 'shutdown during read', 'can
       installationId: 'guest-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
     const target = { homeId: home, managedId: 'guest', expectedRevision: 1 };
     const rpcContext = { machineAdmission, verifyMachineAdmissionCurrent: async () => true };
-    const activityResult = cause === 'idle Stop confirmation'
+    const activityResult = cause !== 'activity read'
       ? rpc.invokeLocal(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...target, action: 'begin' }, { rpcContext })
       : rpc.invokeLocal(MANAGED_ACTIVITY_READ_RPC_METHOD, target, { rpcContext });
     try {
       await readEntered.promise;
+      expect(drain.isQuiescing()).toBe(cause !== 'activity read');
       let settled = false;
       const requester = new AbortController();
       const resume = h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd,

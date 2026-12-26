@@ -402,9 +402,16 @@ describe('Session permission responses through production UI Actions and the aut
                 });
                 try {
                     const read = await adapter.api.readSession(row.id);
-                    expect(read?.pendingPermissions).toEqual([expect.objectContaining({ requestId, toolName: 'Bash',
-                        answers: [], nativeChoices: permission.nativeChoices })]);
+                    expect(read?.pendingPermissions).toEqual([expect.objectContaining({
+                        requestId, toolName: 'Bash', answers: [],
+                    })]);
                     const offered = read?.pendingPermissions?.[0]?.nativeChoices;
+                    const choiceAuthority = permission.nativeChoices;
+                    expect(offered?.requirementId).toBe(choiceAuthority?.requirementId);
+                    // The App presents localized labels. The original options and responses drive the relay.
+                    expect(offered?.choices.map(({ label: _label, ...choice }) => choice)).toEqual(
+                        choiceAuthority?.choices.map(({ label: _label, ...choice }) => choice),
+                    );
                     const allowOnce = offered?.choices.find(choice => choice.scope === 'once' && choice.decision === 'approved');
                     if (!offered || !allowOnce) throw new Error('Plugin Session read omitted the native allow-once choice');
                     await expect(adapter.api.respondToSessionPermission({ sessionId: row.id, requestId, answer: 'allowForSession' }))

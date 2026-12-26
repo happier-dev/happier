@@ -66,7 +66,9 @@ describe('Browser view lifecycle after its Session stops', () => {
       expect(await executor.execute('browser.view.close', close, context))
         .toMatchObject({ ok: true, result: { status: 'dispatched' } });
       expect(methods.filter(method => method === 'Target.closeTarget')).toHaveLength(1);
-      expect(broker.listViews(view.browserSessionId)).toEqual([]);
+      expect(broker.listViews(view.browserSessionId)).toEqual([expect.objectContaining({
+        ...view, events: [expect.objectContaining({ ...view, kind: 'viewClosed' })],
+      })]);
     } finally { unregister(); adapter.dispose(); }
   });
 });

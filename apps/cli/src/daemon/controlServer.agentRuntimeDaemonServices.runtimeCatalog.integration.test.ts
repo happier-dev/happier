@@ -49,7 +49,7 @@ import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunL
 import * as persistence from '@/persistence';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
-import { MANAGED_ACTIVITY_READ_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createManagedActivityInventory } from './lifecycle/managedActivity';
 import { createSessionLiveWorkProducer } from './lifecycle/sessionLiveWorkProducer';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
@@ -246,8 +246,11 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         agentRuntimeDaemonServiceActiveAdmission: admission }) });
     const waitSubscriptions = vi.spyOn(admissionDrain, 'subscribe');
     try {
-      const probe = handlers.get(MANAGED_ACTIVITY_READ_RPC_METHOD)!({ homeId: 'home', managedId: 'managed', expectedRevision: 1,
-        controller: { machineId: 'controller', installationId: 'controller-installation' } }, context);
+      const independentlyQuiescing = outcome === 'temporary' || outcome === 'handoff';
+      const method = independentlyQuiescing ? MANAGED_ACTIVITY_READ_RPC_METHOD : MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD;
+      const probe = handlers.get(method)!({ homeId: 'home', managedId: 'managed', expectedRevision: 1,
+        controller: { machineId: 'controller', installationId: 'controller-installation' },
+        ...(independentlyQuiescing ? {} : { action: 'begin' }) }, context);
       await activityEntered.promise;
       const releaseDrain = outcome === 'temporary' ? admissionDrain.beginTemporaryDrain() : () => {};
       if (outcome === 'handoff') { handoffQuiescing = true; admissionDrain.notifyPluginHandoffChanged(); }
