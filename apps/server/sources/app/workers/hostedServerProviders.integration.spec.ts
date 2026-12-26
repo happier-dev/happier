@@ -824,9 +824,10 @@ async function openPress(opened?: Awaited<ReturnType<typeof openServerJourney>>)
 }
 
 it('makes the computer a person pressed for and hands it their Start once, with every other device off', async () => {
-    const { web, ssh, startWorker, account, person, signIn, post, press, joined, agentStart, computers, shown, onError } = await openPress();
+    const { web, ssh, startWorker, account, preset, runState, person, signIn, post, press, joined, agentStart, computers, shown, onError } = await openPress();
     const worker = startWorker();
     try {
+        await db.managedMachinePreset.update({ where: { id: preset.presetId }, data: { simultaneousMaximum: 1 } });
         const pressed = await press();
         expect(pressed.status, JSON.stringify(pressed.body)).toBe(200);
         expect(pressed.body.machine).toMatchObject({ homeCreation: { pending: true } });
@@ -856,8 +857,26 @@ it('makes the computer a person pressed for and hands it their Start once, with 
         expect((await shown(managedId)).machine.homeCreation).toEqual({});
         worker.wake();
         await worker.settled();
-        expect(web.creates()).toBe(1);
         expect(onError).not.toHaveBeenCalled();
+
+        const [{ intentRevision }] = await computers();
+        const stopped = await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+            action: 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId, intent: 'stop', when: 'now', expectedRevision: intentRevision } } });
+        expect(stopped).toMatchObject({ machine: { id: managedId } });
+        await vi.waitFor(() => { expect([...web.servers.values()].map(server => server.power)).toEqual(['off']); }, { timeout: 10_000 });
+        await worker.settled();
+
+        const byHand = await press({ reuse: true, run: randomUUID() });
+        expect(byHand).toMatchObject({ status: 409, body: { code: 'preset_limit_reached' } });
+        const scheduled = await preset.admitRun();
+        worker.wake();
+        await vi.waitFor(async () => {
+            expect(await runState(scheduled.id)).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached', assignments: [] });
+        });
+        expect([...web.servers.values()].map(server => server.power)).toEqual(['off']);
+        expect(await computers()).toMatchObject([{ id: managedId, enrolledMachineId: machineId }]);
+        expect(web.creates()).toBe(1);
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);
 
@@ -913,7 +932,7 @@ it('gives a Run started by hand the preset\'s own free computer, and shares the 
         await report('idle');
         const { id: managedId, intentRevision } = await row();
         const free = { status: 200, body: { machine: { id: managedId, enrolledMachineId: machineId } } };
-        expect(await byHand()).toMatchObject(free);
+        expect(await press({ reuse: true, run: randomUUID() })).toMatchObject(free);
         await admitManagedControl({ actorAccountId: preset.account.id, custodianAccountId: preset.account.id, input: {
             action: 'machines.managed.power.set', requestId: randomUUID(),
             input: { homeId, managedId, intent: 'stop', when: 'now', expectedRevision: intentRevision } } });
