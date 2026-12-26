@@ -24,6 +24,7 @@ import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/tes
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { settleApprovalRequestActionArgs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { applyMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } from '@/sync/store/settings/mcpServerCatalogSnapshot';
 import { resetMcpServerCatalogEngineForTests } from '@/sync/engine/settings/mcpServerCatalogEngine';
@@ -576,6 +577,55 @@ it('keeps a cold own Document resolving until the exact network read settles', a
         expect(screen.getTextContent()).toContain('Inventory fixture');
         expect(screen.getTextContent()).not.toContain(t('approvals.referenceNameUnavailable'));
     } finally { release(); await screen.unmount(); await harness.dispose(); }
+});
+
+it('names the exact connected-service pool in a CLI delete approval', async () => {
+    const home = await upsertServerProfile({ name: 'Personal', serverUrl: 'https://pool-approval.test' });
+    profiles.push(home.id);
+    const scope = { serverId: home.id, accountId: 'pool-approval-account' };
+    const pool = QualifiedConnectedAccountGroupV4Schema.parse({
+        v: 1, ref: { service: { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }, groupId: 'router-pool-id' },
+        displayName: 'Shared router pool', incarnation: 'test-pool-incarnation',
+        policy: {}, activeConnectedAccountId: null, generation: 3, runtimeStateRevision: 0,
+        state: {}, createdAt: 1, updatedAt: 1,
+    });
+    const otherPool = QualifiedConnectedAccountGroupV4Schema.parse({
+        ...pool, ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: pool.ref.groupId },
+        displayName: 'Different service pool', incarnation: 'other-pool-incarnation',
+    });
+    const spec = getActionSpec('connectedServices.pools.delete');
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'cli' }, actionId: spec.id, summary: spec.title,
+        actionArgs: spec.inputSchema.parse({
+            group: pool.ref, expectedGeneration: pool.generation, expectedIncarnation: pool.incarnation,
+        }),
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+            serverId: home.id, actionId: spec.id, requestId: 'pool-delete-approval' },
+    });
+    vi.stubGlobal('fetch', async () => { throw new Error('Unexpected network request for a synced pool'); });
+    try {
+        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, {
+            token: `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`,
+        });
+        await act(async () => {
+            storage.setState({ profileScope: scope, profile: {
+                ...storage.getState().profile, id: scope.accountId, connectedAccountGroupsV4: [otherPool, pool],
+            } });
+        });
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" request={request} serverId={home.id}
+            presentation={describeApprovalRequestFields(request)} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(pool.displayName));
+        expect(screen.getTextContent()).not.toContain(otherPool.displayName);
+        expect(screen.getTextContent()).not.toContain(pool.ref.groupId);
+        expect(screen.getTextContent()).not.toContain(pool.ref.service.localId);
+        await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+        expect(screen.getTextContent()).toContain(pool.ref.groupId);
+        expect(screen.getTextContent()).toContain(pool.ref.service.localId);
+        await screen.unmount();
+    } finally {
+        await act(async () => { await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id }); });
+        vi.unstubAllGlobals();
+    }
 });
 
 it('reads a workspace-sync request by its machine and the two folders it links, keeping the ids in Technical details', async () => {

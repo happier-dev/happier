@@ -2,6 +2,7 @@ import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '../account/
 import type { InputTypeReferenceV1 } from '../inputs/inputTypes.js';
 import { QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '../connect/connectedAccountPurposeBindings.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { QualifiedConnectedAccountGroupRefSchema, type QualifiedConnectedAccountGroupRef } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
 import { SessionModelSelectionSchema } from '../providers/selection/v2.js';
 import { BackendTargetRefV2InputSchema, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -90,6 +91,12 @@ export function readApprovalArtifactReference(value: unknown): ApprovalActionRef
     ? { kind: 'artifact', id: ref.artifactId } : undefined;
 }
 
+function projectApprovalConnectedAccountGroupReference(
+  { groupId, service }: QualifiedConnectedAccountGroupRef,
+): ApprovalActionReference {
+  return { kind: 'connectedAccount', id: groupId, service: buildQualifiedPluginContributionKey(service), pool: true };
+}
+
 /**
  * The Account or pool a connected-service binding names (`{ kind: 'group', service, groupId }`), read like a
  * Connected Account reference: by its service and account or pool name, never by its plugin, local and group ids.
@@ -102,16 +109,7 @@ export function readApprovalConnectedAccountTarget(
     QualifiedConnectedAccountPurposeBindingTargetV1Schema.safeParse(value);
   if (!target.success) return undefined;
   if (target.data.kind === 'group') {
-    const id = target.data.groupId;
-    return {
-      id,
-      reference: {
-        kind: 'connectedAccount',
-        id,
-        service: buildQualifiedPluginContributionKey(target.data.service),
-        pool: true,
-      },
-    };
+    return { id: target.data.groupId, reference: projectApprovalConnectedAccountGroupReference(target.data) };
   }
   const { accountId, service } = target.data.account;
   return {
@@ -124,9 +122,14 @@ export function readApprovalConnectedAccountTarget(
   };
 }
 
-/** The exact Connected Account an operand carries (`{ service, accountId }`), read by its service and account name. */
+/** The exact Connected Account or pool an operand carries, read by its service and account or pool name. */
 export function readApprovalConnectedAccountReference(value: unknown): ApprovalActionReference | undefined {
-  if (!isRecord(value) || !holdsOnly(value, ['service', 'accountId'])) return undefined;
+  if (!isRecord(value)) return undefined;
+  if ('groupId' in value) {
+    const group = QualifiedConnectedAccountGroupRefSchema.safeParse(value);
+    return group.success ? projectApprovalConnectedAccountGroupReference(group.data) : undefined;
+  }
+  if (!holdsOnly(value, ['service', 'accountId'])) return undefined;
   const account = QualifiedConnectedAccountRefSchema.safeParse(value);
   return account.success ? { kind: 'connectedAccount', id: account.data.accountId,
     service: buildQualifiedPluginContributionKey(account.data.service) } : undefined;
