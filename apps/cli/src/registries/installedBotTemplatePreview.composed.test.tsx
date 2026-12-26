@@ -164,6 +164,8 @@ it('acquires an installed plugin template for Store preview and offers unavailab
     kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null };
   await publishMachineInventoryForTest(scope, [admittedMachine]);
   const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+  // Load the real executor before measuring the screen's preview and retry results.
+  await import('../../../ui/sources/sync/ops/actions/defaultActionExecutor');
   const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
     <BotTemplateRecipientScreen source={templateSource} serverId={home.home.id} />
   </InjectedAuthProvider>);
