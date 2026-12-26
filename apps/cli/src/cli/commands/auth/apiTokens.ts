@@ -6,8 +6,6 @@ import type { StoredCredentials } from '@/persistence';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-
 class ApiTokenCommandError extends Error {
   constructor(
     readonly code: string,
@@ -418,11 +416,13 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         { fetchAccountProfile },
         { CliPrivateLabelError, prepareCliPrivateLabel },
         { AccountRecipientKeyUnavailableError },
+        { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH },
       ] = await Promise.all([
         import('node:crypto'),
         import('@/api/accountProfile'),
         import('@/api/privateLabels'),
         import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1'),
+        import('@happier-dev/protocol/crypto/privateLabelRecipientCensusV1'),
       ]);
       const tokenId = randomUUID();
       const expiresAt = readFlagValue(args, '--expires-at');
