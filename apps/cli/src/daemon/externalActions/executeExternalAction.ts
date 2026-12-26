@@ -1021,6 +1021,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     rawInput: decodedInput,
     target: envelope.data.target,
     currentMachineId: input.currentMachineId,
+    openedMachineRoute: managedControllerCodec && rootAdmittedTarget?.kind === 'machine',
     context: placementContext,
   });
   if (reconciliation.kind === 'rejected') {

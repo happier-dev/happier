@@ -1279,9 +1279,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         params = { ...params, invocation: { ...params.invocation, selectedProviderConnection } };
     }
 
-    const material = codecMaterial && (telemetryRead || custody?.accountMode === 'e2ee') ? codecMaterial
-        : transportMaterial ?? accountCrypto?.material;
-    if (custody && !plainDeploymentRead && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
+    const material = codecMaterial ?? transportMaterial ?? accountCrypto?.material;
+    if (custody && !codecMaterial && !plainDeploymentRead && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
     const publicOperands = { ...operands, ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
         ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}) };
     const sessionSpawnFirstInputCreationTag = spawnInput && account.credentialAuthorityKind === 'account'

@@ -138,6 +138,7 @@ export function reconcileExternalActionTarget(input: Readonly<{
   currentMachineId: string;
   /** Exact Session already selected by the requesting host. Never read from Action input. */
   selectedSessionId?: string;
+  openedMachineRoute?: boolean;
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
 }>): ExternalActionTargetReconciliation {
   const spec = getActionSpec(input.actionId);
@@ -249,7 +250,9 @@ export function reconcileExternalActionTarget(input: Readonly<{
     // resolver proves this same daemon still owns the selected Session.
     return {
       kind: 'ready',
-      target: selectedTarget,
+      target: input.openedMachineRoute && target?.kind === 'machine'
+        && spec.originalExecution?.requesterCredentials === 'none'
+        && spec.originalExecution.machineAdmission === 'requester_own_work' ? target : selectedTarget,
       context: { defaultSessionId: selectedTarget.sessionId },
       executionRunRequiresMachineTarget: false,
     };

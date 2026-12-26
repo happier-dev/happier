@@ -1,7 +1,7 @@
 import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema, ExecutionRunWaitResultSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { executionRunAttentionWaitEndsAtTerminal, normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
-import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetRequest, ExecutionRunGetResponse } from '@happier-dev/protocol';
+import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetRequest, ExecutionRunGetResponse, ExecutionRunListResponse } from '@happier-dev/protocol';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { ActionFailureCauseV1Schema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -17,7 +17,6 @@ import { projectExecutionRunGetResponse, projectExecutionRunPublicState } from '
 import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
-import type { RetainedExecutionRunRecord } from '@/agent/runtime/bridges/executionRun/retainedState';
 import type {
     SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -223,21 +222,17 @@ async function listMarkerBackedExecutionRuns(params: Readonly<{ sessionId: strin
     return runs;
 }
 
-/** A signed requester sees only its own retained Runs; unsigned local callers keep the Session scope. */
-function isRetainedRunInRequesterScope(record: RetainedExecutionRunRecord, requesterAccountId: string | undefined): boolean {
-    return requesterAccountId === undefined
-        || isExecutionRunInRequesterAccountScope(record, requesterAccountId, record.state.personStarterAccountId);
-}
-
 /** A signed requester reads only its own markers; unsigned local callers keep the Session scope. */
 function requesterMarkerScope(requesterAccountId: string | undefined) {
     return requesterAccountId === undefined ? undefined : { requesterAccountId };
 }
 
 async function listRetainedExecutionRuns(sessionId: string, requesterAccountId?: string): Promise<readonly ExecutionRunPublicState[]> {
-    return (await reconcileRetainedExecutionRunRecords({ nowMs: Date.now() }))
-        .filter((record) => record.state.sessionId === sessionId && record.state.status !== 'running'
-            && isRetainedRunInRequesterScope(record, requesterAccountId))
+    return (await reconcileRetainedExecutionRunRecords({
+        nowMs: Date.now(),
+        ...(requesterAccountId !== undefined ? { scope: { sessionId, requesterAccountId } } : {}),
+    }))
+        .filter((record) => record.state.sessionId === sessionId && record.state.status !== 'running')
         .map((record) => projectExecutionRunPublicState(record.state));
 }
 
@@ -246,10 +241,15 @@ type RetainedExecutionRunRequest = Pick<ExecutionRunGetRequest, 'runId' | 'inclu
 async function getRetainedExecutionRun(
     params: Readonly<{ sessionId: string; request: RetainedExecutionRunRequest; requesterAccountId?: string }>,
 ): Promise<ExecutionRunServiceResult<ExecutionRunGetResponse>> {
-    const record = await reconcileRetainedExecutionRunRecord(params.request.runId, { nowMs: Date.now() });
-    if (record === 'unavailable') return { ok: false, code: 'execution_run_target_unavailable' };
+    const { sessionId, requesterAccountId } = params;
+    const reconciliation = {
+        nowMs: Date.now(),
+        ...(requesterAccountId !== undefined ? { scope: { sessionId, requesterAccountId } } : {}),
+    };
+    const record = await reconcileRetainedExecutionRunRecord(params.request.runId, reconciliation);
+    if (record === 'unavailable') return requesterAccountId === undefined
+        ? { ok: false, code: 'execution_run_target_unavailable' } : executionRunNotFound();
     if (!record || record.state.sessionId !== params.sessionId) return executionRunNotFound();
-    if (!isRetainedRunInRequesterScope(record, params.requesterAccountId)) return executionRunNotFound();
     if (record.state.status === 'running') return { ok: false, code: 'execution_run_target_unavailable' };
     const data = await projectExecutionRunGetResponse(record.state, params.request, {
         projectPublicState: projectExecutionRunPublicState,
@@ -257,9 +257,8 @@ async function getRetainedExecutionRun(
         projectReviewFindings: async (run) => {
             const original = readRetainedReviewFindings(run);
             if (!original) return null;
-            const records = await reconcileRetainedExecutionRunRecords({ nowMs: Date.now() });
+            const records = await reconcileRetainedExecutionRunRecords(reconciliation);
             return readEffectiveReviewFindings(run, new Map(records
-                .filter((candidate) => isRetainedRunInRequesterScope(candidate, params.requesterAccountId))
                 .map((candidate) => [candidate.state.runId, candidate.state])), original);
         },
     });
@@ -277,6 +276,18 @@ export async function readRetainedAttachedExecutionRun(params: Readonly<{
     const retained = await getRetainedExecutionRun(params);
     params.signal?.throwIfAborted();
     return retained;
+}
+
+export async function listRetainedAttachedExecutionRuns(params: Readonly<{
+    sessionId: string;
+    requesterAccountId: string;
+    request: ExecutionRunListRequest;
+    signal?: AbortSignal;
+}>): Promise<ExecutionRunServiceResult<ExecutionRunListResponse>> {
+    params.signal?.throwIfAborted();
+    const runs = await listRetainedExecutionRuns(params.sessionId, params.requesterAccountId);
+    params.signal?.throwIfAborted();
+    return { ok: true, data: { runs: applyExecutionRunListRequest(runs, params.request) } };
 }
 
 async function getMarkerBackedExecutionRun(params: Readonly<{ sessionId: string; runId: string; requesterAccountId?: string }>): Promise<ExecutionRunPublicState | null> {
@@ -776,7 +787,7 @@ export async function getExecutionRun(
 
         const fallback = await buildExecutionRunGetFallback({ ...params, request });
         if (!fallback.ok) {
-            return result;
+            return { ...result, code: classifyExecutionRunServiceFallback(result) ?? result.code };
         }
         if (!fallback.data) {
             const fallbackExhaustedCode = classifyExecutionRunServiceFallback(result);
@@ -1023,7 +1034,7 @@ export async function waitForExecutionRun(
             signal?.throwIfAborted();
             const fallbackCode = classifyExecutionRunRpcFallback(error);
             if (!fallbackCode) throw error;
-            if (params.condition || params.onSnapshot) return { ok: false, code: fallbackCode };
+            if ((params.condition && params.condition !== 'terminal') || params.onSnapshot) return { ok: false, code: fallbackCode };
             if ('machineId' in observedParams || observedParams.invokeWait) return { ok: false, code: fallbackCode };
             const fallback = await readExecutionRunWaitCompatibilitySnapshot(observedParams);
             return fallback ?? {
@@ -1057,7 +1068,7 @@ export async function waitForExecutionRun(
             const fallbackCode = classifyExecutionRunServiceFallback(normalized);
             const failure = fallbackCode ? { ...normalized, code: fallbackCode } : normalized;
             if (!('machineId' in observedParams) && !observedParams.invokeWait
-                && !params.condition && !params.onSnapshot && isFallbackSafeExecutionRunServiceError(normalized)) {
+                && (!params.condition || params.condition === 'terminal') && !params.onSnapshot && isFallbackSafeExecutionRunServiceError(normalized)) {
                 return await readExecutionRunWaitCompatibilitySnapshot(observedParams) ?? failure;
             }
             return failure;

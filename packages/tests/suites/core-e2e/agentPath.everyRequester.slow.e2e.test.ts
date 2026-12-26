@@ -493,6 +493,10 @@ describe('one message from the person who asks to the Agent and back', () => {
       modelSelection: null, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
     }, onMachine));
     await verifySelectedKey(['execution.run.get', { sessionId: null, runId, includeStructured: true }, onMachine], person, instructions, key);
+    expect(await accept(person, 'execution.run.wait', { sessionId: null, runId, timeoutSeconds: 60 }, onMachine))
+      .toMatchObject({ ok: true, status: 'succeeded' });
+    expect(await accept(person, 'execution.run.list', { sessionId: null }, onMachine))
+      .toMatchObject({ runs: expect.arrayContaining([expect.objectContaining({ runId })]) });
   });
 
   it.each(modes)("keeps the owner's Session going after another person tried to stop it, %s Account", async mode => {

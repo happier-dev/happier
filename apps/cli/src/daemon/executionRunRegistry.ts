@@ -681,10 +681,16 @@ export async function isExecutionRunHomeRetained(runId: string): Promise<boolean
 
 type RetainedExecutionRunReconciliation = Readonly<{
   nowMs: number;
+  scope?: Readonly<{ sessionId: string; requesterAccountId: string }>;
   isPidAlive?: (pid: number) => boolean | Promise<boolean>;
   isPidSafeHappyProcess?: (pid: number) => boolean | Promise<boolean>;
   onReconciled?: (record: RetainedExecutionRunRecord) => void;
 }>;
+
+function retainedRecordMatchesScope(record: RetainedExecutionRunRecord, scope: RetainedExecutionRunReconciliation['scope']): boolean {
+  return scope === undefined || (record.state.sessionId === scope.sessionId
+    && isExecutionRunInRequesterAccountScope(record, scope.requesterAccountId, record.state.personStarterAccountId));
+}
 
 function retainedRecordNeedsReconciliation(record: RetainedExecutionRunRecord): boolean {
   return record.state.status === 'running' || Boolean(record.terminalEventId);
@@ -713,6 +719,7 @@ async function reconcileRetainedExecutionRunRecordsInternal(
   });
   const reconciled: RetainedExecutionRunRecord[] = [];
   for (const observed of records) {
+    if (!retainedRecordMatchesScope(observed, params.scope)) continue;
     if (!params.onReconciled && !retainedRecordNeedsReconciliation(observed)) {
       reconciled.push(observed);
       continue;
@@ -759,7 +766,7 @@ async function reconcileRetainedExecutionRunRecordInternal(
       }, '[executionRunRegistry] Retained execution state could not be opened');
       return 'unavailable';
     }
-    if (!record) return null;
+    if (!record || !retainedRecordMatchesScope(record, params.scope)) return null;
     unavailableRetainedEntries.delete(retainedStatePath(runId));
     let next = record;
     if (record.state.status === 'running') {

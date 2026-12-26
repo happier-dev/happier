@@ -108,6 +108,33 @@ function createAbortError(): Error {
   return error;
 }
 
+function matchRunWaitSnapshot<TData>(data: TData, condition: ExecutionRunWaitCondition,
+    normalizedAfter: unknown, timeoutMs: number | null): ExecutionRunWaitLoopResult<TData, never> | null {
+  const status = readExecutionRunStatus(data);
+  if (condition === 'change') {
+    // Compare the transport shape, not property insertion order or optional
+    // undefined values omitted by JSON delivery. Reuse the Protocol comparator.
+    return normalizedAfter === undefined || !sameStrictJsonValue(
+      JSON.parse(JSON.stringify(data)), normalizedAfter,
+    )
+      ? { ok: true, status: ExecutionRunStatusSchema.parse(status), disposition: 'snapshot', result: data } : null;
+  }
+  if (condition !== 'terminal' && executionRunNeedsAttention(data)) {
+    return { ok: true, status: 'running', disposition: 'needs_attention', result: data };
+  }
+  return isExecutionRunTerminalStatus(status)
+    && (condition !== 'needs_attention' || executionRunAttentionWaitEndsAtTerminal(data, timeoutMs))
+    ? { ok: true, status, result: data } : null;
+}
+
+export function projectRetainedRunWaitSnapshot<TData>(data: TData, request: Readonly<{
+    condition?: ExecutionRunWaitCondition; after?: unknown; timeoutSeconds?: number;
+}>): ExecutionRunWaitLoopResult<TData, never> | null {
+  return matchRunWaitSnapshot(data, request.condition ?? 'terminal',
+    request.after === undefined ? undefined : JSON.parse(JSON.stringify(request.after)),
+    normalizeExecutionRunWaitTimeoutMs(request.timeoutSeconds));
+}
+
 /**
  * The shared event-driven observer for an already admitted execution run.
  * It never starts, stops, retries, or retargets a run; a timeout only ends this
@@ -138,23 +165,7 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
   const normalizedAfter = condition === 'change' && args.after !== undefined
     ? JSON.parse(JSON.stringify(args.after))
     : undefined;
-  const match = (data: TData): ExecutionRunWaitLoopResult<TData, TFailure> | null => {
-    const status = readExecutionRunStatus(data);
-    if (condition === 'change') {
-      // Compare the transport shape, not property insertion order or optional
-      // undefined values omitted by JSON delivery. Reuse the Protocol comparator.
-      return args.after === undefined || !sameStrictJsonValue(
-        JSON.parse(JSON.stringify(data)), normalizedAfter,
-      )
-        ? { ok: true, status: ExecutionRunStatusSchema.parse(status), disposition: 'snapshot', result: data } : null;
-    }
-    if (condition !== 'terminal' && executionRunNeedsAttention(data)) {
-      return { ok: true, status: 'running', disposition: 'needs_attention', result: data };
-    }
-    return isExecutionRunTerminalStatus(status)
-      && (condition !== 'needs_attention' || executionRunAttentionWaitEndsAtTerminal(data, timeoutMs))
-      ? { ok: true, status, result: data } : null;
-  };
+  const match = (data: TData) => matchRunWaitSnapshot(data, condition, normalizedAfter, timeoutMs);
 
   args.signal?.throwIfAborted();
   const observer = new AbortController();

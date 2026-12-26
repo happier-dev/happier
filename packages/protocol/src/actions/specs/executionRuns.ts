@@ -411,6 +411,8 @@ function executionRunStartAgentAsk(input: unknown): false | 'egress' {
   return readExecutionRunBackgroundTaskIdV1(readRecord(input)) === undefined ? false : 'egress';
 }
 
+const retainedRunObservationExecution = { requesterCredentials: 'none', machineAdmission: 'requester_own_work' } as const;
+
 function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   return Object.freeze([
   {
@@ -526,6 +528,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
+    originalExecution: retainedRunObservationExecution,
     title: 'List execution runs',
     description: `List agent execution runs in the selected scope. Saved workflow definitions are read with workflow.definition.list; workflow Run history is read with workflow.run.list. An empty runs result says only that this execution scope has no matching runs. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION} In Voice, omitting sessionId lists the Runs of all Sessions.`,
     safety: 'safe',
@@ -566,7 +569,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
 	  } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.get', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
-    originalExecution: { machineAdmission: 'requester_own_work' },
+    originalExecution: retainedRunObservationExecution,
     title: 'Get execution run',
     description: `Get one execution run from the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
@@ -917,7 +920,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.wait', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
-    originalExecution: { machineAdmission: 'requester_own_work' },
+    originalExecution: retainedRunObservationExecution,
     title: 'Wait for execution run',
     description: `Observe an execution run until terminal by default, or select approval or question attention, either condition, or a changed snapshot. Pass timeoutSeconds to bound the observation; omit it for no Happier-side deadline. ${EXECUTION_RUN_WAIT_OBSERVATION_DESCRIPTION} ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',

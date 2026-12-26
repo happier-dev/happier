@@ -180,6 +180,82 @@ function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<Re
   return { act, start };
 }
 
+it.each(['e2ee', 'plain'] as const)('reopens the guest’s retained Run from the App and CLI after its Session stops (%s)', async mode => {
+  const shared = await shareComputer('echo-user-text', undefined, { mode });
+  const { fixture, owner, guest, machine, testDir } = shared;
+  const other = await fixture.createAccount('different-run-reader', { encryptionMode: mode });
+  expect(new Set([accountIdOf(owner), accountIdOf(guest), accountIdOf(other)]).size).toBe(3);
+  const cliHomeDir = join(testDir, 'guest-run-cli');
+  await enrollProjectDaemonHome({
+    account: guest, homeDir: cliHomeDir, testDir: join(testDir, 'guest-run-login'),
+    serverUrl: fixture.actionServerApiUrl, serverId: fixture.serverId, sourceOptions: fixture.sourceOptions,
+  });
+  const { sessionId, runId } = await guest.withPersonActionClient(async execute => {
+    const { start, act } = guestCalls(execute, shared);
+    const { ExecutionRunStartResponseSchema } = await import('@happier-dev/protocol/execution/runs/index');
+    const sessionId = await start();
+    const launchOrigin = { kind: 'session', sessionId, draftCorrelationId: randomUUID() } as const;
+    const started = await execute('execution.run.start', {
+      sessionId, intent: 'delegate', backendTarget: agentTarget, connectedServices: shared.connectedServices,
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      launchOrigin,
+    }, { defaultSessionId: sessionId, executionRunTargetMachineId: machine.target.machineId, executionRunLaunchOrigin: launchOrigin });
+    if (!started.ok) throw new Error(`The guest’s Run did not start (${started.errorCode})`);
+    const runId = ExecutionRunStartResponseSchema.parse(started.result).runId;
+    expect(ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { sessionId, runId })).run)
+      .toMatchObject({ runId, status: 'running' });
+    await act('session.stop', { sessionId });
+    return { sessionId, runId };
+  }, { confirmation: 'direct' });
+  await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active,
+    { context: 'the Run owner reopens the stopped Session' });
+
+  const setMachineAccess = (person: Person, accessClass: 'full' | 'restricted') => accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass, principal: { kind: 'account', accountId: accountIdOf(person) },
+  });
+  const read = async (accessClass: 'full' | 'restricted') => {
+    const checks = [
+      { verb: 'get', action: 'execution.run.get', input: { sessionId, runId }, result: { run: { runId } } },
+      { verb: 'list', action: 'execution.run.list', input: { sessionId }, result: { runs: [expect.objectContaining({ runId })] } },
+      { verb: 'wait', action: 'execution.run.wait', input: { sessionId, runId }, result: { result: { run: { runId } } } },
+    ] as const;
+    await guest.withPersonActionClient(async execute => {
+      for (const { verb, action, input, result } of checks) {
+        const outcome = await execute(action, input);
+        expect.soft(outcome.ok ? outcome : { errorCode: outcome.errorCode, failureCause: outcome.failureCause },
+          `App ${verb} with ${accessClass} access`).toMatchObject({ ok: true, result });
+      }
+    });
+    for (const { verb, result } of checks) {
+      const outcome = await runCliJson({
+        testDir, cliHomeDir, serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
+        env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions }, label: `retained-run-${accessClass}-${verb}`, acceptedExitCodes: [1],
+        launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+        args: ['session', 'run', verb, sessionId, ...(verb === 'list' ? [] : [runId]), '--json'],
+      });
+      const success = `CLI ${verb} with ${accessClass} access`;
+      expect.soft(outcome.ok, outcome.ok ? success : `${success} (${typeof outcome.error === 'object' && outcome.error && 'code' in outcome.error ? outcome.error.code : outcome.kind})`).toBe(true);
+      if (outcome.ok) expect.soft(outcome.data, success).toMatchObject(verb === 'wait' ? { runId, sessionId } : result);
+    }
+  };
+  await read('full');
+  await setMachineAccess(guest, 'restricted');
+  await read('restricted');
+
+  await setMachineAccess(other, 'full');
+  await accept(owner, 'machines.access.prepareKeys', machine.target);
+  const { dispatchOriginalAccountAction } = await import('../../../../apps/cli/src/api/externalActionExecutionAuthorization');
+  const lookup = (id: string) => dispatchOriginalAccountAction({
+    actionId: 'execution.run.get', input: { sessionId, runId: id }, requestId: randomUUID(),
+    target: { kind: 'machine', machineId: machine.target.machineId }, credentials: other.credentials,
+    serverHttpBaseUrl: fixture.actionServerApiUrl, serverIdentityId: fixture.serverId,
+  });
+  const existing = await lookup(runId);
+  const absent = await lookup(`run_${randomUUID()}`);
+  expect.soft(existing).toMatchObject({ ok: false, errorCode: 'access_denied' });
+  expect.soft(absent).toMatchObject({ ok: false, errorCode: 'access_denied' });
+}, 600_000);
+
 it.each(['full', 'restricted'] as const)('sends an encrypted guest message from their paired CLI with %s computer access', async accessClass => {
   const shared = await shareComputer('echo-user-text');
   const { fixture, owner, guest, agent, machine, testDir } = shared;

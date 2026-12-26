@@ -49,7 +49,6 @@ import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { dispatchOriginalAccountAction } from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
@@ -569,12 +568,11 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
       });
       const foreign = await readAsGuest(runId);
       const missing = await readAsGuest(`run_${randomUUID()}`);
-      // Home starts a post-quantum guest's Sessions on another person's Machine without their sign-in.
-      // The sender refuses before minting, alike for a foreign and a missing Run.
-      expect(foreign).toEqual(missing);
-      expect(foreign).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
-        failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
-      expect(project.takeRequestObservations()).not.toEqual(expect.arrayContaining([
+      expect(foreign).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+      expect(missing).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+      expect(foreign.ok ? foreign : { code: foreign.errorCode, message: foreign.error })
+        .toEqual(missing.ok ? missing : { code: missing.errorCode, message: missing.error });
+      expect(project.takeRequestObservations()).toEqual(expect.arrayContaining([
         expect.objectContaining({ path: bindExternalActionExecutionAuthorizationHttpPathV1(actionId) }),
       ]));
     }

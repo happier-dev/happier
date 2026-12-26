@@ -1035,7 +1035,7 @@ describe('captured Account Action response decoding', () => {
         }] as const;
         const aboutSession = [
             ['session.message.send', { sessionId, message: 'hello', reply: 'wait', timeoutSeconds: 30 }],
-            ['session.history.get', { sessionId }], ['execution.run.list', { sessionId }],
+            ['session.history.get', { sessionId }],
             ['session.goal.set', { sessionId, objective: 'Ship it' }], ['session.permission_mode.set', { sessionId, permissionMode: 'read-only' }],
             ['session.fork', { sessionId }], ['session.open', { sessionId, intent: 'resume' }], ['session.stop', { sessionId }],
             ['session.delete', { sessionId }],
@@ -1045,10 +1045,12 @@ describe('captured Account Action response decoding', () => {
         const onMachine = ['agents.models.list', { agentId: 'codex', machineId }] as const;
         // An Ask is decided on the Machine that asked: Home decides whether the sign-in may travel there.
         const decide = [APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: 'approval-1', decision: 'approve' }] as const;
-        for (const [actionId] of [...aboutSession, onMachine, decide]) {
+        // Reading their own kept Runs needs no sign-in on that Machine.
+        const listRuns = ['execution.run.list', { sessionId }] as const;
+        for (const [actionId] of [...aboutSession, onMachine, decide, listRuns]) {
             homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { status: 403, body: { error: 'credential_scope_denied' } });
         }
-        const run = ([actionId, input]: (typeof aboutSession)[number] | typeof onMachine | typeof decide | typeof detachedReview | typeof detachedRun,
+        const run = ([actionId, input]: (typeof aboutSession)[number] | typeof onMachine | typeof decide | typeof listRuns | typeof detachedReview | typeof detachedRun,
             sessionTarget?: { kind: 'session'; sessionId: string }) => executeOriginalAccountMachineAction({
             account: account!, actionId, requestId: `request-${actionId}`, authority: 'present_user', machineId, input, sessionTarget });
         const asked = () => homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path);
@@ -1061,7 +1063,7 @@ describe('captured Account Action response decoding', () => {
         }
         // A Home that cannot say how the Machine starts Sessions gets no sign-in either.
         answerFeatures(false);
-        expect(await run(aboutSession[3])).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+        expect(await run(aboutSession[2])).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false });
         expect(await run(detachedReview, { kind: 'session', sessionId })).toMatchObject({
             ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
         });
@@ -1076,13 +1078,15 @@ describe('captured Account Action response decoding', () => {
         // Work on the Machine itself, and the same Session Action on any other Machine, still ask the Home.
         await run(onMachine);
         await run(decide);
+        await run(listRuns);
         runsWithoutSignIn = false;
-        await run(aboutSession[3]);
+        await run(aboutSession[2]);
         expect(asked()).toEqual([
             bindExternalActionExecutionAuthorizationHttpPathV1(REVIEW_START_ACTION_ID_V1),
             bindExternalActionExecutionAuthorizationHttpPathV1(EXECUTION_RUN_START_ACTION_ID_V1),
             `/v1/actions/${onMachine[0]}/execution-authorization`,
             `/v1/actions/${decide[0]}/execution-authorization`,
+            `/v1/actions/${listRuns[0]}/execution-authorization`,
             '/v1/actions/session.goal.set/execution-authorization',
         ]);
     });
