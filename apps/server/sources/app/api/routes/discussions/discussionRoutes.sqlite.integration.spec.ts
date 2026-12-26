@@ -32,6 +32,8 @@ import { postDiscussionMessage } from '@/app/discussions/mutations';
 import { setDiscussionReadCursor } from '@/app/discussions/readState';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decodeBase64 } from 'privacy-kit';
+import { buildDiscussionMessageReactionsPathV1 as reactionPath } from '@happier-dev/protocol/expressions/reactionsV1';
+import { deriveMessageReactionEqualityTokenV1 as reactionToken } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -946,6 +948,39 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             expect(read.json().accountActors).toContainEqual(expect.objectContaining({
                 accountId: reactor.id, profile: expect.objectContaining({ name: 'Mira' }),
             }));
+        } finally {
+            if (previous === undefined) delete process.env.HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED;
+            else process.env.HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED = previous;
+            await app.close();
+        }
+    });
+
+    it.each(['0', '1'])('accepts a Discussion reaction with the Session reaction switch set to %s', async sessionReactions => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outside = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+            creationLocalId: crypto.randomUUID(), titleContent: plainTitle('Planning'), participants: [],
+            firstMessage: { localId: crypto.randomUUID(), content: plainBody('Initial'), mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const { discussion, firstMessage } = created.value;
+        const previous = process.env.HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED;
+        process.env.HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED = sessionReactions;
+        const { app, actor } = createApp(owner.id);
+        try {
+            const reaction = { kind: 'unicode', emoji: '👍' } as const;
+            const url = reactionPath(discussion.id, firstMessage.id);
+            const change = (actorId: string) => ({
+                operation: 'add',
+                equalityToken: reactionToken({ targetKind: 'discussion_message', targetId: firstMessage.id, actorId }, reaction, null),
+                encryptedPayload: { t: 'plain', v: reaction },
+            });
+            const allowed = await app.inject({ method: 'PUT', url, payload: change(owner.id) });
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect(allowed.json().facts).toHaveLength(1);
+            actor.accountId = outside.id;
+            const refused = await app.inject({ method: 'PUT', url, payload: change(outside.id) });
+            expect(refused.statusCode, refused.body).toBe(404);
         } finally {
             if (previous === undefined) delete process.env.HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED;
             else process.env.HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED = previous;

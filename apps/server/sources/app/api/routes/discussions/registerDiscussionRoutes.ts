@@ -2,7 +2,7 @@ import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCre
 import { DiscussionReactionErrorResponseV1Schema, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 
-import { createServerFeatureGatedRouteApp, createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
+import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { admitImmutableResponse } from '@/app/api/utils/enableSchemaValidation';
@@ -397,7 +397,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.put(DISCUSSION_MESSAGE_REACTIONS_PATH, {
-        preHandler: [app.authenticate, requirePresentUser, createServerFeatureGatePreHandler('sessions.reactions')],
+        preHandler: [app.authenticate, requirePresentUser],
         config: { rateLimit },
         errorHandler: discussionRouteErrorHandler,
         schema: {
