@@ -117,7 +117,7 @@ function readPoolUsageLimit(
   selection: ConnectedServiceAuthGroupCandidateSelection,
 ): ConnectedServiceSpawnNoEligibleMemberError | undefined {
   const refusal = new ConnectedServiceSpawnNoEligibleMemberError(selection.excluded,
-    buildQualifiedPluginContributionKey(service), selection.nextQuotaRetry?.retryAtMs ?? null);
+    buildQualifiedPluginContributionKey(service), selection.nextQuotaResetAtMs ?? null);
   return refusal.failureCause?.code === 'usage_limit' ? refusal : undefined;
 }
 

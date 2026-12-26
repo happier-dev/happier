@@ -6,6 +6,8 @@ import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServ
 import { createDaemonQualifiedRequestAuthCallbacks } from '@/daemon/connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
 import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol';
 import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { buildConnectedServiceAuthGroupObservedFailureMemberState } from '@/daemon/connectedServices/accountGroups/runtimeState/buildConnectedServiceAuthGroupObservedFailureMemberState';
+import { projectConnectedAccountPoolSpawnRefusal } from '@/daemon/spawn/projectConnectedAccountPoolSpawnRefusal';
 import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
@@ -140,7 +142,12 @@ describe('Provider-managed Connected Account purpose launch', () => {
       } finally { await fixture.cleanup(); }
     });
   });
-  it.each([true, false])('uses the recorded pool reset before observing an account catalog (both spent: %s)', async (bothSpent) => {
+  it.each([
+    { scenario: 'both accounts gave a reset', bothSpent: true, confirmedResets: [true, true] },
+    { scenario: 'neither account gave a reset', bothSpent: true, confirmedResets: [false, false] },
+    { scenario: 'only the second account gave a reset', bothSpent: true, confirmedResets: [false, true] },
+    { scenario: 'one account can still serve', bothSpent: false, confirmedResets: [true, true] },
+  ])('uses the recorded pool usage before observing an account catalog when $scenario', async ({ bothSpent, confirmedResets }) => {
     await withConfiguredDaemonTestHome({ prefix: 'purpose-pool-quota-' }, async ({ homeDir }) => {
       let exhausted = bothSpent;
       let vendorStatus = 200;
@@ -162,7 +169,8 @@ describe('Provider-managed Connected Account purpose launch', () => {
       if (!address || typeof address === 'string') throw new Error('Expected TCP Provider fixture');
       const accountIds = ['first', 'second'];
       const now = Date.now();
-      const resets = [now + 60_000, now + 120_000];
+      const resets = [now + 3_600_000, now + 7_200_000];
+      const cooldownMs = 30_000;
       const pool = { kind: 'group' as const, service, groupId: 'source-pool' };
       const resolveTarget = createPurposeTargetResolver({
         available: true,
@@ -177,12 +185,14 @@ describe('Provider-managed Connected Account purpose launch', () => {
         })),
         readGroup: async () => QualifiedConnectedAccountGroupV4Schema.parse({
           v: 1, ref: { service, groupId: pool.groupId }, incarnation: 'fixture-pool', displayName: 'Pool',
-          policy: { v: 2, strategy: 'priority' }, activeConnectedAccountId: 'first', generation: 1,
+          policy: { v: 2, strategy: 'priority', cooldownMs }, activeConnectedAccountId: 'first', generation: 1,
           runtimeStateRevision: 1, state: {}, createdAt: 0, updatedAt: 0,
           members: accountIds.map((connectedAccountId, priority) => ({
             v: 1, connectedAccountId, priority, enabled: true, createdAt: 0, updatedAt: 0,
-            state: priority === 0 || exhausted ? { quotaExhaustedUntilMs: resets[priority],
-              lastFailureKind: 'usage_limit', lastObservedAtMs: now } : {},
+            state: priority === 0 || exhausted ? buildConnectedServiceAuthGroupObservedFailureMemberState({
+              existing: {}, reason: 'usage_limit', resetsAtMs: confirmedResets[priority] ? resets[priority] : null,
+              observedAtMs: now, cooldownMs, planType: null,
+            }) : {},
           })),
         }),
       });
@@ -221,9 +231,13 @@ describe('Provider-managed Connected Account purpose launch', () => {
             readModelProjection: (request, signal) => catalogs.projectModels(request, signal) },
         });
         if (bothSpent) {
-          expect(result).toMatchObject({ ok: false, poolRefusal: {
-            failureCause: { code: 'usage_limit', failureReason: 'usage_limit', resetAtMs: resets[0] },
-          } });
+          if (result.ok || !result.poolRefusal) throw new Error('Expected pool usage refusal');
+          const refusal = projectConnectedAccountPoolSpawnRefusal(result.poolRefusal);
+          const resetAtMs = resets.find((_, index) => confirmedResets[index]);
+          expect(refusal.errorDetail.failureCause).toEqual({
+            code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit',
+            ...(resetAtMs === undefined ? {} : { resetAtMs }),
+          });
           expect(observed).toEqual([]);
         } else {
           expect(result).toMatchObject({ ok: true, kind: 'managedPurpose' });
