@@ -494,6 +494,9 @@ const guestReviewStart = { sessionId: 'shared-session', intent: 'review', backen
 const guestNewRound = { sessionId: 'shared-session', runId: 'run-1' };
 it.each([
   { name: 'a start brings its Discussion’s key', actionId: 'execution.run.start', input: guestReviewStart, sent: true },
+  { name: 'a detached Review brings its key and unreadable capabilities', actionId: 'execution.run.start',
+    input: { ...guestReviewStart, sessionId: null, intentInput: { ...guestReviewStart.intentInput, cwd: '/repo' } },
+    detached: true, sent: true },
   { name: 'a new round brings the key of the Review the person pressed', actionId: 'review.new_round', input: guestNewRound,
     reviewDiscussionId: 'discussion-1', sent: true },
   { name: 'a Review whose key copy also counts for their Workflows stops here', actionId: 'execution.run.start', input: guestReviewStart,
@@ -519,7 +522,7 @@ it.each([
     accessClass: null, refused: 'requester_account_material_unavailable' },
   { name: 'a background program is not the person', actionId: 'execution.run.start', input: guestReviewStart,
     authority: 'account_automation' as const, refused: 'requester_account_material_unavailable' },
-])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, sealedByOther, withoutAccountKey, unsealed, accessClass, authority, sent, refused }) => {
+])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, sealedByOther, withoutAccountKey, unsealed, accessClass, authority, detached, sent, refused }) => {
   const secret = new Uint8Array(32).fill(23);
   const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
     encryption: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } };
@@ -547,6 +550,12 @@ it.each([
   const target = await home('e2ee', events, { originalOwnAction: ActionIdSchema.parse(actionId), artifacts, switchedRequesterFingerprint, switchedRequesterInput: input,
     // Their Sessions run there without their sign-in, as for everybody with the new encryption.
     publishedMachineContent: true, sessionsWithoutSignIn: true, ...(accessClass === undefined ? {} : { machineAccessClass: accessClass }),
+    ...(detached ? { requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({
+      kind: 'account_settings', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+      payload: { scmGitIdentity: { name: 7, email: 'requester@example.test' } },
+      randomBytes: nacl.randomBytes,
+    }) } : {}),
     ...(unsealed ? {} : { backgroundRunInstallation: receiver.installation }) });
   try {
     // The computer never sees which Review the person named: `target` compares the request with `input`.
@@ -563,6 +572,7 @@ it.each([
     const opened = await openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization, includeInvocation: true,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
       serverIdentityId: homeIdentityId, installationXWing: receiver.opener });
+    if (detached) expect(opened?.runSignIns?.startContentOmissions).toEqual(['skill', 'prompt_library', 'mcp_server', 'git_identity']);
     // The one Discussion's key goes along, and still no Account key.
     expect(opened?.reviewRunKey).toEqual({ discussionId: 'discussion-1', reviewDataKey: encodeBase64(resource.dataKey),
       dataEncryptionKey: resource.dataEncryptionKey });
@@ -1977,7 +1987,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       return respond(answerOtherComputerSignIn(`http://fixture${request.url}`, await text(request), request)?.data);
     }
     if (options.restrictedProfile && request.url && (request.method === 'GET' || request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
-      || request.url === `${PROJECT_TRUST_ROUTE_V1}/list`)) {
+      || request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read` || request.url === `${PROJECT_TRUST_ROUTE_V1}/list`)) {
       const fixture = options.restrictedProfile.read(new URL(request.url, 'http://fixture'), events.includes('dispatch'));
       if (fixture !== undefined) {
         expect(request.headers.authorization).toBe(`Bearer ${token()}`);
@@ -4684,6 +4694,20 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const contentRoot = deriveAccountContentRootV2(secret);
     const sealing = { material: { type: 'contentRoot' as const, contentRoot }, randomBytes,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
+    const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
+    const { PROMPT_LIBRARY_ROWS_ROUTE_V1: promptRowsPath, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+    const { MCP_SERVER_CATALOG_ROWS_ROUTE_V1: toolRowsPath, sealMcpServerCatalogContentV1 } = await import('@happier-dev/protocol/mcp/servers/serverRowsV1');
+    const omitted = variant === 'named account';
+    const reach = { target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 };
+    const promptRows = { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+        content: sealPromptLibraryContentV1({ mode: 'e2ee', ...sealing, record: omitted && key === 'skill-rules'
+            ? { key, value: { v: 1, rules: [{ ...reach, id: 'guest-skill-rule', skillId: 'private-guest-skill' }] } }
+            : omitted && key === 'coding' ? { key, value: { v: 1, scope: { kind: 'coding' }, entries: [{ id: 'guest-prompt', ref: { kind: 'doc', artifactId: 'private-guest-prompt' }, enabled: true, placement: 'system_append' }] } }
+            : emptyPromptLibraryRecordV1(key) }) })) };
+    const tool = { id: 'private-guest-tool', name: 'guest-tool', transport: 'stdio' as const,
+        stdio: { command: 'private-guest-command', args: [] }, env: {}, createdAt: 1, updatedAt: 1 };
+    const toolRow = { status: 'present', revision: 1, content: sealMcpServerCatalogContentV1({ mode: 'e2ee', ...sealing,
+        catalog: { v: 1, servers: omitted ? [tool] : [], bindings: omitted ? [{ ...reach, id: 'guest-tool-rule', serverId: tool.id }] : [] } }) };
     const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing });
     const [here, elsewhere] = ['alice-machine', 'bob-machine'].map(machineId => ({ id: `project-on-${machineId}`, serverId: homeIdentityId, machineId, rootPath: '/tmp', createdAtMs: 1 }));
     const consent = { project: { serverId: homeIdentityId, projectId: here!.id }, reviewedEffectDigest: 'steps-they-agreed-to', approvedAtMs: 1 };
@@ -4781,6 +4805,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', ...sealing,
               payload: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh', expiresAtMs } } }) }
           : url.pathname === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile` ? { status: 'absent' }
+          : url.pathname === promptRowsPath ? promptRows
+          : url.pathname === toolRowsPath ? toolRow
           : url.pathname === '/v1/artifacts' ? artifactListResponse(url.toString(), [])
           : url.pathname === PROFILE_TRANSFER_ROUTE_V1 ? transfer
           : url.pathname === PROFILE_ROWS_ROUTE_V1 ? { status: 'listed', rows: [{ id: presetId, revision: 4,
@@ -4796,6 +4822,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             const key = { kind: 'workspace-ref' as const, serverId: homeIdentityId, id: value.id };
             return { key, revision: 0, content: projectCipher.seal({ key, value }) };
           }) }
+          : url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read` ? { status: 'absent' }
           : url.pathname === `${PROJECT_TRUST_ROUTE_V1}/list` ? { rows: [{ project: consent.project, revision: 1, content: { t: 'encrypted',
             c: sealAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, ...sealing, payload: consent }) } }] }
           : url.pathname === '/v4/connect/qualified/group' && (variant === 'named Pool' || both) ? { group: { v: 1, ref: { service: both ? poolService : service, groupId: 'pool' },
@@ -4849,6 +4876,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
     const opened = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: receiver.opener });
     expect(opened?.credentials.token === tokenOnAliceMachine).toBe(true);
+    expect(opened?.runSignIns?.startContentOmissions).toEqual(omitted ? ['skill', 'prompt_library', 'mcp_server'] : undefined);
     if (namesProvider) {
       expect(opened?.runSignIns?.defaultsByAgentTargetKey).toEqual({});
       expect(opened?.runSignIns?.accounts.map(({ account }) => account)).toEqual(both ? [account, poolAccount] : []);

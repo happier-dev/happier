@@ -147,7 +147,7 @@ export function projectHttpAnswerForRequester<T>(request: Partial<Pick<FastifyRe
 /** A live Run in the Session, without the owner's accounts, limits and profile. Its error's own code can name a limit too. */
 export function projectExecutionRunUpdateForVisitor(payload: Row): Row {
     return at(payload, 'run', within(({ resolvedSelection: _selection, requestedConfiguration: _requested, sideQuestionEffectiveModelId: _sideModel,
-        connectedServicesDefaultWarning: _warning, usageLimitRecovery: _limit,
+        connectedServicesDefaultWarning: _warning, startContentOmissions: _startContent, usageLimitRecovery: _limit,
         profileId: _profile, profileSourceCustody: _custody, launchOrigin: _origin, ...run }) => at(run, 'error', within(error => {
         const issue = SessionRuntimeIssueV1Schema.safeParse(error.runtimeIssueV1);
         const reduced = issue.success ? projectSessionRuntimeIssueForVisitorV1(issue.data) : undefined;

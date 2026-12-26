@@ -97,8 +97,11 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
-import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, selectStartSkills, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { ScmGitIdentitySchema } from '@happier-dev/protocol/scm/gitIdentity';
+import type { RunStartContentOmissionsV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { hasRestrictedRunStartToolServerOmissionV1, listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentOmissionsV1, prepareRestrictedSessionStartV1, selectStartSkills, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { readUiStartProjectKey, readUiStartSkillRules } from '@/sync/ops/actions/readUiStartSkillRules';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
 import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { prepareRestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
@@ -169,6 +172,19 @@ type MachineCustody = Readonly<{
 }>;
 
 type HostResourceFrameReceiver = (value: unknown) => void;
+
+function createUiStartToolServerReader(account: LazyActionAccountContext, machineId: string, canStart: boolean, signal?: AbortSignal) {
+    let catalog: ReturnType<typeof readMcpServerCatalogInContext> | undefined;
+    return (agentTarget: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']['agentTarget']) => {
+        const agentId = agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;
+        return { machineId, agentId, canStart,
+            agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
+            readCatalog: async () => {
+                const snapshot = await (catalog ??= readMcpServerCatalogInContext(account, signal));
+                return snapshot.status === 'ready' ? { ...snapshot.catalog, strictMode: false } : null;
+            } };
+    };
+}
 
 /** One persisted manual Start can read its prior birth using this exact request's Account. */
 export type RecoverScopedSessionStart = (account: LazyActionAccountContext) => Promise<ActionExecuteResult | null>;
@@ -1067,18 +1083,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let startProject: PreparedRestrictedSessionStartV1['startProject'];
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
-        const agentId = spawnInput.agentTarget ? resolveBundledAgentIdFromContributionIdentity(spawnInput.agentTarget.identity) : null;
         const computer = createSavedSecretComputerInContext(account, custody.custodian.accountId, params.signal);
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
             admittedPreset: params.invocation?.admittedPresetSecretBindingsV1,
-            toolServers: { machineId: spawnMachineId, agentId,
-                // The Session gets the person's sign-in there, and with it their tool servers can start.
-                canStart: encryptedRestrictedSpawn && foreignGuest && custody.accessClass === 'full',
-                agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
-                readCatalog: async () => {
-                    const snapshot = await readMcpServerCatalogInContext(account, params.signal);
-                    return snapshot.status === 'ready' ? { ...snapshot.catalog, strictMode: false } : null;
-                } },
+            // The Session gets the person's sign-in there, and with it their tool servers can start.
+            toolServers: createUiStartToolServerReader(account, spawnMachineId,
+                encryptedRestrictedSpawn && foreignGuest && custody.accessClass === 'full', params.signal)(spawnInput.agentTarget),
             readAgentDefinition: async definitionId => {
                 const { catalog } = await readAcpCatalogInContext(account, params.signal);
                 return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;
@@ -1098,10 +1108,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             readSavedSecretRevisions: resourceIds => readSelectedSavedSecretRevisionsInContext(account, resourceIds, params.signal),
             readSavedSecretValues: refs => readSavedSecretValuesInContext(account, refs, computer, params.signal),
             readSkillArtifact: skillId => account.workflowArtifacts.read(skillId, { signal: params.signal, prepareRecipientKeys: false }),
-            readSkillRules: async () => {
-                const { readUiStartSkillRules } = await import('@/sync/ops/actions/readUiStartSkillRules');
-                return await readUiStartSkillRules(account, spawnMachineId, params.signal);
-            },
+            readSkillRules: () => readUiStartSkillRules(account, spawnMachineId, params.signal),
             ...createUiStartPromptPorts(account, params.signal),
             readGitIdentity: async () => (await account.readSettings()).scmGitIdentity,
             readStartProject: directory => readStartProjectOnDevice(account, { machineId: spawnMachineId, computer }, directory, params.signal),
@@ -1193,6 +1200,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? resent?.requestKey ?? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
     let selectedProviderConnection: Extract<ReturnType<typeof selectProviderConnectionForActionV1>, { ok: true }>['selectedProviderConnection'] | undefined;
     let requesterSettings: ReturnType<typeof settingsParse> | undefined;
+    let requesterRawSettings: Awaited<ReturnType<typeof readExternalActionRequesterSettingsSnapshot>>['raw'] | undefined;
+    const readRequesterGitIdentity = async () => {
+        const raw = requesterRawSettings ?? (await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw;
+        const identity = readRecord(raw).scmGitIdentity;
+        return identity == null ? null : ScmGitIdentitySchema.parse(identity);
+    };
     if (providerCatalogPromise) {
         const catalogOutcome = await providerCatalogPromise;
         if (!catalogOutcome.ok) throw catalogOutcome.error;
@@ -1226,6 +1239,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 : await settleRead(readExternalActionRequesterSettingsSnapshot(account, params.signal));
             if (!snapshotOutcome.ok) throw snapshotOutcome.error;
             const snapshot = snapshotOutcome.value;
+            requesterRawSettings = snapshot.raw;
             requesterSettings = settingsParse(snapshot.raw);
             const settings = resolveExecutorActionsSettingsV1(requesterSettings);
             const context: ActionExecutorContext = params.requesterContext ?? {
@@ -1428,6 +1442,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     runSignIns = await readBackgroundRunSignInsInContext(account, params.input,
                         { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
+                    if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runInput.sessionId == null && !root.workflowActionOrigin) {
+                        const startContentOmissions = await prepareRestrictedRunStartContentOmissionsV1(runInput, root.machineId, {
+                            ...createUiStartPromptPorts(account, params.signal),
+                            readSkillRules: () => readUiStartSkillRules(account, root.machineId, params.signal),
+                            readProjectKey: directory => readUiStartProjectKey(account, root.machineId, directory, params.signal),
+                            readGitIdentity: readRequesterGitIdentity,
+                            toolServers: createUiStartToolServerReader(account, root.machineId, false, params.signal),
+                        });
+                        if (startContentOmissions) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns, startContentOmissions };
+                    }
                     const profileId = typeof runInput.launchProfileId === 'string' ? runInput.launchProfileId : undefined;
                     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(runInput.secretReferenceOverlay).data;
                     if (resumeRunId && resumeReceipt) {
@@ -1491,7 +1515,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     workflowReplaySourceKey = replaySource?.key;
                     const reviewKey = reviewDiscussionId ? await openReviewKey(reviewDiscussionId) : undefined;
                     if (reviewDiscussionId && !reviewKey) return { ...failure('review_record_unavailable'), effectAttempted: false };
-                    requesterSettings ??= settingsParse((await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw);
+                    requesterRawSettings ??= (await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw;
+                    requesterSettings ??= settingsParse(requesterRawSettings);
                     workflowRunSources = replay ? [] : await readWorkflowRunSavedSourcesV1(confirmedRun.data.source,
                         artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }), account.accountId);
                     const sources = { request: confirmedRun.data, savedSources: workflowRunSources };
@@ -1567,6 +1592,21 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         prepareRestrictedStartPromptsV1({ ...createUiStartPromptPorts(account, params.signal), projectFolder })
                             .then(prompts => prompts !== undefined, () => true),
                     ]);
+                    const skillsIncomplete = skills.some(result => result.incomplete || result.selected.some(({ skillId }) =>
+                        !FIRST_PARTY_SKILLS_V1.some(bundled => bundled.skillId === skillId)));
+                    const startContentOmissions: RunStartContentOmissionsV1 = [];
+                    if (!replay) {
+                        if (skillsIncomplete) startContentOmissions.push('skill');
+                        if (promptsIncomplete) startContentOmissions.push('prompt_library');
+                        const tools = createUiStartToolServerReader(account, root.machineId, false, params.signal);
+                        const toolOmissions = await Promise.all([...agentTargets.values()].map(target =>
+                            hasRestrictedRunStartToolServerOmissionV1(tools(target), projectFolder?.path ?? null,
+                                projectFolder ? () => readUiStartProjectKey(account, root.machineId, projectFolder.path, params.signal) : null)));
+                        if (toolOmissions.some(Boolean)) startContentOmissions.push('mcp_server');
+                        if (await readRequesterGitIdentity().then(() => false, () => true)) startContentOmissions.push('git_identity');
+                    }
+                    const birthSignIns = startContentOmissions.length
+                        ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;
                     params.signal?.throwIfAborted();
                     const startChoicesReceipt = reviewDiscussionId && (!replay || originalReview)
                         ? sealRunStartChoicesReceiptV1(contentRoot, { ...root, runId: confirmedRun.data.runId }, [...launchChoices, {
@@ -1577,10 +1617,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,
                         ...(startChoicesReceipt ? { startChoicesReceipt } : {}),
                         launchFacts: { ...projectWorkflowMaterializationLaunchFacts(requesterSettings),
-                            ...(skills.some(result => result.incomplete || result.selected.some(({ skillId }) =>
-                                !FIRST_PARTY_SKILLS_V1.some(bundled => bundled.skillId === skillId))) ? { skillsIncomplete: true } : {}),
+                            ...(skillsIncomplete ? { skillsIncomplete: true } : {}),
                             ...(promptsIncomplete ? { promptsIncomplete: true } : {}) },
-                        roles, ...(signIns ? { signIns } : {}),
+                        roles, ...(birthSignIns ? { signIns: birthSignIns } : {}),
                         ...(launchProfiles.size ? { launchProfiles: choices.launchProfiles } : {}),
                         ...(reviewKey ? { reviewKey } : {}),
                         ...(sessionStartRules.length > 0 ? { sessionStartRules } : {}),

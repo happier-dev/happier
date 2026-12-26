@@ -247,6 +247,7 @@ export type ExecutionRunRuntimeSettings = Readonly<{
 }>;
 
 export type ExecutionRunState = Readonly<{
+  startContentOmissions?: ExecutionRunPublicState['startContentOmissions'];
   connectedServicesDefaultWarning?: ExecutionRunPublicState['connectedServicesDefaultWarning'];
   promoted?: boolean;
   /** Live original admission; public state excludes it and private retention stores only its token. */

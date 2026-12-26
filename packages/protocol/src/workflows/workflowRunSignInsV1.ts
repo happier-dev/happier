@@ -17,6 +17,7 @@ import { RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfile
 import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { RunStartContentOmissionsV1Schema } from '../sessions/messages/sessionCapabilityNoticeV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -138,6 +139,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   }))),
   /** Their keys, lent like the accounts. */
   providerKeys: z.optional(z.array(RunProviderKeyV1Schema)),
+  /** Only the kinds of requester content that could not come along. */
+  startContentOmissions: z.optional(RunStartContentOmissionsV1Schema),
 }));
 export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1Schema>>;
 

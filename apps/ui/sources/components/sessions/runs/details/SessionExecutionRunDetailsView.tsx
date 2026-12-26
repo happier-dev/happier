@@ -61,6 +61,7 @@ import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { findTranscriptExecutionRunState } from '@/sync/domains/session/subagents/executionRuns/deriveTranscriptExecutionRunStateIndex';
 import { buildExecutionRunPublicStateFromTranscriptState } from '@/sync/domains/session/subagents/executionRuns/executionRunPublicStateFromTranscript';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { describeRunStartContentOmissions } from '@/components/capabilities/status/capabilityNoticeReason';
 import {
     isSidechainHydrationPendingStatus,
     useEnsureSidechainsLoaded,
@@ -1423,6 +1424,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             title={t('session.startFailure.defaultAccountsUnavailable')}
             reason={catalogWarning.catalogReason ?? catalogWarning.reason} />
     ) : null;
+    const startContentNotice = modelRun?.startContentOmissions ? (
+        <SurfaceStateCard testID="session-run-start-content-warning" size="line" kind="warning"
+            title={describeRunStartContentOmissions(modelRun.startContentOmissions)} />
+    ) : null;
     const reviewNotice = props.reviewersNotStarted?.length || props.narrationError ? (
         // A reviewer that didn't start failed (rose, lab flRun `partial`); the started ones keep running below.
         <SurfaceStateCard testID="session-run-details-review-partial" size="line" kind="error"
@@ -1436,13 +1441,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     ) : null;
     if (props.presentation === 'panel') {
         // A settled gone state is a short message: the panel (a dialog) takes its height, not the full card.
-        return <View style={state.status === 'gone' ? undefined : { flex: 1 }}>{reviewNotice}{connectedAccountsNotice}{content}</View>;
+        return <View style={state.status === 'gone' ? undefined : { flex: 1 }}>{reviewNotice}{connectedAccountsNotice}{startContentNotice}{content}</View>;
     }
 
     return (
         <ConstrainedScreenContent style={{ flex: 1 }}>
             {reviewNotice}
             {connectedAccountsNotice}
+            {startContentNotice}
             {content}
         </ConstrainedScreenContent>
     );

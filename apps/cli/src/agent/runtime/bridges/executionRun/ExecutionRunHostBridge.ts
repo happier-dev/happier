@@ -3595,8 +3595,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const heldRun = workflow?.credentials.heldWorkflowRun;
     let environments: Parameters<typeof selectRunStartEnvironmentV1>[0];
     let workflowPreset: RunStartEnvironmentV1['launchProfile'];
+    let startContentOmissions: ExecutionRunState['startContentOmissions'];
     if (ingress.sessionId === null && startCaller?.admittedWorkflowStepStart === EXECUTION_RUN_START_ACTION_ID_V1
       && workflow && heldRun && heldRun.runId === ingress.workflowRunId) {
+      startContentOmissions = heldRun.birth.signIns?.startContentOmissions;
       if (ingress.launchProfileId) workflowPreset = readWorkflowRunLaunchProfileV1(heldRun.birth, ingress.launchProfileId) ?? undefined;
       if (typeof heldRun.birth.signIns?.startEnvironments === 'string') {
         const installation = await readInstallationIdentityIfExists();
@@ -3610,8 +3612,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }).catch((error: unknown) => { throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed'); });
       }
     } else if (ingress.sessionId === null) {
-      environments = readRequesterAccountActionContext(ingress.requesterExecutionAuthorization
-        ?? readRunRequesterAuthorization(launchIngress))?.runSignIns?.startEnvironments;
+      const signIns = readRequesterAccountActionContext(ingress.requesterExecutionAuthorization
+        ?? readRunRequesterAuthorization(launchIngress))?.runSignIns;
+      environments = signIns?.startEnvironments;
+      startContentOmissions = signIns?.startContentOmissions;
     } else if (startCaller?.heldStartEnvironment) {
       environments = [startCaller.heldStartEnvironment];
     }
@@ -3922,6 +3926,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         },
         params: preparedParams,
         broughtPreset,
+        ...(startContentOmissions ? { startContentOmissions } : {}),
         ...(!workflow && broughtEnvironment && Object.keys(broughtEnvironment.values).length > 0
           ? { startEnvironment: { ...(broughtEnvironment.receipt ? { receipt: broughtEnvironment.receipt } : {}),
               names: Object.keys(broughtEnvironment.values) } } : {}),

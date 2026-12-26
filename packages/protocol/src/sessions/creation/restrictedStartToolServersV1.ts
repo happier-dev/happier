@@ -64,7 +64,7 @@ export type RestrictedStartToolServersInputV1 = Readonly<{
 export async function prepareRestrictedStartToolServersV1(tools: RestrictedStartToolServersInputV1, start: Readonly<{
   selection: SessionCapabilitySelectionV1;
   directory: string | null;
-  projectKey: string | null;
+  projectKey: string | null | (() => Promise<string | null | undefined>);
   /** The secrets this start already brings: one Session holds one version of each. */
   selectedSecrets: readonly SavedSecretReferenceV1[];
   readSavedSecretRevisions(resourceIds: readonly string[]): Promise<ReadonlyMap<string, number | 'linked_to_vault'>>;
@@ -75,8 +75,11 @@ export async function prepareRestrictedStartToolServersV1(tools: RestrictedStart
   if (selection.mcp?.managedServersEnabled === false && !selection.mcp.forceIncludeServerIds.length) return undefined;
   const catalog = await tools.readCatalog().catch(() => null);
   if (!catalog) return { mcp: { servers: [], unreadable: true }, secrets: {} };
+  const projectKey = typeof start.projectKey !== 'function' ? start.projectKey
+    : catalog.bindings.some(binding => binding.target.t === 'project') ? await start.projectKey().catch(() => undefined) : null;
+  if (projectKey === undefined) return { mcp: { servers: [], unreadable: true }, secrets: {} };
   const selected = resolveSessionCapabilitiesV1({ mcp: catalog, skills: null, selection, agentAcceptsUserMcp: true, context: {
-    machineId: tools.machineId, machinePlatform: null, projectKey: start.projectKey, agentId: tools.agentId, directory: start.directory },
+    machineId: tools.machineId, machinePlatform: null, projectKey, agentId: tools.agentId, directory: start.directory },
   }).mcp.items.filter(item => item.selected);
   if (selected.length === 0) return undefined;
   const startable = !tools.canStart ? [] : selected.flatMap(({ effectiveConfig }) => {

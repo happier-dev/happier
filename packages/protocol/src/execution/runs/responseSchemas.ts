@@ -1,3 +1,4 @@
+import { RunStartContentOmissionsV1Schema } from '../../sessions/messages/sessionCapabilityNoticeV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionUsageLimitRecoveryV1Schema } from '../../sessions/state/valueSchemas/usageLimitRecovery.js';
@@ -392,6 +393,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     finishedAtMs: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
     error: z.ZodMiniOptional<typeof ExecutionRunErrorSchema>;
     connectedServicesDefaultWarning: z.ZodMiniOptional<typeof ConnectedServicesDefaultUnavailableDetailsV1Schema>;
+    startContentOmissions: z.ZodMiniOptional<typeof RunStartContentOmissionsV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   /** Retained host launch provenance, never authored execution input. */
@@ -446,6 +448,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   error: z.optional(ExecutionRunErrorSchema),
   // Warning details carry a bounded catalog reason, never an identity, selection, or credential.
   connectedServicesDefaultWarning: z.optional(ConnectedServicesDefaultUnavailableDetailsV1Schema),
+  startContentOmissions: z.optional(RunStartContentOmissionsV1Schema),
 }));
 export type ExecutionRunPublicState = z.infer<typeof ExecutionRunPublicStateSchema>;
 

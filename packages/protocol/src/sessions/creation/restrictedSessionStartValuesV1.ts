@@ -46,6 +46,10 @@ import { readSessionStartSourceV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionSpawnNewSelectionV2 } from './sessionSpawnNewSelectionV2.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
+import { readBackgroundRunAgentTargetV1 } from '../../execution/runs/runPrimitives.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { SessionCapabilitySelectionV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
+import type { RunStartContentOmissionsV1 } from '../messages/sessionCapabilityNoticeV1.js';
 import { FIRST_PARTY_SKILLS_V1 } from '../../prompts/library/skills/firstPartySkillsV1.js';
 import { isPluginSkillIdV1, readSkillLockV1, type SkillLockV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 
@@ -358,6 +362,48 @@ export async function selectStartSkills({ spawnInput, readSkillRules }: Pick<Par
     // Rules that can't be read don't stop the Session, as on the person's own Machine.
   }
   return { selected: (chosen?.forceIncludeSkillIds ?? []).filter(id => !chosen!.forceExcludeSkillIds.includes(id)).map(skillId => ({ skillId })), incomplete: true };
+}
+
+/** Background Runs cannot bring these servers. The Session selector still owns which servers apply. */
+export function hasRestrictedRunStartToolServerOmissionV1(tools: RestrictedStartToolServersInputV1,
+  directory: string | null, projectKey: Parameters<typeof prepareRestrictedStartToolServersV1>[1]['projectKey'],
+  selection?: SessionCapabilitySelectionV1): Promise<boolean> {
+  return prepareRestrictedStartToolServersV1(tools, {
+    selection: selection ?? {}, directory, projectKey,
+    selectedSecrets: [], readSavedSecretRevisions: async () => new Map(), readSavedSecretValues: async () => new Map(),
+  }).then(result => result !== undefined, () => true);
+}
+
+/** What this person's background Run leaves on their own Account. A failed read contributes its kind. */
+export async function prepareRestrictedRunStartContentOmissionsV1(input: unknown, machineId: string,
+  ports: RestrictedStartPromptPortsV1 & Readonly<{
+    readSkillRules(): Promise<RestrictedStartSkillRulesV1 | null>;
+    readProjectKey(directory: string): Promise<string | null | undefined>;
+    readGitIdentity(): Promise<ScmGitIdentity | null>;
+    toolServers(agentTarget: AgentExecutionTargetV1 | undefined): RestrictedStartToolServersInputV1;
+  }>,
+): Promise<RunStartContentOmissionsV1 | undefined> {
+  const agentTarget = readBackgroundRunAgentTargetV1(input)?.target;
+  const start = readRecord(input);
+  const review = readRecord(start.intentInput);
+  const cwd = typeof start.cwd === 'string' ? start.cwd
+    : start.intent === 'review' && typeof review.cwd === 'string' ? review.cwd : null;
+  const capabilitySelection = SessionCapabilitySelectionV1Schema.safeParse(start.capabilitySelection).data;
+  const [skills, prompts, tools, gitUnreadable] = await Promise.all([
+    selectStartSkills({ spawnInput: { agentTarget, capabilitySelection, ...(cwd ? { directory: { kind: 'path', path: cwd } } : {}) },
+      readSkillRules: ports.readSkillRules }),
+    prepareRestrictedStartPromptsV1({ ...ports, projectFolder: cwd ? { machineId, path: cwd } : undefined })
+      .then(result => result !== undefined, () => true),
+    hasRestrictedRunStartToolServerOmissionV1(ports.toolServers(agentTarget), cwd,
+      cwd ? () => ports.readProjectKey(cwd) : null, capabilitySelection),
+    ports.readGitIdentity().then(() => false, () => true),
+  ]);
+  const kinds: RunStartContentOmissionsV1 = [];
+  if (skills.incomplete || skills.selected.some(({ skillId }) => !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === skillId))) kinds.push('skill');
+  if (prompts) kinds.push('prompt_library');
+  if (tools) kinds.push('mcp_server');
+  if (gitUnreadable) kinds.push('git_identity');
+  return kinds.length ? kinds : undefined;
 }
 
 export function listRestrictedStartProviderSessionGrantsV1(provider: RestrictedSessionStartValuesV1['provider']) {

@@ -57,6 +57,7 @@ export function projectExecutionRunPublicState(
     ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
+    ...(run.startContentOmissions ? { startContentOmissions: run.startContentOmissions } : {}),
     ...(run.connectedServicesDefaultWarning ? { connectedServicesDefaultWarning: run.connectedServicesDefaultWarning } : {}),
     ...(run.promoted === undefined ? {} : { promoted: run.promoted }),
     ...(contextMode.success && contextMode.data !== undefined ? { sideQuestionContextMode: contextMode.data } : {}),

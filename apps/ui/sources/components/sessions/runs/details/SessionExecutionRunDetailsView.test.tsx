@@ -1303,6 +1303,16 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         // SessionMessageDetailsView intentionally defers its body; inspect the mounted result.
         await vi.waitFor(() => expect(screen.getTextContent().split('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth')).toHaveLength(2));
     });
+    it('shows one start-content notice while the Run stays usable', async () => {
+        runState = liveRun({ intent: 'agent', turnInFlight: false });
+        getReply = async () => ({ ...wireResult(), run: {
+            ...runState, startContentOmissions: ['skill', 'prompt_library', 'mcp_server', 'git_identity'],
+        } });
+        await mount(); await loaded();
+        expect(screen.findAllHostsByTestId('session-run-start-content-warning')).toHaveLength(1);
+        expect(screen.getTextContent()).toContain('capabilities.notice.couldntLoad');
+        await vi.waitFor(() => expect(composer()[0]?.props.canSendMessages).toBe(true));
+    });
     it('shows the default-account catalog warning while the Run stays usable', async () => {
         runState = liveRun({ intent: 'agent', turnInFlight: false });
         getReply = async () => ({ ...wireResult(), run: {

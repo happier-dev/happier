@@ -1,4 +1,4 @@
-import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1, type RunStartContentOmissionsV1, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 
 import { t } from '@/text';
 
@@ -67,4 +67,14 @@ export function describeCapabilityNoticeReason(
     case 'words':
       return reason.text;
   }
+}
+
+export function describeRunStartContentOmissions(omissions: RunStartContentOmissionsV1): string {
+  const labels = {
+    skill: 'capabilities.notice.openSkills',
+    prompt_library: 'promptLibrary.library',
+    mcp_server: 'capabilities.notice.openMcp',
+    git_identity: 'settingsSourceControl.gitIdentity.title',
+  } as const;
+  return t('capabilities.notice.couldntLoad', { name: omissions.map(kind => t(labels[kind])).join(', ') });
 }

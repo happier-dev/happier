@@ -7,10 +7,16 @@ export const SESSION_CAPABILITY_NOTICE_SIDECAR_KEY = 'capabilityNoticeV1';
 /** The Session runs on somebody else's computer, which can't start this item for its person yet. */
 export const SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 = 'session_on_others_machine';
 
+const sessionCapabilityKinds = ['mcp_server', 'skill', 'prompt_library'] as const;
+
+export const RunStartContentOmissionsV1Schema = lazyZodSchema(() =>
+  z.array(z.enum([...sessionCapabilityKinds, 'git_identity'])).check(z.minLength(1)));
+export type RunStartContentOmissionsV1 = z.infer<typeof RunStartContentOmissionsV1Schema>;
+
 export const SessionCapabilityNoticeV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   items: z.array(z.strictObject({
-    kind: z.enum(['mcp_server', 'skill', 'prompt_library']),
+    kind: z.enum(sessionCapabilityKinds),
     name: z.string().check(z.minLength(1)),
     itemId: z.optional(z.string().check(z.minLength(1))),
     code: z.string().check(z.minLength(1)),

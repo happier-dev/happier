@@ -60,6 +60,8 @@ import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { isInstalledAccountExecutionRun, isUnnamedOwnerExecutionRun } from './requesterScope';
 import { registerOwnPresets, registerOwnSavedSecrets } from './testkit/presetHome';
 import { runRequesterAttributionCase, withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import { createRequesterAgentReads } from '@/session/creation/requesterAgentReads';
+import { prepareCliRestrictedRunStartContentOmissions } from '@/session/creation/restrictedSessionStart';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -68,6 +70,8 @@ beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSee
 it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary and secret Preset values after its controller closes', async scope => {
   const detached = scope === 'detached';
   let encryptedRequesterToken: string | undefined;
+  let requesterSettingsUnavailable = false;
+  let startContentOmissions: Awaited<ReturnType<typeof prepareCliRestrictedRunStartContentOmissions>>;
   await withAdmittedSessionRun({ resume: true, directOwner: true, machineRunOwner: detached,
     machineRunAgentIsolation: requester => ({
       requesterIdentity: { kind: 'isolated', requester, separationRequired: false }, read: () => undefined,
@@ -77,6 +81,9 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
       home.post('/v1/actions/:actionId/execution-authorization/verify', async () => ({ ok: true }));
       home.addHook('preValidation', async (request, reply) => {
         if (!encryptedRequesterToken || request.headers.authorization !== `Bearer ${encryptedRequesterToken}`) return;
+        if (requesterSettingsUnavailable && request.url === '/v2/account/settings') {
+          return reply.code(503).send({ error: 'settings_unavailable' });
+        }
         if (request.url === '/v1/account/encryption') return reply.send({ mode: 'e2ee', updatedAt: 1 });
         if (request.url.startsWith('/v1/account/encryption/currentness')) return reply.send({ mode: 'e2ee', version: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
@@ -121,6 +128,16 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
         const installation = await readOrCreateInstallationIdentity();
         const purpose = { kind: 'external_action' } as const;
         const actionId = 'execution.run.start';
+        const reads = { credentials: fixture.credentials, serverHttpBaseUrl: fixture.serverHttpBaseUrl,
+          serverIdentityId: 'fixture-home', machineId: requester.machineId, isCurrent: async () => true };
+        requesterSettingsUnavailable = true;
+        try {
+          startContentOmissions = await prepareCliRestrictedRunStartContentOmissions(reads, createRequesterAgentReads(reads).readOperation,
+            { backendTarget: { kind: 'builtInAgent', agentId: 'codex' } });
+        } finally {
+          requesterSettingsUnavailable = false;
+        }
+        expect(startContentOmissions).toEqual(['skill', 'prompt_library', 'mcp_server', 'git_identity']);
         const requestId = 'preset-run-start';
         const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: {
           accountId: requester.accountId, custodianAccountId: 'other-account', admittedMachineRole: 'use',
@@ -132,7 +149,7 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
           transportMaterial: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
           invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
             requesterPolicy: { actionId, requestId, approvalRequired: false } },
-          runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], startEnvironments: [startEnvironment] },
+          runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], startEnvironments: [startEnvironment], startContentOmissions },
           ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
         const custody = await prepareRequesterAccountActionContext({ authorization, purpose, machineId: requester.machineId,
           installationId: installation.installationId, installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'),
@@ -154,7 +171,9 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
         native.complete();
       }
       await bridge.waitForTerminal(started.runId);
-      expect(bridge.getPublic(started.runId)?.status).toBe('succeeded');
+      const run = bridge.getPublic(started.runId);
+      expect(run?.status, JSON.stringify(run?.error)).toBe('succeeded');
+      expect(run?.startContentOmissions).toEqual(startContentOmissions);
       const opened = (index: number) => detached ? fixture.nativeDetachedOpen.mock.calls[index]?.[0] : native.opens[index];
       expect(opened(0)?.launchEnvironment?.values).toMatchObject({ PRESET_CHOICE: 'original-value', RUN_ENDPOINT: endpoint });
       if (detached) await vi.waitFor(() => expect(detachedDisposals).toHaveBeenCalledOnce());
@@ -170,6 +189,7 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
       }
       await bridge.waitForTerminal(started.runId);
       expect(bridge.getPublic(started.runId)?.status).toBe('succeeded');
+      expect(bridge.getPublic(started.runId)?.startContentOmissions).toEqual(startContentOmissions);
       expect(opened(1)).toMatchObject({ kind: 'resume', launchEnvironment: { values: { PRESET_CHOICE: 'replacement-value', RUN_ENDPOINT: endpoint } } });
     } });
 });

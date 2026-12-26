@@ -2,7 +2,8 @@ import { getAgentCore } from '@happier-dev/agents';
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
-import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { ScmGitIdentitySchema } from '@happier-dev/protocol/scm/gitIdentity';
+import { prepareRestrictedRunStartContentOmissionsV1, prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -34,7 +35,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
     isCurrent: input.isCurrent, custodianAccountId: input.custodianAccountId });
   const { machineId, toolServersServerId } = input;
   const agentTarget = input.spawnInput.agentTarget;
-  const agentId = agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;
+  const capabilities = createCliStartCapabilityReads(input, readOperation);
   const readRequesterRoles = async (roleId?: string) => {
     const { readCliRequesterRoles } = await import('@/session/roles/roleSources');
     return readCliRequesterRoles({ credentials, serverHttpBaseUrl, readOperation, roleIds: roleId, signal });
@@ -42,15 +43,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   const prepared = await prepareRestrictedSessionStartV1({
     spawnInput: input.spawnInput,
     admittedPreset: input.admittedPreset,
-    ...(machineId && toolServersServerId ? { toolServers: { machineId, agentId, canStart: input.bringsSignIn === true,
-      agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
-      readCatalog: async () => {
-        const operationContext = await readOperation();
-        const { readCurrentMcpServerCatalogForOperation } = await import('@/settings/mcp/mcpServerStore');
-        const catalog = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readCurrentMcpServerCatalogForOperation({
-          operationContext, serverId: toolServersServerId, signal: signal ?? new AbortController().signal }));
-        return catalog.status === 'ready' ? { ...catalog.catalog, strictMode: false } : null;
-      } } } : {}),
+    ...(machineId && toolServersServerId ? { toolServers: capabilities.toolServers(agentTarget, toolServersServerId, input.bringsSignIn === true) } : {}),
     readAgentDefinition,
     readLaunchProfile,
     readApprovalProfile: async id => {
@@ -97,8 +90,58 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
       return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).read(skillId, { signal }));
     },
+    ...capabilities,
+    readGitIdentity: async () => (await readOperation()).readSnapshot()?.settings.scmGitIdentity ?? null,
+    readStartProject: async directory => {
+      const { readStartProjectOnDevice } = await import('@/workspaces/activation/projectRequestDevice');
+      return await readStartProjectOnDevice({ credentials, serverId: input.serverIdentityId, serverHttpBaseUrl, machineId: input.machineId ?? '',
+        ...(signal ? { signal } : {}) }, directory, readSavedSecretValues);
+    },
+    readPoolAccount: async group => {
+      const { readQualifiedConnectedAccountGroupV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
+      const pool = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountGroupV4({
+        token: credentials.token, group, signal }));
+      return pool?.activeConnectedAccountId ?? null;
+    },
+  });
+}
+
+
+type StartCapabilityContext = Readonly<{
+  credentials: StoredCredentials;
+  serverIdentityId: string;
+  serverHttpBaseUrl: string;
+  machineId?: string;
+  signal?: AbortSignal;
+}>;
+
+function createCliStartCapabilityReads(input: StartCapabilityContext, readOperation: ReturnType<typeof createRequesterAgentReads>['readOperation']) {
+  const { credentials, serverHttpBaseUrl, machineId, signal } = input;
+  const readProjectKey = async (directory: string) => {
+    if (!machineId) return undefined;
+    const operationContext = await readOperation();
+    const { resolveSessionProjectKey } = await import('@/workspaces/resolveSessionProjectKey');
+    const project = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveSessionProjectKey({
+      credentials, metadata: {}, machineId, directory, operationContext, signal }));
+    return project.kind === 'resolved' ? project.projectKey : project.kind === 'none' ? null : undefined;
+  };
+  return {
+    readProjectKey,
+    toolServers: (agentTarget: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']['agentTarget'],
+      toolServersServerId: string, canStart: boolean) => {
+      if (!machineId) throw new Error('A tool server start requires a Machine');
+      const agentId = agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;
+      return { machineId, agentId, canStart,
+        agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
+        readCatalog: async () => {
+          const operationContext = await readOperation();
+          const { readCurrentMcpServerCatalogForOperation } = await import('@/settings/mcp/mcpServerStore');
+          const catalog = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readCurrentMcpServerCatalogForOperation({
+            operationContext, serverId: toolServersServerId, signal: signal ?? new AbortController().signal }));
+          return catalog.status === 'ready' ? { ...catalog.catalog, strictMode: false } : null;
+        } };
+    },
     readSkillRules: async () => {
-      const { machineId } = input;
       const operationContext = await readOperation();
       const snapshot = operationContext.readSnapshot();
       if (!machineId || !snapshot) return null;
@@ -111,12 +154,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'skill-rules' });
       if (read.status !== 'ready' || read.record.key !== 'skill-rules') return null;
       return { rules: read.record.value.rules, machineId, isFeatureEnabled: featureId => features[featureId] === true,
-        readProjectKey: async directory => {
-          const { resolveSessionProjectKey } = await import('@/workspaces/resolveSessionProjectKey');
-          const project = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveSessionProjectKey({
-            credentials, metadata: {}, machineId, directory, operationContext, signal }));
-          return project.kind === 'resolved' ? project.projectKey : project.kind === 'none' ? null : undefined;
-        } };
+        readProjectKey };
     },
     readAccountPrompts: async () => {
       const operationContext = await readOperation();
@@ -144,18 +182,23 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
         resolveCliPromptStackSystemAppendBlocks({ ...layers, serverId: input.serverIdentityId, credentials, operationContext, signal }));
     },
-    readGitIdentity: async () => (await readOperation()).readSnapshot()?.settings.scmGitIdentity ?? null,
-    readStartProject: async directory => {
-      const { readStartProjectOnDevice } = await import('@/workspaces/activation/projectRequestDevice');
-      return await readStartProjectOnDevice({ credentials, serverId: input.serverIdentityId, serverHttpBaseUrl, machineId: input.machineId ?? '',
-        ...(signal ? { signal } : {}) }, directory, readSavedSecretValues);
+  } satisfies Omit<Parameters<typeof prepareRestrictedRunStartContentOmissionsV1>[2], 'toolServers' | 'readGitIdentity'>
+    & Readonly<{ toolServers(agentTarget: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']['agentTarget'],
+      serverId: string, canStart: boolean): NonNullable<Parameters<typeof prepareRestrictedSessionStartV1>[0]['toolServers']> }>;
+}
+
+export function prepareCliRestrictedRunStartContentOmissions(input: StartCapabilityContext & Readonly<{ machineId: string }>,
+  readOperation: ReturnType<typeof createRequesterAgentReads>['readOperation'], runInput: unknown) {
+  const capabilities = createCliStartCapabilityReads(input, readOperation);
+  return prepareRestrictedRunStartContentOmissionsV1(runInput, input.machineId, {
+    ...capabilities,
+    readGitIdentity: async () => {
+      const snapshot = (await readOperation()).readSnapshot();
+      if (snapshot?.source !== 'network') throw new Error('Account settings unavailable');
+      const identity = snapshot.rawSettings?.scmGitIdentity;
+      return identity == null ? null : ScmGitIdentitySchema.parse(identity);
     },
-    readPoolAccount: async group => {
-      const { readQualifiedConnectedAccountGroupV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
-      const pool = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountGroupV4({
-        token: credentials.token, group, signal }));
-      return pool?.activeConnectedAccountId ?? null;
-    },
+    toolServers: agentTarget => capabilities.toolServers(agentTarget, input.serverIdentityId, false),
   });
   return prepared.ok ? { ...prepared, readRequesterRoles,
     readRequesterAccountSettings: async () => (await readOperation()).readSnapshot()?.settings } : prepared;
