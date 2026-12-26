@@ -1,5 +1,6 @@
 import type { AgentState, Metadata, OrderedTranscript, SessionPendingRequest } from '@happier-dev/session-core';
-import type { SessionPermissionRespondRpcParamsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol';
+import type { SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import type { PublicActionResultById } from '../actions/generated.js';
 
 export type HappierSessionLiveOptions = Readonly<{

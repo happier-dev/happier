@@ -19,11 +19,12 @@ import { buildChangesReadRequest, ChangesResponseSchema, CurrentCursorResponseSc
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
-import { SessionEffectiveAccessV1Schema } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { SessionEffectiveAccessV1Schema, type SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionTurnLifecycleStatusV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnLifecycleStatusV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import type { SessionEffectiveAccessV1, SessionMessageV1, SessionMessagesPageV1, TranscriptOpenedFollowOutputV1 } from '@happier-dev/protocol';
+import type { SessionMessageV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { TranscriptOpenedFollowOutputV1 } from '@happier-dev/protocol/actions/specs/session/persistedTranscript';
 import {
   callSocketRpc, createHappierSocket, fetchSessionMessagesPage, followSession,
   openSessionStateValue, openSessionStoredContent, repairSessionMessagesTargets,

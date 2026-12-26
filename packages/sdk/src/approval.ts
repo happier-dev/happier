@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import { ApprovalProfileResolutionV1Schema } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReviewBindingV1';
-import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions';
+import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 let approvalResultSchema: z.ZodMiniType | undefined;
 

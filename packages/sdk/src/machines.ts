@@ -5,7 +5,8 @@ import {
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ExternalActionMachineBootstrapListV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import type { ExternalActionMachineBootstrapV1, ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
+import type { ExternalActionMachineBootstrapV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionTargetV1';
 
 import type { AccountE2eeCustody } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 

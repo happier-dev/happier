@@ -1,6 +1,6 @@
-import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions';
+import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type {
   PublicActionId,
   PublicActionInputById,

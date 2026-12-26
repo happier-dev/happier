@@ -1,4 +1,4 @@
-import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions';
+import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { EmbedConfigV1, EmbedCredentialV1 } from '@happier-dev/protocol/embed';
 import type { HappierApiTokens } from '../connect.js';

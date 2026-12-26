@@ -1,14 +1,15 @@
 const EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: typeof import('@happier-dev/protocol/actions/actionIds').EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID = 'sessions.external.transcript.readAfter';
 import type { z } from 'zod/mini';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
+import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import type { ActionSpec } from '@happier-dev/protocol/actions/specs/definition';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
 import { allowsApiTokenContentDelegation, API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL, API_TOKEN_SESSION_NOT_INCLUDED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import type { AccountApiTokenChildCreateRequestV1, AccountApiTokenSelfV1, AccountApiTokensCreateActionOutputV1, AccountApiTokensRevokeActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { createHttpExchange } from '#http';
 import type { HttpExchange, HttpResponse, HttpResponseBody } from './http/httpExchange.js';
 

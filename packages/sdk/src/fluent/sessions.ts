@@ -1,5 +1,5 @@
 import type { PublicActionInputById, PublicActionResultById } from '../actions/generated.js';
-import type { SessionListQueryV1 } from '@happier-dev/protocol';
+import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import type { FollowTranscriptOptions, HappierTranscriptItem } from '../subscriptions.js';
 import type { HappierSessionController, HappierSessionLiveOptions } from '../live/types.js';
 import type { ActionExecute, ActionExecutionOptions, ActionTarget } from '../types.js';

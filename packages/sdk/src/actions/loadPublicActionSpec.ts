@@ -1,4 +1,5 @@
-import type { ActionSpec, ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
+import type { ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionTargetV1';
+import type { ActionSpec } from '@happier-dev/protocol/actions/specs/definition';
 import type { RequesterAccountContentDemand } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 
 export type ActionSchemaParser = Readonly<{

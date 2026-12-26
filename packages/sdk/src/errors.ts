@@ -1,4 +1,4 @@
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 
 export class HappierActionError extends Error {
   readonly code: string;
