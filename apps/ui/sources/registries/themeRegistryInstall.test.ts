@@ -8,6 +8,7 @@ import * as themeColors from '@/theme/profiles/deriveThemeColors';
 import { clearEffectiveThemeCache, resolveThemeProfileWithPaint } from '@/theme/profiles/resolveThemeProfile';
 import { createThemeRegistryLifecycle } from './themeRegistryInstall';
 import { createThemeActionExecute } from '@/sync/ops/actions/themeActionDeps';
+import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 
 function document(id: string, css?: string) {
@@ -90,6 +91,24 @@ function setup(acquisitionGate?: Promise<void>) {
 }
 
 describe('Store theme lifecycle through the MODEL library', () => {
+    it('rechecks a pinned Community theme when reopened after restriction', async () => {
+        const state = setup();
+        const listing = { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: 'paper', version: '1.0.0' };
+        const other = { ...listing, itemId: 'canvas' };
+        await state.lifecycle.acquirePreview(listing, state.options);
+        expect((await state.lifecycle.get(listing, state.options)).item.summary.version).toBe(listing.version);
+        state.lifecycle.releaseOpened(listing, state.options);
+        expect((await state.lifecycle.get(other, state.options)).item.summary.itemId).toBe(other.itemId);
+        state.lifecycle.releaseOpened(other, state.options);
+
+        const restricted = Object.assign(new Error('Restricted'), { code: 'community_index_restricted' });
+        state.failNextAcquisition(restricted);
+        await expect(state.lifecycle.get(listing, state.options)).rejects.toBe(restricted);
+        state.failNextAcquisition(restricted);
+        await expect(state.lifecycle.prepareStorePreview(listing, state.options)).rejects.toBe(restricted);
+        expect((await state.lifecycle.get(listing, state.options)).item.summary.itemId).toBe(listing.itemId);
+    });
+
     it('projects visible faces once per acquisition without evicting the live paint palette', async () => {
         const { acquired, listing: baseListing, options } = setup();
         const listings = Array.from({ length: 14 }, (_, index) => ({
