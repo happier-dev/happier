@@ -740,7 +740,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     }
   }
 
-  const normalized = normalizeActionExecuteResult(result);
+  const normalized = normalizeActionExecuteResult(result, { actionId: command.actionId });
   if (!normalized.ok) {
     const failure: ActionCliFailure = normalized;
     await reportFailure({

@@ -1,4 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { getServerProfile } from '@/server/serverProfiles';
 
@@ -25,7 +27,7 @@ function harness() {
   const executions: Execution[] = [];
   const executor = {
     resolveSessionTarget: async (sessionId: string) => ({ ok: true as const, sessionId }),
-    execute: async (actionId: string, input: unknown) => {
+    execute: async (actionId: string, input: unknown): Promise<ActionExecuteResult> => {
       executions.push({ actionId, input });
       if (actionId === 'session.status.get') {
         return {
@@ -242,6 +244,32 @@ describe('migrated one-shot Session leaves', () => {
       input: { sessionId: 'session_1', state: 'unread' },
     }]);
     process.exitCode = undefined;
+  });
+
+  it('tells the guest how to use a Role unavailable in the current Session', async () => {
+    const { deps, createExecutorFn } = harness();
+    const executor = createExecutorFn();
+    // The remote Action has already settled with its typed refusal.
+    const execute = vi.spyOn(executor, 'execute').mockImplementation(async (actionId) => {
+      expect(actionId).toBe(SESSION_ROLE_SET_ACTION_ID_V1);
+      return { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable' };
+    });
+    createExecutorFn.mockReturnValue(executor);
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const path = ['session', 'role', 'set'];
+      await runCompiledActionCliCommand({
+        command: commandFor(path),
+        argv: [...path, '--session-id-json', '"session_1"', '--role-id', 'saved-later'],
+        deps: deps as never,
+      });
+      expect(process.exitCode).toBe(1);
+      expect(stderr).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('start a new Session'));
+    } finally {
+      stderr.mockRestore();
+      execute.mockRestore();
+      process.exitCode = undefined;
+    }
   });
 
   it('rejects an unknown flag or surplus positional before reading credentials', async () => {
