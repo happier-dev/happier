@@ -23,6 +23,10 @@ import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment'
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { readOpenedDesignBreakpoints } from '../../actions/designWorkBreakpoints.js';
+import { designWorkDocument } from '../../artifacts/designWorkCreation.js';
+import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
+import { designViewports } from '../editor/designWorkProjection.js';
 import { createDesignSnapshotArtifact } from '../../actions/designActions.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../../artifacts/designPackageV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
@@ -43,6 +47,21 @@ import { renderSurface as renderSettings } from './DesignSettingsSurface.js';
 type Call = Readonly<{ id: string; input: unknown }>;
 type Opened = Readonly<{ view: unknown; input?: JsonValue; subPath?: string }>;
 type Respond = (id: string, input: Record<string, unknown>) => unknown;
+
+async function reopenedStarterWidths(calls: readonly Call[]) {
+  const values = calls.find(call => call.id === DESIGN_ACTION_IDS.create)?.input as Record<string, unknown> | undefined;
+  const document = designWorkDocument({
+    title: 'Untitled design',
+    projectSourceId: typeof values?.projectSourceId === 'string' ? values.projectSourceId : undefined,
+    work: DesignWorkV1Schema.parse(values?.work),
+  });
+  const work = DesignWorkV1Schema.parse(JSON.parse(document.snapshot));
+  const projection = await readOpenedDesignBreakpoints({ artifact: document, work }, {
+    readPreferences: async () => ({ breakpoints: [833] }),
+    readProjectBreakpoints: async id => id === 'landing-source' ? [1111] : undefined,
+  });
+  return designViewports(work, projection).map(viewport => viewport.width);
+}
 
 const mounted: PluginUiTestkit[] = [];
 // The browser's viewport observer is a platform boundary jsdom lacks: by default every observed row is on screen.
@@ -912,9 +931,9 @@ describe('Design Home (native)', () => {
         roots: ['page-1'],
         nodes: { 'page-1': { children: ['frame-1'] } },
         frames: { 'frame-1': { layerTree: { roots: [] } } },
-        viewports: [{ width: 1440, height: 900 }, { width: 390, height: 844 }],
       } },
     }]);
+    expect(await reopenedStarterWidths(view.calls)).toEqual([833]);
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
@@ -2145,6 +2164,7 @@ describe('Project Design tab (native)', () => {
       projectKey: 'landing',
       projectSourceId: 'landing-source',
     });
+    expect(await reopenedStarterWidths(view.calls)).toEqual([1111]);
     expect(view.calls.find(call => call.id === 'artifact.folder.set')?.input).toEqual({ artifactId: 'untitled', expectedRevision: 9, folderId: 'project-folder' });
     expect(view.opened).toEqual([studio('work/untitled', LAUNCH)]);
   });

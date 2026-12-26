@@ -23,7 +23,6 @@ import {
   openDesignStudio,
   type DesignStudioLaunch,
 } from '../designStudioRoutes.js';
-import { designViewports } from '../editor/designWorkProjection.js';
 import { untitledDesign } from './designCatalog.js';
 import { say } from '../designText.js';
 
@@ -91,9 +90,7 @@ export function createStarterDesignWork(presetId?: DesignFramePresetId): DesignW
         layerTree: { roots: [], nodes: {} },
       },
     },
-    viewports: preset
-      ? [{ id: preset.id, name: preset.name, width: preset.width, height: preset.height }]
-      : [...designViewports(emptyWork)],
+    ...(preset ? { viewports: [{ id: preset.id, name: preset.name, width: preset.width, height: preset.height }] } : {}),
   };
 }
 
