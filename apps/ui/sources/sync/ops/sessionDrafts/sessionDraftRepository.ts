@@ -2164,7 +2164,7 @@ export class SessionDraftRepository {
             this.submittedByThisPage.add(fields.text.mutationId);
             const currentness: SessionDraftCurrentness = { address: params.address, mutationIds: Object.fromEntries(
                 Object.entries(fields).flatMap(([field, value]) => value ? [[`composer.${field}`, value.mutationId]] : [])) };
-            return { localId, text: typeof fields.text.value === 'string' ? fields.text.value : '', currentness };
+            return { localId, currentness };
         });
     }
 

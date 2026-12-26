@@ -159,7 +159,7 @@ let providerUsageRead: (() => Promise<Response>) | null = null;
 let managedWakeRead: (() => Response) | null = null;
 let sendActionReply: ((body: unknown) => Response | Promise<Response>) | null = null;
 let authorizeSend: ((body: unknown) => Response) | null = null;
-let holdSentMessageRead: ReturnType<typeof createDeferred<void>> | null = null;
+let holdSentMessageRead: ((localId: string) => Promise<void>) | null = null;
 let sentMessageAtHome = false;
 let pendingReadRefused = false;
 let sideChatBindingCase = false;
@@ -252,8 +252,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
     }
     if (path === '/v1/machines/managed/actions/get' && managedWakeRead) return managedWakeRead();
     if (path.startsWith('/v2/sessions/s1/messages/by-local-id/')) {
-      await holdSentMessageRead?.promise;
-      return sentMessageAtHome ? Response.json({ message: { localId: path.split('/').at(-1) } }) : Response.json({ error: 'Message not found' }, { status: 404 });
+      const localId = path.split('/').at(-1)!;
+      await holdSentMessageRead?.(localId);
+      return sentMessageAtHome ? Response.json({ message: { localId } }) : Response.json({ error: 'Message not found' }, { status: 404 });
     }
     if (path === '/v1/actions/session.message.send/execution-authorization' && authorizeSend) return authorizeSend(JSON.parse(String(init?.body)));
     if (path === '/v1/actions/session.message.send' && sendActionReply) return sendActionReply(JSON.parse(String(init?.body)));
@@ -962,7 +963,7 @@ describe('SessionView composer typing', () => {
         execution: { ok: true, result: { status: 'accepted', localId } } });
     };
     const storedRead = createDeferred<void>();
-    holdSentMessageRead = storedRead;
+    holdSentMessageRead = () => storedRead.promise;
     const screen = await renderScreen();
     try {
       await typeCharacters(screen, '', text);
@@ -1029,6 +1030,7 @@ describe('SessionView composer typing', () => {
     storage.getState().applySessions([{ ...storage.getState().sessions.s1!, runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
     const sent: (string | undefined)[] = [];
     const unanswered = createDeferred<Response>();
+    const storedRead = createDeferred<void>();
     sendActionReply = body => {
       sent.push(SessionSendUserTextInputSchema.parse(ExternalActionRequestEnvelopeV1Schema.parse(body).input).localId);
       return unanswered.promise;
@@ -1043,20 +1045,40 @@ describe('SessionView composer typing', () => {
       // The page is gone with everything it held in memory; the device keeps the draft record.
       resetSessionDraftRepositoryForTests();
       storage.getState().applyPendingSnapshot('s1', { messages: [], discarded: [] });
-      storage.getState().removePendingMessage('s1', sent[0]!);
+      const localId = sent[0]!;
+      storage.getState().removePendingMessage('s1', localId);
       sentMessageAtHome = arrived;
       pendingReadRefused = refusePendingRead === true;
+      const readCommitted = vi.fn(() => storedRead.promise);
+      holdSentMessageRead = readCommitted;
       screen = await renderScreen();
+      await vi.waitFor(() => expect(readCommitted).toHaveBeenCalledWith(localId));
+      expect(composerText(findAgentInput(screen))).toBe(typed);
+      expect(conversationRows(localId), 'a held draft alone must not put a message in the conversation').toEqual([]);
+      await renderer.act(async () => { storedRead.resolve(); });
       await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(left));
       await renderer.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
       expect(composerText(findAgentInput(screen))).toBe(left);
       expect(storedDraftText() ?? '').toBe(left);
+      expect(conversationRows(localId)).toEqual([]);
+      if (arrived) {
+        // The Home publishes the committed message independently of the exact-ID ownership read.
+        await renderer.act(async () => {
+          storage.getState().applyMessages('s1', [{ id: localId, localId, seq: 1, createdAt: 1_000,
+            isSidechain: false, role: 'user', content: { type: 'text', text } }]);
+        });
+        expect(Object.values(storage.getState().sessionMessages.s1!.messagesById).filter(message => message.localId === localId))
+          .toEqual([expect.objectContaining({ text })]);
+        expect(conversationRows(localId)).toEqual([]);
+        expect(composerText(findAgentInput(screen))).toBe(left);
+      }
       if (!arrived && !typed) {
         await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
         await vi.waitFor(() => expect(sent).toHaveLength(2));
         expect(sent[1]).toBe(sent[0]);
       }
     } finally {
+      storedRead.resolve();
       await screen.unmount();
       const refusal = projectExternalActionHttpError('action_not_admitted', 'refused');
       await renderer.act(async () => { unanswered.resolve(Response.json(refusal.payload, { status: refusal.statusCode })); });

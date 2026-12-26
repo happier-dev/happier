@@ -151,14 +151,13 @@ export function useAbandonedSends(lifetime: ServerAccountScopeLifetime | null, a
         if (!lifetime || (address?.kind !== 'session' && address?.kind !== 'run')) return undefined;
         const { scope } = lifetime;
         const settleAll = () => {
-            for (const { currentness, localId, text } of takeAbandonedSubmittedComposerDrafts({ scope, address })) {
+            for (const { currentness, localId } of takeAbandonedSubmittedComposerDrafts({ scope, address })) {
                 const message: SentMessageAddress = { lifetime, sessionId: address.sessionId, localId,
                     ...(address.kind === 'run' ? { recipient: { kind: 'execution_run', runId: address.runId } } : {}) };
                 const settled = () => {
                     fireAndForget(flushSessionDraft({ scope, address }), { tag: 'composer.settleAbandonedSend' });
                     onSettled?.();
                 };
-                if (text) showSentMessage(message, { text });
                 returnUnarrivedSend({ message, started: true,
                     clear: () => { clearSessionDraftCurrentnessLocal({ scope, address, currentness }); settled(); },
                     restore: () => { restoreSubmittedComposerDraft({ scope, address, currentness }); settled(); } });

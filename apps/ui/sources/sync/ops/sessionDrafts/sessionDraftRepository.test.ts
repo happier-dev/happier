@@ -109,7 +109,7 @@ describe('a sent message until its handover', () => {
         // Whether it arrived is the Home's to say: the box stays empty until the message is settled, and it is offered once.
         expect(read(reopened)).toEqual({ text: '', mentions: [], attachments: [] });
         const abandoned = reopened.takeAbandonedSubmittedComposerDrafts({ scope, address: sessionAddress });
-        expect(abandoned).toEqual([{ localId: 'sent-1', text: sent.text, currentness }]);
+        expect(abandoned).toEqual([{ localId: 'sent-1', currentness }]);
         expect(reopened.takeAbandonedSubmittedComposerDrafts({ scope, address: sessionAddress })).toEqual([]);
         expect(reopened.restoreSubmittedComposerDraft({ scope, address: sessionAddress, currentness })).toBe(true);
         expect(read(reopened)).toEqual(sent);
