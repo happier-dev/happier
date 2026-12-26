@@ -1464,6 +1464,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const placementRefusal = { code: 'credential_scope_denied', phase: 'authentication',
       failureReason: 'permission_denied', providerErrorCode: 'credential_unavailable', retryable: false } as const;
     let row: V2SessionByIdResponse['session'] | undefined;
+    if (outcome === 'person-cancel') installFixtureSessionMetadataWrites(sessionId, () => row, next => { row = next; });
     const previousPost = vi.mocked(axios.post).getMockImplementation()!;
     vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
       const path = new URL(String(url)).pathname;
@@ -1494,6 +1495,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const path = new URL(String(url)).pathname;
       if (path === `/v2/sessions/${sessionId}` && row) return homeResponse({ session: row });
       if (path === '/v1/account/profile') return homeResponse({ id: attribution.accountId });
+      if (path === '/v1/account/encryption/currentness') return homeResponse({ mode: 'plain', version: 1,
+        updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null });
       if (path === '/v2/account/settings') return homeResponse({ content: { t: 'plain', v: {} }, version: 0 });
       return previousRead(url, config);
     });
@@ -1571,6 +1574,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
       expect(targetEffects).toEqual(['birth', 'guest']);
       // Somebody stopping the start is not an error of the Agent.
       expect(mutations.map(mutation => mutation.action)).toEqual(outcome === 'person-cancel' ? [] : ['begin', 'fail']);
+      if (outcome === 'person-cancel') {
+        expect(row?.ownerMetadata).toMatchObject({ t: 'plain', v: { runtime: { lifecycleState: 'stopped' } } });
+      }
       if (outcome === 'permanent-refusal') {
         expect.soft(mutations[1]).toMatchObject({ issue: { failureCause: placementRefusal } });
       }

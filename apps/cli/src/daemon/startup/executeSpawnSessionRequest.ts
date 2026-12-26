@@ -150,6 +150,7 @@ import {
 } from '../spawn/commitDaemonLaunchSession';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
 import { settleCommittedSessionLaunchFailure } from '@/session/services/settleCommittedSessionLaunchFailure';
+import { retireExactTerminalControlServiceability } from '../sessions/retireTerminalControlServiceability';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { bindAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { AgentCliNotFoundError } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
@@ -2803,9 +2804,13 @@ export async function executeSpawnSessionRequest(
                     await addScopedSessionHomeCallProof({ token: params.credentials.token, serverId: configuration.activeServerId,
                         serverHttpBaseUrl: resolveServerHttpBaseUrl() }, committed.sessionId, scopedSessionRequester).catch(() => null);
                 }
-                await settleCommittedSessionLaunchFailure({ token: params.credentials.token,
-                    sessionId: committed.sessionId, failure: result }).catch(() => {
-                    logger.warn('[DAEMON RUN] Could not record the committed Session launch failure', { sessionId: committed.sessionId });
+                const settleLaunch = result.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED && personCancelled
+                    ? retireExactTerminalControlServiceability({ credentials: params.credentials,
+                        sessionId: committed.sessionId, terminalMode: 'plain', expectedPlainRetirement: null, stoppedAt: Date.now() })
+                    : settleCommittedSessionLaunchFailure({ token: params.credentials.token,
+                        sessionId: committed.sessionId, failure: result });
+                await settleLaunch.catch(() => {
+                    logger.warn('[DAEMON RUN] Could not record the committed Session launch outcome', { sessionId: committed.sessionId });
                 });
                 // Same-key Retry needs the admitted managed target. A terminal
                 // refusal or a person's Cancel releases its creation scope.
