@@ -25,6 +25,7 @@ import { requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/re
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { captureAccountDirectoryCredentialCustody, type AccountDirectoryCredentialCustody,
     type AccountDirectoryCredentialTarget } from '@/auth/storage/tokenStorage';
+import { HomeClientCertificateTransportError } from '@/sync/runtime/homeClientCertificates/types';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { createAccountDirectoryClient } from './accountDirectoryClient';
 
@@ -72,28 +73,30 @@ export function createAccountServiceDesignPreviewPublicationClient(target: Accou
         schema: z.ZodMiniType<T>, body: unknown, signal?: AbortSignal): Promise<T> {
         assertCurrent();
         let issued = false;
-        let response: Response;
+        let result: { status: number; ok: boolean; payload: unknown };
         try {
-            response = await directory.requestResponse(path, { method, signal,
+            result = await directory.requestResponse(path, { method, signal,
                 ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) },
+            async response => ({ status: response.status, ok: response.ok, payload: await response.json().catch(() => undefined) }),
             () => { issued = true; });
         } catch (error) {
             assertCurrent();
+            if (error instanceof HomeClientCertificateTransportError) throw error;
             const disposition = classifyHttpMutationRequestFailure({ error, issued, signal });
             if (disposition === 'cancelled') throw cloudFailure('approval_canceled');
             throw cloudFailure(method !== 'GET' && disposition === 'outcome_unknown'
                 ? 'cloud_link_destination_outcome_unknown' : 'cloud_link_destination_unreachable');
         }
-        const payload: unknown = await response.json().catch(() => undefined);
+        const { status, ok, payload } = result;
         assertCurrent();
         signal?.throwIfAborted();
-        if (!response.ok) {
+        if (!ok) {
             const quota = ArtifactQuotaExceededV1Schema.safeParse(payload);
             throw cloudFailure(errorSchema.safeParse(payload).data?.error ?? 'public_share_request_failed',
-                response.status, quota.data);
+                status, quota.data);
         }
         const parsed = schema.safeParse(payload);
-        if (!parsed.success) throw cloudFailure('invalid_action_output', response.status);
+        if (!parsed.success) throw cloudFailure('invalid_action_output', status);
         return parsed.data;
     }
 

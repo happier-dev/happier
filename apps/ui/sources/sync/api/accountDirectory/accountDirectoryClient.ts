@@ -66,6 +66,7 @@ import {
 import type { AccountDirectoryCredentialCustody, AccountDirectoryCredentialTarget, AuthCredentials } from '@/auth/storage/tokenStorage';
 import { captureAccountDirectoryCredentialCustody } from '@/auth/storage/tokenStorage';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { withAccountServiceContactTransport } from '@/auth/accountDirectory/accountServiceContactTransport';
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 
 export const HomeLoginAssertionV1Schema = HomeLoginAssertionResponseV1Schema;
@@ -151,26 +152,31 @@ export function createAccountDirectoryClient(
     const { endpoint: baseUrl, serverIdentityId } = normalizeTarget(target);
     const credentialTarget = { endpoint: baseUrl, serverIdentityId };
     const custody = credentialCustody ?? captureAccountDirectoryCredentialCustody(credentialTarget);
-    const requestResponse = async (path: string, init?: RequestInit, onIssued?: () => void): Promise<Response> => {
+    const requestResponse = async <T>(
+        path: string, init: RequestInit | undefined, read: (response: Response) => Promise<T>, onIssued?: () => void,
+    ): Promise<T> => {
         if (!path.startsWith('/v1/account-directory/')) throw new Error('Account Service path is not an Account Directory route');
         const credentials = await custody.read();
         if (!custody.isCurrent()) throw new Error('Account Service credential custody superseded');
         const headers = new Headers(init?.headers);
         headers.set('Accept', 'application/json');
-        const fetchAtEndpoint = createServerFetchAtEndpoint({
-            endpointUrl: baseUrl,
-            ...homeTransportFields(transport),
-            serverId: serverIdentityId,
-            credentials,
+        return await withAccountServiceContactTransport(baseUrl, { ...transport, signal: init?.signal ?? undefined }, async resolved => {
+            const fetchAtEndpoint = createServerFetchAtEndpoint({
+                endpointUrl: baseUrl,
+                ...homeTransportFields(resolved),
+                serverId: serverIdentityId,
+                credentials,
+            });
+            const response = await custody.issue(async () => await fetchAtEndpoint(
+                path,
+                { ...init, headers },
+                { includeAuth: Boolean(credentials), retry: 'none', ...(onIssued ? { onIssued } : {}) },
+            ));
+            return await read(response);
         });
-        return await custody.issue(async () => await fetchAtEndpoint(
-            path,
-            { ...init, headers },
-            { includeAuth: Boolean(credentials), retry: 'none', ...(onIssued ? { onIssued } : {}) },
-        ));
     };
     const request = async <T>(path: string, init: RequestInit | undefined, schema: z.ZodMiniType<T>): Promise<T> =>
-        await readDirectoryResponse(await requestResponse(path, init), path, schema);
+        await requestResponse(path, init, response => readDirectoryResponse(response, path, schema));
 
     async function privateLabels() {
         const credentials = await custody.read();

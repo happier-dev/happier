@@ -12,13 +12,29 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { toAccountDirectoryHomeWire } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 
 const endpointFetchMock = vi.hoisted(() => vi.fn());
-const createServerFetchAtEndpointMock = vi.hoisted(() => vi.fn(() => endpointFetchMock));
+const createServerFetchAtEndpointMock = vi.hoisted(() => vi.fn<typeof import('@/sync/http/client').createServerFetchAtEndpoint>(() => endpointFetchMock));
 vi.mock('@/sync/http/client', () => ({
     createServerFetchAtEndpoint: createServerFetchAtEndpointMock,
 }));
 
 const activeSnapshotMock = vi.hoisted(() => vi.fn(() => ({ serverId: 'focused', serverUrl: 'https://focused.test', generation: 1 })));
 vi.mock('@/sync/domains/server/serverRuntime', () => ({ getActiveServerSnapshot: activeSnapshotMock }));
+
+const keptOrigin = 'https://kept-directory.test:8443';
+const endpoint = vi.hoisted(() => ({ listening: false }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string) {
+            return origin === keptOrigin ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
+        },
+        async startEndpoint() {
+            endpoint.listening = true;
+            return { handle: 'directory-listener', port: 49163, capability: 'directory-admission' };
+        },
+        async stopEndpoint() { endpoint.listening = false; },
+        async isEndpointListening() { return endpoint.listening; },
+    },
+}));
 
 function json(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -77,6 +93,48 @@ describe('account directory client', () => {
         expect(endpointFetchMock.mock.calls[0]?.[0]).toBe('/v1/account-directory/homes');
         expect(endpointFetchMock.mock.calls[0]?.[2]).toEqual({ includeAuth: true, retry: 'none' });
         expect(activeSnapshotMock).not.toHaveBeenCalled();
+    });
+
+    it('reads the signed-in directory at the retained Home address with its client certificate', async () => {
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        const { createServerFetchAtEndpoint } = await vi.importActual<typeof import('@/sync/http/client')>('@/sync/http/client');
+        createServerFetchAtEndpointMock.mockImplementation(createServerFetchAtEndpoint);
+        const { createAccountDirectoryClient } = await import('./accountDirectoryClient');
+        const target = { endpoint: 'https://directory.test', serverIdentityId: 'srv_dir_1' };
+        await adoptHomeProfile({
+            source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, homeServerIdentityId: target.serverIdentityId, canonicalServerUrl: target.endpoint,
+                revision: 1, endpoints: [{ kind: 'https', url: target.endpoint }] },
+            addressSelection: { serverIdentityId: target.serverIdentityId, canonicalServerUrl: target.endpoint,
+                enteredUrl: keptOrigin, useCanonical: false },
+        });
+        const paths: string[] = [];
+        const homes = { v: 1, homes: [], preferredHomeServerIdentityId: null };
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            paths.push(url.href);
+            const headers = new Headers(init?.headers);
+            if (url.origin !== 'http://127.0.0.1:49163'
+                || headers.get('x-happier-home-client-certificate-admission') !== 'directory-admission'
+                || headers.get('authorization') !== `Bearer ${realisticJWT()}`) {
+                return new Response(null, { status: 403 });
+            }
+            return new Response(new ReadableStream({
+                pull(controller) {
+                    if (!endpoint.listening) return controller.error(new Error('Certificate endpoint retired before the body'));
+                    controller.enqueue(new TextEncoder().encode(JSON.stringify(homes)));
+                    controller.close();
+                },
+            }, { highWaterMark: 0 }));
+        });
+        try {
+            await expect(createAccountDirectoryClient(target).listHomes()).resolves.toEqual(homes);
+            expect(paths).toEqual(['http://127.0.0.1:49163/v1/account-directory/homes']);
+            expect(endpoint.listening).toBe(false);
+        } finally {
+            resetRuntimeFetch();
+        }
     });
 
     it('never borrows a replacement credential for a client created under earlier custody', async () => {
