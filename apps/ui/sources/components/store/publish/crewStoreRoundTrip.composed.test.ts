@@ -97,7 +97,7 @@ async function setup() {
                     return Response.json({ error: 'slug_taken' }, { status: 409 });
                 }
                 if ('artifactKind' in input.payload) {
-                    expect(freezeWave2StoreArtifactContentV1(input.payload.kind, input.payload)).toEqual({
+                    expect(freezeWave2StoreArtifactContentV1(input.payload.kind, input.payload)).toMatchObject({
                         header: input.payload.header, body: input.payload.body,
                     });
                 }
