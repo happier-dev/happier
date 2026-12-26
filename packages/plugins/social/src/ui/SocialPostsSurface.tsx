@@ -24,6 +24,7 @@ import {
 } from './surfaceData.js';
 
 const NO_CREDENTIALS = async (): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> => ({});
+const EMPTY_PROJECTS = Object.freeze([]);
 const EMPTY_CLOUD_CREDENTIALS: Readonly<Record<string, readonly HostedCredentialChoice[]>> = Object.freeze({});
 const INITIAL_INBOX_STATE = {
   items: [] as readonly SocialInboxEntry[],
@@ -181,6 +182,16 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const [cloudCredentialsRequested, setCloudCredentialsRequested] = useState(false);
   const credentialReader = useCallback((host: typeof hostApi, signal: AbortSignal) => readHostedCredentials(host, signal, accounts), [accounts]);
   const [credentialsRead, reloadCredentials] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
+  const projectServerId = accountScope?.serverId;
+  const readProjects = useCallback(async (host: PluginUiHostApi, signal: AbortSignal) => {
+    if (!projectServerId) return EMPTY_PROJECTS;
+    const { items } = await host.executeAction('projects.list', { serverId: projectServerId }, { signal });
+    return items.flatMap(({ machineId, rootPath, workspaceAddress }) => machineId === undefined ? [] : [{
+      machineId, directory: rootPath, workspaceRefId: workspaceAddress.workspaceId,
+    }]);
+  }, [projectServerId]);
+  const [projectRead] = useSocialRead(hostApi, scheduleSitesRequested && cloudCredentialsRequested && projectServerId ? readProjects : null);
+  const cloudProjects = projectRead?.status === 'fulfilled' ? projectRead.value : EMPTY_PROJECTS;
   const replies = inbox.loaded ? inbox.items : undefined;
   const published = useMemo(() => projectSocialPublished({
     posts: activeTab === 'calendar' ? rows.filter(row => recordedPublicationTime(row.outcome) !== undefined) : rows,
@@ -416,6 +427,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }}
     onComposerClose={() => setScheduleSitesRequested(false)}
     scheduleProjects={projects}
+    {...(projectServerId ? { cloudProjects } : {})}
     {...(sitesRead?.status === 'fulfilled' ? { cloudSites } : {})}
     cloudCredentials={cloudCredentials}
     {...(plugins ? { plugins } : {})}

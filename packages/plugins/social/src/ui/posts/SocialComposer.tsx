@@ -164,6 +164,7 @@ export type SocialComposerProps = Readonly<{
   slot?: SocialDraftSlot;
   /** Projects a scheduled post can be sent from; empty, scheduling is handed to a Session. */
   projects?: readonly SocialScheduleProject[];
+  cloudProjects?: readonly SocialScheduleProject[];
   sites?: readonly Readonly<{ id: string; displayName: string }>[];
   cloudCredentials?: Readonly<Record<string, readonly HostedCredentialChoice[]>>;
 }>;
@@ -341,9 +342,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [filePath, setFilePath] = useState('');
   const [preparing, setPreparing] = useState(false);
   const [overrideDrafts, setOverrideDrafts] = useState<Readonly<Record<string, OverrideDraft>>>(() => overrideFields(initialDraft?.overridesByNetwork as SocialComposerDraft['overridesByNetwork']));
-  const projects = props.projects ?? [];
   const [projectId, setProjectId] = useState<string | null>(null);
   const [sendFrom, setSendFrom] = useState<'machine' | 'cloud'>('machine');
+  const projects = (when === 'schedule' && sendFrom === 'cloud' ? props.cloudProjects ?? props.projects : props.projects) ?? [];
   const [siteId, setSiteId] = useState<string | null>(null);
   const [trackingAsked, setTrackingAsked] = useState(false);
   const [trackedPreview, setTrackedPreview] = useState<Readonly<{ input: string; value: PublishComposeInput }> | null>(null);

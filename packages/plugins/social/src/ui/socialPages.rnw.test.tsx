@@ -1649,6 +1649,7 @@ describe('Growth → Social → New post', () => {
     handlers: Omit<PluginUiTestkitHostHandlers, 'executeAction'> = {},
     actions: Readonly<Record<string, (input: unknown) => unknown>> = {},
     adapterOptions?: Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0],
+    surfaceContext?: Parameters<typeof mountNative>[4],
   ) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const page = await mountNative(surface, {
@@ -1668,7 +1669,7 @@ describe('Growth → Social → New post', () => {
         }
         return null;
       },
-    }, undefined, adapterOptions);
+    }, undefined, adapterOptions, surfaceContext);
     await page.press(await page.findByRole('button', { name: 'New post' }));
     await enterText('Post text', 'Lumen ships today.');
     return page;
@@ -2153,19 +2154,25 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.cloud')).toBeNull();
   });
 
-  it('says that Home can read a post it publishes, and schedules it without a tick', async () => {
+  it('schedules the first Cloud post from an existing Project and discloses Home access', async () => {
     const scheduled: unknown[] = [];
-    const project = { machineId: 'machine-1', directory: '/work/lumen', sessionPlacement: { kind: 'machineDefault' } };
+    const project = { machineId: 'machine-1', directory: '/work/lumen', workspaceRefId: 'checkout' };
     const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
       'action.spec.get': () => ({}),
       'sites/list': () => ({ items: [{ id: 'site-1', displayName: 'Lumen', baseUrl: 'https://lumen.dev', serverId: 'home' }], nextCursor: null }),
       'secrets.shared.hostedCredentials.list': () => ({ resources: [{ resourceId: 'social-secret', revision: 1, displayName: 'X key', source: 'standalone' }] }),
-      [SOCIAL_ACTIONS.scheduledList]: () => ({ items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000,
-        parts: [{ text: 'Queued post' }], outcome: null, automation: { automationId: 'a-1', enabled: true, missedSchedules: [], project } }],
-        nextCursor: null }),
+      'projects.list': () => ({ coverage: 'complete', truncated: false, items: [{
+        serverId: 'home', rootPath: project.directory, machineId: project.machineId,
+        workspaceAddress: { serverId: 'home', workspaceId: project.workspaceRefId, machineId: project.machineId, rootPath: project.directory },
+        projectKey: { serverId: 'home', id: project.workspaceRefId },
+        project: { serverId: 'home', projectKey: project.workspaceRefId },
+        hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+      }] }),
       [SOCIAL_ACTIONS.schedule]: input => { scheduled.push(input); return { targets: [{ account: accountFor('x'),
         outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-2' } }] }; },
-    }, { overlays: true });
+    }, { overlays: true }, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountScope: { serverId: 'home', accountId: 'happier-account' },
+    }));
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     await vi.waitFor(() => expect(byTestId('social.compose.delivery')).not.toBeNull());
     await page.press(await buttonNamed(page, 'Scheduled delivery'));
@@ -2174,8 +2181,9 @@ describe('Growth → Social → New post', () => {
       .toContain('Your Home can read this post and its media, because it publishes them for you.');
     await vi.waitFor(async () => { await page.press(await buttonNamed(page, 'Home credential for')); });
     await page.press(await page.findByRole('menuitemradio', { name: 'X key · standalone Home credential' }));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true');
     await page.press(await buttonNamed(page, 'Schedule 1 post'));
-    expect(scheduled).toEqual([expect.objectContaining({ siteId: 'site-1',
+    expect(scheduled).toEqual([expect.objectContaining({ siteId: 'site-1', project,
       targets: [expect.objectContaining({ cloudCredential: { resourceId: 'social-secret', revision: 1 } })] })]);
   });
 
