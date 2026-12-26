@@ -21,6 +21,8 @@ import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepare
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { loadAdmittedPluginProcessRegistrations } from '@/plugins/runtime/lifecycle/activation/admittedProcessPlugins';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { prepareManagedSessionDirectoryRemovalAsMember } from '@/session/creation/memberSessionDirectoryRemoval';
@@ -42,6 +44,7 @@ let onStagedBundleRead: (() => void) | undefined;
 let sharedUserHome: string | undefined;
 let projectExportPath: ((path: PathLike) => PathLike) | undefined;
 let projectExportRealpath: ((path: string) => string) | undefined;
+let runningExport: Promise<void> | undefined;
 
 function restrictExportReads(actual: typeof import('node:fs/promises'), filesystem = actual): typeof actual {
   const project = (path: PathLike) => projectExportPath?.(path) ?? path;
@@ -127,7 +130,15 @@ vi.mock('@happier-dev/cli-common/process', async importOriginal => {
     return { stdout: '', stderr: '' };
   } };
 });
-afterEach(() => { boundary.reset(); onStagedBundleRead = undefined; sharedUserHome = undefined; vi.unstubAllEnvs(); });
+afterEach(async () => {
+  // Vitest can time out the assertion while the in-process member still owns the filesystem boundary.
+  await runningExport?.catch(() => {});
+  runningExport = undefined;
+  boundary.reset();
+  onStagedBundleRead = undefined;
+  sharedUserHome = undefined;
+  vi.unstubAllEnvs();
+});
 
 function memberDaemon(backing: string, signal = new AbortController().signal, options?: Readonly<{
   accountId?: string;
@@ -179,12 +190,29 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
     resolveHostHomeServerIdentityId: async () => 'home' };
 }
 
+const exportPluginId = 'happier.agent.claude';
+if (process.platform === 'linux') {
+  // The fake child shares this process's module cache. Load its source graph before the case clock.
+  const plugins = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [exportPluginId] } });
+  try {
+    const admitted = plugins.registry.readAdmittedBackgroundServicePlugins?.([exportPluginId]);
+    if (!admitted?.length) throw new Error('The handoff fixture did not admit its export plugin');
+    const memberRegistry = await loadAdmittedPluginProcessRegistrations(admitted, plugins.registry.generation,
+      async () => createUnavailablePluginServices());
+    try {
+      const runtime = memberRegistry.agentRuntimesByAgentId.get('claude');
+      if (!runtime?.hasPrimaryRuntime) throw new Error('The handoff fixture did not register its export Agent');
+      await runtime.createRuntime({ signal: new AbortController().signal });
+    } finally { await memberRegistry.dispose(); }
+  } finally { await plugins.dispose(); }
+}
+
 it.skipIf(process.platform !== 'linux').each(['own', 'native home', 'other member', 'outside', 'symlink'] as const)(
   'exports through the admitted member process only for an authorized transcript (%s)', async source => {
     const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+      runtimeOptions: { pluginIds: [exportPluginId] } });
     onTestFinished(() => plugins.dispose());
-    await withTempDir('handoff-native-export-', async root => {
+    runningExport = withTempDir('handoff-native-export-', async root => {
       const daemon = memberDaemon(root, undefined, { projectChildEnvironment: source === 'native home' });
       const materializationIdentity = { v: 1 as const, id: 'existing-materialization', createdAt: 1 };
       const activeServerDir = join(root, 'custodian');
@@ -293,6 +321,7 @@ it.skipIf(process.platform !== 'linux').each(['own', 'native home', 'other membe
         syncBuiltinESMExports();
       }
     });
+    await runningExport;
   });
 
 it.skipIf(process.platform !== 'linux').each(['success', 'failure', 'abort', 'foreign reference'] as const)(
