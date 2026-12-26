@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { createPackageAssetArchiveV1, readDeclaredPackageAssetsV1 } from '@happier-dev/protocol/plugins/availability/packageAssetV1';
@@ -179,7 +180,8 @@ export async function registerAuthoredAccountActionRelease(app: FastifyInstance,
             if (artifacts.read(artifact.artifactId)) continue;
             const sealed = await store.prepareStoredEnvelope({ header: artifact.archive.header,
                 body: encodePluginUiArtifactArchiveBodyV1(artifact.archive.body) });
-            artifacts.seed(artifact.artifactId, sealed.header, sealed.body, sealed.dataEncryptionKey);
+            artifacts.seed(artifact.artifactId, sealed.header, sealed.body, sealed.dataEncryptionKey,
+                { ownerAccountId: accountId, access: 'owner', kind: deriveArtifactStoredKindV1(artifact.archive.header) });
         }
     };
     app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'], async (request, reply) => {

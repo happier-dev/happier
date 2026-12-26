@@ -36,7 +36,7 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/
 import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod/mini';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactJsonCreateHttpInputV1Schema, FeaturesResponseSchema, decodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker, type AccountSettings } from '@happier-dev/protocol';
-import { deriveArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeArtifactKindV1, deriveArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { normalizePluginUiInlineSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -398,6 +398,7 @@ type ArtifactRow<Mode extends 'plain' | 'e2ee'> = {
     header: string; body: string; dataEncryptionKey: string;
     provenance?: string; provenanceDataEncryptionKey?: string;
     headerVersion: number; bodyVersion: number; seq: number; createdAt: number; updatedAt: number;
+    kindHint?: string | null;
 };
 
 /** The Account Artifact HTTP surface; content remains opaque on the encrypted branch. */
@@ -405,9 +406,10 @@ export function registerAccountArtifactRoutes<const Mode extends 'plain' | 'e2ee
     { encryptionMode }: Readonly<{ encryptionMode: Mode }>) {
     const rows = new Map<string, ArtifactRow<Mode>>();
     const seed = (id: string, header: string, body: string, dataEncryptionKey = ARTIFACT_PLAIN_DATA_KEY_MARKER,
-        ownership: Readonly<{ ownerAccountId: string; access: ArtifactCallerAccessV1 }> = { ownerAccountId: accountId, access: 'owner' }) => {
+        ownership: Readonly<{ ownerAccountId: string; access: ArtifactCallerAccessV1; kind?: string }> = { ownerAccountId: accountId, access: 'owner' }) => {
+        const { kind, ...access } = ownership;
         if (isPlainArtifactDataKeyMarker(dataEncryptionKey) !== (encryptionMode === 'plain')) throw new Error('artifact_mode_mismatch');
-        rows.set(id, { id, ...ownership, encryptionMode, publicAudience: 'none', header, body,
+        rows.set(id, { id, ...access, ...(kind === undefined ? {} : { kindHint: decodeArtifactKindV1(kind).kindHint }), encryptionMode, publicAudience: 'none', header, body,
             dataEncryptionKey, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
     };
     const idOf = (params: unknown) => String((params as { id: string }).id);
@@ -460,7 +462,8 @@ export function registerAccountArtifactRoutes<const Mode extends 'plain' | 'e2ee
         const create = parsed.data;
         const incumbent = rows.get(create.id);
         if (incumbent) return incumbent;
-        seed(create.id, create.header, create.body, create.dataEncryptionKey);
+        seed(create.id, create.header, create.body, create.dataEncryptionKey,
+            { ownerAccountId: accountId, access: 'owner', kind: create.kind });
         const row = rows.get(create.id)!;
         if (create.provenance != null) row.provenance = create.provenance;
         if (create.provenanceDataEncryptionKey != null) row.provenanceDataEncryptionKey = create.provenanceDataEncryptionKey;

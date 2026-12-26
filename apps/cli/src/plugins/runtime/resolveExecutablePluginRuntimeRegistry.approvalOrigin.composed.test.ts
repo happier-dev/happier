@@ -1,5 +1,5 @@
 import axios, { AxiosHeaders, type AxiosResponse } from 'axios';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountProfileSchema, FeaturesResponseSchema, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
@@ -13,6 +13,9 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
 function response<T>(data: T): AxiosResponse<T> {
     return { data, status: 200, statusText: 'OK', headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() } };
@@ -25,6 +28,7 @@ it('attributes an automation background Action approval to its host Machine thro
     const machineId = 'machine-approval-origin';
     const serverIdentityId = 'srv_approval_origin';
     const accountId = 'account-approval-origin';
+    const origin = 'http://approval-origin-home.test';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
         encryption: null, credentialProvenance: 'stored_session' as const };
     const artifacts = new Map<string, { id: string; header: string; body: string; headerVersion: number; bodyVersion: number;
@@ -40,9 +44,7 @@ it('attributes an automation background Action approval to its host Machine thro
         const path = new URL(String(url)).pathname;
         if (path === '/v1/account/profile') return response(AccountProfileSchema.parse({ id: accountId }));
         if (path === '/v1/account/encryption') return response({ mode: 'plain', updatedAt: 1 });
-        if (path === '/v1/account/encryption/currentness') return response({ mode: 'plain', version: 1,
-            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-            recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
+        if (path === '/v1/account/encryption/currentness') return response(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
         if (path === '/v1/artifacts') return response(artifactListResponse(String(url), [...artifacts.values()]));
         const artifact = artifacts.get(path.split('/').at(-1)!);
         if (artifact) return response(artifact);
@@ -52,7 +54,7 @@ it('attributes an automation background Action approval to its host Machine thro
         const path = new URL(String(url)).pathname;
         if (path === '/v1/artifacts/read') return response(artifactReadResponse(body, id => artifacts.get(id) ?? null).data);
         if (path !== '/v1/artifacts') throw new Error(`Unexpected POST ${path}`);
-        const value = body as { id: string; header: string; body: string };
+        const { idScope: _requestOnly, ...value } = body as { id: string; header: string; body: string; idScope?: unknown };
         artifacts.set(value.id, { ...value, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             headerVersion: 1, bodyVersion: 1, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
             seq: 1, createdAt: 1, updatedAt: 1 });
@@ -63,7 +65,9 @@ it('attributes an automation background Action approval to its host Machine thro
             await context.services.actions.execute('automation.event.sources.list', { transport: { kind: 'checkpointedPull' } });
         } }],
     });
-    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: plugin.manifest,
+    const currentness = await createRequesterCurrentnessSocketHarness();
+    onTestFinished(() => currentness.close());
+    const fixture = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: plugin.manifest,
         files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
         async resolveContributes(happyHomeDir) { return createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })); },
@@ -72,20 +76,22 @@ it('attributes an automation background Action approval to its host Machine thro
                 v: 1, actions: { 'automation.event.sources.list': { approvalRequiredSurfaces: ['plugin'] } },
             } }), allowEnvironmentOverride: false }) }, resolveCurrentMachineId: () => machineId,
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId, machineId }) },
-    });
+    }));
     try {
-        fixture.registry.startAdoptedBackgroundServices?.();
-        await vi.waitFor(() => expect(artifacts.size).toBe(1));
-        const artifact = [...artifacts.values()][0]!;
-        const header = decodePlainArtifactStoredContent(artifact.header);
-        expect(header).toMatchObject({ actionId: 'automation.event.sources.list', machineId, serverIdentityId });
-        const approvals = createCliApprovalsArtifactStore({ credentials });
-        const request = ApprovalRequestV2Schema.parse(await approvals.approvalsGet({ artifactId: artifact.id }));
-        expect(request.executionOriginV1).toMatchObject({ machineId, serverIdentityId, accountId,
-            authority: 'account_automation', surface: 'plugin', caller: { kind: 'plugin', pluginId } });
-        const listed = await approvals.approvalsList({ status: 'open' });
-        expect(listed.items).toContainEqual(expect.objectContaining({ artifactId: artifact.id,
-            actionId: 'automation.event.sources.list' }));
+        await runWithServerHttpBaseUrl(origin, async () => {
+            fixture.registry.startAdoptedBackgroundServices?.();
+            await vi.waitFor(() => expect(artifacts.size).toBe(1));
+            const artifact = [...artifacts.values()][0]!;
+            const header = decodePlainArtifactStoredContent(artifact.header);
+            expect(header).toMatchObject({ actionId: 'automation.event.sources.list', machineId, serverIdentityId });
+            const approvals = createCliApprovalsArtifactStore({ credentials, serverHttpBaseUrl: origin });
+            const request = ApprovalRequestV2Schema.parse(await approvals.approvalsGet({ artifactId: artifact.id }));
+            expect(request.executionOriginV1).toMatchObject({ machineId, serverIdentityId, accountId,
+                authority: 'account_automation', surface: 'plugin', caller: { kind: 'plugin', pluginId } });
+            const listed = await approvals.approvalsList({ status: 'open' });
+            expect(listed.items).toContainEqual(expect.objectContaining({ artifactId: artifact.id,
+                actionId: 'automation.event.sources.list' }));
+        });
     } finally {
         for (const artifactId of artifacts.keys()) getSharedBlockingApprovalCoordinator().cancelApproval(artifactId);
         await fixture.lease.release();
