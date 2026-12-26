@@ -22368,6 +22368,7 @@ settingsSession: {
       restoreChooseLead: ({ name }: { name: string }) => `Scegli il backup da ripristinare in ${name}. Nulla viene sostituito finché non confermi.`,
       restoreChooseFailed: "Impossibile elencare i backup",
       restorePointBeforeMigration: "Conservato prima di una migrazione",
+      restorePointBeforeRestore: "Conservato prima di un ripristino",
       restorePointScheduled: "Backup",
       restorePointNotYet: ({ kind }: { kind: string }) => `${kind} · non ancora ripristinabile da qui`,
       dataEmptyShort: "Nessun database per ora",

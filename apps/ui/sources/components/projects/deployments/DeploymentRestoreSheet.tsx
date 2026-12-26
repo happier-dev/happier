@@ -91,7 +91,7 @@ export type DeploymentRestoreSheetInput = Readonly<{
 export type DeploymentRestoreChoice = Readonly<{
   snapshotId: string;
   takenAtMs: number;
-  kind: 'beforeMigration' | 'scheduled';
+  kind: 'beforeMigration' | 'scheduled' | 'beforeRestore';
   backupSource?: DeploymentBackupSourceV1;
   restore: Readonly<{ backup: DeploymentRetainedBackup; operands: DeploymentRestoreOperands }> | null;
 }>;
@@ -480,10 +480,12 @@ function DeploymentRestoreSheet(
                 title={t('projects.deployments.databaseRestoreNone')} />
             ) : null}
             {availableChoices.map((choice) => {
-              const kind = choice.kind === 'beforeMigration'
-                ? t('projects.deployments.restorePointBeforeMigration') : t('projects.deployments.restorePointScheduled');
+              const kind = choice.kind === 'beforeMigration' ? t('projects.deployments.restorePointBeforeMigration')
+                : choice.kind === 'beforeRestore' ? t('projects.deployments.restorePointBeforeRestore')
+                  : t('projects.deployments.restorePointScheduled');
               const source = choice.backupSource;
-              const label = source ? backupSourceTitle(source, props.targetLinks) : kind;
+              const sourceLabel = source ? backupSourceTitle(source, props.targetLinks) : null;
+              const label = sourceLabel && choice.kind === 'beforeRestore' ? `${kind} · ${sourceLabel}` : sourceLabel ?? kind;
               const chosen = choice.restore;
               const description = chosen?.operands.destination?.kind === 'freshDatabase'
                 ? t('projects.deployments.settingsSections.restoreExtended.freshChoice', { backup: label }) : label;

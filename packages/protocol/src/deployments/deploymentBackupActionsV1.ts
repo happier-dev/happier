@@ -253,6 +253,7 @@ export const DeploymentBackupInventoryResultV1Schema = lazyZodSchema(() => z.str
     source: z.nullable(z.strictObject({ sourceId: text, kind: z.enum(['dump', 'volume']) })),
     verification: z.discriminatedUnion('kind', [
       z.strictObject({ kind: z.literal('verified'), backupOperationId: id, configRevision: revision,
+        fromRestore: z.optional(z.literal(true)),
         capture: z.optional(z.strictObject({
           sourceFormat: DeploymentMysqlBackupV1Schema.shape.sourceFormat,
           ...z.pick(DeploymentMysqlBackupV1Schema.shape.target, { service: true, database: true }).shape,

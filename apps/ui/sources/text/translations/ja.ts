@@ -22281,6 +22281,7 @@ settingsSession: {
       restoreChooseLead: ({ name }: { name: string }) => `${name} に復元するバックアップを選んでください。確定するまで何も置き換えられません。`,
       restoreChooseFailed: "バックアップを一覧表示できませんでした",
       restorePointBeforeMigration: "マイグレーション前に保存",
+      restorePointBeforeRestore: "復元前に保存",
       restorePointScheduled: "バックアップ",
       restorePointNotYet: ({ kind }: { kind: string }) => `${kind} · ここからはまだ復元できません`,
       dataEmptyShort: "データベースはまだありません",

@@ -22464,6 +22464,7 @@ settingsSession: {
       restoreChooseLead: ({ name }: { name: string }) => `Escolhe o backup a restaurar em ${name}. Nada é substituído até confirmares.`,
       restoreChooseFailed: "Não foi possível listar os backups",
       restorePointBeforeMigration: "Guardado antes de uma migração",
+      restorePointBeforeRestore: "Guardado antes de um restauro",
       restorePointScheduled: "Backup",
       restorePointNotYet: ({ kind }: { kind: string }) => `${kind} · ainda não pode ser restaurado aqui`,
       dataEmptyShort: "Ainda sem base de dados",

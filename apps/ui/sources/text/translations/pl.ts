@@ -22181,6 +22181,7 @@ settingsSession: {
       restoreChooseLead: ({ name }: { name: string }) => `Wybierz kopię do przywrócenia w ${name}. Nic nie zostanie zastąpione, dopóki nie potwierdzisz.`,
       restoreChooseFailed: "Nie udało się wyświetlić kopii",
       restorePointBeforeMigration: "Zachowana przed migracją",
+      restorePointBeforeRestore: "Zachowana przed przywróceniem",
       restorePointScheduled: "Kopia",
       restorePointNotYet: ({ kind }: { kind: string }) => `${kind} · nie można jeszcze przywrócić stąd`,
       dataEmptyShort: "Brak bazy danych",

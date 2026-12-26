@@ -40,9 +40,18 @@ it('offers the copy a restore saved first as a restore point, and restores exact
   let offered: readonly { backupOperationId: string; manifest: unknown }[] = [];
   const backups = createDeploymentBackupActionForHost({ ...host, backup: async request => {
     if (request.actionId === 'deployments.backups.inventory') offered = request.verificationEvidence ?? [];
-    return { kind: 'inventory', environmentId: 'environment', configRevision: 1, repositoryId: 'a'.repeat(64), snapshots: [] };
+    return { kind: 'inventory', environmentId: 'environment', configRevision: 1, repositoryId: 'a'.repeat(64), snapshots: [
+      { snapshot: safety.snapshot, source: { sourceId: safety.sourceId, kind: safety.kind },
+        verification: { kind: 'verified', backupOperationId: 'first-restore', configRevision: 1 } },
+      { snapshot: scheduled.snapshot, source: { sourceId: scheduled.sourceId, kind: scheduled.kind },
+        verification: { kind: 'unknown', reason: 'captureReceiptUnavailable' } },
+    ] };
   } });
-  await backups('deployments.backups.inventory', { ...target, configRevision: 1 }, context);
+  const inventory = await backups('deployments.backups.inventory', { ...target, configRevision: 1 }, context);
+  expect(inventory).toMatchObject({ snapshots: [
+    { verification: { kind: 'verified', fromRestore: true } },
+    { verification: { kind: 'unknown' } },
+  ] });
   expect(offered).toMatchObject([{ backupOperationId: 'first-restore', manifest: safety }]);
 
   let restored: unknown;

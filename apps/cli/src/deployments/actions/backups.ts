@@ -97,8 +97,14 @@ export function createDeploymentBackupActionForHost(host: Readonly<{
                 .map(manifest => ({ backupOperationId: snapshot.operationId, manifest,
                     capture: restoreCaptures?.find(item => isDeepStrictEqual(item.source, manifest)) })));
             if (actionId === DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1) {
-                const result = await host.backup({ actionId: 'deployments.backups.inventory', input, context, verificationEvidence: captures });
-                return DeploymentBackupActionResultSchemasV1[actionId].parse(result) as DeploymentBackupActionResultV1<TId>;
+                const result = DeploymentBackupActionResultSchemasV1[DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1].parse(
+                    await host.backup({ actionId: 'deployments.backups.inventory', input, context, verificationEvidence: captures }));
+                const restores = new Set(recorded.restorable.filter(({ snapshot }) =>
+                    snapshot.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1).map(({ snapshot }) => snapshot.operationId));
+                const snapshots = result.snapshots.map(entry => entry.verification.kind === 'verified'
+                    && restores.has(entry.verification.backupOperationId)
+                    ? { ...entry, verification: { ...entry.verification, fromRestore: true as const } } : entry);
+                return { ...result, snapshots } as DeploymentBackupActionResultV1<TId>;
             }
             if (actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1) {
                 // The canonical schema narrows this generic input at the Action boundary.

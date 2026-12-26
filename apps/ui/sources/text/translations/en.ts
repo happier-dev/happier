@@ -24782,6 +24782,7 @@ const enProjects = {
       restoreChooseLead: ({ name }: { name: string }) => `Choose the backup to restore into ${name}. Nothing is replaced until you confirm.`,
       restoreChooseFailed: "Couldn’t list the backups",
       restorePointBeforeMigration: "Kept before a migration",
+      restorePointBeforeRestore: "Kept before a restore",
       restorePointScheduled: "Backup",
       restorePointNotYet: ({ kind }: { kind: string }) => `${kind} · can’t be restored from here yet`,
       databaseWhere: ({ service, machine }: { service: string; machine: string }) => `${service} on ${machine}`,

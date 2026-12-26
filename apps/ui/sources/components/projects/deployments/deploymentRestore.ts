@@ -184,7 +184,7 @@ export function deploymentBackupCaptureChoices(input: Readonly<{
     } : null;
     if (!capture && snapshotId === input.retainedChoice?.snapshotId) return { ...input.retainedChoice, copyFrom };
     const source = entry.source ? sources.get(entry.source.sourceId) : undefined;
-    return { snapshotId, takenAtMs, kind: 'scheduled', copyFrom,
+    return { snapshotId, takenAtMs, kind: verification?.fromRestore ? 'beforeRestore' : 'scheduled', copyFrom,
       ...(source && source.kind === entry.source?.kind ? { backupSource: source } : {}),
       restore: run ? {
       // An Environment-wide list holds every source's snapshots: each restores into its own service.

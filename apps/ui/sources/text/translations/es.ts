@@ -22363,6 +22363,7 @@ settingsSession: {
       restoreChooseLead: ({ name }: { name: string }) => `Elige la copia que quieres restaurar en ${name}. No se reemplaza nada hasta que confirmes.`,
       restoreChooseFailed: "No se pudieron listar las copias",
       restorePointBeforeMigration: "Guardada antes de una migración",
+      restorePointBeforeRestore: "Guardada antes de una restauración",
       restorePointScheduled: "Copia",
       restorePointNotYet: ({ kind }: { kind: string }) => `${kind} · aún no se puede restaurar desde aquí`,
       dataEmptyShort: "Aún no hay base de datos",

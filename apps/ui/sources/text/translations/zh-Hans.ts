@@ -21992,6 +21992,7 @@ settingsSession: {
       restoreChooseLead: ({ name }: { name: string }) => `选择要还原到 ${name} 的备份。确认之前不会替换任何内容。`,
       restoreChooseFailed: "无法列出备份",
       restorePointBeforeMigration: "迁移前保留",
+      restorePointBeforeRestore: "还原前保留",
       restorePointScheduled: "备份",
       restorePointNotYet: ({ kind }: { kind: string }) => `${kind} · 暂时无法从这里还原`,
       dataEmptyShort: "暂无数据库",

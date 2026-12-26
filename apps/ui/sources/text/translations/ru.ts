@@ -22311,6 +22311,7 @@ settingsSession: {
       restoreChooseLead: ({ name }: { name: string }) => `Выберите копию для восстановления в ${name}. Ничего не заменится, пока вы не подтвердите.`,
       restoreChooseFailed: "Не удалось получить список копий",
       restorePointBeforeMigration: "Сохранена перед миграцией",
+      restorePointBeforeRestore: "Сохранена перед восстановлением",
       restorePointScheduled: "Копия",
       restorePointNotYet: ({ kind }: { kind: string }) => `${kind} · пока нельзя восстановить отсюда`,
       dataEmptyShort: "Базы данных пока нет",

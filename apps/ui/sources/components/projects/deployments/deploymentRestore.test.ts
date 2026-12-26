@@ -170,7 +170,7 @@ describe('database backup capture choices', () => {
         { snapshot: snapshot('b'.repeat(64), '2026-11-10T11:00:00Z'), source: { kind: 'dump', sourceId: 'shop' },
           verification: { kind: 'unknown', reason: 'captureReceiptUnavailable' } },
         { snapshot: snapshot('c'.repeat(64), '2026-11-10T12:00:00Z'), source: { kind: 'volume', sourceId: 'files' },
-          verification: { kind: 'verified', backupOperationId: 'volume-run', configRevision: 2 } },
+          verification: { kind: 'verified', backupOperationId: 'volume-run', configRevision: 2, fromRestore: true } },
         { snapshot: snapshot('e'.repeat(64), '2026-11-10T09:00:00Z'), source: { kind: 'dump', sourceId: 'another-database' },
           verification: { kind: 'verified', backupOperationId: 'foreign-source-run', configRevision: 2 } },
       ] });
@@ -185,8 +185,8 @@ describe('database backup capture choices', () => {
       sourceIds: ['shop', 'files'], service: 'postgres', database: 'shop', backupSources: [dump, volume], retainedChoice });
     // Another database's copy isn't one of this database's, so its page doesn't offer to restore it here.
     expect(choices.map(choice => choice.snapshotId)).toEqual(['c'.repeat(64), 'b'.repeat(64), 'a'.repeat(64), 'd'.repeat(64)]);
-    expect(choices.find(choice => choice.snapshotId === 'c'.repeat(64))).toMatchObject({ backupSource: volume });
-    expect(choices.find(choice => choice.snapshotId === 'a'.repeat(64))).toMatchObject({ backupSource: dump });
+    expect(choices.find(choice => choice.snapshotId === 'c'.repeat(64))).toMatchObject({ backupSource: volume, kind: 'beforeRestore' });
+    expect(choices.find(choice => choice.snapshotId === 'a'.repeat(64))).toMatchObject({ backupSource: dump, kind: 'scheduled' });
     const list = (sourceIds: readonly string[] | 'all') => deploymentBackupCaptureChoices({ inventory, target,
       deploymentId: 'current-deploy', sourceIds, service: 'postgres', database: 'shop', backupSources: [dump, volume] });
     // Data outside the backups has no copies; the whole Environment's list still holds every one.

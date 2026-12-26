@@ -22474,6 +22474,7 @@ settingsSession: {
       restoreChooseLead: ({ name }: { name: string }) => `Wähle das Backup, das in ${name} wiederhergestellt wird. Nichts wird ersetzt, bevor du bestätigst.`,
       restoreChooseFailed: "Backups konnten nicht aufgelistet werden",
       restorePointBeforeMigration: "Vor einer Migration behalten",
+      restorePointBeforeRestore: "Vor einer Wiederherstellung behalten",
       restorePointScheduled: "Backup",
       restorePointNotYet: ({ kind }: { kind: string }) => `${kind} · kann hier noch nicht wiederhergestellt werden`,
       dataEmptyShort: "Noch keine Datenbank",

@@ -22245,6 +22245,7 @@ settingsSession: {
       restoreChooseLead: ({ name }: { name: string }) => `Choisis la sauvegarde à restaurer dans ${name}. Rien n’est remplacé avant ta confirmation.`,
       restoreChooseFailed: "Impossible de lister les sauvegardes",
       restorePointBeforeMigration: "Gardée avant une migration",
+      restorePointBeforeRestore: "Gardée avant une restauration",
       restorePointScheduled: "Sauvegarde",
       restorePointNotYet: ({ kind }: { kind: string }) => `${kind} · pas encore restaurable d’ici`,
       dataEmptyShort: "Pas encore de base de données",
