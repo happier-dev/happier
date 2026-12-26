@@ -1,0 +1,28 @@
+{
+  "agent": "Codex",
+  "cli": "0.177.3",
+  "madeWith": "Local model-service stand-in.",
+  "name": "shows the plan",
+  "input": "Make a plan.",
+  "steps": [
+    {
+      "frames": [
+        {"method":"thread/started","params":{"thread":{"id":"$conversation","environments":[{"environmentId":"local","cwd":"$workspace","runtimeWorkspaceRoots":["sample-file"]}],"extra":null,"sessionId":"$conversation","forkedFromId":null,"attachedToThreadId":null,"parentThreadId":null,"preview":"","ephemeral":false,"section":null,"sectionEnteredAt":null,"projectId":null,"historyMode":"paginated","modelProvider":"fixture","model":"fixture-model","reasoningEffort":null,"createdAt":1798278077,"updatedAt":1798278077,"recencyAt":1798278077,"status":{"type":"idle"},"path":"sample-file","cwd":"$workspace","cliVersion":"0.177.3","originator":"capture","source":"vscode","canAcceptDirectInput":true,"threadSource":null,"agentNickname":null,"agentRole":null,"gitInfo":null,"name":null,"daybreakEnabled":null,"daybreakProgramPropagationEnrolled":false,"turns":[]}}},
+        {"method":"thread/settings/updated","params":{"threadId":"$conversation","threadSettings":{"disabledPluginIds":[],"cwd":"$workspace","environments":[{"environmentId":"local","cwd":"$workspace","runtimeWorkspaceRoots":["sample-file"]}],"approvalPolicy":"never","approvalsReviewer":"user","sandboxPolicy":{"type":"dangerFullAccess"},"activePermissionProfile":null,"model":"fixture-model","modelProvider":"fixture","serviceTier":null,"effort":null,"summary":null,"collaborationMode":{"mode":"plan","settings":{"model":"fixture-model","reasoning_effort":null}},"multiAgentMode":"explicitRequestOnly","personality":null}}},
+        {"method":"thread/status/changed","params":{"threadId":"$conversation","status":{"type":"active","activeFlags":[]}}},
+        {"method":"turn/started","params":{"threadId":"$conversation","turn":{"id":"$turn","clientTurnId":null,"rootTurnId":"$turn","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}},
+        {"method":"item/started","params":{"item":{"type":"userMessage","id":"recorded-3","clientId":null,"content":[{"type":"text","text":"Handle the sample.","text_elements":[]}]},"threadId":"$conversation","turnId":"$turn"}},
+        {"method":"item/completed","params":{"item":{"type":"userMessage","id":"recorded-3","clientId":null,"content":[{"type":"text","text":"Handle the sample.","text_elements":[]}]},"threadId":"$conversation","turnId":"$turn","contentTokenCount":null}},
+        {"method":"item/started","params":{"item":{"type":"plan","id":"recorded-4","text":""},"threadId":"$conversation","turnId":"$turn"}},
+        {"method":"item/plan/delta","params":{"threadId":"$conversation","turnId":"$turn","itemId":"recorded-4","delta":"# Fixture plan\nInspect the sample and report the result.\n"}},
+        {"method":"item/completed","params":{"item":{"type":"plan","id":"recorded-4","text":"# Fixture plan\nInspect the sample and report the result.\n"},"threadId":"$conversation","turnId":"$turn","contentTokenCount":null}},
+        {"method":"thread/tokenUsage/updated","params":{"threadId":"$conversation","turnId":"$turn","tokenUsage":{"total":{"totalTokens":15,"inputTokens":10,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0},"last":{"totalTokens":15,"inputTokens":10,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0},"modelContextWindow":475000}}},
+        {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"the agent","limitName":null,"normalModelSlug":null,"primary":null,"secondary":null,"credits":null,"individualLimit":null,"spendControlReached":null,"planType":null,"rateLimitReachedType":null}}},
+        {"method":"thread/status/changed","params":{"threadId":"$conversation","status":{"type":"idle"}}},
+        {"method":"turn/completed","params":{"threadId":"$conversation","turn":{"id":"$turn","clientTurnId":null,"rootTurnId":"$turn","items":[],"itemsView":"notLoaded","status":"completed","error":null}}}
+      ],
+      "status": "completed",
+      "shown": "Inspect the sample and report the result."
+    }
+  ]
+}

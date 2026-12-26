@@ -51,6 +51,8 @@ const conversations = Object.values(import.meta.glob<ConversationRecording>('./r
  */
 const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Claude, background Run: shows a background report and answers the next message': '32',
+  'Codex, Session: shows the plan (conversation recorded': '5',
+  'Codex, background Run: shows the plan (conversation recorded': '5',
 };
 
 /** The processes that were started for this conversation's folder: the Agent and what holds it. */
