@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 
 import { RunOwnAgentV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { TrackedSession } from '@/daemon/types';
 
 import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, keepSignInsForSessionRuns, type LentConnectedAccounts } from './lentConnectedAccounts';
@@ -68,8 +69,16 @@ it('keeps what a Run start brought for that person’s own Session only, the new
   keepSignInsForSessionRuns(null, 'guest', { accounts: [{ account, content }] });
   expect(tracked).not.toHaveProperty('lentRunAccounts');
   expect(tracked).not.toHaveProperty('lentRunOwnAgents');
-  keepSignInsForSessionRuns(tracked, 'guest', { accounts: [{ account, content }, { account: { ...account, accountId: 'gone' }, content: { refusal: 'access_only_expired' } }] });
+  const signIns: WorkflowRunSignInsV1 = {
+    defaultsByAgentTargetKey: {},
+    accounts: [{ account, content }, { account: { ...account, accountId: 'gone' }, content: { refusal: 'access_only_expired' } }],
+    ownAgents: [mine],
+    startEnvironments: [{ selection: { profileId: 'chosen' }, values: { RUN_KEY: 'one-request-value' } }],
+  };
+  keepSignInsForSessionRuns(tracked, 'guest', signIns);
   expect(tracked.lentRunAccounts).toEqual([{ account, content }]);
+  expect(tracked.lentRunOwnAgents).toEqual([mine]);
+  expect(JSON.stringify(tracked)).not.toContain('one-request-value');
   const renewed = { ...content, credentialRevision: `csr_${'b'.repeat(22)}` } as typeof content;
   const other = { ...account, accountId: 'other' };
   keepSignInsForSessionRuns(tracked, 'guest', { accounts: [{ account: other, content }], ownAgents: [mine, { ...mine, definition: { ...mine.definition, id: 'second' } }] });
