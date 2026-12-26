@@ -521,6 +521,8 @@ it.each([401, 402, 403])('ends the call when the model provider refuses the requ
   });
   expect(await closed).toEqual([1008, Buffer.from('voice_llm_provider_unavailable')]);
   expect(f.closedLeases).toHaveLength(1);
+  // The refused reply is counted once, like a reply whose connection was cut.
+  expect(f.closedLeases[0]?.providerUsage.interruptedOutputTokens).toBe(f.requests[0]?.max_tokens);
   expect(f.requests).toHaveLength(1);
   expect(f.synthesis).toEqual([]);
   expect(warn.mock.calls).toEqual([['[voice-bridge] call ended:', 'voice_llm_provider_unavailable', { status: llmFailureStatus }]]);

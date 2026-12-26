@@ -474,9 +474,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       ] } });
     } catch (error) {
       if (active?.id === id) {
+        // Ending the call counts the refused reply.
+        if (error instanceof LlmProviderRejection) return stop(error.code, { status: error.status });
         // Count an interrupted reply at its authorized size.
         turn.reserveInterruptedUsage();
-        if (error instanceof LlmProviderRejection) return stop(error.code, { status: error.status });
         streaming = false;
         // A parse error quotes the provider's frame, so only its code is logged.
         if (error instanceof Error) console.warn('[voice-bridge] reply failed:', error instanceof SyntaxError ? 'voice_upstream_failed' : error.message, error.cause ?? '');
