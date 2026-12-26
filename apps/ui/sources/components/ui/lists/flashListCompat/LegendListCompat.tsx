@@ -24,7 +24,10 @@ export const LegendListCompat = React.forwardRef(function LegendListCompatInner<
     const legendRef = React.useRef<LegendListRef | null>(null);
 
     React.useImperativeHandle(ref, () => ({
-        scrollToIndex: (params) => legendRef.current?.scrollToIndex(params),
+        // Callers give `viewOffset` the FlashList way (added to the scroll position); Legend subtracts it.
+        scrollToIndex: (params) => legendRef.current?.scrollToIndex(
+            params.viewOffset === undefined ? params : { ...params, viewOffset: -params.viewOffset },
+        ),
         scrollToOffset: (params) => legendRef.current?.scrollToOffset(params),
     }), []);
 

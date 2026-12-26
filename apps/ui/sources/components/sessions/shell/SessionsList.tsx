@@ -845,6 +845,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
     const { projectHeaderGroupKeys, getRowGoToProjectHandler, headerBlink } = useSessionListGoToProject({
         items: renderedListItems,
         listRef: virtualizedListRef,
+        topInsetPx: searchInset.insetPx,
     });
     const rowStoreScopesRaw = React.useMemo(() => renderedListItems
         .filter((item): item is SessionListSessionItem => item.type === 'session')

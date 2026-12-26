@@ -12,8 +12,13 @@ import {
 } from './sessionListProjectNavigation';
 
 type SessionListScrollTarget = Readonly<{
-    scrollToIndex?: (params: { index: number; animated?: boolean; viewPosition?: number }) => unknown;
+    scrollToIndex?: (params: { index: number; animated?: boolean; viewPosition?: number; viewOffset?: number }) => unknown;
+    computeVisibleIndices?: () => Readonly<{ startIndex: number; endIndex: number }>;
 }>;
+
+// The engines report no arrival: FlashList's promise is a fixed timer that a long scroll can outlast.
+const ARRIVAL_POLL_MS = 50;
+const ARRIVAL_MAX_POLLS = 30;
 
 /**
  * "Go to project" for the session list: scrolls the list to the header of a row's project.
@@ -24,6 +29,8 @@ type SessionListScrollTarget = Readonly<{
 export function useSessionListGoToProject(params: Readonly<{
     items: ReadonlyArray<SessionListViewItem>;
     listRef: React.RefObject<SessionListScrollTarget | null>;
+    /** Height of whatever overlays the top of the list (the pinned search bar). */
+    topInsetPx?: number;
 }>): Readonly<{
     /** The projects the list shows a header for: a row can only go to its project while it is among them. */
     projectHeaderGroupKeys: ReadonlySet<string>;
@@ -34,6 +41,8 @@ export function useSessionListGoToProject(params: Readonly<{
     const { items, listRef } = params;
     const itemsRef = React.useRef(items);
     itemsRef.current = items;
+    const topInsetPxRef = React.useRef(0);
+    topInsetPxRef.current = params.topInsetPx ?? 0;
 
     const nextProjectHeaderGroupKeys = React.useMemo(() => collectSessionListProjectHeaderGroupKeys(items), [items]);
     const previousProjectHeaderGroupKeysRef = React.useRef<ReadonlySet<string> | null>(null);
@@ -68,11 +77,23 @@ export function useSessionListGoToProject(params: Readonly<{
             latestRequestRef.current += 1;
             const request = latestRequestRef.current;
             headerBlink.stop();
-            // The engine's promise settles once the scroll has arrived; flashing earlier would be off screen.
-            void Promise.resolve(list.scrollToIndex({ index, animated: true, viewPosition: 0 })).then(() => {
+            const flashOnceVisible = (pollsLeft: number) => {
                 if (latestRequestRef.current !== request) return;
+                const visible = list.computeVisibleIndices?.();
+                if (visible && pollsLeft > 0 && (index < visible.startIndex || index > visible.endIndex)) {
+                    setTimeout(() => flashOnceVisible(pollsLeft - 1), ARRIVAL_POLL_MS);
+                    return;
+                }
                 headerBlink.start(header, { steady: reducedMotionRef.current });
-            });
+            };
+            const topInsetPx = topInsetPxRef.current;
+            void Promise.resolve(list.scrollToIndex({
+                index,
+                animated: !reducedMotionRef.current,
+                viewPosition: 0,
+                // FlashList adds the offset to the scroll position, so negative lands the header lower.
+                ...(topInsetPx > 0 ? { viewOffset: -topInsetPx } : {}),
+            })).then(() => flashOnceVisible(ARRIVAL_MAX_POLLS));
         };
         handlerBySessionKeyRef.current.set(sessionKey, handler);
         return handler;
