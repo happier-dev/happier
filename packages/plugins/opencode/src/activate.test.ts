@@ -17,6 +17,7 @@ import type {
 import { activate } from './activate.js';
 import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } from './agent/providerBinding/adapter.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
+import { unsetAccountSettings } from './agent/runtime/server/assembly.managedServices.testkit.js';
 
 function createUnboundConnectedAccounts() {
   return {
@@ -307,7 +308,7 @@ describe('activate', () => {
       request,
       {
         protocols: { acp: { open } },
-        services: { connectedAccounts: createUnboundConnectedAccounts() },
+        services: { connectedAccounts: createUnboundConnectedAccounts(), settings: unsetAccountSettings },
       } as unknown as AgentSessionRuntimeContext,
     );
 
@@ -317,7 +318,7 @@ describe('activate', () => {
       { ...request, startupInstructions: { v: 1, id: 'happier.coding_session_plan', revision: 1, instructions: 'Happier plan' } },
       {
         protocols: { acp: { open } },
-        services: { connectedAccounts: createUnboundConnectedAccounts() },
+        services: { connectedAccounts: createUnboundConnectedAccounts(), settings: unsetAccountSettings },
       } as unknown as AgentSessionRuntimeContext,
     )).rejects.toMatchObject({ code: 'agent_session_startup_instructions_unsupported' });
     expect(open).toHaveBeenCalledOnce();
@@ -375,7 +376,7 @@ describe('activate', () => {
       scope: { kind: 'execution_run', executionRunId: request.runId },
       executionRun: { id: request.runId, services: {} },
       protocols: { acp: { openExecutionRunConversationV1 } },
-      services: { connectedAccounts: createUnboundConnectedAccounts() },
+      services: { connectedAccounts: createUnboundConnectedAccounts(), settings: unsetAccountSettings },
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
     expect(context).not.toHaveProperty('session');
