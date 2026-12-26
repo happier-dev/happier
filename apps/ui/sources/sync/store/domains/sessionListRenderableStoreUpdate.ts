@@ -221,9 +221,8 @@ function planSessionListRenderableIncomingRows(input: Readonly<{
     didListViewFieldsChange?: DidListViewFieldsChange;
     didListViewRowFieldsChange?: DidListViewRowFieldsChange;
 }>): SessionListRenderableStoreUpdatePlan {
-    const previousRenderables = input.previousRenderables;
-    const previousIds = Object.keys(previousRenderables);
-    const incomingIds = new Set<string>();
+    const { previousRenderables, shouldRemoveOmittedPreviousRenderable } = input;
+    const incomingIds = shouldRemoveOmittedPreviousRenderable ? new Set<string>() : null;
     let nextRenderables = previousRenderables;
     let didAnyRenderableChange = false;
     let changedCount = 0;
@@ -240,7 +239,7 @@ function planSessionListRenderableIncomingRows(input: Readonly<{
     let didDeferredWarmCacheRelevantRenderableChange = false;
 
     for (const incomingRenderable of input.incomingRenderables) {
-        incomingIds.add(incomingRenderable.id);
+        incomingIds?.add(incomingRenderable.id);
         const previousRenderable = previousRenderables[incomingRenderable.id];
         const stalePreservedRenderable = preserveSessionListRenderableStaleFields(previousRenderable, incomingRenderable);
         const nextRenderableBase = preserveSessionListRenderableTransientState(
@@ -295,9 +294,8 @@ function planSessionListRenderableIncomingRows(input: Readonly<{
         }
     }
 
-    const shouldRemoveOmittedPreviousRenderable = input.shouldRemoveOmittedPreviousRenderable;
-    if (shouldRemoveOmittedPreviousRenderable) {
-        for (const sessionId of previousIds) {
+    if (shouldRemoveOmittedPreviousRenderable && incomingIds) {
+        for (const sessionId of Object.keys(previousRenderables)) {
             if (incomingIds.has(sessionId)) continue;
             if (!shouldRemoveOmittedPreviousRenderable(previousRenderables[sessionId])) continue;
             if (nextRenderables === previousRenderables) {
