@@ -3573,6 +3573,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.choose": "選択…",
   "plugins.design.ui.chooseAConnectedMachineWith": "PDF を書き出すには、管理された Chromium がある接続済みマシンを選んでください。",
   "plugins.design.ui.chooseACsvOrJson": "CSV または JSON ファイルを選ぶか、行を貼り付けると、すべてのスライドがここに表示されます。",
+  "plugins.design.ui.chooseAFolder": "フォルダーを選択",
   "plugins.design.ui.chooseAFolderNameThat": "Windows、macOS、Linux で使えるフォルダー名を選んでください。",
   "plugins.design.ui.chooseALibrary": "ライブラリを選択",
   "plugins.design.ui.chooseAPngJpegWebp": "PNG、JPEG、WebP、GIF、SVG の画像を選んでください。",

@@ -3571,6 +3571,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.choose'
     | 'plugins.design.ui.chooseAConnectedMachineWith'
     | 'plugins.design.ui.chooseACsvOrJson'
+    | 'plugins.design.ui.chooseAFolder'
     | 'plugins.design.ui.chooseAFolderNameThat'
     | 'plugins.design.ui.chooseALibrary'
     | 'plugins.design.ui.chooseAPngJpegWebp'
@@ -15289,6 +15290,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.choose",
   "plugins.design.ui.chooseAConnectedMachineWith",
   "plugins.design.ui.chooseACsvOrJson",
+  "plugins.design.ui.chooseAFolder",
   "plugins.design.ui.chooseAFolderNameThat",
   "plugins.design.ui.chooseALibrary",
   "plugins.design.ui.chooseAPngJpegWebp",

@@ -3573,6 +3573,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.choose": "Escolher…",
   "plugins.design.ui.chooseAConnectedMachineWith": "Escolha uma máquina conectada com Chromium gerenciado para exportar em PDF.",
   "plugins.design.ui.chooseACsvOrJson": "Escolha um arquivo CSV ou JSON, ou cole linhas, para ver cada slide aqui.",
+  "plugins.design.ui.chooseAFolder": "Escolher uma pasta",
   "plugins.design.ui.chooseAFolderNameThat": "Escolha um nome de pasta que funcione no Windows, macOS e Linux.",
   "plugins.design.ui.chooseALibrary": "Escolher uma biblioteca",
   "plugins.design.ui.chooseAPngJpegWebp": "Escolha uma imagem PNG, JPEG, WebP, GIF ou SVG.",
