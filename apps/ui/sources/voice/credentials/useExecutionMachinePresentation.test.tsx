@@ -28,6 +28,7 @@ const { recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineR
 const { persistVoiceAutoTargetMachineId } = await import('@/voice/persistence/voiceAutoTargetMachineSettings');
 const { t } = await import('@/text');
 const { resolveMachineDisplayNames } = await import('@/utils/sessions/machineDisplayNames');
+const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { useVoiceExecutionMachineId, useVoiceExecutionMachinePresentation } = await import('./useExecutionMachinePresentation');
 
 let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>>;
@@ -98,6 +99,8 @@ describe('useVoiceExecutionMachinePresentation', () => {
     const machine = createMachineFixture({ id: 'machine-a', metadata: { ...createMachineFixture().metadata!, displayName: 'Machine A' } });
     publishMachines(machine);
     await selectMachine(machine.id);
+    const accountBinding = await renderHook(() => useServerCredentialAccountScopeBinding(account.scope.serverId).binding);
+    await vi.waitFor(() => expect(accountBinding.getCurrent()?.isCurrent()).toBe(true));
     let renders = 0;
     const hook = await renderHook(() => {
       renders += 1;
@@ -106,7 +109,9 @@ describe('useVoiceExecutionMachinePresentation', () => {
     expect(hook.getCurrent()).toBe(machine.id);
     const rendersBeforeRename = renders;
     await act(async () => {
-      publishMachines({ ...machine, metadata: { ...machine.metadata!, displayName: 'Renamed machine' } });
+      const before = storage.getState().machines[machine.id];
+      storage.getState().applyMachines([{ ...before, metadata: { ...machine.metadata!, displayName: 'Renamed machine' } }],
+        true, { sourceServerId: account.scope.serverId });
     });
     expect(hook.getCurrent()).toBe(machine.id);
     expect(renders).toBe(rendersBeforeRename);

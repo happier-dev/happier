@@ -5,7 +5,7 @@ import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -44,6 +44,9 @@ describe('Send at reset from the App', () => {
         const record = { content: mode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealProviderAccountUsageSnapshot({
             writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, snapshot, material: { type: 'legacy', secret }, randomBytes }).ciphertext },
             metadata: { fetchedAt: observedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' }, sources: [source] };
+        const machine = custodian === accountId
+            ? createPlainMachineRowFixture({ id: 'machine', accountId })
+            : createPlainSharedMachineRowFixture({ id: 'machine', custodianAccountId: custodian });
         const written: unknown[] = [];
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://reset-other-machine.example.test', serverIdentityId, accountId, credentials,
             request: createSessionReadBatchFetchBoundary(async (input, init) => {
@@ -53,6 +56,7 @@ describe('Send at reset from the App', () => {
                     return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId },
                         session: { ...features.capabilities.session, pendingInput: { protocolVersion: 5 } } } });
                 }
+                if (pathname === '/v1/machines') return Response.json([machine]);
                 if (pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
                 if (pathname === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
                 if (pathname === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
@@ -68,9 +72,7 @@ describe('Send at reset from the App', () => {
                 return createEmptyAccountBootstrapHttpResponse(pathname, undefined);
             }) });
         try {
-            storage.getState().applyMachines([createMachineFixture({ id: 'machine', storageMode: 'plain', active: true, activeAt: Date.now(),
-                access: { custodian: { accountId: custodian, displayName: custodian }, role: custodian === 'friend' ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' } })],
-                true, { sourceServerId: connection.serverId });
+            await sync.refreshMachines();
             storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: connection.serverId, encryptionMode: 'plain',
                 metadata: { machineId: 'machine', host: 'host', path: '/repo' } })]);
             await sync.updatePendingRequestedAction('s1', 'held', { v: 1, kind: 'reset_start', reset });
