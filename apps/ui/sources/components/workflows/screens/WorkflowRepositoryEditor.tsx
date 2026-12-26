@@ -349,7 +349,10 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             {run && yaml === baseline.yaml ? <WorkflowStartDetailsBody source={source} project={seed.project} accountLifetime={lifetime}
                 // A file the person hasn't trusted yet is shown before it starts.
                 startWhenNothingToChoose={baseline.consent === 'trusted'}
-                onStarted={result => router.push(createWorkflowRunRoute(result.run.id, scope.serverId) as never)} />
+                onStarted={result => {
+                    setRun(false);
+                    router.pushRetainingCurrent(createWorkflowRunRoute(result.run.id, scope.serverId) as never);
+                }} />
                 : <CodeEditor ref={editor} key={attempt} resetKey={seed.workflow} value={yaml} language="yaml"
                     testID="workflow-repository-editor:yaml" readOnly={disabled} onChange={setYaml} />}
         </View> : failure ? (file.canOpen && seed.project.workspaceRefId ? <RoundButton size="small" display="inverted"

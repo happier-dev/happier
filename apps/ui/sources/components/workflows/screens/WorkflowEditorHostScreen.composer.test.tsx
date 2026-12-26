@@ -1043,9 +1043,24 @@ describe('editor workflow composer', () => {
                 }
                 return null;
             } });
-        const render = (reference = workflow) => <AppPaneProvider>
-            <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow: reference, project }, lifetime)} lifetime={lifetime} />
-        </AppPaneProvider>;
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { workflows: true, inbox: false, friends: false, externalSessions: false } });
+        let workspace: WorkspaceNavigationContextValue | undefined;
+        const render = (reference = workflow) => {
+            const seedId = storeRepositoryWorkflowTargetSeed({ workflow: reference, project }, lifetime);
+            const editor = <WorkflowRepositoryEditorRoute seedId={seedId} lifetime={lifetime} />;
+            if (scenario !== 'enables Run after direct Save') return <AppPaneProvider>{editor}</AppPaneProvider>;
+            routeBoundary.params = { repositoryEditorSeedId: seedId, serverId: lifetime.scope.serverId };
+            return <AppPaneProvider><WorkspaceProvider enabled catalog={catalog}>{navigation => {
+                workspace = navigation;
+                const state = navigation.state;
+                const selected = state.groups[state.focusedGroupId].activeTabId;
+                const tab = Object.values(state.tabs).find(candidate => candidate.target.params.repositoryEditorSeedId === seedId);
+                return tab ? <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target} pathname="/workflows/new"
+                    focused={selected === tab.id} visible={selected === tab.id} navigation={navigation.navigationForTab(tab.id)}>
+                    {editor}
+                </DestinationInstanceHost> : null;
+            }}</WorkspaceProvider></AppPaneProvider>;
+        };
         const screen = await renderScreen(render(controlWorkflow));
         try {
             const editor = () => screen.root.findByType(CodeEditor);
@@ -1120,9 +1135,24 @@ describe('editor workflow composer', () => {
             expect(reads).toEqual([{ workflow: controlWorkflow }, { workflow }]);
             if (scenario === 'enables Run after direct Save') {
                 // The person's own saved file with nothing to choose starts on this one press.
+                const editorState = workspace!.state;
+                const editorTabId = editorState.groups[editorState.focusedGroupId].activeTabId;
                 await screen.pressByTestIdAsync('workflow-repository-editor:run');
                 await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
                 expect(startRequests()[0]).toMatchObject({ source: { kind: 'repo', workflow } });
+                await waitForHomeGovernance(() => {
+                    const state = workspace!.state;
+                    expect(state.tabs[state.groups[state.focusedGroupId].activeTabId].target.params.runId).toBe(startRequests()[0]!.runId);
+                });
+                await act(async () => {
+                    const state = workspace!.state;
+                    workspace!.navigationForTab(state.groups[state.focusedGroupId].activeTabId).back();
+                });
+                await waitForHomeGovernance(() => {
+                    const state = workspace!.state;
+                    expect(state.groups[state.focusedGroupId].activeTabId).toBe(editorTabId);
+                    expect(editor().props.value).toBe(repaired);
+                });
                 return;
             }
             await screen.update(<></>);
