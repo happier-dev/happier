@@ -787,7 +787,7 @@ function expectedCacheEnv({ envPath }) {
   return {
     xdg: join(base, 'xdg'),
     pnpm: resolvePackageManagerCachePaths().pnpm_config_store_dir,
-    pnpmCache: join(base, 'pnpm', 'cache'),
+    pnpmCache: resolvePackageManagerCachePaths(base).pnpm_config_cache_dir,
     npm: join(base, 'npm'),
   };
 }
@@ -1074,7 +1074,7 @@ test('ensureDepsInstalled honors HAPPIER_STACK_PM_CACHE_BASE_DIR when no stack e
   const parsed = JSON.parse(await readFile(outputPath, 'utf-8'));
   assert.equal(parsed.XDG_CACHE_HOME, join(cacheBase, 'xdg'));
   assert.equal(parsed.pnpm_config_store_dir, resolvePackageManagerCachePaths().pnpm_config_store_dir);
-  assert.equal(parsed.pnpm_config_cache_dir, join(cacheBase, 'pnpm', 'cache'));
+  assert.equal(parsed.pnpm_config_cache_dir, resolvePackageManagerCachePaths(cacheBase).pnpm_config_cache_dir);
   assert.equal(parsed.npm_config_cache, join(cacheBase, 'npm'));
   assert.equal(parsed.HOME, join(cacheBase, 'home'));
 });

@@ -129,7 +129,7 @@ running on refusal. A seat unit counts as a peer consumer while it uses the
 origin recorded at its launch. Retry stop after the consumer exits.
 Stop removes the seat's own routes and units, releases its Stack port
 reservation even after the checkout is gone, and removes its disposable Git
-worktree. It keeps the install log and Stack storage. Use `stop --keep-checkout`
+worktree. It keeps the install log and Stack storage, except what the next start makes again (`cache`, `expo-dev`). Use `stop --keep-checkout`
 if you plan to reuse the installation. For a stopped checkout that predates
 lifecycle locking, use `stop --retire-legacy` with the recorded owner. The worker
 requires all three seat units to have exited and refuses on a live process

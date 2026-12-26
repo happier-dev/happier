@@ -8,14 +8,14 @@ import * as cache from './package_manager_cache.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { resolvePackageManagerCachePaths } from './package_manager_cache.mjs';
 
-test('source installs share one host-user pnpm store while other caches stay scoped', () => {
+test('source installs share one host-user pnpm store and package index while other caches stay scoped', () => {
   const base = resolve('fixture-cache');
   const env = { HAPPIER_STACK_CANONICAL_HOME_DIR: resolve('fixture-host-home') };
   const expectedStore = join(env.HAPPIER_STACK_CANONICAL_HOME_DIR, 'pnpm-store');
   assert.deepEqual(resolvePackageManagerCachePaths(base, { env }), {
     XDG_CACHE_HOME: join(base, 'xdg'),
     pnpm_config_store_dir: expectedStore,
-    pnpm_config_cache_dir: join(base, 'pnpm', 'cache'),
+    pnpm_config_cache_dir: join(env.HAPPIER_STACK_CANONICAL_HOME_DIR, 'pnpm-cache'),
     npm_config_cache: join(base, 'npm'),
     npm_config_prefix: join(base, 'pnpm-toolchain'),
   });

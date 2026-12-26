@@ -14,7 +14,8 @@ export function resolvePackageManagerCachePaths(cacheBaseDir, { env = process.en
   return {
     XDG_CACHE_HOME: join(base, 'xdg'),
     ...store,
-    pnpm_config_cache_dir: join(base, 'pnpm', 'cache'),
+    // pnpm's index of all packages takes 0.5 GB and is made to be shared, like the store.
+    pnpm_config_cache_dir: join(hostHome, 'pnpm-cache'),
     npm_config_cache: join(base, 'npm'),
     npm_config_prefix: join(base, 'pnpm-toolchain'),
   };

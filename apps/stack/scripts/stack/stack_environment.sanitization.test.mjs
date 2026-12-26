@@ -610,7 +610,7 @@ test('withStackEnv preserves an explicit package cache root while scrubbing unre
 
           const packageManagerEnv = await applyStackCacheEnv(env);
           assert.equal(packageManagerEnv.pnpm_config_store_dir, resolvePackageManagerCachePaths(undefined, { env }).pnpm_config_store_dir);
-          assert.equal(packageManagerEnv.pnpm_config_cache_dir, join(cacheBaseDir, 'pnpm', 'cache'));
+          assert.equal(packageManagerEnv.pnpm_config_cache_dir, resolvePackageManagerCachePaths(cacheBaseDir, { env }).pnpm_config_cache_dir);
         },
       });
     } finally {

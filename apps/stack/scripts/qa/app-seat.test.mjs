@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -222,7 +222,8 @@ test('seat list and stop are scoped to the recorded owner and exact unit', t => 
   writeFileSync(join(state, 'theirs', 'owner'), 'lane-b\nhome\n');
   writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\ncase "$2" in is-active) case "$*" in *-install.service) exit 3;; *--quiet*) exit 0;; *) echo active;; esac;; stop) printf "%s\\n" "$3" >> "$TEST_STOPS";; esac\n', { mode: 0o755 });
   writeFileSync(join(bin, 'journalctl'), '#!/bin/sh\nprintf "%s.000000 fixture\\n" "$(($(date +%s) - 30))"\n', { mode: 0o755 });
-  const env = { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_STOPS: join(root, 'stops') };
+  const env = { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_STOPS: join(root, 'stops'),
+    HAPPIER_QA_SEAT_STACK_REPO: new URL('../../../../', import.meta.url).pathname };
   const run = (...args) => spawnSync('bash', [new URL('./app-seat-worker.sh', import.meta.url).pathname, ...args], {
     env, encoding: 'utf8',
   });
@@ -231,7 +232,10 @@ test('seat list and stop are scoped to the recorded owner and exact unit', t => 
   assert.match(listing.stdout, /^mine\s+app\s+active\s+\d+s/m);
   assert.doesNotMatch(listing.stdout, /theirs/);
   assert.notEqual(run('stop', root, 'lane-a', 'theirs').status, 0);
+  const stack = join(root, 'stack-state', 'app-seat-mine');
+  for (const kept of ['cache', 'expo-dev', 'server-light', 'logs']) mkdirSync(join(stack, kept), { recursive: true });
   assert.equal(run('stop', root, 'lane-a', 'mine').status, 0);
+  assert.deepEqual(readdirSync(stack).sort(), ['env', 'logs', 'server-light'], 'only what the next start makes again is removed');
   assert.match(execFileSync('cat', [join(root, 'stops')], { encoding: 'utf8' }), /^app-seat-mine-metro\.service\n$/);
 });
 
