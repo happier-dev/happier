@@ -1,19 +1,22 @@
 // @happier-test-preparation host-native
 
 import { createHash, randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { readdir, readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
@@ -49,6 +52,20 @@ function workflowStartInput(credential: Awaited<ReturnType<typeof selectOwnAgent
 }
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+
+async function filesContaining(directory: string, value: string) {
+  const found: string[] = [];
+  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    const bytes = await readFile(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (bytes?.includes(value)) found.push(path);
+  }
+  return found;
+}
 const absentExports = Object.fromEntries(OWNER_EXPORTS.map(name => [name, { present: false }]));
 const { OWNER_EXPORTED_VALUE: _setting, ...absentSignIns } = absentExports;
 const ownerExports = (exported: Readonly<Record<string, string>>) => Object.fromEntries(OWNER_EXPORTS.map(name =>
@@ -283,6 +300,28 @@ describe('one message from the person who asks to the Agent and back', () => {
     });
   });
 
+  async function verifySelectedKey(read: Call, person: Person, instructions: string, key: string) {
+    const { machine, agent } = computers.encrypted;
+    const received = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(instructions));
+    const answer = fakeClaudeEchoResponseText(received);
+    await waitFor(async () => {
+      const record = JSON.stringify(await accept(person, ...read));
+      expect(record.includes(key), 'Run record').toBe(false);
+      return record.includes(answer);
+    }, { timeoutMs: 60_000, context: 'the person reads the Run answer' });
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    const invocationId = events.find(event => event.type === 'sdk_stdin' && String(event.userText).includes(instructions))?.invocationId;
+    expect(invocationId).toBeDefined();
+    expect(events.find(event => event.type === 'invocation' && event.invocationId === invocationId)?.environmentAttestation)
+      .toEqual({ ...absentExports, ANTHROPIC_API_KEY: expect.objectContaining({ sha256: sha256(key) }) });
+    expect((await readFile(agent.logPath)).includes(key), 'Agent log').toBe(false);
+    expect(readableColumns(fixture.server.dataDir, [key]), 'Home database').toEqual([]);
+    for (const directory of new Set([machine.homeDir, fixture.server.dataDir, dirname(fixture.server.proc.stdoutPath)])) {
+      expect(await filesContaining(directory, key)).toEqual([]);
+    }
+    delivered.push({ logPath: agent.logPath, message: instructions });
+  }
+
   it('explains why an attached Run cannot open a personal Saved Secret reference', async () => {
     const { askers, agent } = computers.encrypted;
     const { person, selectedKey } = askers['another person'];
@@ -302,32 +341,56 @@ describe('one message from the person who asks to the Agent and back', () => {
       event.type === 'sdk_stdin' && String(event.userText).includes(instructions))).toBe(false);
   });
 
-  it('settles a Workflow step that cannot open a personal Saved Secret reference', async () => {
-    const { askers, machine, agent } = computers.encrypted;
-    const { person, selectedKey } = askers['another person'];
+  it("uses the guest's selected Saved Secret for a Workflow Role's Run", async () => {
+    const { askers, machine } = computers.encrypted;
+    const { person } = askers['another person'];
     const { machineId } = machine.target;
     const onMachine = { executionRunTargetMachineId: machineId,
       externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+    const key = `${SYNTHETIC_CREDENTIAL_MARKER}${randomUUID()}`;
+    const selectedKey = await selectOwnAgentKey(person, key);
     const instructions = `path-message-${randomUUID()}`;
     const { run } = WorkflowRunStartResultV1Schema.parse(await accept(person, 'workflow.run.start',
       workflowStartInput(selectedKey, instructions), onMachine));
-    let failed: WorkflowInvocationDetailV1 | undefined;
-    await waitFor(async () => {
-      const current = WorkflowRunGetResultV1Schema.parse(await accept(person, 'workflow.run.get', { runId: run.id }, onMachine));
-      if (current.run.state !== 'failed' && current.run.state !== 'interrupted') return false;
-      expect(current.run.state).toBe('failed');
+    const waited = WorkflowRunWaitResultV1Schema.parse(await accept(person, 'workflow.run.wait', {
+      runId: run.id, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120,
+    }, onMachine));
+    if (waited.run.state !== 'succeeded') {
       const page = WorkflowInvocationListResultV1Schema.parse(await accept(person, 'workflow.run.invocations.list',
         { runId: run.id, includeContent: true }, onMachine));
-      failed = page.invocationDetails?.find(detail => detail.progress.blockKind === 'step' && detail.index.lifecycle === 'failed');
-      return failed !== undefined;
-    }, { timeoutMs: 60_000, context: 'the Workflow records its failed step' });
-    expect(failed?.progress.reason).toMatchObject({
-      code: 'requester_account_material_unavailable',
-      failureCause: { phase: 'requester.settings', nativeErrorReason: 'requester_settings_withheld' },
-    });
-    expect(failed?.recoveryAvailability?.retry.kind).not.toBe('available');
-    expect((await readFakeClaudeLogEvents(agent.logPath)).some(event =>
-      event.type === 'sdk_stdin' && String(event.userText).includes(instructions))).toBe(false);
+      throw new Error(`The Workflow ended as ${waited.run.state}: ${JSON.stringify(page).replaceAll(key, '[redacted]')}`);
+    }
+    expect(JSON.stringify(waited).includes(key), 'Workflow record').toBe(false);
+    await verifySelectedKey(['workflow.run.invocations.list', { runId: run.id, includeContent: true }, onMachine], person, instructions, key);
+  });
+
+  it("uses the guest's Preset binding for a detached Run", async () => {
+    const { askers, machine } = computers.encrypted;
+    const { person } = askers['another person'];
+    const { machineId } = machine.target;
+    const onMachine = { executionRunTargetMachineId: machineId,
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+    const key = `${SYNTHETIC_CREDENTIAL_MARKER}${randomUUID()}`;
+    const resourceId = randomUUID();
+    await accept(person, 'secrets.shared.create', await prepareSavedSecretResourceCreateForOperation({
+      credentials: person.credentials, accountId: accountIdOf(person), accountMode: 'e2ee',
+      resourceId, displayName: 'Own Agent key', kind: 'token', value: key, serverHttpBaseUrl: fixture.server.baseUrl,
+    }));
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Own Agent Preset',
+      preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget), createdAt: Date.now(), updatedAt: Date.now(),
+      envVarRequirements: [{ name: 'ANTHROPIC_API_KEY', kind: 'secret', required: true }] });
+    const created = await accept(person, 'launch_profiles.create', { profile, expectedRevision: 'absent' });
+    if (!created || typeof created !== 'object' || !('revision' in created) || typeof created.revision !== 'number') {
+      throw new Error('Preset creation omitted its revision');
+    }
+    await accept(person, 'launch_profiles.save', { id: profile.id, expectedRevision: created.revision, profile,
+      secretBindings: { ANTHROPIC_API_KEY: formatSharedSavedSecretRefV1(resourceId) } });
+    const instructions = `path-message-${randomUUID()}`;
+    const { runId } = ExecutionRunStartResponseSchema.parse(await accept(person, 'execution.run.start', {
+      sessionId: null, cwd: machine.workspaceDir, presetId: profile.id, intent: 'agent', backendTarget: agentTarget, instructions,
+      modelSelection: null, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    }, onMachine));
+    await verifySelectedKey(['execution.run.get', { sessionId: null, runId, includeStructured: true }, onMachine], person, instructions, key);
   });
 
   it.each(modes)("keeps the owner's Session going after another person tried to stop it, %s Account", async mode => {

@@ -17,7 +17,7 @@ import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2,
 import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, openWorkflowStartEnvironmentsV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -28,7 +28,6 @@ import { mintExternalActionExecutionAuthorization } from '@/api/externalActionAu
 import { projectExternalActionRequesterHttpAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
@@ -36,7 +35,7 @@ import { encodeRequesterCredentials, type StoredCredentials } from '@/persistenc
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { readDefaultSessionAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 
-import { deriveHeldWorkflowStepSessionId, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
+import { deriveHeldWorkflowStepSessionId, readHeldWorkflowStartEnvironments, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 import type { WorkflowSessionStartup } from './sessionStepExecutor';
 
@@ -133,13 +132,10 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   });
   let carried: ReturnType<typeof selectRunStartEnvironmentV1>;
   if (typeof signIns?.startEnvironments === 'string') {
-    const recipientXWingSeed = await readOrCreateInstallationXWingSeed(installation);
-    try {
-      const environments = await openWorkflowStartEnvironmentsV1({ sealedContent: signIns.startEnvironments, recipientXWingSeed,
-        scope: { homeId: serverIdentityId, accountId, runId, installationId: installation.installationId } });
-      if (!environments) throw new WorkflowSessionCompositionError('credential_scope_denied');
-      carried = selectRunStartEnvironmentV1(environments, { ...start, profileId: presetId, secretReferenceOverlay });
-    } finally { recipientXWingSeed.fill(0); }
+    const environments = await readHeldWorkflowStartEnvironments({
+      sealedContent: signIns.startEnvironments, homeId: serverIdentityId, accountId, runId, installation,
+    });
+    carried = selectRunStartEnvironmentV1(environments, { ...start, profileId: presetId, secretReferenceOverlay });
   }
   const sessionInput = { ...start,
     ...(!carried && secretReferenceOverlay ? { secretReferenceOverlay } : {}),

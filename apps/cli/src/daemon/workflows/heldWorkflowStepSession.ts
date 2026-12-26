@@ -8,11 +8,32 @@ import { resolveConcreteCompatBackendTargetRefs } from '@/session/backendTargets
 import type { StoredCredentials } from '@/persistence';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { listSelectedProviderSessionGrantsV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { createPersonalSessionModelSelection, type PersonalSessionModelRef, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
-import { readWorkflowStepAccountsV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { openWorkflowStartEnvironmentsV1, readWorkflowStepAccountsV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+
+import { WorkflowSessionCompositionError } from './workflowConversation';
+
+/** Opens the start values a held Workflow brought for the exact installation that runs its step. */
+export async function readHeldWorkflowStartEnvironments(input: Readonly<{
+  sealedContent: string;
+  homeId: string;
+  accountId: string;
+  runId: string;
+  installation: Parameters<typeof readOrCreateInstallationXWingSeed>[0];
+}>) {
+  const { sealedContent, homeId, accountId, runId, installation } = input;
+  const recipientXWingSeed = await readOrCreateInstallationXWingSeed(installation);
+  try {
+    const environments = await openWorkflowStartEnvironmentsV1({ sealedContent, recipientXWingSeed,
+      scope: { homeId, accountId, runId, installationId: installation.installationId } });
+    if (!environments) throw new WorkflowSessionCompositionError('credential_scope_denied');
+    return environments;
+  } finally { recipientXWingSeed.fill(0); }
+}
 
 /** The one Session a step of an encrypted guest's Run can have. Its id comes from the Run key, so the Home can't name another. */
 export function deriveHeldWorkflowStepSessionId(runDataKey: Uint8Array, creationKey: string): string {

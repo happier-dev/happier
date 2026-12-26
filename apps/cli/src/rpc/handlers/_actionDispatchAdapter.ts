@@ -267,6 +267,9 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.executionRunWorkflowObservationSink === undefined
             ? {}
             : { executionRunWorkflowObservationSink: localActionContext.executionRunWorkflowObservationSink }),
+        ...(localActionContext?.admittedWorkflowStepStart
+            ? { admittedWorkflowStepStart: localActionContext.admittedWorkflowStepStart }
+            : {}),
         ...(localActionContext?.executionRunWorkflowRunId
             ? { executionRunWorkflowRunId: localActionContext.executionRunWorkflowRunId }
             : {}),

@@ -921,7 +921,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         })(),
         ...(parentRunId ? { parentRunId } : {}),
         ...(parentCallId ? { parentCallId } : {}),
-      }, usesBackgroundTaskRunner ? actionOptions : undefined);
+      }, usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined);
       return { ok: true, ...started };
     } catch (error) {
       const actionRefusal = parseActionExecuteFailure(error);

@@ -42,6 +42,7 @@ import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review
 import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
 import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readExecutionRunPresets } from './runtime/presetEnvironment';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
@@ -309,6 +310,7 @@ async function retireProvisionedRuntimeWithoutDispatch(params: Readonly<{
 
 type StartExecutionRunArgs = Readonly<{
   params: ExecutionRunManagerStartParams;
+  broughtPreset?: RunStartEnvironmentV1['launchProfile'];
   /** Account of this Run host's captured Session or Machine settings reader. */
   runtimeAccountId?: string;
   /** The Account's owner asked for this start themselves, so they picked its Agent; an Agent's or token's start never sets it. */
@@ -580,7 +582,9 @@ async function startAdmittedExecutionRunInWorkspace(
       const agentCatalog = args.contributions?.agentDefinitionsById
         ?? readAgentCatalogSnapshot({ agentId }).agentDefinitionsById;
       const { launchProfileId } = args.params;
-      const presetSource = launchProfileId && args.params.admittedRunPromptBehaviorOverrides === undefined ? await readRequesterOperation() : undefined;
+      const presetSource = launchProfileId && !args.broughtPreset && args.params.admittedRunPromptBehaviorOverrides === undefined
+        ? await readRequesterOperation()
+        : undefined;
       const presets = presetSource && await readExecutionRunPresets(Object.assign(async () => presetSource.readSnapshot(),
         { readOperationContext: () => presetSource }), args.params.signal);
       const plan = await resolveEffectiveCodingPromptPlan({
@@ -588,7 +592,8 @@ async function startAdmittedExecutionRunInWorkspace(
         credentials: args.params.promptCredentials,
         settings: args.params.accountSettings,
         profileId: launchProfileId,
-        ...(presets ? { currentProfile: presets.visibleProfiles.find(preset => preset.id === launchProfileId) ?? null }
+        ...(args.broughtPreset ? { currentProfile: args.broughtPreset }
+          : presets ? { currentProfile: presets.visibleProfiles.find(preset => preset.id === launchProfileId) ?? null }
           // This computer can't read the person's Presets. Their Crew row still starts, without its Preset's instructions.
           : startedCrewRow ? { currentProfile: null } : {}),
         admittedPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides,

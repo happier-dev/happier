@@ -47,7 +47,8 @@ export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams
   & Readonly<{ /** Saved Secrets the Run's Preset names; the start adds them to its overlay. */ presetSecretReferences?: Readonly<Record<string, string>> }>;
 type RequestedBy = Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
 export type ExecutionRunRequestedStartParams = Omit<ExecutionRunIngressStartParams, 'actionRequestAttributionV1'> & RequestedBy;
-export type ExecutionRunTaskCallerConstraints = Pick<ActionExecutorContext, 'callerInputConstraints' | 'externalActionCredential'>;
+export type ExecutionRunStartCaller = Pick<ActionExecutorContext,
+  'callerInputConstraints' | 'externalActionCredential' | 'admittedWorkflowStepStart'>;
 
 type WithoutRunId<Input> = Input extends unknown ? Omit<Input, 'runId'> : never;
 export type ExecutionRunPermissionCompletionInput = WithoutRunId<ReturnType<typeof ExecutionRunPermissionRespondInputSchema.parse>>;
@@ -110,7 +111,7 @@ export interface ExecutionRunHostBridgeContract {
     | { status: 'applied'; backendTarget: BackendTargetRefV2 }
     | { status: 'unavailable'; failureCause?: ActionFailureCauseV1 }
   >>;
-  start(params: ExecutionRunRequestedStartParams, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult>;
+  start(params: ExecutionRunRequestedStartParams, startCaller?: ExecutionRunStartCaller): Promise<ExecutionRunStartResult>;
   send(
     runId: string,
     params: RequestedBy & Readonly<{

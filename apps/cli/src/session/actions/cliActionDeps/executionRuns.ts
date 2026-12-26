@@ -485,6 +485,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
               ? { signExternalActionApprovalInput: opts.runtimeAccountContext.signExternalActionApprovalInput } : {}),
             ...(opts?.permissionRequestStore === undefined ? {} : { executionRunPermissionRequestStore: opts.permissionRequestStore }),
             ...(opts?.workflowObservationSink === undefined ? {} : { executionRunWorkflowObservationSink: opts.workflowObservationSink }),
+            ...(opts?.runtimeAccountContext?.admittedWorkflowStepStart
+              ? { admittedWorkflowStepStart: opts.runtimeAccountContext.admittedWorkflowStepStart } : {}),
             ...(workflowOriginSessionId ? { executionRunWorkflowOriginSessionId: workflowOriginSessionId } : {}),
           },
           ...(opts?.permissionRequestStore === undefined

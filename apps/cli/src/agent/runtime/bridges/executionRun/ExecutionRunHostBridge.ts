@@ -59,8 +59,9 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { selectRunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { selectRunStartEnvironmentV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 import { VoiceAgentError, VoiceAgentManager } from '../../../voice/agent/VoiceAgentManager';
 import type {
@@ -176,7 +177,7 @@ import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
-import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
+import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunStartCaller } from './executionRunBridgeContract';
 import { resolveExecutionRunRequester, readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
 import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, type RetainedExecutionRunRecord } from './retainedState';
@@ -225,7 +226,8 @@ import {
 } from '@/settings/secrets/secretReferenceOverlay';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
-import { readHeldRunProvider } from '@/daemon/workflows/heldWorkflowStepSession';
+import { readHeldRunProvider, readHeldWorkflowStartEnvironments } from '@/daemon/workflows/heldWorkflowStepSession';
+import { readInstallationIdentityIfExists } from '@/daemon/identity/store';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -314,6 +316,7 @@ type ExecutionRunRuntimeCreateOptions = Readonly<{
   secretReferenceOverlay?: SecretReferenceOverlayV1;
   /** First launch only: materialized before Run creation and retained only in this runtime closure. */
   secretReferenceEnvironment?: Readonly<Record<string, string>>;
+  broughtPreset?: RunStartEnvironmentV1['launchProfile'];
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   accountSettings?: Readonly<Record<string, unknown>> | null;
   connectedServices?: ConnectedServiceBindingsV2 | null;
@@ -1993,7 +1996,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     request: ExecutionRunIngressStartParams,
     accountSnapshotResolver?: AccountSettingsSnapshotResolver,
     authorization?: ExternalActionExecutionAuthorizationV1,
-    callerConstraints?: ExecutionRunTaskCallerConstraints,
+    callerConstraints?: ExecutionRunStartCaller,
   ): Promise<ExecutionRunManagerStartParams> {
     const requester = readRequesterAccountActionContext(authorization);
     if (!requester && !hasInstalledRuntimeAccountCustody(request.projectLaunchContext?.ingress?.machineAdmission, authorization)) {
@@ -2269,9 +2272,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(broughtAgents ? { broughtAgents } : {}),
       ...(broughtProvider ? { broughtProvider } : {}),
       ...(run?.launchProfileId ? { presetId: run.launchProfileId,
-        broughtPreset: Array.isArray(starter?.runSignIns?.startEnvironments)
+        broughtPreset: opts.broughtPreset ?? (Array.isArray(starter?.runSignIns?.startEnvironments)
           ? starter.runSignIns.startEnvironments.find(({ selection }) => selection.profileId === run.launchProfileId)?.launchProfile
-          : undefined,
+          : undefined),
         presetInherited: run.launchProfileId === (this.sessionInteractionHost?.session.getMetadataSnapshot()?.profileId
           ?? requesterIngress?.localActionContext?.agentStartContext?.baseline.configuration?.profileId) } : {}),
       accountSettings: opts.accountSettings ?? null,
@@ -3442,9 +3445,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return { status: 'unavailable', ...(applied?.failureCause ? { failureCause: applied.failureCause } : {}) };
   }
 
-  async start(params: ExecutionRunIngressStartParams & Readonly<{ requestedBy?: ExecutionRunRequestedBy }>, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult> {
+  async start(params: ExecutionRunIngressStartParams & Readonly<{ requestedBy?: ExecutionRunRequestedBy }>, startCaller?: ExecutionRunStartCaller): Promise<ExecutionRunStartResult> {
     const { actionRequestAttributionV1, requestedBy = actionRequestAttributionV1 ?? 'not_named', ...start } = params;
-    return await this.startWithRetainedRuntime({ ...start, requestedBy }, undefined, undefined, taskCallerConstraints);
+    return await this.startWithRetainedRuntime({ ...start, requestedBy }, undefined, undefined, startCaller);
   }
 
   /** The Run's store, created once; a start binds the store its launch already registered into. */
@@ -3461,12 +3464,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     params: ExecutionRunRequestedStartParams,
     retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController }>,
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
-    taskCallerConstraints?: ExecutionRunTaskCallerConstraints,
+    startCaller?: ExecutionRunStartCaller,
   ): Promise<ExecutionRunStartResult> {
     // The Run id exists only once Start allocates it; its launch registers into this store first.
     const secrets = retained ? this.readRunTranscriptSecrets(retained.runId) : new Map<string, number>();
     return await runInExecutionRunTranscriptSecretScope(secrets, () => (
-      this.startInRunSecretScope(secrets, params, retained, capturedAccountSource, taskCallerConstraints)));
+      this.startInRunSecretScope(secrets, params, retained, capturedAccountSource, startCaller)));
   }
 
   private async startInRunSecretScope(
@@ -3474,15 +3477,36 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     requested: ExecutionRunRequestedStartParams,
     retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController }>,
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
-    taskCallerConstraints?: ExecutionRunTaskCallerConstraints,
+    startCaller?: ExecutionRunStartCaller,
   ): Promise<ExecutionRunStartResult> {
     const { requestedBy, presetSecretReferences, ...ingress } = requested;
-    const broughtEnvironment = ingress.sessionId === null
-      ? selectRunStartEnvironmentV1(readRequesterAccountActionContext(ingress.requesterExecutionAuthorization
-        ?? readRunRequesterAuthorization(ingress.projectLaunchContext?.ingress))?.runSignIns?.startEnvironments, {
-        profileId: ingress.launchProfileId, secretReferenceOverlay: ingress.secretReferenceOverlay,
-      })
-      : undefined;
+    const launchIngress = ingress.projectLaunchContext?.ingress;
+    const workflow = launchIngress?.requesterSessionBootstrap;
+    const heldRun = workflow?.credentials.heldWorkflowRun;
+    let environments: Parameters<typeof selectRunStartEnvironmentV1>[0];
+    let workflowPreset: RunStartEnvironmentV1['launchProfile'];
+    if (ingress.sessionId === null && startCaller?.admittedWorkflowStepStart === EXECUTION_RUN_START_ACTION_ID_V1
+      && workflow && heldRun && heldRun.runId === ingress.workflowRunId) {
+      if (ingress.launchProfileId) workflowPreset = readWorkflowRunLaunchProfileV1(heldRun.birth, ingress.launchProfileId) ?? undefined;
+      if (typeof heldRun.birth.signIns?.startEnvironments === 'string') {
+        const installation = await readInstallationIdentityIfExists();
+        if (!workflow.homeServerIdentityId || !installation || installation.installationId !== workflow.attribution.installationId) {
+          throw markExecutionRunStartPreparationFailure(createExecutionRunCodedError('credential_scope_denied',
+            'The Workflow start values are unavailable on this installation'), 'execution_run_profile_preparation_failed');
+        }
+        environments = await readHeldWorkflowStartEnvironments({
+          sealedContent: heldRun.birth.signIns.startEnvironments, homeId: workflow.homeServerIdentityId,
+          accountId: workflow.attribution.accountId, runId: heldRun.runId, installation,
+        }).catch((error: unknown) => { throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed'); });
+      }
+    } else if (ingress.sessionId === null) {
+      environments = readRequesterAccountActionContext(ingress.requesterExecutionAuthorization
+        ?? readRunRequesterAuthorization(launchIngress))?.runSignIns?.startEnvironments;
+    }
+    const broughtEnvironment = selectRunStartEnvironmentV1(environments, {
+      profileId: ingress.launchProfileId, secretReferenceOverlay: ingress.secretReferenceOverlay,
+    });
+    const broughtPreset = broughtEnvironment?.launchProfile ?? workflowPreset;
     const requester = resolveExecutionRunRequester(requestedBy);
     const request: ExecutionRunIngressStartParams = { ...ingress,
       ...(presetSecretReferences ? { secretReferenceOverlay: { v: 1, bindings: {
@@ -3526,7 +3550,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       try {
         const authorization = await admitStart?.();
         params = await this.prepareBackgroundTaskStart(task, request, admittedAccount?.read ?? accountSnapshotResolver,
-          request.requesterExecutionAuthorization ?? authorization, taskCallerConstraints);
+          request.requesterExecutionAuthorization ?? authorization, startCaller);
       } catch (error) {
         await admittedAccount?.release().catch(() => {});
         throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
@@ -3562,6 +3586,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     } : resolution, options => {
       const projectLaunchContext = bindRetainedRunProjectLaunch(params.projectLaunchContext, admittedAccount?.authorization);
       return this.createExecutionRunRuntime({ ...options, nativeSandbox,
+        broughtPreset,
         ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
         resolveAccountSettingsSnapshot: admittedAccount?.read ?? accountSnapshotResolver,
         ...(params.projectSetupOperation && !projectLaunchContext?.forRunLifetime ? { projectSetupOperation: params.projectSetupOperation } : {}),
@@ -3784,6 +3809,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (runId !== recoveredRunId) await this.recoverRetainedRun(runId);
         },
         params: preparedParams,
+        broughtPreset,
         resolveSideQuestionNativeFork: (current, parent, callbacks) => {
           if (parent?.status !== 'applied' || !current.sessionId) return;
           const metadata = this.sessionInteractionHost?.session.getMetadataSnapshot();
