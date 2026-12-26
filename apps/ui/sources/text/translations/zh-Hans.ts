@@ -5615,7 +5615,7 @@ export const zhHans: TranslationStructure = {
         groupMissing: '所选账号池不再可用。刷新账号列表并选择其他账号池。',
         metadataUpdateFailed: '会话无法保存新的认证选择。请在会话完成同步后重试。',
         restartFailed: '无法使用新的认证选择重启会话。停止会话后重试。',
-        restartDisallowedByExecutionPolicy: '新的认证需要重启会话，但此会话的执行策略不允许重启。请手动重启会话以应用。',
+        restartDisallowedByExecutionPolicy: '此会话在你的终端中运行，仍在使用之前的账号。请在终端中退出并恢复此会话，以使用新账号。',
         hotApplyFailed: '正在运行的会话拒绝了新的认证选择。重启会话后重试。',
         agentMismatch: '此认证选择与会话后端不匹配。',
         sessionNotFound: '此会话在所选机器上不再可用。',

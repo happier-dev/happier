@@ -167,6 +167,10 @@ export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
   }
   if (switchResult?.status === 'generation_apply_failed') {
     const errorCode = readNonEmptyString(switchResult.errorCode) || 'unknown';
+    if (errorCode === 'restart_disallowed_by_execution_policy') {
+      // The daemon records the terminal resume notice in the Session transcript.
+      return toStatusNote('switch_attempted_generation_apply_failed', null);
+    }
     if (errorCode === 'provider_account_adoption_mismatch') {
       return toStatusNote(
         'switch_attempted_provider_account_adoption_mismatch',

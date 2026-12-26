@@ -700,8 +700,8 @@ describe('TranscriptEventRow', () => {
             }} />,
         );
         const serialized = JSON.stringify(screen.tree.toJSON());
-        expect(serialized).not.toContain(t('connectedServices.authSwitch.switchFailed'));
-        expect(serialized).toContain('restart_disallowed_by_execution_policy');
+        expect(serialized).toContain(t('connectedServices.authSwitch.errors.restartDisallowedByExecutionPolicy'));
+        expect(serialized).not.toContain('restart_disallowed_by_execution_policy');
     });
 
     it('O1: renders connected-service-account-switch-attempt events without falling back to Unknown event', async () => {

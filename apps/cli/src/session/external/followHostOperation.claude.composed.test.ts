@@ -46,7 +46,7 @@ function createBufferedNativeTranscript() {
   };
 }
 
-it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_terminal_pending_followup', 'runner_http_fresh_terminal_catalog_refresh', 'runner_transport', 'runner_transport_observer_refused', 'runner_transport_admission_failure', 'runner_transport_retired_acquisition', 'runner_http', 'runner_http_fresh', 'runner_http_fresh_publisher', 'runner_http_fresh_terminal_service', 'runner_http_fresh_terminal_e2ee', 'runner_http_fresh_terminal_concurrent_commit', 'runner_http_cancelled_acquisition', 'runner_http_retired_acquisition', 'thinking_text', 'cold_history', 'oversized_native_row', 'admission_failure', 'observer_retired', 'runner_retired', 'listener_failure', 'observer_refused', 'viewer_invalidation'] as const)('admits a runner-carried Claude codec through real observation and scoped follow (%s)', async kind => {
+it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_terminal_pending_followup', 'runner_http_fresh_terminal_catalog_refresh', 'runner_transport', 'runner_transport_fresh_terminal_refusal', 'runner_transport_observer_refused', 'runner_transport_admission_failure', 'runner_transport_retired_acquisition', 'runner_http', 'runner_http_fresh', 'runner_http_fresh_publisher', 'runner_http_fresh_terminal_service', 'runner_http_fresh_terminal_e2ee', 'runner_http_fresh_terminal_concurrent_commit', 'runner_http_cancelled_acquisition', 'runner_http_retired_acquisition', 'thinking_text', 'cold_history', 'oversized_native_row', 'admission_failure', 'observer_retired', 'runner_retired', 'listener_failure', 'observer_refused', 'viewer_invalidation'] as const)('admits a runner-carried Claude codec through real observation and scoped follow (%s)', async kind => {
   const interruptRecovery = kind === 'runner_http_fresh_terminal_interrupt_recovery';
   const pendingFollowup = kind === 'runner_http_fresh_terminal_pending_followup';
   const liveAppend = interruptRecovery || pendingFollowup || kind === 'runner_http_fresh_terminal_catalog_refresh' || kind === 'runner_http_fresh_terminal_inventory_refresh';
@@ -55,7 +55,8 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   const replay = liveAppend ? createBufferedNativeTranscript() : null;
   const firstText = replay?.firstText ?? 'complete';
   const concurrentCommit = kind === 'runner_http_fresh_terminal_concurrent_commit';
-  const usesTerminalService = liveAppend || kind === 'runner_http_fresh_terminal_service' || kind === 'runner_http_fresh_terminal_e2ee' || concurrentCommit;
+  const refusalReplay = kind === 'runner_transport_fresh_terminal_refusal';
+  const usesTerminalService = refusalReplay || liveAppend || kind === 'runner_http_fresh_terminal_service' || kind === 'runner_http_fresh_terminal_e2ee' || concurrentCommit;
   const usesPublisher = kind === 'runner_http_fresh_publisher' || usesTerminalService;
   const encrypted = kind === 'runner_http_fresh_terminal_e2ee' || concurrentCommit;
   const retiresAcquisition = kind === 'runner_transport_retired_acquisition' || kind === 'runner_http_retired_acquisition';
@@ -114,6 +115,23 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   }) + '\n') + JSON.stringify({ type: 'assistant', uuid: 'native-answer', parentUuid: 'native-user',
     timestamp: new Date().toISOString(), message: { content: [{ type: 'thinking', thinking: 'reasoning' }, { type: 'text', text: 'complete' }], stop_reason: 'end_turn' },
   }) + '\n');
+  if (refusalReplay) {
+    const native = { sessionId: remoteSessionId, timestamp: new Date().toISOString(), isSidechain: false };
+    const refusal = [
+      { ...native, type: 'user', uuid: 'native-refused-user', parentUuid: 'native-answer',
+        message: { role: 'user', content: 'Check the document.' } },
+      { ...native, type: 'assistant', uuid: 'native-partial-answer', parentUuid: 'native-refused-user',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'I will check.' }] } },
+      { ...native, type: 'assistant', uuid: 'native-tool', parentUuid: 'native-partial-answer',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_check', name: 'Read', input: { file_path: 'document.txt' } }] } },
+      { ...native, type: 'user', uuid: 'native-tool-result', parentUuid: 'native-tool',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_check', content: 'Document' }] } },
+      { ...native, type: 'assistant', uuid: 'native-refusal', parentUuid: 'native-tool-result', isApiErrorMessage: true,
+        message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: usage limit reached' }],
+          stop_reason: 'stop_sequence' } },
+    ];
+    await appendFile(nativePath, refusal.map(row => JSON.stringify(row) + '\n').join(''));
+  }
   if (failsAdmission) await writeFile(nativePath, JSON.stringify(historical[0]) + '\n');
   if (replay) await writeFile(nativePath, '');
   const sessionMetadata = { machineId: 'machine', path: root, flavor: 'claude', claudeSessionId: remoteSessionId };
@@ -331,6 +349,8 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       let interruptAndRecover: (() => Promise<void>) | undefined;
       let enqueueFollowup: (() => Promise<void>) | undefined;
       let publishPending: (() => void) | undefined;
+      const recoveredText = 'Completed after the provider refusal.';
+      let recoveredPublications = 0;
       let pendingAvailable = false;
       let firstNativePrompt = replay?.firstPrompt ?? '';
       let followupNativePrompt = replay?.longPrompt ?? '';
@@ -401,6 +421,11 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
               retainedObservations.set(observation.localId, { createdAt: observation.createdAt, updatedAt: observation.updatedAt });
             }
             const transcriptAck = transcriptHome.answer(event, payload);
+            if (refusalReplay && transcriptAck && event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1
+              && JSON.stringify(payload).includes(recoveredText)) {
+              expect(SessionTranscriptObservationAckV1Schema.parse(transcriptAck)).toMatchObject({ ok: true });
+              recoveredPublications++;
+            }
             if (liveAppend && transcriptAck && event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
               expect(SessionTranscriptObservationAckV1Schema.parse(transcriptAck)).toMatchObject({ ok: true });
               replayStages.durableAck++;
@@ -1020,11 +1045,25 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
         expect(manager.countActiveLeases(sessionId)).toBe(0);
         return;
       }
-      if (retiresAcquisition) {
+      if (retiresAcquisition || refusalReplay) {
         expect(result.status === 'unavailable' ? result.code : result.status).toBe('following');
       }
       expect(result).toMatchObject({ status: 'following', startingCursor: expect.any(String) });
       if (result.status === 'following') subscription = result.subscription;
+      if (refusalReplay) {
+        expect(events.flatMap(event => event.kind === 'data' ? event.items : [])).toContainEqual(expect.objectContaining({
+          kind: 'source_observation', data: expect.objectContaining({ uuid: 'native-refusal', isApiErrorMessage: true }),
+        }));
+        const native = { sessionId: remoteSessionId, timestamp: new Date().toISOString(), isSidechain: false };
+        const recovery = [
+          { ...native, type: 'user', uuid: 'native-recovery-user', parentUuid: 'native-refusal',
+            message: { role: 'user', content: 'Try again.' } },
+          { ...native, type: 'assistant', uuid: 'native-recovery', parentUuid: 'native-recovery-user',
+            message: { role: 'assistant', content: [{ type: 'text', text: recoveredText }], stop_reason: 'end_turn' } },
+        ];
+        await appendFile(nativePath, recovery.map(row => JSON.stringify(row) + '\n').join(''));
+        await vi.waitFor(() => expect(recoveredPublications).toBe(1));
+      }
       if (replay) {
         const { acquireCanonicalExternalSessionFollowLease } = await import('@/api/session/external/leases/acquireCanonicalExternalSessionFollowLease');
         const { EXTERNAL_SESSIONS_INVOCATION_POLICY } = await import('./agentExternalSessionsInvocation');

@@ -157,14 +157,16 @@ function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineReco
             || classification.lifecycle.kind === 'shell_output') {
             const parsed = nativeObservationContent.safeParse(projectClaudeNativeTranscriptObservation(params.lineValue));
             if (!parsed.success) return { disposition: 'unsupported', items: [] };
-            // A lifecycle row is indivisible: publish its visible parts first,
-            // then release its native boundary through the same ordered stream.
-            const projected = projectMediaEligibleLine({ ...params, maxItems: undefined, classification }, includeMediaReferences);
+            // The runtime settles Claude API refusals from their native observation.
+            // Other lifecycle rows publish their visible parts before that observation.
+            const visible = classification.lifecycle.kind === 'assistant_api_error'
+                ? []
+                : projectMediaEligibleLine({ ...params, maxItems: undefined, classification }, includeMediaReferences).items;
             const identity = readClaudeJsonlLineIdentity(params);
             return {
                 disposition: 'mapped',
                 items: [
-                    ...projected.items,
+                    ...visible,
                     { ...identity, id: `${identity.id}:source_observation`, raw: { role: 'source_observation', content: parsed.data } },
                 ],
             };

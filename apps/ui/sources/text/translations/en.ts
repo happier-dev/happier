@@ -5270,7 +5270,7 @@ const enConnectedServices = {
       restartFailed:
         'The session could not be restarted with the new authentication selection. Stop the session and try again.',
       restartDisallowedByExecutionPolicy:
-        'The new authentication needs a restart, which this session\'s execution policy does not allow. Restart the session yourself to apply it.',
+        'This Session runs in your terminal and still uses the previous account. Exit it there, then resume it to use the new one.',
       hotApplyFailed:
         'The running session rejected the new authentication selection. Restart the session and try again.',
       agentMismatch:

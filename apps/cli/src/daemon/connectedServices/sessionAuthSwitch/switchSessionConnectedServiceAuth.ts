@@ -1675,6 +1675,7 @@ async function emitFailedSwitchAttemptEvent(input: Readonly<{
   sessionId: string;
   result: SessionConnectedServiceAuthSwitchResult;
   reason?: ConnectedServiceRuntimeAuthApplyReason;
+  groupTarget?: Readonly<{ serviceId: ConnectedServiceId; groupId: string; groupGeneration: number }>;
 }>): Promise<void> {
   if (input.result.ok) return;
   // A predictive soft-threshold switch is a background optimization with a fail-safe design: it
@@ -1702,6 +1703,7 @@ async function emitFailedSwitchAttemptEvent(input: Readonly<{
     outcome: projection.outcome,
     outcomeAction: projection.outcomeAction,
     errorCode: input.result.errorCode,
+    ...input.groupTarget,
     // The transcript entry must agree with the settled outcome: a post-effect partial already
     // changed real authority, so reporting `partialState: null` there would tell the user the
     // attempt left nothing behind while the session badge says otherwise.
@@ -2257,12 +2259,16 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
           error,
         });
         if (failure.errorCode === 'restart_disallowed_by_execution_policy') {
-          // A pool projection has no initiating switch action to present this refusal.
+          const [serviceId] = changedServiceIds;
+          const group = serviceId && changedServiceIds.length === 1
+            ? normalized.groupMetadataByServiceId.get(serviceId)
+            : undefined;
           await admitSettledSwitchEvidence(async () => await emitFailedSwitchAttemptEvent({
             emitSessionEvent: input.emitSessionEvent,
             sessionId: input.request.sessionId,
             result: failure,
             reason: input.runtimeAuthApplyReason,
+            ...(serviceId && group ? { groupTarget: { serviceId, groupId: group.groupId, groupGeneration: group.generation } } : {}),
           }));
         }
         return failure;

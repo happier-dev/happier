@@ -104,6 +104,7 @@ export function presentSessionAuthSwitchFailure(errorCode: string | undefined): 
     const message = messageKey === 'connectedServices.authSwitch.switchFailed'
         ? `${t(messageKey)}\n\n${t('connectedServices.diagnostics.body.default')}`
         : t(messageKey);
+    if (messageKey === 'connectedServices.authSwitch.errors.restartDisallowedByExecutionPolicy') return message;
     return errorCode ? t('errors.errorWithCode', { message, code: errorCode }) : message;
 }
 

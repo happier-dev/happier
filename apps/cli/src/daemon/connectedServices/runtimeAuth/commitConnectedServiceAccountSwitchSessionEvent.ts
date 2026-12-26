@@ -50,6 +50,8 @@ type ConnectedServiceRuntimeSwitchAttemptSessionEvent = Readonly<{
   outcomeAction?: 'hot_applied' | 'restarted' | 'metadata_updated' | 'credential_refreshed' | 'none';
   errorCode: string | null;
   diagnostic?: ConnectedServiceUxDiagnosticV1;
+  serviceId?: string;
+  groupId?: string;
   groupGeneration?: number;
   sessionAdoption?: 'applied' | 'failed' | 'observed_only' | 'not_applicable';
   sessionAdoptedGeneration?: number;
@@ -275,6 +277,8 @@ function parseRuntimeSwitchAttemptEvent(value: unknown): ConnectedServiceRuntime
   const outcome = parseSwitchAttemptOutcome(record.outcome);
   const outcomeAction = parseSwitchAttemptOutcomeAction(record.outcomeAction);
   const diagnostic = normalizeConnectedServiceUxDiagnosticV1(record.diagnostic);
+  const serviceId = typeof record.serviceId === 'string' ? record.serviceId.trim() : '';
+  const groupId = typeof record.groupId === 'string' ? record.groupId.trim() : '';
   const groupGeneration = parseNonNegativeInteger(record.groupGeneration);
   const sessionAdoption = parseSwitchAttemptSessionAdoption(record.sessionAdoption);
   const sessionAdoptedGeneration = parseNonNegativeInteger(record.sessionAdoptedGeneration);
@@ -291,6 +295,8 @@ function parseRuntimeSwitchAttemptEvent(value: unknown): ConnectedServiceRuntime
     ...(outcomeAction ? { outcomeAction } : {}),
     errorCode,
     ...(diagnostic ? { diagnostic } : {}),
+    ...(serviceId ? { serviceId } : {}),
+    ...(groupId ? { groupId } : {}),
     ...(groupGeneration === undefined ? {} : { groupGeneration }),
     ...(sessionAdoption ? { sessionAdoption } : {}),
     ...(sessionAdoptedGeneration === undefined ? {} : { sessionAdoptedGeneration }),
@@ -484,7 +490,15 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
   const attempt = parseRuntimeSwitchAttemptEvent(params.event);
   if (attempt) {
     if (isBackgroundConnectedServiceSwitchReason(attempt.rawReason ?? attempt.reason)) return;
-    const eventId = buildSwitchAttemptEventId(attempt);
+    // The failed runner switch and the following pool reconciliation can report the same move.
+    const terminalPoolSwitch = attempt.errorCode === 'restart_disallowed_by_execution_policy'
+      && attempt.serviceId && attempt.groupId && attempt.groupGeneration !== undefined;
+    const eventId = terminalPoolSwitch
+      ? buildAgentEventLocalId('connected-service-account-switch-attempt', [
+        attempt.errorCode,
+        Buffer.from(JSON.stringify([attempt.serviceId, attempt.groupId, attempt.groupGeneration])).toString('base64url'),
+      ])
+      : buildSwitchAttemptEventId(attempt);
     await commitConnectedServiceLifecycleEvent({
       mutationCustody: params.mutationCustody,
       sessionId: params.sessionId,
@@ -493,7 +507,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
         type: 'connected-service-account-switch-attempt',
         ok: attempt.ok,
         action: attempt.action,
-        ...(attempt.reason ? { reason: attempt.reason } : {}),
+        ...(!terminalPoolSwitch && attempt.reason ? { reason: attempt.reason } : {}),
         ...(attempt.attemptedContinuityMode ? { attemptedContinuityMode: attempt.attemptedContinuityMode } : {}),
         ...(attempt.outcome ? { outcome: attempt.outcome } : {}),
         ...(attempt.outcomeAction ? { outcomeAction: attempt.outcomeAction } : {}),

@@ -54,6 +54,34 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
     expect(first?.eventId).toBe(second?.eventId);
   });
 
+  it('commits one terminal resume notice per pool generation across switch and reconciliation reports', async () => {
+    const custody = createCustody();
+    const refusal = {
+      type: 'connected_service_account_switch_attempt',
+      ok: false,
+      action: 'restart_requested',
+      attemptedContinuityMode: 'restart',
+      outcome: 'failed',
+      outcomeAction: 'none',
+      errorCode: 'restart_disallowed_by_execution_policy',
+      serviceId: 'happier.agent.claude/anthropic',
+      groupId: 'pool',
+      groupGeneration: 3,
+    };
+    for (const event of [
+      { ...refusal, reason: 'usage_limit' },
+      { ...refusal, reason: 'account_changed' },
+      { ...refusal, reason: 'usage_limit', groupGeneration: 4 },
+      { ...refusal, reason: 'usage_limit', groupId: 'different-pool' },
+    ]) {
+      await commitConnectedServiceAccountSwitchSessionEvent({ mutationCustody: custody, sessionId: 'terminal', event });
+    }
+
+    const [initial, repeated, nextGeneration, otherPool] = custody.stageTranscriptEvent.mock.calls.map(([event]) => event.eventId);
+    expect(initial).toBe(repeated);
+    expect(new Set([initial, nextGeneration, otherPool]).size).toBe(3);
+  });
+
   it('preserves deterministic ids and outcome-aware data across maintenance event families', async () => {
     const mutationCustody = createCustody();
     const events = [
