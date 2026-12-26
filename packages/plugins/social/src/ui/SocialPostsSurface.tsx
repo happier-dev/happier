@@ -560,7 +560,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         if (result.status === 'success' || result.status === 'error') reloadHistory();
       },
       rewordEvergreen: post => openAgent('Reword this evergreen post so it reads fresh, then repost it with evergreen-queue and revisedParts.', { id: post.recordId }),
-      renderPublishedReplies: post => <PublishedReplies key={`replies:${post.account.network}:${post.account.id}:${post.id}`} host={hostApi} post={post} />,
+      renderPublishedReplies: (post, postId) => <PublishedReplies key={JSON.stringify([post.recordId, postId])} host={hostApi} account={post.account} postId={postId} />,
       openSettings: () => hostApi.openSurface(socialRef(SOCIAL_SETTINGS_PAGE)),
     }}
   />;

@@ -60,7 +60,7 @@ export type SocialPostIntents = Readonly<{
   postTheRest: (post: SocialQueuedPost) => void;
   openLink: (url: string) => void;
   replyWithAgent: (reply: SocialReply, post: SocialPublishedPost) => void;
-  renderPublishedReplies?: (post: SocialPublishedPost) => ReactNode;
+  renderPublishedReplies?: (post: SocialPublishedPost, postId: string) => ReactNode;
   rescheduleAccounts?: (post: SocialQueuedPost) => readonly string[];
   saveScheduled?: (post: SocialQueuedPost, patch: ScheduledEdit) => Promise<boolean>;
   nextSlot?: (post: SocialQueuedPost, localTime: string) => Promise<number | null>;
@@ -459,6 +459,7 @@ export function ReplyRow(
 export function PublishedPostDetail(
   props: Readonly<{
     post: SocialPublishedPost;
+    replyPostId?: string;
     clock: SocialClock;
     intents: SocialPostIntents;
     mark: SocialNetworkMark;
@@ -492,7 +493,7 @@ export function PublishedPostDetail(
           meta={timeWords(post.publishedAt, clock)}
         />
       </Stack>
-      {props.intents.renderPublishedReplies ? props.intents.renderPublishedReplies(post) : <ItemGroup
+      {props.intents.renderPublishedReplies ? props.intents.renderPublishedReplies(post, props.replyPostId ?? post.id) : <ItemGroup
         surface="none"
         title={t('plugins.social.detail.replies', 'Replies')}
         description={
@@ -514,7 +515,7 @@ export function PublishedPostDetail(
       >
         {post.replies.map((reply) => (
           <ReplyRow
-            key={reply.id}
+            key={JSON.stringify([reply.postId, reply.id])}
             reply={reply}
             post={post}
             clock={clock}

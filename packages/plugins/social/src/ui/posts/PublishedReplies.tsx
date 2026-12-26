@@ -3,21 +3,21 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { Action, Button, ErrorState, Item, ItemGroup, LoadingState, Row, Stack, TextField, useExecutePluginAction, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS } from '../../actionIds.js';
 import type { Replies } from '../../providers/contract.js';
-import type { SocialPublishedPost } from '../model.js';
+import type { SocialAccountFacts } from '../model.js';
 import { providerOperand, socialRef, useSocialRead } from '../surfaceData.js';
 
-export function PublishedReplies({ host, post }: { host: PluginUiHostApi; post: SocialPublishedPost }) {
+export function PublishedReplies({ host, account: connectedAccount, postId }: { host: PluginUiHostApi; account: SocialAccountFacts; postId: string }) {
   const t = usePluginTranslation();
   const title = t('plugins.social.detail.replies', 'Replies');
-  const { network, id: accountId, service, constraints } = post.account;
+  const { network, id: accountId, service, constraints } = connectedAccount;
   const account = { service: service ?? socialRef(network), accountId };
   const readable = constraints?.replyReadSupported !== false;
   const read = useCallback(async (host: PluginUiHostApi, signal?: AbortSignal, cursor?: string) => {
     if (!readable) return { items: [], nextCursor: null };
     return await host.executeAction(socialRef(SOCIAL_ACTIONS.repliesList), {
-      ...providerOperand({ service: service ?? socialRef(network), accountId }), postId: post.id, ...(cursor ? { cursor } : {}),
+      ...providerOperand({ service: service ?? socialRef(network), accountId }), postId, ...(cursor ? { cursor } : {}),
     }, { signal, machineAvailability: 'current' }) as Replies;
-  }, [service, network, accountId, post.id, readable]);
+  }, [service, network, accountId, postId, readable]);
   const [first, reload] = useSocialRead(host, read);
   const [more, setMore] = useState<{ first: typeof first; page: Replies }>();
   const [moreFailed, setMoreFailed] = useState(false);
@@ -54,7 +54,7 @@ export function PublishedReplies({ host, post }: { host: PluginUiHostApi; post: 
         <TextField label={t('plugins.social.reply.text', 'Your reply')} value={text} onChange={setText} multiline />
         <Row gap="small">
           <Button title={t('plugins.social.reply.send', 'Send reply')} disabled={busy || !text.trim()} onPress={async () => {
-            const result = await reply.execute({ ...providerOperand(account), postId: post.id, parentCommentId: item.id, part: { text } });
+            const result = await reply.execute({ ...providerOperand(account), postId, parentCommentId: item.id, part: { text } });
             if (result.status === 'success') { setComment(undefined); reload(); }
           }} />
           <Button title={t('plugins.social.reply.cancel', 'Cancel')} variant="plain" disabled={busy} onPress={() => setComment(undefined)} />

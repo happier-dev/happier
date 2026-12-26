@@ -838,6 +838,9 @@ function CalendarTab(props: TabProps): ReactElement {
 
 type ReplyEntry = Readonly<{ reply: SocialReply; post: SocialPublishedPost }>;
 
+const replyEntryKey = ({ post, reply }: ReplyEntry) =>
+  JSON.stringify([post.recordId, reply.postId, reply.id]);
+
 function RepliesTab(props: TabProps): ReactElement {
   const t = usePluginTranslation();
   const { clock, intents, networkMark } = props;
@@ -871,7 +874,7 @@ function RepliesTab(props: TabProps): ReactElement {
   );
   const model = useHappierCollection({
     items: entries,
-    keyOf: (entry) => entry.reply.id,
+    keyOf: replyEntryKey,
     filter: matches,
     order: (left, right) =>
       Number(left.reply.answered === true) - Number(right.reply.answered === true) ||
@@ -920,7 +923,7 @@ function RepliesTab(props: TabProps): ReactElement {
     [intents, networkMark, t],
   );
   const byKey = useMemo(
-    () => new Map(entries.map((entry) => [entry.reply.id, entry])),
+    () => new Map(entries.map((entry) => [replyEntryKey(entry), entry])),
     [entries],
   );
   if (entries.length === 0 && props.repliesPaging?.loading) {
@@ -964,6 +967,7 @@ function RepliesTab(props: TabProps): ReactElement {
           return entry === undefined ? null : (
             <PublishedPostDetail
               post={entry.post}
+              replyPostId={entry.reply.postId}
               clock={clock}
               intents={intents}
               mark={networkMark}

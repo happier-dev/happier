@@ -2806,6 +2806,38 @@ describe('Growth: Social live published posts', () => {
     }
   });
 
+  it('opens the exact thread part when separate publications reuse a reply ID', async () => {
+    const thread = { ...sent, id: 'release-thread',
+      parts: [{ text: 'Root of release thread' }, { text: 'Second part of release thread' }],
+      outcome: { ...sent.outcome, posts: [
+        { id: 'thread-root', url: 'https://x.com/alice/status/thread-root' },
+        { id: 'thread-part-two', url: 'https://x.com/alice/status/thread-part-two' },
+      ] } };
+    const listReplies = vi.fn((input: unknown) => (input as { cursor?: string }).cursor
+      ? { items: [{ id: 'later', author: 'Later Reader', text: 'Reply from the next page' }], nextCursor: null }
+      : { items: [{ id: 'reused', author: 'Thread Reader', text: 'Reply to part two' }], nextCursor: 'thread-continuation' });
+    const page = await livePublished({
+      [SOCIAL_ACTIONS.repliesInbox]: () => ({
+        publications: [thread, sent],
+        items: [
+          { scheduledPostId: thread.id, account: nativeAccount, postId: 'thread-part-two',
+            postUrl: thread.outcome.posts[1]!.url, status: 'available',
+            replies: [{ id: 'reused', author: 'Thread Reader', text: 'Reply to part two' }], nextCursor: 'thread-continuation' },
+          { scheduledPostId: sent.id, account: nativeAccount, postId: 'tweet',
+            postUrl: sent.outcome.posts[0]!.url, status: 'available',
+            replies: [{ id: 'reused', author: 'Other Reader', text: 'Reply to the separate post' }], nextCursor: null },
+        ],
+        nextCursor: null,
+      }),
+      [SOCIAL_ACTIONS.repliesList]: listReplies,
+    }, false, { view: 'replies' });
+    await page.press(await vi.waitFor(() => buttonNamed(page, 'Thread Reader')));
+    await vi.waitFor(() => expect(listReplies).toHaveBeenLastCalledWith(expect.objectContaining({ postId: 'thread-part-two' })));
+    await page.press(await page.getByRole('button', { name: 'Load more replies' }));
+    expect(listReplies).toHaveBeenLastCalledWith(expect.objectContaining({ postId: 'thread-part-two', cursor: 'thread-continuation' }));
+    expect(byTestId('social.published.detail.thread-root')?.textContent).toContain('Reply from the next page');
+  });
+
   it('fills the Replies tab lazily from the reply inbox, avoids fetching on Queue, and loads continuation pages on request', async () => {
     const reads: unknown[] = [];
     const page = await livePublished({ 'replies/inbox': (input) => {
