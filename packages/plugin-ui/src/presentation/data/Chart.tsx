@@ -28,15 +28,19 @@ export type HappierDataChartProps = Readonly<{
 export function HappierDataChart(props: HappierDataChartProps) {
   const { locale } = useHappierDataTextStyles(props.theme);
   const readPeriod = props.period ? createHappierPeriodReading(props.points.map(point => point.x), locale) : undefined;
+  const { partialLabel } = props;
   const occurrences = new Map<string, number>();
   const points = props.points.map(point => {
     const category = createHappierSeriesCategoryPoint(point.x, point.y);
     const occurrence = occurrences.get(category.id) ?? 0;
     occurrences.set(category.id, occurrence + 1);
     const label = readPeriod?.(point.x);
-    return { ...point, ...(label === undefined ? {} : { label }), id: occurrence === 0 ? category.id : `${category.id}:${occurrence}` };
+    return {
+      ...point, ...(label === undefined ? {} : { label }),
+      ...(point.partial && partialLabel !== undefined ? { annotation: partialLabel } : {}),
+      id: occurrence === 0 ? category.id : `${category.id}:${occurrence}`,
+    };
   });
-  const { partialLabel } = props;
   const partialIds = partialLabel === undefined ? [] : points.filter(point => point.partial).map(point => point.id);
   return <StackedSeriesChart theme={props.theme} label={props.label} variant={props.style} size="full" barEmphasis="none"
     viewportHeight={props.viewportHeight} fitHeight={props.fitHeight} pending={props.pending} renderPlotOverlay={props.renderPlotOverlay} testID={props.testID}

@@ -574,6 +574,21 @@ describe('neutral series dataset', () => {
       } finally { native.unmount(); adapter.unmount(); }
     }
   });
+  it.each(['bar', 'line'] as const)('names the partial %s reading in the plot and Details', (style) => {
+    const mount = mountThroughReactNativeWeb(<HappierDataChart theme={theme} label="Rainfall"
+      style={style} points={[{ x: 'Mon', y: 1 }, { x: 'Tue', y: 7, partial: true }]}
+      partialLabel="To date" testID="rain" />);
+    try {
+      expect.soft(find(mount.container, 'rain').getAttribute('aria-label')).toContain('Tue · To date');
+      act(() => find(mount.container, 'rain-values-toggle').click());
+      const rows = [...mount.container.querySelectorAll('[data-testid^="rain-values-row-"]')];
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.getAttribute('aria-label')).toContain('Mon');
+      expect(rows[0]?.getAttribute('aria-label')).not.toContain('To date');
+      expect.soft(rows[1]?.getAttribute('aria-label')).toContain('Tue · To date');
+      expect.soft(rows[1]?.textContent).toContain('Tue · To date');
+    } finally { mount.unmount(); }
+  });
   it('draws a gap as a plain break, never a mark, and a lone sample as a dot, never a column', () => {
     const draw = (values: (number | null)[]) => mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Memory, last hour"
       series={[{ id: 'memory', label: 'Memory', points: values.map((y, x) => ({ id: String(x), x, y })) }]}

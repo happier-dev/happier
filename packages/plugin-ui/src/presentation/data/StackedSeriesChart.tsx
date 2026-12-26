@@ -652,7 +652,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   // exact-value rows stay on their own row.
   const exactCoordinate = (bucket: HappierSeriesBucket) => {
     const coordinate = describeHappierSeriesCoordinate(bucket, reading);
-    return bucket.id === trailingReading?.id && bucket.annotation ? `${coordinate} · ${bucket.annotation}` : coordinate;
+    return bucket.annotation ? `${coordinate} · ${bucket.annotation}` : coordinate;
   };
   const datumOf = (bucket: HappierSeriesBucket) => ({
     label: exactCoordinate(bucket),
@@ -663,7 +663,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       const visible = format(entry.value);
       return `${entry.label}: ${visible.includes(exact) ? visible : `${visible} (${exact})`}`;
     }).join(' · '),
-    subtitle: [bucket.id === trailingReading?.id ? undefined : bucket.annotation, props.summary].filter(Boolean).join(' · ') || undefined,
+    subtitle: props.summary || undefined,
     color: bucket.values[0]?.color ?? color(0),
   });
   const bucketControl = (bucket: HappierSeriesBucket, index: number, visual: ReactNode, style: HappierPortableStyle | undefined,
