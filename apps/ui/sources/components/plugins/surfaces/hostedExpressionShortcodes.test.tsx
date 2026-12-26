@@ -88,7 +88,7 @@ it('uses the cold installed inventory to post a Studio shortcode and reopens its
             messages: reply ? [firstMessage, reply] : [firstMessage],
         });
         // The Home Action boundary stores its input verbatim, so reopening reads what the real Studio composer sent.
-        const executeAction = async (id: string, value: unknown) => {
+        const executeAction = vi.fn(async (id: string, value: unknown) => {
             if (id === 'artifact.get') return { artifact: { artifactId: ref.artifactId, header: { kind: work.kind, title: 'Scratch' },
                 body: JSON.stringify(work), revision, ownerAccountId: accountId, access: 'owner', seq: 1, createdAt: 1, updatedAt: 1 } };
             if (id === 'discussion.list') return { v: 1, serverId, nextCursor: null, incomplete: false, discussions: [{
@@ -103,15 +103,10 @@ it('uses the cold installed inventory to post a Studio shortcode and reopens its
             if (id === 'discussion.read') return messagePage();
             if (id !== 'discussion.reply') throw new Error(id);
             const input = DiscussionReplyInputV1Schema.parse(value);
-            expect(input.discussionId).toBe(discussionId);
-            expect(input.content).toMatchObject({ kind: 'canvas_node_comment',
-                content: { parts: [{ t: 'text', text: 'Ready to deploy' }, { t: 'expression', attachment: {
-                    value: { kind: 'pack_asset', packId, assetId: 'release-ship', version: '2', label },
-                } }] } });
             reply = { ...firstMessage, id: 'reply', seq: 2, content: input.content,
                 messageRef: { kind: 'discussion', discussion: { serverId, discussionId }, messageId: 'reply' } };
             return DiscussionPostResultV1Schema.parse({ v: 1, serverId, messageSeq: 2, message: reply });
-        };
+        });
         const open = async () => {
             await act(async () => mountDesignPageFixture({ subPath: 'work/scratch', signal: lifetime.signal,
                 surface: { mount: { kind: 'page' }, target: { kind: 'app' }, accountScope: accountLifetime.scope,
@@ -141,6 +136,15 @@ it('uses the cold installed inventory to post a Studio shortcode and reopens its
         await act(async () => option.click());
         expect(field.value).toBe('Ready to deploy ');
         await act(async () => thread.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click());
+        await vi.waitFor(() => {
+            expect(executeAction.mock.calls.map(([id]) => id)).toContain('discussion.reply');
+        });
+        const input = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.find(([id]) => id === 'discussion.reply')?.[1]);
+        expect(input.discussionId).toBe(discussionId);
+        expect(input.content).toMatchObject({ kind: 'canvas_node_comment',
+            content: { parts: [{ t: 'text', text: 'Ready to deploy ' }, { t: 'expression', attachment: {
+                value: { kind: 'pack_asset', packId, assetId: 'release-ship', version: '2', label },
+            } }] } });
         expect(reply?.id).toBe('reply');
         await act(async () => lifetime.abort());
         lifetime = new AbortController();
