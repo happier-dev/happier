@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+import { BrowserHttpUrlV1Schema } from '../../browser/url.js';
 import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH, ExecutionRunCompletionV1Schema } from '../../execution/runs/completionInputV1.js';
 import { ExecutionRunResumeHandleSchema } from '../../execution/runs/startRequest.js';
 import { ExecutionRunTerminalStatusSchema } from '../../execution/runs/waitForTerminal.js';
@@ -13,8 +14,9 @@ import { WorkflowRunStateV1Schema } from '../../workflows/workflowRunStateV1.js'
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import type { FollowEventKindV1 } from '../follow/sessionFollowPolicyV1.js';
-import { AUTOMATION_RUN_TERMINAL_STATES_V3 } from '../../automations/automationRunStateV3.js';
-import { BrowserHttpUrlV1Schema } from '../../browser/url.js';
+import { classifyWorkerUpdateEventV1 } from './classifyWorkerUpdateEventV1.js';
+
+export { classifyWorkerUpdateEventV1, WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from './classifyWorkerUpdateEventV1.js';
 
 const WorkerUpdateSessionIdV1Schema = asProtocolZod<string, string>(SessionIdSchema);
 const ArtifactReferenceId = z.string().check(z.minLength(1));
@@ -174,33 +176,6 @@ export type WorkerUpdateHeadlineFactsV1 = {
   [Kind in WorkerUpdateV1['workerKind']]: Pick<Extract<WorkerUpdateV1, { workerKind: Kind }>,
     'workerKind' | 'workerId' | 'ownerState' | 'wake' | 'headline'>;
 }[WorkerUpdateV1['workerKind']];
-
-/** Run states that end the current work and can report an outcome, including a resumable interruption. */
-export const WORKFLOW_RUN_WORKER_REPORT_STATES_V1 = [
-  ...AUTOMATION_RUN_TERMINAL_STATES_V3, 'interrupted',
-] as const;
-
-/** Source outcome is authoritative; the legacy wake only carries live attention, never success. */
-export function classifyWorkerUpdateEventV1(update: Readonly<
-  Pick<WorkerUpdateV1, 'workerKind' | 'ownerState'> & Partial<Pick<WorkerUpdateV1, 'wake'>>
->): FollowEventKindV1 | null {
-  if (update.workerKind === 'execution_run') {
-    return update.ownerState === 'succeeded' ? 'finished' : 'failed_or_stopped';
-  }
-  if (update.workerKind === 'workflow_run') {
-    if (update.ownerState !== 'succeeded' && WORKFLOW_RUN_WORKER_REPORT_STATES_V1.some(state => state === update.ownerState)) return 'failed_or_stopped';
-    if (update.wake === 'needs_you') return 'needs_you';
-    return update.ownerState === 'succeeded' ? 'finished' : null;
-  }
-  switch (update.ownerState) {
-    case 'failed': case 'cancelled': return 'failed_or_stopped';
-    case 'needs_input': return 'needs_you';
-    case 'stalled': return 'stalled';
-    case 'published': return 'update_posted';
-    case 'settled': return update.wake === 'needs_you' ? 'needs_you' : 'finished';
-    default: return null;
-  }
-}
 
 /** Plain-language fallback for native Session reports; clients localize the same outcome facts. */
 /** A workflow Run's content-free headline: its outcome when settled, otherwise that it needs the person. */

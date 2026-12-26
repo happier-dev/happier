@@ -43,3 +43,22 @@ describe('attention delivery policy parsing', () => {
     expect(decide('nope')).toEqual(expected);
   });
 });
+
+it('loads the attention decision without loading the Worker Update wire graph', async () => {
+  vi.resetModules();
+  vi.doMock('../../sessions/relations/workerUpdateV1.js', () => {
+    throw new Error('an attention decision must not load Worker Update wire schemas');
+  });
+  try {
+    const { resolveAttentionDeliveryPolicyDecision } = await import('./attentionDeliveryPolicyDecision.js');
+    expect(resolveAttentionDeliveryPolicyDecision({
+      policy: {},
+      event: 'ready',
+      channel: 'home_widget',
+      now: new Date('2026-11-05T12:00:00.000Z'),
+    }).reason).toBe('deliver');
+  } finally {
+    vi.doUnmock('../../sessions/relations/workerUpdateV1.js');
+    vi.resetModules();
+  }
+});
