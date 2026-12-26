@@ -75,14 +75,13 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     },
     recordRequestObserved(requestKey, options) {
       if (!requestKey) return;
-      superseded.delete(requestKey);
-      // Re-reading an already-presented request in list/get must not reset it;
-      // only an unknown request or a newly created one starts as pending read-out.
+      // List/get observes the open request without changing which question was asked.
       if (options?.created) {
+        superseded.delete(requestKey);
         presentedAtTurn.delete(requestKey);
         supersedeReadOut();
         pendingReadout.set(requestKey, 'reply');
-      } else if (!presentedAtTurn.has(requestKey) && !pendingReadout.has(requestKey)) {
+      } else if (!hasObservedRequest(requestKey)) {
         pendingReadout.set(requestKey, 'reply');
       }
     },

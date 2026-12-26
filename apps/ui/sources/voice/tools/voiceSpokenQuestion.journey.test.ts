@@ -517,6 +517,46 @@ describe('What Voice asks aloud before it does something', () => {
         expect(call.saved()).toBe(0);
     });
 
+    it.each(['without re-reading', 'after re-reading'] as const)('answers only the newer question after a cut-off question, %s the older request', async read => {
+        await begin();
+        showCard();
+        const first = await asksForSetting(1100);
+        const firstId = (first.output.result ?? first.output).artifactId;
+        await call.reads({ over: true });
+
+        call.personSpeaks();
+        const second = await asksForSetting(1200);
+        const secondId = (second.output.result ?? second.output).artifactId;
+        expect(secondId).not.toBe(firstId);
+        if (read === 'after re-reading') {
+            expect(await call.calls('action_execute', { actionId: 'approval.request.get', input: { artifactId: firstId } }))
+                .toMatchObject({ status: 'success', output: { result: { request: { status: 'open' } } } });
+        }
+        await call.reads({ over: true });
+
+        call.personSpeaks();
+        const olderAnswer = await says(firstId);
+        expect(call.saved()).toBe(0);
+        expect(olderAnswer).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created', artifactId: firstId } } });
+        expect(await says(secondId)).toMatchObject({ status: 'success' });
+        expect(call.saved()).toBe(1);
+        expect(call.stored()).toContain('1200');
+        expect(call.requests()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: firstId, status: 'open' }),
+            expect.objectContaining({ id: secondId, status: 'executed' }),
+        ]));
+
+        await call.reads();
+        call.personSpeaks();
+        expect(await says(firstId)).toMatchObject({ status: 'success' });
+        expect(call.saved()).toBe(2);
+        expect(call.stored()).toContain('1100');
+        expect(call.requests()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: firstId, status: 'executed' }),
+            expect.objectContaining({ id: secondId, status: 'executed' }),
+        ]));
+    });
+
     describe('Git in the repository of the Session', () => {
         const shares = { shareSessionSummary: true };
         const git_ = (...args: string[]) => git(gitOnMachine.folder, args);
