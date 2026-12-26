@@ -89,7 +89,7 @@ import { decodeStoredText, encodeStoredText } from "@/storage/storedContent";
 import { eventRouter } from "@/app/events/eventRouter";
 import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { isTerminalAutomationRunStateV3 } from "@happier-dev/protocol/automations/automationRunStateV3";
-import { LAST_SUCCEEDED_TRIGGER_RUN_ORDER } from "@/app/automations/automationPersistenceSelect";
+import { latestSucceededTriggerRunQuery } from "@/app/automations/automationPersistenceSelect";
 import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
@@ -3643,7 +3643,7 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
     return await inTx(async tx => {
         await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
         const admitted = { ...workflowInputAdmissionWhere(params), causeKind: "trigger" as const };
-        const run = await tx.automationRun.findFirst({ where: admitted, select: { triggerId: true, observationReservationKey: true } });
+        const run = await tx.automationRun.findFirst({ where: admitted, select: { triggerId: true, causeTriggerKind: true, observationReservationKey: true } });
         if (!run?.triggerId) throw new WorkflowRunServiceError("run_access_denied");
         // An admitted Run already holds its single observation. A replay uses
         // that result and retains the original key when key derivation evolves.
@@ -3657,8 +3657,7 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
             if (!isTerminalAutomationRunStateV3(incumbent.state)) return { reserved: false, runId: incumbent.id };
             if (incumbent.state === "succeeded") {
                 const latest = await tx.automationRun.findFirst({
-                    where: { accountId: params.accountId, triggerId, state: "succeeded" },
-                    orderBy: [...LAST_SUCCEEDED_TRIGGER_RUN_ORDER],
+                    ...latestSucceededTriggerRunQuery({ accountId: params.accountId, triggerId, causeTriggerKind: run.causeTriggerKind }),
                     select: { id: true },
                 });
                 if (latest?.id === incumbent.id) return { reserved: false, runId: incumbent.id };

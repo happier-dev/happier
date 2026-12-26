@@ -1,17 +1,20 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol";
 import {
+    openWorkflowCheckpointStoredEnvelopeV1,
+    parseWorkflowStoredContentEnvelopeV1,
     sealWorkflowCheckpointStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/scripts/testkit/workflowCoordinator';
-import { listWorkflowRuns, reserveWorkflowRunObservation } from '@/app/workflows/workflowRunService';
+import { listWorkflowRuns, reserveWorkflowRunObservation, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
+import { createDeferred } from "@/testkit/createDeferred";
 
 import { decodeAutomationRunCause } from './automationRunCauseCodec';
 import { claimAutomationRun } from "./automationClaimService";
@@ -20,6 +23,15 @@ import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueServic
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
 
 const MACHINE_ID = "machine-d1-closure";
+const observationDefinition = {
+    version: 1 as const,
+    inputs: [{ name: 'snapshot', valueType: 'string' as const, required: true }],
+    defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+    observationFingerprint: { kind: 'input' as const, name: 'snapshot' },
+    blocks: [{ kind: 'step' as const, id: 'investigate', execution: { conversation: { kind: 'fresh' as const } },
+        document: { text: 'Investigate the failed check.', references: [], attachments: [] },
+        input: [], result: { kind: 'text' as const } }],
+};
 
 function executionRecipe() {
     return createAutomationWorkflowRecipeFixture({
@@ -161,15 +173,6 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         } });
         await db.automationTrigger.update({ where: { id: triggerId }, data: { nextRunAt: dueAt } });
         const agentStarts: string[] = [];
-        const definition = {
-            version: 1 as const,
-            inputs: [{ name: 'snapshot', valueType: 'string' as const, required: true }],
-            defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
-            observationFingerprint: { kind: 'input' as const, name: 'snapshot' },
-            blocks: [{ kind: 'step' as const, id: 'investigate', execution: { conversation: { kind: 'fresh' as const } },
-                document: { text: 'Investigate the failed check.', references: [], attachments: [] },
-                input: [], result: { kind: 'text' as const } }],
-        };
         const checkout = { machineId: MACHINE_ID, directory: '/tmp/d1-closure', checkoutRootPath: '/tmp/d1-closure' };
         async function claimTick(tick: Date) {
             await runAutomationScheduleWorkerPass({ now: tick });
@@ -196,7 +199,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                 return { kind: 'completed', result: 'investigated' };
             },
         }).run({
-            runId: claim.id, definition, inputs: { snapshot: 'same-failed-head' },
+            runId: claim.id, definition: observationDefinition, inputs: { snapshot: 'same-failed-head' },
             automationCause: decodeAutomationRunCause(claim),
             executionTarget: { kind: 'session' },
             authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
@@ -217,6 +220,122 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         const next = await claimTick(new Date(dueAt.getTime() + 120_000));
         expect(await reserve(next)).toEqual({ reserved: true, runId: next.id });
     });
+
+    it.each(['older first', 'newer first', 'same reading after success'] as const)(
+        'keeps the newest successful observation across overlapping claims (%s)', async (order) => {
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const dueAt = new Date('2026-12-09T12:00:00.000Z');
+            const automation = await createAutomation({ accountId, input: {
+                automationId: randomUUID(), name: 'Overlapping observations', enabled: true,
+                executionRecipe: executionRecipe(), assignments: [{ machineId: MACHINE_ID }],
+                triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true, overlapPolicy: 'allow_concurrent',
+                    schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } } }],
+            } });
+            await db.automationTrigger.update({ where: { id: triggerId }, data: { nextRunAt: dueAt } });
+            async function claim(tick?: number) {
+                if (tick !== undefined) await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + tick * 60_000) });
+                const { run, accountCurrentness } = await claimAutomationRun({ accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000,
+                    claimRequest: { machineInstallationId: `installation-${MACHINE_ID}`, nonce: randomUUID(),
+                        expiresAt: new Date(Date.now() + 300_000) } });
+                if (!run || !accountCurrentness) throw new Error('expected a due occurrence to be claimed');
+                return { ...run, accountCurrentness };
+            }
+            const starts: string[] = [];
+            async function execute(run: Awaited<ReturnType<typeof claim>>, snapshot: string, agent?: () => Promise<void>) {
+                const cause = decodeAutomationRunCause(run);
+                const previous = run.lastSucceededRun;
+                const opened = previous && openWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, purpose: 'checkpoint', accountId, runId: previous.runId },
+                    envelope: parseWorkflowStoredContentEnvelopeV1(previous.checkpointEnvelope) });
+                const fingerprint = opened?.kind === 'available' ? opened.content.observationFingerprint : undefined;
+                const result = await createTestWorkflowCoordinator({
+                    store: createInMemoryWorkflowCoordinatorStore(),
+                    resolveWorkspace: async () => ({ ok: true, workspace: { machineId: MACHINE_ID,
+                        directory: '/tmp/d1-closure', checkoutRootPath: '/tmp/d1-closure' } }),
+                    executeStep: async (invocation) => {
+                        await invocation.beforeInputAdmission();
+                        starts.push(run.id);
+                        await agent?.();
+                        return { kind: 'completed', result: 'investigated' };
+                    },
+                }).run({
+                    runId: run.id, definition: observationDefinition, inputs: { snapshot }, automationCause: cause,
+                    executionTarget: { kind: 'session' },
+                    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+                    ...(fingerprint ? { previousObservationFingerprint: { fingerprint } } : {}),
+                    bypassObservationDedupe: cause.kind === 'manual',
+                    ...(cause.kind === 'trigger' ? { reserveObservation: async (reading: string) => (await reserveWorkflowRunObservation({
+                        accountId, runId: run.id, machineId: MACHINE_ID, parentAttempt: run.attempt,
+                        accountCurrentness: run.accountCurrentness, key: createHash('sha256').update(reading).digest('base64url'),
+                    })).reserved } : {}),
+                });
+                if (result.state !== 'succeeded' && result.state !== 'skipped') throw new Error(`unexpected outcome ${result.state}`);
+                const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                    mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId: run.id },
+                    checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'root', nextSequence: '1',
+                        frontier: { nextBlockOrdinal: 1, paused: false },
+                        ...(result.state === 'succeeded' ? { observationFingerprint: result.observationFingerprint } : {}) },
+                }));
+                await transitionWorkflowRun({ accountId, runId: run.id, machineId: MACHINE_ID, parentAttempt: run.attempt,
+                    expectedRevision: run.revision, accountCurrentness: run.accountCurrentness, checkpointEnvelope,
+                    state: result.state, custodyState: 'settled',
+                    ...(result.state === 'skipped' ? { errorCode: result.skippedReason } : {}) });
+                return result;
+            }
+
+            const baseline = await claim(0);
+            expect(await execute(baseline, 'X')).toMatchObject({ state: 'succeeded' });
+            const older = await claim(1);
+            const newer = await claim(2);
+            expect(older.lastSucceededRun?.runId).toBe(baseline.id);
+            expect(newer.lastSucceededRun?.runId).toBe(baseline.id);
+
+            if (order === 'same reading after success') {
+                expect(await execute(newer, 'Z')).toMatchObject({ state: 'succeeded' });
+                expect(await execute(older, 'Z')).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+                expect(starts).toEqual([baseline.id, newer.id]);
+            } else {
+                const olderStarted = createDeferred<void>();
+                const newerStarted = createDeferred<void>();
+                const releaseOlder = createDeferred<void>();
+                const releaseNewer = createDeferred<void>();
+                const olderResult = execute(older, 'Y', async () => { olderStarted.resolve(); await releaseOlder.promise; });
+                try {
+                    await Promise.race([olderStarted.promise, olderResult]);
+                    const newerResult = execute(newer, 'Z', async () => { newerStarted.resolve(); await releaseNewer.promise; });
+                    try {
+                        await Promise.race([newerStarted.promise, newerResult]);
+                        expect(starts).toEqual([baseline.id, older.id, newer.id]);
+                        const [first, second] = order === 'older first'
+                            ? [[releaseOlder, olderResult], [releaseNewer, newerResult]] as const
+                            : [[releaseNewer, newerResult], [releaseOlder, olderResult]] as const;
+                        first[0].resolve();
+                        expect(await first[1]).toMatchObject({ state: 'succeeded' });
+                        second[0].resolve();
+                        expect(await second[1]).toMatchObject({ state: 'succeeded' });
+                    } finally {
+                        releaseNewer.resolve();
+                        await newerResult;
+                    }
+                } finally {
+                    releaseOlder.resolve();
+                    await olderResult;
+                }
+            }
+
+            const next = await claim(3);
+            expect.soft(next.lastSucceededRun?.runId).toBe(newer.id);
+            expect.soft(await execute(next, 'Z')).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+            const manual = await runAutomationNow({ accountId, automationId: automation.id });
+            const manualClaim = await claim();
+            expect(manualClaim.id).toBe(manual.id);
+            expect(decodeAutomationRunCause(manualClaim).kind).toBe('manual');
+            expect(await execute(manualClaim, 'Z')).toMatchObject({ state: 'succeeded' });
+            expect(starts.at(-1)).toBe(manual.id);
+            if (order !== 'same reading after success') {
+                expect(await execute(await claim(4), 'Y')).toMatchObject({ state: 'succeeded' });
+            }
+        });
 
     it("rejects an unsupported persisted schedule policy while admitting and coalescing its valid sibling", async () => {
         const invalidPolicyTriggerId = AutomationTriggerIdSchema.parse(randomUUID());

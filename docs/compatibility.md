@@ -2381,6 +2381,10 @@ without a revision leaves a versioned observation eligible to run again.
 Checkpoints without revision information remain readable, and unversioned
 observations can still compare with each other.
 
+For machine claims and observation reservations, Home takes the reading of the
+trigger's most recently created successful Run, even when an older Run finishes
+later.
+
 Load matching 0.3 Protocol, daemon and SDK readers before using the revised
 checkpoint contract. Earlier development readers expected a numeric revision.
 The inspected 0.2 frontier at `925f6a1937210baf971b51d886704dd26099d0f9` has

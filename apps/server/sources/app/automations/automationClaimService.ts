@@ -44,7 +44,7 @@ import { readAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import {
     automationRunCauseSelect,
     automationRunWithAutomationSelect,
-    LAST_SUCCEEDED_TRIGGER_RUN_ORDER,
+    latestSucceededTriggerRunQuery,
     automationRunWithoutExecutionWhere,
 } from "./automationPersistenceSelect";
 import {
@@ -660,8 +660,7 @@ async function readLastSucceededTriggerRunTx(
     if (run.triggerId === null) return {};
     // Do not filter missing checkpoints: an uncertified latest success means always review.
     const previous = await tx.automationRun.findFirst({
-        where: { accountId: run.accountId, triggerId: run.triggerId, state: "succeeded" },
-        orderBy: [...LAST_SUCCEEDED_TRIGGER_RUN_ORDER],
+        ...latestSucceededTriggerRunQuery({ accountId: run.accountId, triggerId: run.triggerId, causeTriggerKind: run.causeTriggerKind }),
         select: succeededCheckpointRowSelect,
     });
     if (!previous) return {};

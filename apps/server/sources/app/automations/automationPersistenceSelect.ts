@@ -205,6 +205,17 @@ export const automationRunWithAutomationSelect = {
     },
 } satisfies Prisma.AutomationRunSelect;
 
-export const LAST_SUCCEEDED_TRIGGER_RUN_ORDER = [
-    { finishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" },
-] as const;
+/**
+ * The succeeded Run whose reading counts as a trigger's latest: the newest admitted one, since an older
+ * Run can finish later. The filter on both cause columns lets AutomationRun_trigger_cause_created_id_state_idx
+ * answer it without sorting the trigger's history.
+ */
+export function latestSucceededTriggerRunQuery(run: Readonly<{
+    accountId: string; triggerId: string; causeTriggerKind: string | null;
+}>) {
+    return {
+        where: { accountId: run.accountId, triggerId: run.triggerId, causeKind: "trigger",
+            causeTriggerKind: run.causeTriggerKind, state: "succeeded" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    } satisfies Prisma.AutomationRunFindFirstArgs;
+}
