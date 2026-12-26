@@ -28,7 +28,7 @@ import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext, 
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { readCurrentAccountSettingsRawSnapshot, readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
-import { fetchAndApplyProfile } from '@/sync/engine/account/syncAccount';
+import { readAccountProfileForAdmission } from '@/sync/engine/account/syncAccount';
 import type { Profile } from '@/sync/domains/profiles/profile';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
@@ -243,13 +243,9 @@ async function withAccount<T>(scope: ServerAccountScope | undefined,
 }
 /** Only a freshly admitted complete Account profile can qualify legacy subjects or a new label. */
 export async function readConnectedMetadataProfileInContext(context: ConnectedMetadataAccountContext): Promise<Profile> {
-    const capture: { profile: Profile | null } = { profile: null };
-    await fetchAndApplyProfile({ credentials: context.credentials, request: context.request,
-        serverId: context.serverId, accountId: context.accountId, endpointUrl: context.endpointUrl,
-        shouldContinue: context.accountLifetime.isCurrent, applyProfile: profile => { capture.profile = profile; } });
+    const profile = await readAccountProfileForAdmission(context.credentials, context.request);
     context.assertCurrent();
-    const profile = capture.profile;
-    if (!profile || profile.id !== context.accountId) throw new ConnectedMetadataRowOperationError('inventory-unavailable');
+    if (profile.id !== context.accountId) throw new ConnectedMetadataRowOperationError('inventory-unavailable');
     return profile;
 }
 async function readInventory(context: ConnectedMetadataAccountContext): Promise<LegacyConnectedMetadataInventoryV1> {

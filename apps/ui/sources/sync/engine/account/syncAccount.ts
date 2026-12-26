@@ -440,6 +440,38 @@ export async function handleUpdateAccountSocketUpdate(params: {
     }
 }
 
+const ACCOUNT_PROFILE_PATH = '/v1/account/profile';
+
+function requestAccountProfile(request: ServerFetch, credentials: AuthCredentials, path: string, signal?: AbortSignal, etag?: string): Promise<Response> {
+    return request(path, {
+        headers: {
+            'Authorization': `Bearer ${credentials.token}`,
+            'Content-Type': 'application/json',
+            ...(etag ? { 'If-None-Match': etag } : {}),
+        },
+        signal,
+    }, { includeAuth: false });
+}
+
+async function parseAccountProfileResponse(response: Response, signal?: AbortSignal): Promise<Profile> {
+    if (!response.ok) {
+        if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+            throw new HappyError(`Failed to fetch profile (${response.status})`, false);
+        }
+        throw new Error(`Failed to fetch profile: ${response.status}`);
+    }
+    const data = await response.json();
+    throwIfAborted(signal);
+    return profileParse(data);
+}
+
+/** Admission reads have their own lifetime and never publish a background profile snapshot. */
+export async function readAccountProfileForAdmission(credentials: AuthCredentials, request: ServerFetch, signal?: AbortSignal): Promise<Profile> {
+    const response = await requestAccountProfile(request, credentials, ACCOUNT_PROFILE_PATH, signal);
+    throwIfAborted(signal);
+    return parseAccountProfileResponse(response, signal);
+}
+
 export async function fetchAndApplyProfile(params: {
     credentials: AuthCredentials;
     applyProfile: (profile: Profile) => void;
@@ -462,7 +494,7 @@ export async function fetchAndApplyProfile(params: {
     if (params.includeDeploymentArrival) query.set('includeDeploymentArrival', '1');
     if (params.includeRepairCandidates) query.set('includeRepairCandidates', '1');
     const search = query.toString();
-    const path = search ? `/v1/account/profile?${search}` : '/v1/account/profile';
+    const path = search ? `${ACCOUNT_PROFILE_PATH}?${search}` : ACCOUNT_PROFILE_PATH;
     const scope = resolveAccountProfileHttpCacheScope({
         credentials,
         ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
@@ -481,33 +513,17 @@ export async function fetchAndApplyProfile(params: {
                 throwIfAborted(sharedSignal);
                 const departuresBefore = readHomeAccountDepartures(departuresServerId);
                 const cached = readConditionalHttpCache<Profile>(cacheKey);
-                const response = await request(path, {
-                    headers: {
-                        'Authorization': `Bearer ${credentials.token}`,
-                        'Content-Type': 'application/json',
-                        ...(cached ? { 'If-None-Match': cached.etag } : {}),
-                    },
-                    signal: sharedSignal,
-                }, { includeAuth: false });
+                const response = await requestAccountProfile(request, credentials, path, sharedSignal, cached?.etag);
                 throwIfAborted(sharedSignal);
 
                 if (response.status === 304 && cached) {
                     return isCurrent() ? cached.value : null;
                 }
 
-                if (!response.ok) {
-                    if (isCurrent() && (response.status === 401 || response.status === 403 || response.status === 404)) {
-                        deleteConditionalHttpCacheEntry(cacheKey);
-                    }
-                    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                        throw new HappyError(`Failed to fetch profile (${response.status})`, false);
-                    }
-                    throw new Error(`Failed to fetch profile: ${response.status}`);
+                if (isCurrent() && (response.status === 401 || response.status === 403 || response.status === 404)) {
+                    deleteConditionalHttpCacheEntry(cacheKey);
                 }
-
-                const data = await response.json();
-                throwIfAborted(sharedSignal);
-                const parsed = profileParse(data);
+                const parsed = await parseAccountProfileResponse(response, sharedSignal);
                 const etag = response.headers?.get?.('etag')?.trim();
                 const departed = readHomeAccountDepartures(departuresServerId) !== departuresBefore;
                 if (!isCurrent()) {

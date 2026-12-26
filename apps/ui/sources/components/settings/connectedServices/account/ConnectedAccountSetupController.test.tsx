@@ -1480,7 +1480,11 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each([false, true])('shows the single manual draft immediately and waits for its submit before beginning native authentication (configuration %s)', async configurationRequired => {
+    it.each([
+        { configurationRequired: false, pushDuringLabelRead: false },
+        { configurationRequired: true, pushDuringLabelRead: false },
+        { configurationRequired: false, pushDuringLabelRead: true },
+    ])('submits one native manual draft (configuration $configurationRequired, profile push $pushDuringLabelRead)', async ({ configurationRequired, pushDuringLabelRead }) => {
         const draftService = service;
         const manualMode = { ...authentication.modes[0]!,
             setup: { url: 'https://provider.example/keys', checklist: ['Create a key'],
@@ -1506,11 +1510,15 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const address = await createNativeAttemptAddressBoundary(captured, selection.selectedTarget!.machineId);
         const transactions: Parameters<typeof answerAttemptTransaction>[2] = new Map();
         const previousHttp = handleHttp;
-        const labels = installAccountLabelBoundary(QualifiedConnectedAccountProfileV4Schema.parse({
+        const connectedAccount = QualifiedConnectedAccountProfileV4Schema.parse({
             ref: { service: draftService, accountId: 'new-account' }, status: 'connected', authenticationModeId: 'manual',
             revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [],
-        }));
+        });
+        const labels = installAccountLabelBoundary(connectedAccount);
         const labelsHttp = handleHttp;
+        const { handleUpdateAccountSocketUpdate } = await import('@/sync/engine/account/syncAccount');
+        let nativeSignInCompleted = false;
+        let deliveredConnectedAccountPush = false;
         handleHttp = async (input, init) => {
             const url = new URL(String(input));
             // Native-only service inventory does not install an Account executable.
@@ -1523,6 +1531,19 @@ describe('ConnectedAccountSetupController real ownership', () => {
             const transaction = await answerAttemptTransaction(url, init, transactions);
             if (transaction) return transaction;
             const labelResponse = await labelsHttp(input, init);
+            if (pushDuringLabelRead && nativeSignInCompleted && !deliveredConnectedAccountPush && url.pathname === '/v1/account/profile') {
+                deliveredConnectedAccountPush = true;
+                await handleUpdateAccountSocketUpdate({
+                    accountUpdate: { connectedAccountsV4: [connectedAccount] },
+                    updateCreatedAt: Date.now(),
+                    currentProfile: storage.getState().profile,
+                    credentials: captured.credentials,
+                    encryption: null,
+                    applyProfile: profile => storage.getState().applyProfile(profile),
+                    applySettings: () => {},
+                    log: { log: () => {} },
+                });
+            }
             return !labelResponse || labelResponse.status === 404 ? previousHttp(input, init) : labelResponse;
         };
         const nativeAuthentication = handleAuthentication;
@@ -1541,6 +1562,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 await address.acknowledge({ attemptId: response.attemptId, kind: 'manual', phase: response.status,
                     createdAtMs: attemptCreatedAtMs, intent: 'connect', service: draftService, modeId: manualMode.id });
             } else if (response.status === 'connected' || response.status === 'cancelled') {
+                nativeSignInCompleted = response.status === 'connected';
                 await address.clear(response.attemptId);
             }
             return response;
@@ -1582,6 +1604,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 authentication: authenticationCommands.map(command => command.operation),
                 confirmations: platform.confirm.mock.calls.length,
             })).toHaveBeenCalledWith({ service: draftService, accountId: 'new-account' }));
+            expect(deliveredConnectedAccountPush).toBe(pushDuringLabelRead);
             expect(labels.readPresentation().entries).toContainEqual({ v: 1,
                 subject: { kind: 'account', account: { service: draftService, accountId: 'new-account' } }, label: 'Build server' });
             if (configurationRequired) expect(controlCommands).toContainEqual(expect.objectContaining({
