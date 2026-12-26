@@ -15,8 +15,6 @@ import { projectLoadedPluginContributes } from '../fullProjection';
 import { projectPluginUiDeclarationEntries } from '../ui/projection';
 import { admitPluginContributionGraph } from './admission';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/plugins/deepseek/src/provider/contribution';
-import { loadPluginAuthorSourceModule } from '@/plugins/runtime/loadPluginModule';
-import { resolvePluginAuthorWorkspaceLoadOptions } from '@/plugins/authoring/hostSdkResolution';
 import { loadCurrentBundledPluginLocatorResult } from '../builtIn/locators';
 import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -27,13 +25,22 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { DESIGN_ACTION_IDS } from '../../../../../../../packages/plugins/design/src/actions/designActionIds';
 import { projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 
-it.each(['database-workbench', 'telemetry'] as const)(
-  'admits published and every %s source contribution through the host loader and contextual registry normalizer',
-  async (packageName) => {
+it.each([
+  {
+    packageName: 'database-workbench',
+    loadSource: () => import('../../../../../../../packages/plugins/database-workbench/src/index.js'),
+  },
+  {
+    packageName: 'telemetry',
+    loadSource: () => import('../../../../../../../packages/plugins/telemetry/src/index.js'),
+  },
+])(
+  'projects the published and $packageName source contributions through the contextual registry normalizer',
+  async ({ packageName, loadSource }) => {
     const pluginRootPath = fileURLToPath(new URL(`../../../../../../../packages/plugins/${packageName}/`, import.meta.url));
     const entryPath = `${pluginRootPath}src/index.ts`;
-    const module = await loadPluginAuthorSourceModule(entryPath, await resolvePluginAuthorWorkspaceLoadOptions(pluginRootPath));
-    const manifest = normalizePluginManifestV2(module.manifest);
+    const { manifest: sourceManifest } = await loadSource();
+    const manifest = normalizePluginManifestV2(sourceManifest);
     const plugin: LoadedPlugin = {
       pluginId: manifest.id, pluginRootPath, manifestPath: `${pluginRootPath}src/manifest.ts`,
       daemonEntryPath: entryPath, devDaemonEntryPath: entryPath, manifest,
@@ -749,9 +756,11 @@ describe('target package contribution projection', () => {
     expect(buildPluginContributionRegistry({
       loadedPlugins: [bundledAgentWithConnectedAccounts('happier.agent.consumer', [{
         purpose: 'codex-model-request',
+        required: true,
         service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
       }, {
         purpose: 'claude-model-request',
+        required: true,
         service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
       }])],
     }).agents).toEqual([]);
@@ -960,11 +969,11 @@ describe('target package contribution projection', () => {
       loadedPlugins: [consumer],
       referencePlugins: [wrongFamilyProducer],
     }).admittedGraph.diagnosticsByPluginId[consumer.pluginId]).toMatchObject([{
-      code: 'plugin_contribution_skipped', details: { reason: 'plugin_manifest_wrong_family_reference' },
+      code: 'plugin_optional_reference_unavailable', details: { reason: 'plugin_manifest_wrong_family_reference' },
     }]);
   });
 
-  it('keeps legacy request-auth purpose targets closed to external and unknown references', () => {
+  it('retains Agents without unresolved legacy request-auth targets', () => {
     expect(buildPluginContributionRegistry({
       loadedPlugins: [loaded('com.acme.external', {
         agents: bundledAgentWithConnectedAccounts('happier.agent.consumer', [{
@@ -972,14 +981,14 @@ describe('target package contribution projection', () => {
           service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
         }]).manifest.contributes.agents,
       })],
-    }).agents).toEqual([]);
+    }).agents).toMatchObject([{ definition: { id: 'consumer', connectedAccounts: [] } }]);
 
     expect(buildPluginContributionRegistry({
       loadedPlugins: [bundledAgentWithConnectedAccounts('happier.agent.consumer', [{
         purpose: 'unknown-model-request',
         service: { pluginId: 'happier.agent.other', localId: 'missing' },
       }])],
-    }).agents).toEqual([]);
+    }).agents).toMatchObject([{ definition: { id: 'consumer', connectedAccounts: [] } }]);
   });
 
   it('preserves a valid foreign structured Action reference', () => {
