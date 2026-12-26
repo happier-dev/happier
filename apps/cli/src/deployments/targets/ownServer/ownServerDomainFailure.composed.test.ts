@@ -7,6 +7,7 @@ import { projectApprovalExecutionFailureV2 } from '@happier-dev/protocol/approva
 import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -67,6 +68,7 @@ it.each(['service', 'missing_artifact', 'root_verify'] as const)('preserves nati
         const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, board: { enabled: true } } }, capabilities: { serverIdentity: { serverIdentityId: serverId } } });
         vi.stubGlobal('fetch', async () => Response.json(features));
         const machine = { id: machineId, kind: 'persistent', active: true, installationId: installation.installationId,
+            managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
             revokedAt: null, replacedByMachineId: null,
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
         const link = environment.targetLinks[0].targetLink;
@@ -100,6 +102,17 @@ it.each(['service', 'missing_artifact', 'root_verify'] as const)('preserves nati
         // Home HTTP is the only substituted boundary. Artifact decoding, identity,
         // installed registry, native acquisition and operation settlement stay real.
         const httpPaths: string[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+            const path = new URL(String(url)).pathname;
+            httpPaths.push(path);
+            expect(path).toBe('/v1/machines/read-batch');
+            const { machineIds } = MachineReadBatchRequestV1Schema.parse(body);
+            return { status: 200, data: MachineReadBatchResponseV1Schema.parse({
+                results: machineIds.map(id => id === machineId
+                    ? { machineId: id, status: 'found', machine }
+                    : { machineId: id, status: 'not_found' }),
+            }) };
+        });
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
             httpPaths.push(path);
