@@ -315,9 +315,11 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
   const permission = asRecord(obj?.permission);
   const questions = isStructuredAgentQuestion({ ...params, requestKind: params.kind })
     ? extractQuestionSummaries(params.toolInput) : [];
-  const shellCommand = extractShellCommand(params.toolInput);
-  const filePath = extractFilePathLike(params.toolInput);
   const mutation = resolveToolMutationClassification(params.toolName);
+  // A file tool's own `command` says how it edits ("strReplace"); it runs nothing.
+  const shellCommand = mutation === null || mutation === 'opaque_executor' || mutation === 'container'
+    ? extractShellCommand(params.toolInput) : null;
+  const filePath = extractFilePathLike(params.toolInput);
   const permissionAction = mutation === 'opaque_executor' || isShellToolNameAlias(params.toolName.trim()) || shellCommand ? 'run_command'
     : mutation === 'patch' || mutation === 'single_path' || mutation === 'path_pair' ? 'change_files'
       : filePath ? 'access_file' : 'use_tool';

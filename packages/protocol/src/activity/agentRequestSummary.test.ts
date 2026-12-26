@@ -188,6 +188,13 @@ describe('formatPermissionRequestSummary', () => {
     expect(summarizeToolInputForNotification('Write', titled)).toBe('The Agent says: Write notes.txt');
   });
 
+  it('names the file of an edit whose own `command` only says how it edits', () => {
+    const toolInput = { command: 'strReplace', path: '/work/notes.txt', oldStr: 'one', newStr: 'two' };
+    expect(formatPermissionRequestSummary({ toolName: 'edit', toolInput })).toBe('Edit: /work/notes.txt');
+    expect(buildAgentRequestSemanticSummary({ kind: 'permission', toolName: 'edit', toolInput }))
+      .toMatchObject({ shellCommand: null, permissionAction: 'change_files' });
+  });
+
   it('names the command, not the title beside it', () => {
     expect(
       formatPermissionRequestSummary({

@@ -191,6 +191,7 @@ export function createAcpClientHandlers(params: Readonly<{
       let input: Record<string, unknown> = planReview ?? extractPermissionInputWithFallback(
         extendedParams as PermissionRequestLike,
         knownCall?.rawInput,
+        knownCall?.toolName,
       );
       let toolName = 'ExitPlanMode';
 

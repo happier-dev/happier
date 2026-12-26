@@ -234,26 +234,11 @@ export function normalizeEditInput(rawInput: unknown): UnknownRecord {
     const normalizedPath = filePath ?? fromItem ?? fromLocations;
     if (normalizedPath) out.file_path = normalizedPath;
 
-    const oldText =
-        (typeof record.old_string === 'string' && record.old_string.trim().length > 0)
-            ? record.old_string.trim()
-            : (typeof record.oldText === 'string' && record.oldText.trim().length > 0)
-                ? record.oldText.trim()
-                : (typeof record.oldString === 'string' && record.oldString.trim().length > 0)
-                    ? record.oldString.trim()
-                    : (typeof record.Target === 'string' && record.Target.trim().length > 0)
-                        ? record.Target.trim()
-                        : coerceItemText(firstItem, 'old');
-    const newText =
-        (typeof record.new_string === 'string' && record.new_string.trim().length > 0)
-            ? record.new_string.trim()
-            : (typeof record.newText === 'string' && record.newText.trim().length > 0)
-                ? record.newText.trim()
-                : (typeof record.newString === 'string' && record.newString.trim().length > 0)
-                    ? record.newString.trim()
-                    : (typeof record.Replacement === 'string' && record.Replacement.trim().length > 0)
-                        ? record.Replacement.trim()
-                        : coerceItemText(firstItem, 'new');
+    // Each Agent's names for the two texts: agy Target and Replacement, Kiro oldStr and newStr. Kept to the space.
+    const oldText = firstNonEmptyString(record.old_string, record.oldText, record.oldString, record.oldStr, record.Target)
+        ?? coerceItemText(firstItem, 'old');
+    const newText = firstNonEmptyString(record.new_string, record.newText, record.newString, record.newStr, record.Replacement)
+        ?? coerceItemText(firstItem, 'new');
 
     if (oldText) out.old_string = oldText;
     if (newText) out.new_string = newText;

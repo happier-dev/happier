@@ -200,8 +200,11 @@ function extractFileDisplay(toolCall: PermissionToolCallLike | null | undefined)
 export function extractPermissionInputWithFallback(
   params: PermissionRequestLike,
   fallbackInput?: unknown,
+  /** The tool the same call named earlier; a question may repeat only its id. */
+  knownToolName?: string,
 ): Record<string, unknown> {
-  const toolNameHint = extractPermissionToolNameHint(params);
+  const { kind, toolName } = params.toolCall ?? {};
+  const toolNameHint = (!kind && !toolName && knownToolName) || extractPermissionToolNameHint(params);
   const execute = isExecuteLikeToolCall(params.toolCall, toolNameHint);
   const executeDisplay = execute ? extractExecuteDisplay(params.toolCall?.content) : null;
   const input = extractPermissionInput(params, fallbackInput);

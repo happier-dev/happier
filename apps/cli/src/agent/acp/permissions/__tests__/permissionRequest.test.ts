@@ -70,6 +70,13 @@ describe('extractPermissionInputWithFallback', () => {
       expect(extractPermissionInputWithFallback({ toolCall: { kind: 'execute', title: 'Clean up' } }, earlier)).toEqual({ command });
     });
 
+  // Kiro 3.14.0 names the tool in the call itself; its later question carries the id and a title only.
+  it('shows the file and both texts of an edit whose question repeats neither its tool nor its input', () => {
+    const edit = { command: 'strReplace', path: '/work/notes.txt', oldStr: '  line one', newStr: '  line two' };
+    expect(extractPermissionInputWithFallback({ toolCall: { title: 'Editing notes.txt' } }, edit, 'edit'))
+      .toEqual({ ...edit, file_path: '/work/notes.txt', old_string: '  line one', new_string: '  line two' });
+  });
+
   it('names one operation for an argument list, whichever field carries it', () => {
     const argv = ['rm', 'my build'];
     expect(extractPermissionInputWithFallback({ toolCall: { kind: 'execute', rawInput: { argv } } })).toEqual({ argv, command: "rm 'my build'" });
