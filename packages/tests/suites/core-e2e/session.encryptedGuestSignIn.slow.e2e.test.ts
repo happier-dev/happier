@@ -1358,3 +1358,64 @@ it.each(['Preset', 'unchanged Preset with a Saved Secret', 'several reviewers', 
     console.info(`review.start after grant removal: ${JSON.stringify(refused)}`);
   }
 }, 480_000);
+
+
+it.each(['e2ee', 'plain'] as const)('starts a detached Review with the guest’s Saved Secret Preset (%s)', async mode => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-detached-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+
+  const shared = await shareComputer('review-json', workspaceDir, { mode });
+  const { owner, guest, machine } = shared;
+  expect(accountIdOf(guest)).not.toBe(accountIdOf(owner));
+  const secretName = 'SHOP_TOKEN';
+  const savePreset = (person: Person, name: string, value: string, compatibilityByTargetKey: Record<string, boolean>) =>
+    person.withPersonActionClient(async execute => {
+      const { act } = guestCalls(execute, shared);
+      const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name,
+        preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget), createdAt: Date.now(), updatedAt: Date.now(),
+        compatibilityByTargetKey, envVarRequirements: [{ name: secretName, kind: 'secret', required: true }],
+      });
+      const created = await act('launch_profiles.create', { profile, expectedRevision: 'absent' });
+      if (!created || typeof created !== 'object' || !('revision' in created) || typeof created.revision !== 'number') {
+        throw new Error('Preset creation omitted its revision');
+      }
+      const resourceId = randomUUID();
+      await act('secrets.shared.create', await prepareSavedSecretResourceCreateForOperation({
+        credentials: person.credentials, accountId: accountIdOf(person), accountMode: mode,
+        resourceId, displayName: name, kind: 'token', value, serverHttpBaseUrl: shared.fixture.server.baseUrl,
+      }));
+      expect(await act('launch_profiles.save', { id: profile.id, expectedRevision: created.revision, profile,
+        secretBindings: { [secretName]: formatSharedSavedSecretRefV1(resourceId) } })).toMatchObject({ status: 'updated' });
+      return { kind: 'preset', presetId: profile.id, presetName: profile.name } as const;
+    });
+  const ownerSecret = randomUUID();
+  const guestSecret = randomUUID();
+  const ownerPreset = await savePreset(owner, 'Owner’s reviewer', ownerSecret, {});
+  // The App's fresh Preset already lists other Agents when the person chooses the reviewer.
+  const guestPreset = await savePreset(guest, 'Guest’s reviewer', guestSecret, Object.fromEntries(
+    ['codex', 'gemini'].map(backendId => [buildBackendTargetKeyV2({ kind: 'backend', backendId, sourceKind: 'built_in' }), true]),
+  ));
+  const placement = { executionTarget: machine.target, directory: { kind: 'path', path: workspaceDir } } as const;
+  const start = (person: Person, instructions: string, preset?: Awaited<ReturnType<typeof savePreset>>) =>
+    person.withPersonActionClient(async execute => {
+      const result = await execute('review.start', {
+        target: { kind: 'detached' }, cwd: workspaceDir, instructions, changeType: 'uncommitted', reviewCommentAuthorIntent: 'open',
+        reviewers: [preset ? { kind: 'agent', choice: preset, placement } : { kind: 'model', launch: { ...placement, agentTarget } }],
+      }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
+      if (!result.ok) throw new Error(`Start review refused (${instructions}): ${result.errorCode} ${JSON.stringify(result.details)}`);
+      const started = readReviewWorkflowStartActionResultV1(result);
+      if (!started?.reviewRound) throw new Error(`Start review omitted the detached Workflow (${instructions})`);
+      const { act } = guestCalls(execute, shared);
+      const record = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: started.workflow.runId }));
+      expect(record.run).toMatchObject({ id: started.workflow.runId, ownerAccountId: accountIdOf(person) });
+    }, { confirmation: 'direct' });
+
+  await expect.soft(start(guest, 'Review with the guest Preset.', guestPreset), 'guest Preset').resolves.toBeUndefined();
+  await start(guest, 'Review without a Preset.');
+  await start(owner, 'Review with the owner Preset.', ownerPreset);
+  expect(await filesContaining(machine.homeDir, [ownerSecret, guestSecret])).toEqual([]);
+}, 480_000);

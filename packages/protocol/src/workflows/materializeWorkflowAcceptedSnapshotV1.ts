@@ -954,7 +954,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       connectedServiceOverrides: selection,
       useSetupConnectedServices: selection.connectedServices !== null && preset?.connectedAccounts !== undefined,
       suppressInheritedAutomations: options?.suppressInheritedAutomations,
-      requireExactParticipantCompatibility: options?.completeParticipant,
     });
     if (!start.ok) return { ok: false, error: { ...start.refusal, blockId } };
     const workspaceLimit = start.workspaceWrites && options?.agentStep ? { workspaceWrites: start.workspaceWrites } : {};

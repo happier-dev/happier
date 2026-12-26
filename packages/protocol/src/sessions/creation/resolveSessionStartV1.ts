@@ -53,7 +53,6 @@ type SessionStartPresetV1 = SessionStartRowV1 & ProfileCompatibilitySummary & Re
   id: string;
   legacyPermissionMode?: AgentPermissionIntentV1;
   retainedAttachmentsPending?: true;
-  currentPreset?: true;
   startsAs?: z.infer<typeof SessionPresetStartsAsV1Schema>;
 }>;
 
@@ -61,7 +60,7 @@ type SessionStartPresetV1 = SessionStartRowV1 & ProfileCompatibilitySummary & Re
 export function projectSessionStartPresetV1(profile: AiLaunchProfile): SessionStartPresetV1 {
   const retainedAttachmentsPending = profile.promptStack?.length || profile.skillSeeds?.length
     ? true as const : undefined;
-  if (isLaunchProfileV2(profile)) return { ...profile, currentPreset: true, retainedAttachmentsPending };
+  if (isLaunchProfileV2(profile)) return { ...profile, retainedAttachmentsPending };
   const target = getProfileDefaultBackendTarget(profile);
   return {
     id: profile.id,
@@ -180,7 +179,6 @@ export type ResolveSessionStartV1Input = Readonly<{
   /** Placement hosts can declare a target before its receiving catalog opens. */
   deferredRouting?: boolean;
   useSetupConnectedServices?: boolean;
-  requireExactParticipantCompatibility?: boolean;
   connectedServiceOverrides?: SessionStartConnectedServiceOverridesV1;
 }>;
 
@@ -250,10 +248,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const target = managed.agentTarget.value
       ? input.deferredRouting ? facts.selectedTarget : selectedRouting
       : installed ? installedDefault && routingFor(buildBackendTargetKeyV2(installedDefault)) : facts.accountTarget ?? account.target;
-    if (!target || (preset && !isProfileCompatibleWithBackendTarget(preset, target.target))
-      || (input.requireExactParticipantCompatibility && preset?.currentPreset
-        && Object.keys(preset.compatibilityByTargetKey ?? {}).length > 0
-        && preset.compatibilityByTargetKey?.[target.key] !== true)) {
+    if (!target || (preset && !isProfileCompatibleWithBackendTarget(preset, target.target))) {
       return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason: 'selection_unavailable' as const } };
     }
     const key = target.key;

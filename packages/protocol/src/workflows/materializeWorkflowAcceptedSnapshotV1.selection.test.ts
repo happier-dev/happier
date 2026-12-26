@@ -160,6 +160,47 @@ describe('accepted Workflow selection bindings', () => {
     })).toMatchObject({ ok: true, snapshot: { materializedLeaves: admitted.snapshot.materializedLeaves } });
   });
 
+  it('starts a detached reviewer with the Agent chosen in a Preset whose compatibility lists other Agents', async () => {
+    const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } };
+    const key = buildBackendTargetKeyV2(target);
+    const compatibilityByTargetKey = Object.fromEntries(['claude', 'codex', 'gemini'].map(backendId => [
+      buildBackendTargetKeyV2({ kind: 'backend', backendId, sourceKind: 'built_in' }), true,
+    ]));
+    const preset = LaunchProfileV2Schema.parse({ ...emptyProfile('guest-reviewer'),
+      preferredAgentTargetKey: key, compatibilityByTargetKey,
+    });
+    const input = ReviewStartInputSchema.parse({ target: { kind: 'detached' }, cwd: '/project',
+      scope: 'repository', instructions: 'Check the changes.', reviewers: [{
+        kind: 'agent', choice: { kind: 'preset', presetId: preset.id, presetName: preset.name },
+        placement: { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/project' } },
+      }],
+    });
+    const authored = buildReviewStepsWorkflowV1(input, { reviewId: 'review', roundOrdinal: 1 });
+    const request = {
+      definition: authored.definition, context: { ...context, inputs: authored.inputs },
+      effects: {
+        resolveTargetAvailability: available,
+        readLaunchProfile: async (id: string) => id === preset.id ? preset : null,
+        readActionContract: async (id: string) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      },
+    };
+    const accepted = await materialize(request);
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const leaf = accepted.snapshot.materializedLeaves.find(candidate => candidate.blockId === 'step-1-reviewer-1');
+    expect(leaf).toMatchObject({ participantBindings: { selections: [{
+      participant: { kind: 'model', launch: { agentTarget: target, profileId: preset.id } },
+    }] } });
+    expect(await materialize({ ...request, effects: { ...request.effects, readLaunchProfile: async () => ({
+      ...preset, compatibilityByTargetKey: { ...preset.compatibilityByTargetKey, [key]: false },
+    }) } })).toMatchObject({ ok: false, error: {
+      code: 'target_unavailable', reason: 'selection_unavailable', blockId: 'step-1-reviewer-1',
+    } });
+    expect(await materialize({ ...request, effects: { ...request.effects, readLaunchProfile: async () => null } }))
+      .toMatchObject({ ok: false, error: {
+        code: 'target_unavailable', reason: 'profile_unavailable', blockId: 'step-1-reviewer-1',
+      } });
+  });
+
   it('freezes a Session Preset Role and merged capabilities before a Workflow starts the leaf', async () => {
     const roleId = 'docs-reviewer';
     const role = RoleArtifactV1Schema.parse({ name: 'Docs reviewer', instructions: roleInstructionsFromTextV1('Review the docs'),
