@@ -206,6 +206,7 @@ describe('Add check while every computer is off', () => {
     try {
       await view.call('monitoring.empty.addCheck', 'onPress');
       await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+      await view.call('home-check.then', 'onSelect', 'sendPrompt');
       expect(view.node('home-check.add', 'onPress')?.props.disabled).toBe(true);
       await view.call('home-check.runs-on', 'onChange', cloudComputer);
       await view.chooseAgent();
@@ -233,13 +234,12 @@ describe('Add check while every computer is off', () => {
     }
   });
 
-  it('takes over the address typed for a computer, without typing it again', async () => {
+  it('takes over the address typed for a computer and needs nothing else to tell the phone', async () => {
     const { showHomeCheckSheet } = await import('./HomeCheckSheet');
     const view = await openMonitoring();
     try {
       await act(async () => { showHomeCheckSheet({ lifetime: captureActiveServerAccountScopeLifetime()!,
         initialDraft: { kind: 'http', endpoint: ENDPOINT } }); });
-      await view.call('home-check.then', 'onSelect', 'notifyMe');
       expect(view.node('health-setup-endpoint', 'onChange')?.props.value).toBe(ENDPOINT);
       await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
       await view.call('home-check.add', 'onPress');
@@ -256,6 +256,7 @@ describe('Add check while every computer is off', () => {
     try {
       await view.call('monitoring.empty.addCheck', 'onPress');
       await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+      await view.call('home-check.then', 'onSelect', 'sendPrompt');
       const chips = () => view.screen.findAllByType(SessionPlacementChips)[0];
       await vi.waitFor(() => expect(chips()?.props.onSelectManagedPreset).toBeDefined());
       const cloud = createPlainManagedMachinePresetFixture({ id: 'cloud-small', homeId: HOME_ID, revision: 1, name: 'Cloud',
@@ -281,6 +282,7 @@ describe('Add check while every computer is off', () => {
     try {
       await view.call('monitoring.empty.addCheck', 'onPress');
       await view.call('health-setup-kind', 'onChange', 'heartbeat');
+      await view.call('home-check.then', 'onSelect', 'sendPrompt');
       expect(view.node('health-setup-endpoint', 'onChange')).toBeUndefined();
       await view.call('health-setup-more', 'onExpandedChange', true);
       await view.call('health-setup-name', 'onChange', 'Nightly backup');
@@ -304,6 +306,7 @@ describe('Add check while every computer is off', () => {
     try {
       await view.call('monitoring.empty.addCheck', 'onPress');
       await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+      await view.call('home-check.then', 'onSelect', 'sendPrompt');
       await view.call('home-check.runs-on', 'onChange', cloudComputer);
       await view.chooseAgent();
       await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
@@ -329,6 +332,7 @@ describe('Add check while every computer is off', () => {
     try {
       await view.call('monitoring.empty.addCheck', 'onPress');
       await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+      await view.call('home-check.then', 'onSelect', 'sendPrompt');
       await view.call('home-check.runs-on', 'onChange', cloudComputer);
       await view.chooseAgent();
       await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
@@ -485,6 +489,7 @@ describe('Add check while every computer is off', () => {
     try {
       await view.call('monitoring.empty.addCheck', 'onPress');
       await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+      await view.call('home-check.then', 'onSelect', 'sendPrompt');
       expect(view.screen.getTextContent()).toContain(t('projects.deployments.monitoring.homeCheck.addressHintEncrypted'));
       await view.call('home-check.runs-on', 'onChange', { machineId: laptop.id, directory: '/repo' });
       await view.chooseAgent();
@@ -510,6 +515,7 @@ describe('The page of a check the Home runs', () => {
     const view = await openMonitoring();
     await view.call('monitoring.empty.addCheck', 'onPress');
     await view.call(field[0], 'onChange', field[1]);
+    await view.call('home-check.then', 'onSelect', 'sendPrompt');
     await view.call('home-check.runs-on', 'onChange', cloudComputer);
     await view.chooseAgent();
     await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));

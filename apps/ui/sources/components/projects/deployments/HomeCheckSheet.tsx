@@ -39,11 +39,16 @@ import { describeHomeCheckRoom } from './homeCheckRoom';
 
 const h = 'projects.deployments.monitoring.homeCheck' as const;
 const TEST_ID = 'home-check';
-const WHEN_FAILS = ['sendPrompt', 'notifyMe'] as const;
+const WHEN_FAILS = ['notifyMe', 'sendPrompt'] as const;
 type WhenFails = (typeof WHEN_FAILS)[number];
 export type FieldCheck = Parameters<React.ComponentProps<typeof HomeHealthCheckFields>['onChange']>[0];
 type Check = HealthCheckMonitorPlacementInputV1['check'];
 const PHONE = Object.freeze([{ channelId: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID }]);
+/** Telling the phone comes first: it needs nothing chosen and starts nothing. */
+function defaultWhenFails(kind: WhenFails): TriggerThenValue {
+  const then = createDefaultThen(kind);
+  return then.kind === 'notifyMe' ? { ...then, channels: PHONE } : then;
+}
 const NO_WORKFLOWS = Object.freeze([]);
 const NO_INPUT_TEXT = Object.freeze({});
 const NOTHING = () => {};
@@ -129,7 +134,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
   const offer = useActiveHomeAlwaysOnOffer(lifetime.scope.serverId);
   const plain = useAccountEncryptionMode() === 'plain';
   const [fields, setFields] = React.useState<FieldCheck>(null);
-  const [then, setThen] = React.useState<TriggerThenValue>(() => createDefaultThen('sendPrompt'));
+  const [then, setThen] = React.useState<TriggerThenValue>(() => defaultWhenFails('notifyMe'));
   const [ownWords, setOwnWords] = React.useState(false);
   const [project, setProject] = React.useState<WorkflowRunsOnTargetV1 | null>(null);
   const [status, setStatus] = React.useState<string | null>(null);
@@ -241,8 +246,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
             if (kind === onFailure.kind || !WHEN_FAILS.some(entry => entry === kind)) return;
             setOwnWords(false);
             setStatus(null);
-            const next = createDefaultThen(kind as WhenFails);
-            setThen(next.kind === 'notifyMe' ? { ...next, channels: PHONE } : next);
+            setThen(defaultWhenFails(kind as WhenFails));
           }} />
         {onFailure.kind === 'notifyMe' ? <SendToSelect testID={`${TEST_ID}.send-to`} selected={onFailure.channels}
           options={[{ value: PHONE[0]!.channelId, label: t(`${h}.phoneAndDevices`) },
