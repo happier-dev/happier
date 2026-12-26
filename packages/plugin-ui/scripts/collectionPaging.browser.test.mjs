@@ -87,16 +87,21 @@ test('paging a grouped List starts after the loaded rows and holds the reading a
       scroller.scrollTop = scroller.scrollHeight;
       return false;
     });
-    const lastRowVisible = await list.evaluate(scroller => {
-      const bounds = scroller.getBoundingClientRect();
-      const lastRow = scroller.querySelector('[data-testid="file-99"]');
-      return Boolean(lastRow && lastRow.getBoundingClientRect().bottom <= bounds.bottom);
-    });
-    assert.equal(lastRowVisible, true, 'paging must appear after the last loaded row, even while the diff is open');
+    const more = page.getByRole('button', { name: 'Show more files' });
+    const pager = await more.elementHandle();
+    await page.waitForFunction(button => {
+      // The scroll to the virtual tail can publish its window a frame after the pager appears.
+      const scroller = button.closest('ul[aria-label="Files"]');
+      const lastRow = scroller?.querySelector('[data-testid="file-99"]');
+      if (!lastRow) return false;
+      const viewport = scroller.getBoundingClientRect();
+      const row = lastRow.getBoundingClientRect();
+      const paging = button.getBoundingClientRect();
+      return row.bottom > viewport.top && row.bottom <= paging.top && paging.bottom <= viewport.bottom;
+    }, pager);
     const before = await list.evaluate(readReadingAnchor);
     assert.match(before?.path ?? '', /^file-\d+$/);
 
-    const more = page.getByRole('button', { name: 'Show more files' });
     const hit = await more.boundingBox();
     await page.mouse.click(hit.x + hit.width / 2, hit.y + hit.height / 2);
     await page.waitForFunction(() => Boolean(window.deliverNextPage));
@@ -315,7 +320,15 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
     await page.evaluate(() => { window.sortNewRows = true; window.deliverNextPage(); });
     await page.getByRole('button', { name: /row-101\.txt/ }).waitFor({ state: 'attached' });
     assert.deepEqual(await readSettledAnchor(page), before);
-    assert.equal(await page.getByRole('button', { name: /long-diff\.txt/ }).getAttribute('aria-expanded'), 'true');
+
+    // Return to the diff through the same scroller without toggling its disclosure.
+    await page.getByTestId('page-scroll').evaluate(scroller => { scroller.scrollTop = 0; });
+    const disclosure = page.getByRole('button', { name: /long-diff\.txt/ });
+    await disclosure.waitFor();
+    assert.equal(await disclosure.getAttribute('aria-expanded'), 'true');
+    const diff = page.getByTestId('expanded-diff');
+    await diff.waitFor();
+    assert.equal(await diff.evaluate(node => node.getBoundingClientRect().height), 200);
   });
 
   await t.test('tab return keeps the last physical offset before a pending scroll notification', async t => {
