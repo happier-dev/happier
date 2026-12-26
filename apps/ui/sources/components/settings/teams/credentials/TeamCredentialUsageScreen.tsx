@@ -581,7 +581,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 >
                     <Item
                         testID="team-credential-usage-recipient-limit"
-                        title={limitMetricLabel(recipientLimit.metric)}
+                        title={recipientLimit.metric === undefined ? undefined : limitMetricLabel(recipientLimit.metric)}
                         detail={recipientLimit.remaining}
                         showChevron={false}
                     />
