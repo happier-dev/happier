@@ -2187,6 +2187,11 @@ function parseCredentialsRaw(raw: string | null): AuthCredentials | null {
     }
 }
 
+/** When this device last recorded encryption as turned off, or 0. */
+export function readEncryptionOffAtMs(credentials: AuthCredentials | null): number {
+    return credentials && holdsAccountE2eeMaterial(credentials) ? credentials.encryptionOffAtMs ?? 0 : 0;
+}
+
 export function areCredentialsEqual(left: AuthCredentials | null, right: AuthCredentials): boolean {
     if (!left || left.token !== right.token) return false;
     if (left.refreshCredential !== right.refreshCredential) return false;
@@ -3352,8 +3357,7 @@ async function writeHomeCredentialsForServerScope(
     if (!admittedCredentials) return { stored: false, serverId: identity.serverId, rollback: null };
     // A new sign-in brings active keys only while the Account is encrypted, so an earlier statement that encryption was
     // turned off can't be meant for it. No save lowers the time: a credential held in memory can predate the saved one.
-    const readOffAtMs = (held: AuthCredentials | null) => held && holdsAccountE2eeMaterial(held) ? held.encryptionOffAtMs ?? 0 : 0;
-    const encryptionOffAtMs = Math.max(readOffAtMs(admittedCredentials), readOffAtMs(currentCredentials),
+    const encryptionOffAtMs = Math.max(readEncryptionOffAtMs(admittedCredentials), readEncryptionOffAtMs(currentCredentials),
         isNewSignIn && readAccountE2eeCustody(credentials) === 'active' ? Date.now() : 0);
     const effectiveCredentials = encryptionOffAtMs > 0 && holdsAccountE2eeMaterial(admittedCredentials)
         ? { ...admittedCredentials, encryptionOffAtMs } : admittedCredentials;

@@ -1,6 +1,8 @@
 import type { AuthCredentials, HomeCredentialWriteRollback } from '@/auth/storage/tokenStorage';
 import {
+    areCredentialsEqual,
     getHomeCredentialsUnderMutationAuthority,
+    readEncryptionOffAtMs,
     removeHomeCredentialsUnderMutationAuthority,
     setHomeCredentialsWithRollbackUnderMutationAuthority,
 } from '@/auth/storage/tokenStorage';
@@ -202,7 +204,9 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
         toCanonicalServerUrl,
         { serverId: identity },
     );
-    if (JSON.stringify(destinationCredentials) !== JSON.stringify(credentialWrite.credentials)) {
+    // Compared by meaning: a saved record comes back with its fields in the order of its schema.
+    if (!areCredentialsEqual(destinationCredentials, credentialWrite.credentials)
+        || readEncryptionOffAtMs(destinationCredentials) !== readEncryptionOffAtMs(credentialWrite.credentials)) {
         throw new HomeProfileCanonicalUrlMigrationPartialCommitError(
             'destination_credential_verification',
             identity,
