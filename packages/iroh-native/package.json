@@ -70,7 +70,7 @@
     "test:rust:local": "cargo test --locked --manifest-path rust/Cargo.toml --workspace --all-targets && cargo test --locked --manifest-path rust/Cargo.toml -p happier-iroh-core --all-targets --features test-relay-fixture && node scripts/verify-browser-iroh-wasm.mjs",
     "verify:native:bun": "bun scripts/verify-node-addon-load.mjs",
     "test": "../../apps/stack/bin/hstack-exec --script=test:local",
-    "test:local": "node ../../node_modules/vitest/vitest.mjs run --config ../../vitest.config.ts src && node --test scripts/ensure-rust-toolchain.test.mjs scripts/generate-native-release-evidence.test.mjs scripts/native-release-evidence-platform-packaging.contract.test.mjs scripts/run-home-iroh-docker.test.mjs scripts/run-home-iroh-real-integration.test.mjs scripts/verify-browser-iroh-wasm.test.mjs",
+    "test:local": "node ../../node_modules/vitest/vitest.mjs run --config ../../vitest.config.ts src && node --test \"scripts/*.test.mjs\"",
     "typecheck": "../../apps/stack/bin/hstack-exec --script=typecheck:local",
     "typecheck:local": "node ../../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json --noEmit"
   },

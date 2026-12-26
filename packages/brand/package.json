@@ -79,7 +79,7 @@
   ],
   "scripts": {
     "test": "../../apps/stack/bin/hstack-exec --script=test:local",
-    "test:local": "node --test planet.test.mjs atmosphere.test.mjs planet-moments.test.mjs planet-placement.test.mjs glyph-scene.test.mjs glyph-raster.test.mjs dot-icons.test.mjs scripts/parityAssertions.test.mjs",
+    "test:local": "node --test \"*.test.mjs\" \"scripts/*.test.mjs\"",
     "build": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
     "prepack": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
     "typecheck": "../../apps/stack/bin/hstack-exec --script=typecheck:local",

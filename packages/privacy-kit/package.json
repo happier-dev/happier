@@ -9,7 +9,7 @@
   "scripts": {
     "tsc": "node ../../scripts/workspaces/runTypeScriptCli.mjs",
     "test": "../../apps/stack/bin/hstack-exec --script=test:local",
-    "test:local": "vitest run",
+    "test:local": "vitest run && node --test \"scripts/*.test.mjs\"",
     "test:runtime:bun": "bun run scripts/tokenRuntimeCompatibility.ts",
     "test:watch": "vitest",
     "build": "node scripts/build.mjs",
