@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -33,7 +33,9 @@ async function renderSettingsView(element: React.ReactElement) {
     account = await createSecretSettingsTestHarness({
         settings: settingsParse(sessionSettingsEntryState.settingsState), features, sharedEnabled: false,
     });
-    return renderBaseSettingsView(element);
+    const screen = await renderBaseSettingsView(element);
+    await flushHookEffects();
+    return screen;
 }
 
 afterEach(async () => {
