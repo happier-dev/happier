@@ -150,7 +150,7 @@ import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { PublicProfileOwnerReadV1Schema, PublicProfilePreparedRequestV1Schema, DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 } from '@happier-dev/protocol/account/publicProfilePublication';
@@ -1165,10 +1165,11 @@ it('prepares a public-profile preview through the signed Session Account binding
     expect(request.headers.authorization).toBeUndefined();
     return owner;
   });
-  f.app.post('/v2/usage/query', { preHandler: f.app.authenticate }, async request => {
+  f.app.post('/v2/usage/query-batch', { preHandler: f.app.authenticate }, async request => {
     expect(request.userId).toBe(storage.account.id);
     expect(request.headers.authorization).toBeUndefined();
-    return publicProfileAccountingFixture(request.body);
+    const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+    return { v: 1, results: queries.map(query => ({ query, value: publicProfileAccountingFixture(query) })) };
   });
   try {
     const outcome = await f.execute(f.operation('account.public_profile.preview', projectNativeJsonValueForTransport({
@@ -1181,10 +1182,10 @@ it('prepares a public-profile preview through the signed Session Account binding
     expect(outcome, JSON.stringify({ outcome, observations: f.observations })).toMatchObject({ ok: true,
       result: { kind: 'ready', view: { snapshot: { facts: { tokens: 12 } } } } });
     expect(JSON.stringify(outcome)).not.toMatch(/fixture-private-|98765|87654/);
-    for (const path of ['/v1/account/public-profile', '/v2/usage/query']) {
+    for (const path of ['/v1/account/public-profile', '/v2/usage/query-batch']) {
       expect(f.observations).toContainEqual(expect.objectContaining({ path, status: 200, signed: true, bearer: false }));
     }
-    expect(f.observations.filter(row => row.path === '/v1/account/public-profile' || row.path === '/v2/usage/query')
+    expect(f.observations.filter(row => row.path === '/v1/account/public-profile' || row.path === '/v2/usage/query-batch')
       .every(row => row.status === 200 && row.signed && !row.bearer)).toBe(true);
   } finally { await f.close(); }
 });
@@ -1207,8 +1208,9 @@ it.each([false, true])('retains signed Account authority for atomic public-profi
   if (owner.kind !== 'ready') throw new Error('Expected published owner fixture');
   const effects: unknown[] = [];
   f.app.get('/v1/account/public-profile', { preHandler: f.app.authenticate }, async () => owner);
-  f.app.post('/v2/usage/query', { preHandler: f.app.authenticate }, async request => {
-    return publicProfileAccountingFixture(request.body);
+  f.app.post('/v2/usage/query-batch', { preHandler: f.app.authenticate }, async request => {
+    const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+    return { v: 1, results: queries.map(query => ({ query, value: publicProfileAccountingFixture(query) })) };
   });
   for (const [operation, path] of [['update', 'policy'], ['refresh', 'snapshot']] as const) {
     f.app.put(`/v1/account/public-profile/${path}`, { preHandler: f.app.authenticate }, async request => {
@@ -1232,7 +1234,7 @@ it.each([false, true])('retains signed Account authority for atomic public-profi
       result: { kind: 'updated', record: { policy, snapshot: { facts: { tokens: 12 } } } } });
     expect(effects).toEqual([expect.objectContaining({ operation: 'update',
       body: expect.objectContaining({ policy, snapshot: expect.objectContaining({ facts: { tokens: 12 } }) }) })]);
-    expect(f.observations.filter(row => row.path.startsWith('/v1/account/public-profile') || row.path === '/v2/usage/query')
+    expect(f.observations.filter(row => row.path.startsWith('/v1/account/public-profile') || row.path === '/v2/usage/query-batch')
       .every(row => row.status === 200 && row.signed && !row.bearer)).toBe(true);
   } finally { await f.close(); }
 });
@@ -1344,13 +1346,14 @@ it('lists saved Connected Accounts through the agent Session signed inventory ro
 it.each(['usage.query', 'usage.recap.private.compose', 'usage.recap.private.export'] as const)(
   'reads personal accounting through the Session Action daemon and signed Home authentication: %s', async actionId => {
   const f = await fixture();
-  f.app.post('/v2/usage/query', { preHandler: f.app.authenticate }, async request => {
-    UsageAnalyticsQueryRequestSchema.parse(request.body);
+  f.app.post('/v2/usage/query-batch', { preHandler: f.app.authenticate }, async request => {
+    const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
     expect(request.userId).toBe(storage.account.id);
     expect(request.headers.authorization).toBeUndefined();
-    return { v: 1, totals: { eventCount: 1,
+    const value = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1,
       tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
-      cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } };
+      cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
+    return { v: 1, results: queries.map(query => ({ query, value })) };
   });
   try {
     const query = {
@@ -1370,11 +1373,11 @@ it.each(['usage.query', 'usage.recap.private.compose', 'usage.recap.private.expo
         ? compose : { kind: 'unavailable', reason: 'render_target_unavailable', compose } });
     }
     expect(f.observations).toContainEqual(expect.objectContaining({
-      path: '/v2/usage/query', status: 200, signed: true, bearer: false,
+      path: '/v2/usage/query-batch', status: 200, signed: true, bearer: false,
     }));
     // A finite recap also reads its preceding comparison population. Every
     // consumed read must retain the original signed root, never borrow bearer auth.
-    expect(f.observations.filter(row => row.path === '/v2/usage/query')
+    expect(f.observations.filter(row => row.path === '/v2/usage/query-batch')
       .every(row => row.status === 200 && row.signed && !row.bearer)).toBe(true);
   } finally { await f.close(); }
 });

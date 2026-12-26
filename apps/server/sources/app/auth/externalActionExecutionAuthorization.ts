@@ -4579,10 +4579,14 @@ function isPublicProfilePreparationHttpPurpose(verified: VerifiedSignedChildRequ
             && ['/v1/account/encryption/currentness', '/v2/account/settings', '/v1/account/profile'].includes(proof.path)
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
     }
-    if (method !== 'POST' || proof.path !== accountUsageRoutePaths.analyticsQuery) return false;
-    const query = UsageAnalyticsQueryRequestSchema.safeParse(proof.body);
-    return query.success && query.data.population === 'public_eligible_personal'
-        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, proof.body));
+    if (method !== 'POST' || (proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body))) return false;
+    if (proof.path === accountUsageRoutePaths.analyticsQuery) {
+        const query = UsageAnalyticsQueryRequestSchema.safeParse(proof.body);
+        return query.success && query.data.population === 'public_eligible_personal';
+    }
+    if (proof.path !== accountUsageRoutePaths.analyticsQueryBatch) return false;
+    const batch = UsageAnalyticsQueryBatchRequestSchema.safeParse(proof.body);
+    return batch.success && batch.data.queries.every(query => query.population === 'public_eligible_personal');
 }
 
 function isPublicProfilePreparedMutationHttpPurpose(rootActionId: string,
