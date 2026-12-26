@@ -163,6 +163,43 @@ describe('a phone composer whose Send is named', () => {
   });
 });
 
+it('fits a selected long folder in the phone composer and keeps the end of its path readable', async () => {
+    const width = 390;
+    const folder = '/projects/' + 'a-long-parent-directory/'.repeat(8) + 'maple-checkout';
+    setWindowWidth(width);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+        root!.render(
+            <runtime.Wrapper>
+                <div style={{ width, padding: '0 16px', boxSizing: 'border-box' }}>
+                    <AgentInput value="" placeholder="Message" onChangeText={() => {}} onSend={() => {}}
+                        machineName="Builder" onMachineClick={() => {}}
+                        currentPath={folder} onPathClick={() => {}} onRemoveFolder={() => {}}
+                        autocompleteKinds={[]} autocompleteSuggestions={async () => []} />
+                </div>
+            </runtime.Wrapper>,
+        );
+    });
+    const layout = await measureWebLayout(container, {
+        viewport: { width, height: 844 },
+        settle: replay => act(replay),
+        texts: [folder],
+    });
+    const card = layout.rect('agent-input-material-surface');
+    const chip = layout.rect('agent-input-path-chip');
+    expect(chip.right).toBeLessThanOrEqual(card.right);
+    expect(chip.receivesPointer).toBe(true);
+    expect(layout.rect('agent-input-machine-chip').receivesPointer).toBe(true);
+
+    const [label] = layout.textRects(folder);
+    const [pathRun] = label.textFragments ?? [];
+    // The full path run is wider than the chip; its right edge (the final folder) must still fit.
+    expect(pathRun.width).toBeGreaterThan(chip.width);
+    expect(pathRun.right).toBeLessThanOrEqual(chip.right);
+});
+
 it('keeps Start as Code beside the full Agent chip at a 390px viewport', async () => {
     const width = 390;
     setWindowWidth(width);

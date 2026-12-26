@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+    Platform,
     View,
     type StyleProp,
     type TextStyle,
@@ -21,6 +22,10 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { Text } from '@/components/ui/text/Text';
+import {
+    WEB_START_ELLIPSIS_CONTAINER_TEXT_STYLE,
+    WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE,
+} from '@/components/ui/text/webStartEllipsisTextStyles';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -36,6 +41,7 @@ import {
     AGENT_INPUT_FOLDER_CHIP_RESOLVING_SIZE,
 } from './agentInputChipIconMetrics';
 import { AGENT_INPUT_ACTION_CHIP_STYLE } from '../components/agentInputChromeStyles';
+import { AgentInputChipViewportWidth } from '../layout/AgentInputScrollableChipRow';
 
 /**
  * Where the new session lives, as the one folder chip shows it:
@@ -86,14 +92,14 @@ export type AgentInputFolderChipProps = Readonly<{
     /** Present when the folder can be removed from here; one handler for ×, Delete and the a11y action. */
     onRemove?: () => void;
     /**
-     * `shrink` lets a long folder middle-ellipsize inside a single row; `wrap` keeps the chip whole
+     * `shrink` lets a long folder truncate from the start inside a single row; `wrap` keeps the chip whole
      * and lets its row wrap it (the secondary control row).
      */
     layout?: 'shrink' | 'wrap';
 }>;
 
 const SHRINK_STYLE = { flexShrink: 1, minWidth: 0 } as const;
-const WRAP_STYLE = { flexShrink: 0, minWidth: 0, maxWidth: '100%' } as const;
+const WRAP_STYLE = { flexShrink: 0, minWidth: 0 } as const;
 const ROW_STYLE = { flexDirection: 'row', alignItems: 'center' } as const;
 const REMOVE_KEYS = new Set(['Delete', 'Backspace']);
 
@@ -139,6 +145,7 @@ function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string
 export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(props: AgentInputFolderChipProps): React.ReactElement {
     const { theme } = useUnistyles();
     const railReach = useAgentInputChipRowReach();
+    const maxWidth = React.useContext(AgentInputChipViewportWidth) ?? '100%';
     const reducedMotion = useReducedMotionPreference();
     const { state, onRemove } = props;
     const removable = state.kind === 'folder' && typeof onRemove === 'function';
@@ -217,6 +224,8 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
     ), [reducedMotion]);
 
     const labelState = state.kind === 'machine_unavailable' ? state.label : state;
+    const isPathLabel = labelState.kind === 'folder' || labelState.kind === 'resolving';
+    const webStartEllipsis = Platform.OS === 'web' && isPathLabel;
     const foreground = disabled ? theme.colors.text.tertiary : props.tint;
     const glyph = labelState.kind === 'environment' ? 'cloud' : labelState.kind === 'code' ? 'git-branch' : labelState.kind === 'none' || labelState.kind === 'failed' ? 'folder-plus' : 'folder';
     const labelText = labelState.kind === 'environment' ? resolveChipAccessibilityLabel(labelState) : labelState.kind === 'code' ? labelState.repository : labelState.kind === 'folder'
@@ -235,7 +244,7 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
         <Animated.View
             testID="agent-input-path-chip-region"
             layout={layoutTransition}
-            style={[ROW_STYLE, props.layout === 'wrap' ? WRAP_STYLE : SHRINK_STYLE]}
+            style={[ROW_STYLE, props.layout === 'wrap' ? WRAP_STYLE : SHRINK_STYLE, { maxWidth }]}
             {...(offersRemove ? hoverRegion.hoverProps : {})}
         >
             <HappierPressable
@@ -253,7 +262,7 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
                 hitReach={railReach}
                 style={({ pressed, focused }) => [
                     props.chipStyle(pressed),
-                    props.layout === 'wrap' ? WRAP_STYLE : SHRINK_STYLE,
+                    SHRINK_STYLE,
                     focusRingStyle({ focused, color: theme.colors.border.focus }),
                 ]}
             >
@@ -265,10 +274,15 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
                     {labelText !== null ? (
                         <Text
                             numberOfLines={1}
-                            ellipsizeMode="middle"
-                            style={[props.textStyle, SHRINK_STYLE, disabled ? { color: foreground } : null]}
+                            ellipsizeMode={isPathLabel ? 'head' : 'middle'}
+                            style={[
+                                props.textStyle,
+                                SHRINK_STYLE,
+                                disabled ? { color: foreground } : null,
+                                webStartEllipsis ? WEB_START_ELLIPSIS_CONTAINER_TEXT_STYLE : null,
+                            ]}
                         >
-                            {labelText}
+                            {webStartEllipsis ? <Text style={WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE}>{labelText}</Text> : labelText}
                         </Text>
                     ) : (
                         <View aria-hidden={true} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">

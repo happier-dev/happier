@@ -14,7 +14,7 @@ import { t } from '@/text';
 
 import { attachActionBarMouseDragScroll } from './attachActionBarMouseDragScroll';
 import { attachChipRailReveal } from './attachChipRailReveal';
-import { resolveChipRailCutEdges, resolveChipRailSnapOffsets, type ChipRailCutEdges } from './resolveChipRailCutEdges';
+import { END_INDICATOR_ROOM_PX, resolveChipRailCutEdges, resolveChipRailSnapOffsets, type ChipRailCutEdges } from './resolveChipRailCutEdges';
 
 const ACTION_BAR_SCROLL_END_GUTTER_WIDTH = 24;
 const ACTION_BAR_SCROLL_OVERFLOW_THRESHOLD = 8;
@@ -26,6 +26,8 @@ const ACTION_BAR_SCROLL_EDGE_THRESHOLD = 2;
 const FOCUS_RING_EXTENT = HAPPIER_FOCUS_RING_V1.widthPx + HAPPIER_FOCUS_RING_V1.gapPx;
 const WEB_RING_ROOM_STYLE = { margin: -FOCUS_RING_EXTENT, padding: FOCUS_RING_EXTENT } as const;
 const WEB_CONTAINER_UNCLIPPED_STYLE = { overflow: 'visible' } as const;
+
+export const AgentInputChipViewportWidth = React.createContext<number | undefined>(undefined);
 
 const ScrollViewWithWheel = ScrollView as unknown as React.ComponentType<
     React.ComponentPropsWithRef<typeof ScrollView> & {
@@ -114,7 +116,7 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
     // Native: the content view whose children are the chips, the rail's offset and its visible width.
     const contentRef = React.useRef<any>(null);
     const nativeScrollXRef = React.useRef(0);
-    const [nativeViewportWidth, setNativeViewportWidth] = React.useState(0);
+    const [viewportWidth, setViewportWidth] = React.useState(0);
     const nativeViewportWidthRef = React.useRef(0);
     // Native: where a scroll comes to rest, read from the same chip edges the mask measures.
     const [snapOffsets, setSnapOffsets] = React.useState<number[] | undefined>(undefined);
@@ -288,10 +290,10 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
     );
     const handleViewportLayout = React.useCallback((event: LayoutChangeEvent) => {
         fades.onViewportLayout(event);
-        if (Platform.OS === 'web') return;
         const width = event.nativeEvent.layout.width;
+        setViewportWidth(Platform.OS === 'web' ? Math.max(0, width - 2 * FOCUS_RING_EXTENT) : width);
+        if (Platform.OS === 'web') return;
         nativeViewportWidthRef.current = width;
-        setNativeViewportWidth(width);
         reportNativeCutEdges();
     }, [fades, reportNativeCutEdges]);
 
@@ -317,6 +319,8 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
         (event as any)?.stopPropagation?.();
     }, [getScrollNode]);
 
+    // A chip must fit with room for the rail's scroll indicators when it is revealed.
+    const chipViewportWidth = viewportWidth > 0 ? Math.max(0, viewportWidth - 2 * END_INDICATOR_ROOM_PX) : undefined;
     const rail = (
             <ScrollViewWithWheel
                 ref={scrollRef}
@@ -366,7 +370,9 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
                 scrollEventThrottle={16}
             >
                 <View ref={contentRef} style={props.contentStyle}>
-                    {props.children}
+                    <AgentInputChipViewportWidth.Provider value={chipViewportWidth}>
+                        {props.children}
+                    </AgentInputChipViewportWidth.Provider>
                 </View>
             </ScrollViewWithWheel>
     );
@@ -376,7 +382,7 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
             {/* Only an overflowing rail has an edge to mask. The wrapper changes with overflow alone, never
                 while scrolling, so the rail never remounts mid-gesture. */}
             {Platform.OS !== 'web' && fades.canScrollX
-                ? <HorizontalScrollEdgeMask ramps={nativeEdgeRamps} width={nativeViewportWidth}>{rail}</HorizontalScrollEdgeMask>
+                ? <HorizontalScrollEdgeMask ramps={nativeEdgeRamps} width={viewportWidth}>{rail}</HorizontalScrollEdgeMask>
                 : rail}
             <ScrollEdgeIndicators
                 edges={{ left: showFadeLeft, right: showFadeRight }}
