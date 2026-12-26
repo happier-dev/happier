@@ -895,7 +895,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     ...reqOptions,
                     ...(init?.method === 'POST' ? { onIssued: () => { onIssued(); reqOptions?.onIssued?.(); } } : {}),
                 })) satisfies ServerFetch } : {}),
-                getArtifact: () => current ?? undefined,
+                basis: current,
+                getArtifact: (id) => canPublish() ? storage.getState().artifacts[id] : undefined,
                 updateArtifact: (artifact: DecryptedArtifact) => {
                     committed = artifact;
                     if (canPublish()) storage.getState().updateArtifact(artifact);
@@ -1135,7 +1136,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const publication: { artifact?: DecryptedArtifact; approvalProfileConnectionsNeedUpdate?: boolean } = {};
                 try {
                     await updateArtifactWithHeaderViaApi({ ...await artifactParams(), artifactId, expectedRevision, signal: operationSignal ?? signal,
-                        header: prepared.header, body, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, getArtifact: () => current,
+                        header: prepared.header, body, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, basis: current,
+                        getArtifact: (id) => canPublish() ? storage.getState().artifacts[id] : undefined,
                         updateArtifact: (artifact, acknowledgement) => {
                             publication.artifact = artifact;
                             publication.approvalProfileConnectionsNeedUpdate = acknowledgement.approvalProfileConnectionsNeedUpdate;

@@ -2156,14 +2156,14 @@ export async function updateArtifactWithHeaderViaApi(params: {
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     getArtifact: (artifactId: string) => DecryptedArtifact | undefined;
+    basis?: DecryptedArtifact | null;
     submitUpdate?: (update: ArtifactUpdateRequest) => Promise<ArtifactUpdateResponse & Readonly<{ writeCommitted?: false }>>;
     updateArtifact: (artifact: DecryptedArtifact, acknowledgement: Extract<ArtifactUpdateResponse, { success: true }>) => void;
 }): Promise<void> {
     const { credentials, artifactId, header, encryption, artifactDataKeys, getArtifact, updateArtifact } = params;
     const headerOnly = params.body === undefined;
 
-    // Get current artifact from storage
-    const currentArtifact = getArtifact(artifactId);
+    const currentArtifact = params.basis === undefined ? getArtifact(artifactId) : params.basis;
     if (!currentArtifact) {
         throw new Error(`Artifact ${artifactId} not found`);
     }
@@ -2322,9 +2322,20 @@ export async function updateArtifactWithHeaderViaApi(params: {
     if (privateMetadata) await acknowledgeArtifactProvenanceWrite({ ...params,
         storedHeader: updateRequest.header ?? recoveredArtifact?.header ?? currentArtifact.storageIdentity?.header ?? '' }, privateMetadata);
 
-    // Update local storage
+    // A write acknowledgement carries content revisions. The last published
+    // grant projection can change while the write is in flight.
+    const published = getArtifact(artifactId);
+    const grantProjection = published?.access === undefined ? currentArtifact : published;
     const updatedArtifact: DecryptedArtifact = {
         ...currentArtifact,
+        access: grantProjection.access,
+        owner: grantProjection.owner,
+        ownerAccountId: grantProjection.ownerAccountId,
+        canManageGrants: grantProjection.canManageGrants,
+        canDelete: grantProjection.canDelete,
+        ownerDisplayName: grantProjection.ownerDisplayName,
+        sharedTeamIds: grantProjection.sharedTeamIds,
+        publicAudience: grantProjection.publicAudience,
         ...deriveArtifactKindV1(rawHeader),
         header: normalizedHeader,
         rawHeader,

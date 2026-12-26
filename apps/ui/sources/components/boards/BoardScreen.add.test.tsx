@@ -4,14 +4,15 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WidgetDefinitionV1Schema, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
+
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createSessionFixture, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
@@ -21,6 +22,8 @@ import { disconnectActiveServerConnection, restoreConnectionToActiveServer } fro
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { t } from '@/text';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { useWorkBoardSaveState } from './model/useWorkBoards';
 import { BoardScreen, FilteredBoardScreen } from './BoardScreen';
 import { readFilteredBoardRoute } from './boardsRoutes';
 
@@ -52,7 +55,7 @@ afterEach(async () => {
 
 async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: string) => void,
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1,
-    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board) {
+    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode) {
     if (desktop) { viewport.width = 1440; viewport.height = 900; }
     // This fixture admits an Account directly instead of starting unrelated cold Sync
     // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
@@ -90,6 +93,7 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
             pathname={`/boards/${board.id}`} focused visible phone={!desktop}
             navigation={navigation}>
             <BoardScreen boardId={board.id} />
+            {observer}
         </DestinationInstanceHost></AppPaneProvider>
     </InjectedAuthProvider>));
     // jsdom has no layout engine: deliver the measured widths RNW would, so the real pane policy decides.
@@ -188,6 +192,108 @@ describe('What a person may do on a Board somebody shared with them', () => {
             expect(screen.find('board-settings.delete')).toBeNull();
         } finally { await screen.dispose(); }
     });
+
+    it.each(['draft', 'refused write', 'accepted write'] as const)(
+        'settles a Board rename across edit → view → edit (%s)', async (phase) => {
+            const id = 'qa43-board';
+            const original = 'QA43 Board';
+            const edited = 'Renamed shared Board';
+            const writePath = `/v1/artifacts/${id}`;
+            const releaseWrite = createDeferred<void>();
+            const writes: Array<{ body: string }> = [];
+            let saveState: ReturnType<typeof useWorkBoardSaveState> | undefined;
+            function SaveObserver() {
+                saveState = useWorkBoardSaveState();
+                return null;
+            }
+            const screen = await mountBoard(undefined, undefined, async (path, init) => {
+                if (path !== writePath || init?.method !== 'POST') return null;
+                writes.push(JSON.parse(String(init.body)));
+                // Either the Home has committed but its answer has not reached the app,
+                // or the request reaches the Home's authorization boundary after the downgrade.
+                if (phase === 'accepted write') {
+                    const response = await home!.boundary.handle(path, init);
+                    await releaseWrite.promise;
+                    return response;
+                }
+                await releaseWrite.promise;
+                return null;
+            }, true, sharedTextWidget(), 'edit', board => board, <SaveObserver />);
+            const expectTitle = (name: string) => expect(screen.find('board-header')?.textContent).toContain(name);
+            const field = () => screen.find('board-settings.name') as HTMLInputElement | null;
+            const changeAccess = async (access: 'view' | 'edit') => {
+                home!.boundary.seedAccountGrant(id, 'viewer', access);
+                // Open the changed Home row through the same publishing Artifact reader used by Boards.
+                const account = await captureLazyActionAccountContext(screen.serverId);
+                try {
+                    await act(async () => { await account.workflowArtifacts.read(id, { fresh: true }); });
+                } finally { account.dispose(); }
+            };
+            try {
+                await screen.expectReady('board-header.settings');
+                await screen.press('board-header.settings');
+                await screen.expectReady('board-settings.name');
+                const input = field()!;
+                await act(async () => {
+                    input.focus();
+                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, edited);
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+                expect(input.value).toBe(edited);
+                if (phase !== 'draft') {
+                    await act(async () => { input.blur(); });
+                    await waitForHomeGovernance(() => {
+                        expect(writes).toHaveLength(1);
+                        expect(saveState?.pending).toMatchObject([{ kind: 'update', boardId: id, patch: { name: edited } }]);
+                        if (phase === 'accepted write') expect(home!.boundary.read(id)?.headerVersion).toBe(2);
+                    });
+                    expectTitle(edited);
+                    expect(decodePlainArtifactStoredContent(writes[0]!.body)).toEqual({ body: expect.stringContaining(edited) });
+                }
+
+                await changeAccess('view');
+                await screen.expectReady('board-header.view-only');
+                expect(screen.find('board-header.view-only')?.textContent).toContain(t('session.sharing.viewOnly'));
+                expect(field()).toBeNull();
+
+                await act(async () => { releaseWrite.resolve(); });
+                await waitForHomeGovernance(async () => {
+                    await act(async () => {});
+                    expect(saveState?.pending).toEqual([]);
+                });
+                const savedName = phase === 'accepted write' ? edited : original;
+                expect(writes).toHaveLength(phase === 'draft' ? 0 : 1);
+                expect(home!.boundary.read(id)?.headerVersion).toBe(phase === 'accepted write' ? 2 : 1);
+                expectTitle(savedName);
+                expect(screen.find('board-header.view-only')).not.toBeNull();
+                expect(screen.find('board-header.settings')).toBeNull();
+                expect(field()).toBeNull();
+                if (phase === 'refused write') {
+                    await screen.expectReady('board-save-failed');
+                    expect(saveState?.failure).not.toBeNull();
+                    const dismiss = [...screen.find('board-save-failed')!.querySelectorAll<HTMLElement>('[role="button"],button')]
+                        .find(button => button.textContent?.includes(t('boards.saveFailed.dismiss')));
+                    expect(dismiss).toBeDefined();
+                    await act(async () => { dismiss!.click(); });
+                }
+                await screen.expectReady('board-save-failed', false);
+                expect(saveState?.failure).toBeNull();
+
+                await changeAccess('edit');
+                await screen.expectReady('board-header.settings');
+                await screen.expectReady('board-header.view-only', false);
+                if (!field()) await screen.press('board-header.settings');
+                await screen.expectReady('board-settings.name');
+                expect(field()!.value).toBe(savedName);
+                expectTitle(savedName);
+                expect(saveState).toEqual({ pending: [], failure: null });
+                expect(writes).toHaveLength(phase === 'draft' ? 0 : 1);
+            } finally {
+                await act(async () => { releaseWrite.resolve(); });
+                await screen.dispose();
+            }
+        },
+    );
 
     it('offers its owner Share and Delete in Board settings', async () => {
         const screen = await mountBoard(undefined, undefined, undefined, true);
