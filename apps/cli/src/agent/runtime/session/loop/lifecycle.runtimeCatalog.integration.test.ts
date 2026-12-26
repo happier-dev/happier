@@ -3590,6 +3590,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       transformSessionInput: vi.fn(),
       transformAgentRequest: vi.fn(),
     } satisfies DaemonAgentRuntimeTurnContributionsBridge;
+    const transformSignal = new AbortController().signal;
     let observedPayload: unknown = null;
     let observedErrorPolicy: unknown = null;
     let observedComposition: unknown = null;
@@ -3605,7 +3606,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             sessionId: 'session-1',
             agentId: 'codex',
             prompt: 'original',
-          });
+          }, transformSignal);
           observedComposition = await loopParams.resolveAgentCompositionBeforeDispatch?.({
             signal: new AbortController().signal,
           });
@@ -3652,7 +3653,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           agentId: 'codex',
           prompt: 'original',
         },
-        signal: expect.any(AbortSignal),
+        signal: transformSignal,
       });
       expect(daemonTurnContributionsBridge.resolveAgentComposition).toHaveBeenCalledWith({
         sessionId: 'session-1',
