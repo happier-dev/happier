@@ -12684,6 +12684,16 @@ export type ActionDtoShape_32d631af69377b7e = [
         current: number;
     }
 ][0];
+export type ActionDtoShape_32e46d089e6f6511 = [
+    {
+        kind: 'automation';
+        automationId: string;
+        definitionId?: string | undefined;
+        revision?: ActionDtoShape_fd53b42ff78cf321;
+        savedBy?: ActionDtoShape_c3880e82de3d1165;
+        inlineSavedBy?: ActionDtoShape_21583f7362cf6a1f;
+    }
+][0];
 export type ActionDtoShape_32f0b3aa04255b91 = [
     {
         messageRef: ActionDtoShape_f16b03425367b833;
@@ -20484,15 +20494,6 @@ export type ActionDtoShape_5552569786383a92 = [
     {
         contexts: (ActionDtoShape_6e1695f77b746d57)[];
         attachments: ActionDtoShape_bee0d3811342dcbc[];
-    }
-][0];
-export type ActionDtoShape_555ab6ff29c2cf9e = [
-    {
-        kind: 'automation';
-        automationId: string;
-        definitionId?: string | undefined;
-        revision?: ActionDtoShape_fd53b42ff78cf321;
-        savedBy?: ActionDtoShape_c3880e82de3d1165;
     }
 ][0];
 export type ActionDtoShape_555d49c462fe6e38 = [
