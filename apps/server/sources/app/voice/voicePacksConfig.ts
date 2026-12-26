@@ -66,7 +66,6 @@ export async function readPolarVoicePackOrders(
     env: NodeJS.ProcessEnv,
     knownOrderIds: readonly string[],
     customer: PolarCustomerProof,
-    checkoutOrderId?: string,
     paidOrder?: PolarPaidOrderNotice,
 ): Promise<readonly PolarVoicePackOrder[]> {
     const accountId = customer.externalCustomerId;
@@ -107,8 +106,7 @@ export async function readPolarVoicePackOrders(
         const grantSeconds = pack && isPaidPackOrder(order) ? pack.minutes * 60 : null;
         const purchasedAt = grantSeconds !== null && !known.has(order.id) ? paidAtByOrder.get(order.id) : undefined;
         if (grantSeconds !== null && !known.has(order.id) && !purchasedAt) {
-            if (order.id === checkoutOrderId) return { id: order.id, grantSeconds: null, refund: null };
-            throw new PolarRequestError('Polar paid-order event is unavailable', null);
+            return { id: order.id, grantSeconds: null, refund: null };
         }
         let refund: PolarVoicePackOrder["refund"] = null;
         if (order.status === "refunded" || reversed.has(order.id)) refund = "full";

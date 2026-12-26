@@ -77,16 +77,6 @@ describe("Voice Pack provider facts", () => {
             .rejects.toMatchObject({ name: "PolarRequestError" });
     });
 
-    it('does not date a paid pack from order creation when the paid event is missing', async () => {
-        const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({
-            items: [], pagination: { max_page: 1, total_count: 0 },
-        }));
-        const polar = createPolarClient({ accessToken: 'fixture', webhookSecret: null,
-            baseUrl: 'https://api.polar.sh' }, fetchImpl);
-        await expect(readPolarVoicePackOrders(polar, [paidOrder], env, [], provePolarCustomer(accountId)))
-            .rejects.toThrow('Polar paid-order event is unavailable');
-    });
-
     it("rejects ambiguous SKU catalogs and preserves an absent catalog as disabled checkout", () => {
         expect(readVoicePacksConfig({})).toEqual({ ok: true, config: null });
         expect(readVoicePacksConfig(env)).toEqual({ ok: true, config });

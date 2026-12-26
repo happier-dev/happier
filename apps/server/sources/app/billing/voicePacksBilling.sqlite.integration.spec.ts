@@ -108,6 +108,59 @@ describe("Voice Pack verified Polar ingestion", () => {
         } finally { await app.close(); }
     });
 
+    it("settles a plan and supporter while a paid Voice Pack still awaits its payment date", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const env: NodeJS.ProcessEnv = {
+            HAPPIER_PLANS__CONFIG: "cloud", POLAR_ACCESS_TOKEN: "fixture", POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
+            HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [{ minutes: 200, amountMinor: 1200, currency: "usd", polarProductId: productId }] }),
+        };
+        const checkoutId = randomUUID();
+        const metadata = { reference_id: account.id };
+        const customer = { external_id: account.id };
+        const order = {
+            id: randomUUID(), status: "paid", paid: true, product_id: productId, checkout_id: checkoutId,
+            created_at: new Date(Date.now() - 3_600_000).toISOString(), billing_reason: "purchase",
+            net_amount: 1200, refunded_amount: 0, currency: "usd", metadata, customer,
+        };
+        const subscription = {
+            id: randomUUID(), status: "active", recurring_interval: "month", metadata, customer,
+            started_at: new Date().toISOString(), current_period_end: new Date(Date.now() + 86_400_000).toISOString(),
+            product: { metadata: { happier_kind: "plus" } },
+        };
+        let eventReadUnavailable = true;
+        const fetchImpl: typeof fetch = async input => {
+            const { pathname } = new URL(String(input));
+            if (pathname === "/v1/events/" && eventReadUnavailable) return new Response(null, { status: 503 });
+            if (pathname === `/v1/checkouts/${checkoutId}`) {
+                return Response.json({ status: "succeeded", product_id: productId, external_customer_id: account.id });
+            }
+            const items = pathname === "/v1/orders/" ? [order] : pathname === "/v1/subscriptions/" ? [subscription] : [];
+            return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+        };
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl });
+        await app.ready();
+        const refresh = (payload: { checkoutId?: string }) => app.inject({ method: "POST", url: "/v1/billing/refresh",
+            headers: { "x-test-user-id": account.id }, payload });
+        const readPlan = () => db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true, planSource: true, planRenews: true } });
+        try {
+            const unavailable = await refresh({});
+            expect(unavailable.statusCode).toBe(502);
+            expect(unavailable.json()).toEqual({ error: "provider_unavailable" });
+            expect((await readPlan()).plan).toBeNull();
+            expect(await db.supporterRecord.findUnique({ where: { accountId: account.id } })).toBeNull();
+
+            eventReadUnavailable = false;
+            const update = await refresh({});
+            expect(update.statusCode, update.body).toBe(200);
+            expect(await readPlan()).toEqual({ plan: "plus", planSource: "polar", planRenews: true });
+            expect(await db.supporterRecord.findUniqueOrThrow({ where: { accountId: account.id } }))
+                .toMatchObject({ kind: "plan", recurringActive: true });
+            expect((await refresh({ checkoutId })).json()).toEqual({ ok: true, checkoutReceipt: { status: "pending" } });
+            expect(await db.voicePackCreditEntry.count({ where: { accountId: account.id } })).toBe(0);
+        } finally { await app.close(); }
+    });
+
     it("credits the first signed webhook before checkout return when Polar reuses a customer", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const previous = await db.account.create({ data: { publicKey: randomUUID() } });

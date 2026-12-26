@@ -392,7 +392,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const knownOrderIds = knownPackOrders.get(id) ?? [];
         const customer = provePolarCustomer(id, { checkout: paidCheckout, subscriptions, orders, creditedOrderIds: knownOrderIds });
         const voicePackOrders = isAccountIdForStorageKey(id) && deps.polar
-            ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownOrderIds, customer, checkoutOrder?.id, deps.paidOrder) : [];
+            ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownOrderIds, customer, deps.paidOrder) : [];
         const addOns = addOnConfig && deps.polar ? {
             managedServers: readPolarAddOnSubscription(subscriptions, addOnConfig.managedServers.polarProductId),
             serverMonitors: readPolarAddOnSubscription(subscriptions, addOnConfig.serverMonitors.polarProductId),
