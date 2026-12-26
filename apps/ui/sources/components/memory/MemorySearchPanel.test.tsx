@@ -380,8 +380,8 @@ describe('MemorySearchPanel corpus coverage', () => {
             wrapper: ({ children }) => <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider>,
         });
         await act(async () => hook.getCurrent().setQuery('fact'));
-        await act(async () => { await waitForHomeGovernance(() => expect(machineRpc.mock.calls.some(([request]) =>
-            request.method === RPC_METHODS.DAEMON_MEMORY_STATUS)).toBe(true)); });
+        await waitForHomeGovernance(() => expect(machineRpc.mock.calls.some(([request]) =>
+            request.method === RPC_METHODS.DAEMON_MEMORY_STATUS)).toBe(true));
         await flushHookEffects();
         expect(hook.getCurrent().results?.failure).toMatchObject({
             error: { ok: false, errorCode: 'memory_project_scope_unsupported' },
@@ -392,8 +392,8 @@ describe('MemorySearchPanel corpus coverage', () => {
             ? { ...status, projectSearchSupported: true, documentSearchSupported: true }
             : { v: 1, ok: true, hits: [document], project: { state: 'ready' }, documents: { state: 'ready' } });
         await act(async () => hook.getCurrent().retry());
-        await act(async () => { await waitForHomeGovernance(() => expect(machineRpc.mock.calls.some(([request]) =>
-            request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toBe(true)); });
+        await waitForHomeGovernance(() => expect(machineRpc.mock.calls.some(([request]) =>
+            request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toBe(true));
         await flushHookEffects();
         expect(hook.getCurrent().results?.failure).toBeNull();
         expect(hook.getCurrent().results?.documents).toHaveLength(1);
