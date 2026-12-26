@@ -1975,7 +1975,7 @@ export const zhHantApprovalSummaries = {
     "Pause new work for this Bot.": "暫停分派新工作給這個機器人。",
     "Open a terminal and run a package script.": "開啟終端機並執行套件指令碼。",
     "Restart the terminal and run a package script. Anything running in it stops.": "重新啟動終端機並執行套件指令碼。終端機中正在執行的內容會停止。",
-    "When GitHub can reach this Home, Happier also receives pull request events from this repository if previews are enabled.": "如果 GitHub 能存取此 Home，且已啟用預覽，Happier 也會接收此儲存庫的提取要求事件。",
+    "When GitHub can reach this Home, Happier also receives pull request events from this repository if previews are enabled.": "如果 GitHub 能存取此 Home，且已啟用預覽，Happier 也會接收此儲存庫的拉取請求事件。",
     "Read this device’s trusted SSH host keys.": "讀取這部裝置上受信任的 SSH 主機金鑰。",
     "Read the active SSH tunnels on this device.": "查看這部裝置上使用中的 SSH 通道。",
     "Read SSH hosts configured on this device.": "查看這部裝置上設定的 SSH 主機。",

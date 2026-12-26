@@ -7762,7 +7762,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         scmCommitIdentityRequired: 'Git 無法辨識你在這台機器上的身分。請為此儲存庫或在這台機器上設定 user.name 和 user.email，然後重新提交。',
         scmOutcomeUnknown: 'Happier 無法確認此操作是否已完成。請先重新整理並檢查，再決定是否重試。',
         scmMessageOutcomeUnknown: 'Happier 無法確認你的訊息是否已傳送。草稿已保留。請先檢查對話，再決定是否重新傳送。',
-        scmPullRequestNotFound: '此儲存庫中沒有該編號的提取要求。請檢查編號後重新讀取。',
+        scmPullRequestNotFound: '此儲存庫中沒有該編號的拉取請求。請檢查編號後重新讀取。',
         workspaceFolderMissing: '此資料夾已不在機器上。請選擇其他資料夾。',
         machineIsolationWorkspaceMissing: ({ path }: { path: string }) => `此機器上缺少工作區資料夾：${path}`,
         machineIsolationWorkspaceUnavailable: ({ path }: { path: string }) => `Happier 無法存取工作區資料夾：${path}`,

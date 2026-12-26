@@ -145,9 +145,9 @@ export const promptLinkBannerTranslations = {
         changed: '草稿已變更。套用提示詞前請重新檢查。', applyFailed: '無法套用提示詞。草稿仍然可用。',
         yourDraft: '你的草稿', fromLink: '來自連結', keep: '保留目前的草稿', append: '附加到末尾', replace: '取代', apply: '使用提示詞', showWhere: '顯示位置',
         hiddenCharacters: ({ count }) => `已移除 ${count} 個隱藏字元`, replacesReferences: '取代會移除內文中的參照，附件會留在附件列。',
-        agent: '代理程式', model: '模型', project: '專案', pullRequest: '提取要求',
+        agent: '代理程式', model: '模型', project: '專案', pullRequest: '拉取請求',
         chooseTarget: '在輸入區檢查選項。', useChoice: '使用這個選項', chooseAgent: '選擇代理程式', chooseModel: '選擇模型', chooseFolder: '選擇資料夾',
         modelFallback: '如未變更，將使用目前的模型。', projectFallback: '如未選擇其他資料夾，將使用目前的資料夾。',
-        unrecognizedPullRequest: '無法讀取這個提取要求的參照。', reviewCheckout: '傳送前請檢查簽出的工作複本。',
+        unrecognizedPullRequest: '無法讀取這個拉取請求的參照。', reviewCheckout: '傳送前請檢查簽出的工作複本。',
     },
 } satisfies Record<string, typeof en>;
