@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { AgentSessionModesSnapshot, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 
+import { createNativeAgentSessionOperations } from '../../../../../agent-session-host/src/nativeSessionOperations.js';
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from '../preflight/models.js';
@@ -43,7 +44,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const cancelStreamFinished = new Promise<void>(resolve => { finishCancelStream = resolve; });
     const cancelPath = '/v1/agents/' + agentId + '/runs/run-one/cancel';
     /** What Cursor answers about the run whose stream ended early. */
-    const vendorRun: { status: string; result?: string; refusal?: { status: number; headers: Record<string, string> } } = { status: 'RUNNING' };
+    const vendorRun: { status: string; result?: string; cancelConflict?: boolean; refusal?: { status: number; headers: Record<string, string> } } = { status: 'RUNNING' };
     const http = {
       async request(request) {
         const path = request.url.slice(origin.length);
@@ -65,9 +66,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         }
         if (request.method === 'POST' && path === cancelPath) {
           if (outcome === 'cancel-uncertain') throw new Error('Cancel acknowledgement was lost');
-          const refused = outcome === 'cancel-raced';
+          const refused = outcome === 'cancel-raced' || vendorRun.cancelConflict;
           return { status: refused ? 409 : 200, finalUrl: request.url, headers: {},
-            body: json(refused ? { code: 'run_not_cancellable' } : { id: 'run-one' }) };
+            body: json(refused ? { error: { code: 'run_not_cancellable' } } : { id: 'run-one' }) };
         }
         if (request.method === 'POST') {
           submissions.push(body.prompt.text);
@@ -87,7 +88,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           : path.endsWith('/usage?runId=run-one') ? {
             runs: [{ id: 'run-one', usage: { inputTokens: 7, outputTokens: 3, cacheWriteTokens: 0, cacheReadTokens: 0, totalTokens: 10 } }],
           } : path.endsWith('/usage?runId=run-two') ? { runs: [] }
-          : path.endsWith('/runs/run-one') && outcome === 'unfinished' ? { ...run('run-one'), status: vendorRun.status, result: vendorRun.result }
+          : path.endsWith('/runs/run-one') && (outcome === 'unfinished' || outcome === 'cancel-raced') ? { ...run('run-one'), status: vendorRun.status, result: vendorRun.result }
           : path.endsWith('/runs/run-one') && outcome === 'failed-with-stream-error' ? { ...run('run-one'), status: 'ERROR' }
           : path.endsWith('/runs/run-one') && outcome === 'stalled' ? { ...run('run-one'), status: 'FINISHED', result: 'Recovered stalled reply' }
           : path.endsWith('/runs/run-two') ? { ...run('run-two'), status: 'FINISHED', result: 'Recovered final reply' } : undefined;
@@ -144,12 +145,15 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         return source.subscribe(snapshot => observedModes.push(snapshot));
       },
     };
-    const session = await runtime.sessions.open({
-      ...(resume ? { kind: 'resume', providerSessionId: agentId } : { kind: 'create' }),
-      sessionId: 'session', cwd: '/fixture', runtimeDescriptorV1: descriptor!, configuration,
+    const open = (reopen: boolean) => runtime.sessions.open({
+      ...(reopen ? { kind: 'resume', providerSessionId: agentId } : { kind: 'create' }),
+      sessionId: 'session', cwd: '/fixture',
+      runtimeDescriptorV1: reopen ? runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: agentId }) : descriptor!,
+      configuration,
     }, {
       signal, services: { http }, session: { id: 'session', services: { modes, inputFiles } },
     } as AgentSessionRuntimeContext);
+    const session = await open(resume ?? false);
     const events: AgentSessionRuntimeEvent[] = [];
     session.watch(event => {
       events.push(event);
@@ -161,7 +165,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const send = (turnId: string, text: string, structuredInput?: AgentSessionSendRequest['input']['structuredInput']) => session.send({
       inputIds: [turnId], input: { text, ...(structuredInput === undefined ? {} : { structuredInput }) }, delivery: { kind: 'newTurn', turnId },
     });
-    return { session, calls, submissions, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, cancelPath, observedModes, vendorRun };
+    return { session, reopen: () => open(true), calls, submissions, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, cancelPath, observedModes, vendorRun };
   }
 
   it('opens the Cloud runtime with the retained qualified Cursor identity', async () => {
@@ -579,11 +583,102 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
   });
 
   it.each([
+    { scenario: 'finished', status: 'FINISHED', terminal: { kind: 'turn-complete' } },
+    { scenario: 'failed', status: 'ERROR', terminal: { kind: 'turn-failed' } },
+    { scenario: 'cancelled in Cursor', status: 'CANCELLED', terminal: { kind: 'turn-cancelled', cause: 'providerCancelled' } },
+    { scenario: 'Home reopened', status: 'FINISHED', terminal: { kind: 'turn-complete' } },
+    { scenario: 'overlapping read', status: 'FINISHED', terminal: { kind: 'turn-complete' } },
+    { scenario: 'still running', status: 'RUNNING', terminal: { kind: 'turn-complete' } },
+    { scenario: 'read failed', status: 'FINISHED', terminal: { kind: 'turn-complete' } },
+    { scenario: 'Stop accepted', status: 'RUNNING', terminal: { kind: 'turn-cancelled', cause: 'providerCancelled' } },
+  ])('delivers the vendor outcome through the native Session after Stop ($scenario)', async ({ scenario, status, terminal }) => {
+    const { session, reopen, vendorRun, signal, calls, cancelPath } = await openFixture('unfinished');
+    let active = session;
+    const coreEvents: AgentSessionRuntimeEvent[] = [];
+    function bindCore() {
+      const cursor = active;
+      const { operations } = createNativeAgentSessionOperations({
+        host: {
+          logger: { debug() {}, infoFile() {}, warn() {} },
+          classifyRuntimeIssue: ({ emittedAtMs }) => ({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'agent_session_error',
+            source: 'agent_session_error', occurredAt: emittedAtMs,
+          }),
+        },
+        session: cursor,
+        expectedSessionId: 'session',
+        conversation: { signal, delivery: ['newTurn'], cancellation: { declared: true, cancel: request => cursor.cancel!(request) } },
+      });
+      operations.subscribeRuntimeEvents(event => coreEvents.push(event));
+      return operations;
+    }
+    let ops = bindCore();
+    const completion = () => ops.waitForTurnCompletion().catch(() => undefined);
+    const observe = () => active.readCloudTranscript!({ after: null, signal });
+    const first = () => coreEvents.filter(event => 'turnId' in event && event.turnId === 'first');
+    const ends = () => first().filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled');
+    try {
+      await ops.sendTurnPrompt('First question', { localId: 'input-one', turnId: 'first' });
+      const opened = first().find(event => event.kind === 'turn-start');
+      expect(opened).toMatchObject({ agentTurnId: 'run-one' });
+      expect(ends()).toEqual([]);
+      if (scenario === 'Home reopened') {
+        await ops.resetOrDisposeRuntime('runtime_recovery');
+        coreEvents.length = 0;
+        active = await reopen();
+        ops = bindCore();
+        // The Home publisher takes up the accepted provider turn before waiting for its end.
+        ops.beginTurnLifecycle();
+        ops.takeUpCloudTurn!({ turnId: 'first', agentTurnId: opened!.agentTurnId! });
+      }
+      const ended = completion();
+      vendorRun.status = status;
+      vendorRun.result = 'First answer';
+      vendorRun.cancelConflict = scenario !== 'Stop accepted';
+      if (scenario === 'read failed') vendorRun.refusal = { status: 503, headers: {} };
+      const stop = ops.cancelTurn('user');
+      if (scenario === 'overlapping read') {
+        await Promise.all([stop, observe()]);
+      } else if (scenario === 'read failed' || scenario === 'still running') {
+        await expect(stop).rejects.toMatchObject({ code: scenario === 'read failed'
+          ? 'cursor_cloud_http_failed' : 'cursor_cloud_cancel_unconfirmed' });
+        expect(ends()).toEqual([]);
+        vendorRun.refusal = undefined;
+        vendorRun.status = 'FINISHED';
+        await observe();
+      } else {
+        await stop;
+      }
+      if (scenario === 'Stop accepted') {
+        expect(ends()).toEqual([]);
+        vendorRun.status = 'CANCELLED';
+        await observe();
+      }
+      expect(ends()).toEqual([expect.objectContaining(terminal)]);
+      await ended;
+      await ops.cancelTurn('user');
+      await observe();
+      expect(ends()).toHaveLength(1);
+      expect(first().filter(event => event.kind === 'transcript-message-committed' && event.messageId === 'run-one'))
+        .toEqual([expect.objectContaining({ text: 'First answer' })]);
+      expect(calls.filter(([method, path]) => method === 'POST' && path === cancelPath)).toHaveLength(1);
+
+      ops.beginTurnLifecycle();
+      await ops.sendTurnPrompt('Next question', { localId: 'input-two', turnId: 'second' });
+      expect(coreEvents).toContainEqual(expect.objectContaining({
+        kind: 'transcript-message-committed', messageId: 'run-two', text: 'Recovered final reply', turnId: 'second',
+      }));
+    } finally {
+      await ops.resetOrDisposeRuntime('runtime_recovery');
+    }
+  });
+
+  it.each([
     ['cancel', { status: 'requested', turnId: 'first' }, 'turn-cancelled'],
-    ['cancel-raced', { status: 'notRunning' }, 'turn-complete'],
+    ['cancel-raced', { status: 'requested', turnId: 'first' }, 'turn-complete'],
     ['cancel-uncertain', { status: 'unavailable', diagnostic: { code: 'cursor_cloud_cancel_unconfirmed' } }, 'turn-complete'],
   ] as const)('uses only the admitted run for explicit Stop (%s)', async (outcome, result, terminal) => {
-    const { session, calls, submissions, events, send, firstRunObserved, finishCancelStream, cancelPath } = await openFixture(outcome);
+    const { session, calls, submissions, events, send, firstRunObserved, finishCancelStream, cancelPath, vendorRun } = await openFixture(outcome);
     let sending: ReturnType<typeof send> | undefined;
     try {
       expect(session.explicitTurnCancellationSupported).toBeUndefined();
@@ -597,8 +692,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       await firstRunObserved;
       await expect(cancel({ turnId: 'another-turn', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
       await expect(cancel({ turnId: 'first', reason: 'sessionDispose' })).resolves.toEqual({ status: 'unsupported' });
+      if (outcome === 'cancel-raced') vendorRun.status = 'FINISHED';
       await expect(cancel({ turnId: 'first', reason: 'user' })).resolves.toMatchObject(result);
-      expect(events.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-cancelled')).toEqual([]);
+      if (outcome !== 'cancel-raced') expect(events.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-cancelled')).toEqual([]);
       finishCancelStream();
       await expect(sending).resolves.toEqual({ status: 'admitted' });
       cloudProviderConformance.terminal(events, 'first', terminal);
@@ -614,6 +710,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         ['POST', '/v1/agents', { prompt: { text: 'Start here' }, env: { type: 'cloud', name: 'Named environment' } }],
         ['stream', '/v1/agents/' + agentId + '/runs/run-one/stream', undefined],
         ['POST', cancelPath, undefined],
+        ...(outcome === 'cancel-raced' ? [['GET', cancelPath.slice(0, -'/cancel'.length), undefined]] : []),
         ['GET', '/v1/agents/' + agentId + '/usage?runId=run-one', undefined],
       ]);
     } finally {

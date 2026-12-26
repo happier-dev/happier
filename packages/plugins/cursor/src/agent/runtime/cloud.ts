@@ -240,11 +240,18 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       const unconfirmed = problem('cursor_cloud_cancel_unconfirmed', 'Cursor Cloud did not confirm the Stop request. Check the run in Cursor.');
       try {
         const response = await requestJson('POST', run.path + '/cancel', signal);
-        if (response.status === 409) return { status: 'notRunning' };
-        const receipt = readJson(response, 'POST');
-        if (!isRecord(receipt) || receipt.id !== run.id) return { status: 'unavailable', diagnostic: unconfirmed };
+        if (response.status === 409) {
+          // A conflict alone cannot end the local turn or stop its reader.
+          const end = run.ended ? null : await readRunEnd(run, signal);
+          if (end) await finishRun(run, end);
+          if (!run.ended) return { status: 'unavailable', diagnostic: unconfirmed };
+        } else {
+          const receipt = readJson(response, 'POST');
+          if (!isRecord(receipt) || receipt.id !== run.id) return { status: 'unavailable', diagnostic: unconfirmed };
+        }
         return { status: 'requested', turnId };
       } catch (error) {
+        if (run.ended) return { status: 'requested', turnId };
         return { status: 'unavailable', diagnostic: diagnostic(error, unconfirmed) };
       }
     },
@@ -360,7 +367,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
 
         let cursor: string | undefined;
         let end: TerminalRun | null = null;
-        while (!end && !signal.aborted) {
+        while (!end && !observed.ended && !signal.aborted) {
           const before = cursor;
           let response;
           try {
@@ -371,6 +378,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
             }, { signal });
             if (response.status !== 200 || !response.headers['content-type']?.toLowerCase().startsWith('text/event-stream')) break;
             for await (const frame of readCursorCloudFrames(response.chunks)) {
+              if (observed.ended) break;
               if (frame.id && frame.id === before && frame.type !== 'result') continue;
               if (frame.id) cursor = frame.id;
               if (frame.type === 'assistant' && typeof frame.payload.text === 'string') {
@@ -396,7 +404,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           }
           if (cursor === before) break;
         }
-        if (!end && !signal.aborted) {
+        if (!end && !observed.ended && !signal.aborted) {
           // Not ended, or no answer now: the host's readings go on with this run.
           end = await readRunEnd(observed, signal).catch(() => null);
         }
