@@ -431,7 +431,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             && !(edgeReady && edgeResult.observation?.status === 'down');
         const nativeReady = !awaitingEdge && !awaitingRuntime;
         if (nativeReady) nativeObservations = observations;
-        if (savedChecks && !savedChecks.pending
+        if (savedChecks && (platformDown || !savedChecks.pending)
             && (nativeReady || publishedSavedChecks !== savedChecks || publishedSharedChecks !== sharedChecks)) {
             const sourceInstanceId = createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId: environment.id });
             const shared = sharedChecks?.kind === 'ready' ? sharedChecks.value : undefined;

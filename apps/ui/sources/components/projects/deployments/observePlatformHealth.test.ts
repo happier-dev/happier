@@ -44,6 +44,23 @@ it('says a platform app is down when the page opens after its serving version cr
     } finally { page.close(); }
 });
 
+it('shows a platform crash while the Home saved checks are still loading', async () => {
+    let finishChecks!: () => void;
+    const checksPending = new Promise<void>(resolve => { finishChecks = resolve; });
+    const path = '/v3/automations/query?hostedWorkflowSite=1';
+    homes.answer(serverId, `POST ${path}`, { respondAfter: checksPending });
+    readObservation.mockResolvedValue({ ok: true, receipt: { providerDeploymentId: 'native', liveState: 'failed' } });
+    const page = open('serving');
+    try {
+        await vi.waitFor(() => {
+            expect(readObservation).toHaveBeenCalledTimes(1);
+            expect(homes.requestsFor(path).length).toBeGreaterThan(0);
+        });
+        await vi.waitFor(() => expect(page.publish).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'ready' }),
+            expect.objectContaining({ status: 'down', n: 0 })));
+    } finally { finishChecks(); page.close(); }
+});
+
 it.each([
     ['the platform still runs it', async () => ({ ok: true, receipt: { providerDeploymentId: 'native', liveState: 'succeeded' } })],
     ['the platform could not be read', async () => { throw Object.assign(new Error('offline'), { code: 'machine_unavailable' }); }],
