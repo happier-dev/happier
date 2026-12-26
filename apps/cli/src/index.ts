@@ -7,12 +7,12 @@
  */
 
 import { isFamilyHelpRequest, isTopLevelHelpRequest, readCliProcessArgs } from './cli/processArgs';
-import { isTopLevelVersionRequest, printCliVersion } from './cli/version';
+import { isTopLevelVersionRequest, mayHaveUpdatedCli, printCliVersion } from './cli/version';
 import type { MachineEffectInternalRecord } from './machines/setup/effectInternalProtocol';
 
 const isCliDistIntegrityProbe = process.env.HAPPIER_CLI_DIST_INTEGRITY_PROBE === '1';
 
-if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) {
+if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs()) && !mayHaveUpdatedCli()) {
   printCliVersion();
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'machine' && readCliProcessArgs()[1] === 'installation-public-key') {
   // The hosted bootstrap reads the same installation identity the daemon uses.

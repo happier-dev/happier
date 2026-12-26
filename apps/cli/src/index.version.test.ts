@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +39,24 @@ describe('CLI version entrypoint cost', () => {
     // Close the OS pipe's reader while the real CLI process is still starting.
     child.stdout.destroy();
     expect(await exit, stderr).toBe(0);
+  });
+
+  it('names the version that `self update` installed, which is the one that runs', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-version-updated-'));
+    try {
+      const updated = join(homeDir, 'runtime', 'node_modules', '@happier-dev', 'cli');
+      mkdirSync(join(updated, 'dist'), { recursive: true });
+      writeFileSync(join(updated, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', version: '99.0.0' }));
+      writeFileSync(join(updated, 'dist', 'index.mjs'), "console.log('99.0.0');\n");
+      const result = await runProcess(process.execPath, ['--conditions=happier-source', '--import', 'tsx', 'src/index.ts', '--version'], {
+        cwd: cliRoot,
+        env: { ...process.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable', HAPPIER_CLI_DIST_INTEGRITY_PROBE: '' },
+        encoding: 'utf8',
+      });
+      expect(result.stdout.trim()).toBe('99.0.0');
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
   });
 
   it.each(['--version', '-v'])('%s evaluates only lightweight argument, version, and console modules', async (flag) => {
