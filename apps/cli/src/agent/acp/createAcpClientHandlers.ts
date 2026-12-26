@@ -79,7 +79,7 @@ export function createAcpClientHandlers(params: Readonly<{
     isCurrent: () => boolean;
     cancel: (failure?: Error) => Promise<void>;
   }>;
-  emitPermissionResponse: (requestId: string, approved: boolean) => Promise<void>;
+  emitPermissionResponse: (requestId: string, approved: boolean, withdrawn?: true) => Promise<void>;
   clearTrackedToolCall: (toolCallId: string, reason: string) => void;
   incrementToolCallCountSincePrompt: () => void;
   toolCalls: LegacyAcpToolRuntime;
@@ -335,7 +335,7 @@ export function createAcpClientHandlers(params: Readonly<{
           );
           // The provider closed the call without waiting: answer it without cancelling the turn that keeps running.
           if (abandonment?.signal.aborted) {
-            await params.emitPermissionResponse(permissionId, false);
+            await params.emitPermissionResponse(permissionId, false, true);
             return { outcome: { outcome: 'cancelled' } };
           }
           if (!permissionRequest.isCurrent()) return withdraw();

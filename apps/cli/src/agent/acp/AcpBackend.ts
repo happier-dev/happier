@@ -1452,8 +1452,9 @@ export class AcpBackend implements CatalogAcpBackend {
           },
         };
       },
-      emitPermissionResponse: async (requestId, approved) => {
+      emitPermissionResponse: async (requestId, approved, withdrawn) => {
         logger.debug(`[AcpBackend] Permission response event (UI only): ${requestId} = ${approved}`);
+        this.refusedToolTurnGeneration = approved || withdrawn ? null : this.turnGeneration;
         this.emit({ type: 'permission-response', id: requestId, approved });
       },
       clearTrackedToolCall: (toolCallId, reason) => this.clearTrackedToolCall(toolCallId, reason),
@@ -2750,6 +2751,8 @@ export class AcpBackend implements CatalogAcpBackend {
   private sessionHolderAdoption: SessionHolderAdoption | null = null;
   private providerTurns: AcpProviderTurns | null = null;
   private sessionCancellation: Promise<void> | null = null;
+  /** The turn whose last tool question was refused; some Agents then end the turn as cancelled. */
+  private refusedToolTurnGeneration: number | null = null;
   private responseCompletionError: Error | null = null;
   private postPromptCompletionIdleTimeout: NodeJS.Timeout | null = null;
   private postIdleWithoutAssistantMessageTimeout: NodeJS.Timeout | null = null;
@@ -3090,7 +3093,7 @@ export class AcpBackend implements CatalogAcpBackend {
         }
       }
     }
-    if (outcome.kind === 'aborted' && !this.sessionCancellation) {
+    if (outcome.kind === 'aborted' && !this.sessionCancellation && this.refusedToolTurnGeneration !== turnGeneration) {
       const lastErrorLine = this.recentStderrDiagnostics.findLast(diagnostic =>
         diagnostic.turnGeneration === turnGeneration && diagnostic.lastErrorLine,
       )?.lastErrorLine;

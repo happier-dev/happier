@@ -56,6 +56,30 @@ it('explains an ACP cancellation with the redacted Agent error', () => withCusto
   } finally { await conversation.dispose(); }
 }));
 
+// Grok answers a refused tool by ending the prompt as cancelled.
+describe.each([
+  ['Session', openSession],
+  ['detached kept Run', startRun],
+] as const)('an ACP Agent that ends a %s after a tool answer', (_surface, start) => {
+  it.each([
+    ['refuses it', ['denied'], 'cancelled', /^$/],
+    ['refuses one and allows the next', ['denied', 'approved'], 'failed', /ended the turn itself/i],
+  ] as const)('when the person %s', (_name, answers, status, reason) => withCustomAcpEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      for (const answer of answers) {
+        const asked = engine.vendor.askForTool({ name: 'Bash', input: { command: `echo ${answer}` } });
+        await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+        await conversation.answer(answer);
+        expect(await asked).toBe(answer === 'denied' ? 'refused' : 'allowed');
+      }
+      await engine.vendor.replay!([{ id: '$prompt', result: { stopReason: 'cancelled' } }]);
+      expect(await conversation.outcome()).toMatchObject({ status, reason: expect.stringMatching(reason) });
+    } finally { await conversation.dispose(); }
+  }));
+});
+
 it('keeps a requested Stop as a cancellation', () => withCustomAcpEngine(async engine => {
   const conversation = await openSession(engine, 'First message');
   try {
