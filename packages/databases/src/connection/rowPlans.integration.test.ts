@@ -59,7 +59,9 @@ it('uses the native PostgreSQL primary-key index for a cell and resumes nullable
         try {
             expect(await timed.execute({ operation: 'statement.run', target, mode: 'read',
                 statement: { sql: 'SELECT pg_sleep(10)', parameters: [] }, demand: { rows: 1 },
-            })).toMatchObject({ ok: false, status: 'cancelled', code: 'database_cancelled' });
+            })).toMatchObject({
+                ok: false, status: 'failed', code: 'database_transport_error', cause: { source: 'transport' },
+            });
         } finally { await timed.close(); }
         const statements: string[] = [];
         const plans: string[] = [];
