@@ -3,10 +3,10 @@
  * Design's native pages through the real plugin-ui host boundary: every read and write is a host Action, and every
  * Studio opening is one `openSurface` to the hosted `design-studio` page with its route and, from a Project, its facts.
  */
-import { act, useState } from 'react';
+import { act, cloneElement, useState, type ReactElement } from 'react';
 import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import {
   ArtifactActionInputSchemasV1,
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
@@ -19,6 +19,7 @@ import {
 } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiActionFailureV1, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { PluginUiHostPresentationScope, PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
+import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
@@ -28,7 +29,7 @@ import { designWorkDocument } from '../../artifacts/designWorkCreation.js';
 import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
 import { designViewports } from '../editor/designWorkProjection.js';
 import { createDesignSnapshotArtifact } from '../../actions/designActions.js';
-import { DESIGN_PACKAGE_MIME_V1 } from '../../artifacts/designPackageV1.js';
+import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import { mountDesignPageFixture } from '../../testkit/mountDesignPageFixture.js';
 import { createPricingWork } from '../../testkit/pricingWork.js';
@@ -1615,6 +1616,78 @@ describe('Project Design tab (native)', () => {
       kind: DESIGN_WORK_ARTIFACT_KIND_V1,
       projectKey: 'landing',
     });
+  });
+
+  it('opens the current Project System package and drops the previous Project’s late picture package', async () => {
+    const currentSource = { ...source, id: 'alpine-source', name: '/tmp/happier/alpine', attachments: [{
+      ...source.attachments[0]!, ref: { kind: 'design_system', artifactId: 'alpine' },
+    }] } satisfies ProjectSourceV1;
+    const picture = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+    const packageFor = (id: string, title: string) => encodeDesignPackageV1({
+      snapshot: JSON.stringify({
+        ...system, assets: [picture.assetId], blocks: [{
+          id, title, revision: 1, layerTree: {
+            roots: ['picture'], nodes: { picture: {
+              kind: 'element', namespace: 'html', tag: 'img', children: [],
+              assetId: picture.assetId, attributes: { alt: title }, styles: {},
+            } },
+          },
+        }],
+      }),
+      assets: [picture],
+    });
+    const previousPackage = packageFor('northstar-picture', 'Northstar picture');
+    const currentPackage = packageFor('alpine-picture', 'Alpine picture');
+    const previousRead = Promise.withResolvers<Uint8Array>();
+    const previousRevision = { headerVersion: 3, bodyVersion: 5 };
+    const currentRevision = { headerVersion: 4, bodyVersion: 6 };
+    const read = vi.fn<NonNullable<PluginUiDataClient['artifactBinary']>['read']>(
+      async ({ artifactId }) => artifactId === 'northstar' ? previousRead.promise : currentPackage,
+    );
+    const notNeeded = () => { throw new Error('This Project fixture does not access Account storage.'); };
+    const dataClient: PluginUiDataClient = {
+      artifactBinary: { read, releaseRead: async () => {}, withStagedUpload: notNeeded },
+      collection: notNeeded,
+      openCollectionQuery: notNeeded,
+      watchAccountData: notNeeded,
+      get accountKv() { return notNeeded(); },
+    };
+    const surface: typeof renderProject = context => {
+      const entry = renderProject(context) as unknown as ReactElement<{ dataClient?: PluginUiDataClient }>;
+      return cloneElement(entry, { dataClient }) as ReturnType<typeof renderProject>;
+    };
+    const view = await mount(surface, respond({
+      'projects.sources.read': ({ sourceId }) => ({ ok: true, source: sourceId === source.id ? source : currentSource, canManage: true }),
+      'artifact.get': ({ artifactId }) => {
+        if (artifactId === 'hero') return artifactDoc('hero', DESIGN_WORK_ARTIFACT_KIND_V1, 'Hero', createPricingWork());
+        const previous = artifactId === 'northstar';
+        const bytes = previous ? previousPackage : currentPackage;
+        const { artifact } = artifactDoc(previous ? 'northstar' : 'alpine', DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+          previous ? 'Northstar' : 'Alpine', packagedBody);
+        return { artifact: { ...artifact, revision: previous ? previousRevision : currentRevision, body: {
+          ...packagedBody, sha256: computeSha256HexDigest(bytes), sizeBytes: bytes.length,
+        } } };
+      },
+    }), { target });
+    expect(read).toHaveBeenCalledWith({ artifactId: 'northstar', revision: previousRevision }, { signal: expect.any(AbortSignal) });
+    const previousSignal = read.mock.calls[0]?.[1]?.signal;
+    await act(async () => view.page.updateSurface(createSurfaceContextFixture({
+      colorScheme: 'light', accountScope: { serverId: 'home', accountId: 'person' },
+      target: { ...target, projectKey: 'alpine', source: { serverId: 'home', source: currentSource } },
+    })));
+    await view.settle();
+    expect(previousSignal?.aborted).toBe(true);
+    expect(read).toHaveBeenCalledWith({ artifactId: 'alpine', revision: currentRevision }, { signal: expect.any(AbortSignal) });
+    expect(view.calls.filter(call => call.id === 'artifact.get'
+      && (call.input as { projectSourceId?: string }).projectSourceId).map(call => call.input)).toEqual([
+      { artifactId: 'northstar', projectSourceId: source.id }, { artifactId: 'alpine', projectSourceId: currentSource.id },
+    ]);
+    await act(async () => previousRead.resolve(previousPackage));
+    await view.settle();
+    expect(view.text()).toContain('Alpine picture');
+    expect(view.text()).not.toContain('Northstar picture');
+    await view.press('Open preview');
+    expect(view.opened[0]).toMatchObject({ subPath: 'system/alpine/alpine-source/2' });
   });
 
   it('browses the attached System’s component categories and opens it in Studio without a second library read', async () => {

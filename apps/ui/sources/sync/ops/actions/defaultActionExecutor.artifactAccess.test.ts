@@ -376,11 +376,16 @@ describe('UI mounted and retained Artifact package custody', () => {
             const retainedRead = { ...read, arguments: [{ artifactId, revision: admitted }] as typeof read.arguments };
             expect(await execute(get.actionId, { artifactId, revision: retained }, { ...context, signal: get.signal }))
                 .toMatchObject({ ok: true, result: { artifact: { artifactId, revision: admitted, body: { blobId: selected.blobId } } } });
-            expect(decodeBase64(await mount.handle(retainedRead))).toEqual(selected.bytes);
+            const native = binary.mountedReader();
+            await expect(native.read({ artifactId, revision: retained })).rejects.toMatchObject({ code: 'artifact_blob_stage_unavailable' });
+            await expect(native.read(retainedRead.arguments[0])).resolves.toEqual(selected.bytes);
             await expect(mount.handle(retainedRead)).rejects.toThrow();
             expect(requests.filter(path => path.includes('/revisions') || path.includes('/blobs'))).toEqual([
                 `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
             ]);
+            expect(await execute(get.actionId, { artifactId, revision: retained }, context)).toMatchObject({ ok: true });
+            await native.releaseRead(retainedRead.arguments[0]);
+            await expect(native.read(retainedRead.arguments[0])).rejects.toMatchObject({ code: 'artifact_blob_stage_unavailable' });
             expect(await execute(get.actionId, { artifactId, revision: { ...retained, headerVersion: 4 } }, context))
                 .toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
             expect(await execute(get.actionId, { artifactId, revision: { ...retained, bodyVersion: 1 } }, context))

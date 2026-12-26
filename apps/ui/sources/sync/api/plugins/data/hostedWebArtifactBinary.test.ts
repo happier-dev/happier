@@ -52,10 +52,10 @@ describe('hosted Artifact staged package custody', () => {
         const mount = binary.mount();
         const revision = { headerVersion: 1, bodyVersion: 2 };
         const artifact = { id: 'previous', isDecrypted: true, ...revision, access: 'owner' } as DecryptedArtifact;
-        const capture = binary.captureFor(caller, artifact.id);
+        const capture = binary.captureFor(caller, { artifactId: artifact.id });
         const read = { kind: 'data', operation: 'artifact.blob.read', arguments: [{ artifactId: artifact.id, revision }] } as const;
         capture?.(artifact, async () => Uint8Array.of(1, 2, 3));
-        binary.captureFor(caller, 'next');
+        binary.captureFor(caller, { artifactId: 'next' });
         capture?.(artifact, async () => Uint8Array.of(4, 5, 6));
         await expect(mount.handle({ ...read, arguments: [...read.arguments] }))
             .rejects.toMatchObject({ code: 'artifact_blob_stage_unavailable' });
@@ -65,6 +65,30 @@ describe('hosted Artifact staged package custody', () => {
                 uploadHandle: '82b84c66-28d0-41bd-b5ac-e64ccfb7d2bb', base64: 'AQID' }],
         })).rejects.toMatchObject({ code: 'artifact_blob_stage_unavailable' });
         mount.dispose();
+    });
+
+    it('does not replace a native Project System read with a Work card cover read', async () => {
+        const accountLifetime = {
+            scope: { serverId: 'home', accountId: 'account' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const options = { pluginId: 'example.design', accountLifetime, projectReadsOnly: true };
+        const binary = createHostedWebArtifactBinary(options);
+        const caller = {
+            surface: 'plugin' as const, serverId: accountLifetime.scope.serverId, expectedAccountId: accountLifetime.scope.accountId,
+            actionCaller: { kind: 'plugin' as const, pluginId: 'example.design', occurrenceId: 'installed', contributionLocalId: 'project' },
+        };
+        const mount = binary.mount();
+        try {
+            const system = 'project-system';
+            const capture = binary.captureFor(caller, { artifactId: system, projectSourceId: 'project-source' });
+            const coverCapture = binary.captureFor(caller, { artifactId: 'work-cover' });
+            expect(capture).toBeTypeOf('function');
+            expect(coverCapture).toBeUndefined();
+        } finally {
+            mount.dispose();
+        }
     });
 
     it('never accepts a package for an Artifact the frame has not opened', async () => {
@@ -108,7 +132,7 @@ describe('hosted Artifact staged package custody', () => {
         const mount = binary.mount();
         const artifact = { id: 'draft', isDecrypted: true, headerVersion: 1, bodyVersion: 2, access: 'owner' } as DecryptedArtifact;
         const destination = { artifactId: artifact.id, expectedRevision: { headerVersion: 1, bodyVersion: 2 } };
-        binary.captureFor(caller, artifact.id)?.(artifact);
+        binary.captureFor(caller, { artifactId: artifact.id })?.(artifact);
         const uploadHandle = '82b84c66-28d0-41bd-b5ac-e64ccfb7d2bb';
         const controller = new AbortController();
         await expect(mount.handle({

@@ -5,6 +5,7 @@ import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifa
 import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syncArtifacts';
@@ -37,6 +38,7 @@ export function createHostedWebArtifactBinary(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     pluginId: string;
     joinedArtifact?: HostedJoinedArtifact;
+    projectReadsOnly?: boolean;
 }>) {
     let active: ReturnType<typeof newMount> | undefined;
 
@@ -62,7 +64,35 @@ export function createHostedWebArtifactBinary(input: Readonly<{
             reads.clear();
             for (const stage of staged.values()) stage.release();
         };
+        type ReadAddress = Parameters<HostedWebArtifactBinaryClient['read']>[0];
+        const releaseRead = ({ artifactId, revision }: ReadAddress) => {
+            assertCurrent();
+            reads.delete(readKey(artifactId, revision));
+        };
+        const read = async ({ artifactId, revision }: ReadAddress, signal?: AbortSignal) => {
+            assertCurrent(signal);
+            const key = readKey(artifactId, revision);
+            const readBinary = reads.get(key);
+            if (!readBinary) throw unavailable();
+            reads.delete(key);
+            const operationSignal = mergeAbortSignals([signal, demand.signal]);
+            try {
+                const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
+                const transport = await captureActionAccountTransport(input.accountLifetime.scope, operationSignal.signal);
+                try {
+                    const bytes = await readBinary({ ...transport, signal: operationSignal.signal });
+                    assertCurrent(operationSignal.signal);
+                    return bytes;
+                } finally {
+                    transport.dispose();
+                }
+            } finally {
+                operationSignal.dispose();
+            }
+        };
         return {
+            read,
+            releaseRead,
             readJoinedArtifact(artifactId: string, revision: RequestedArtifactRevision | undefined, signal: AbortSignal | undefined) {
                 const joined = input.joinedArtifact;
                 if (!joined || !areServerAccountScopesEqual(input.accountLifetime.scope, joined.scope)
@@ -107,35 +137,17 @@ export function createHostedWebArtifactBinary(input: Readonly<{
                 } };
             },
             async handle(operation: PluginHostedWebArtifactBinaryOperationV1, signal?: AbortSignal) {
-                assertCurrent(signal);
                 if (operation.operation === 'artifact.blob.read') {
-                    const { artifactId, revision } = operation.arguments[0];
-                    const key = readKey(artifactId, revision);
-                    const readBinary = reads.get(key);
-                    if (!readBinary) throw unavailable();
-                    reads.delete(key);
-                    const operationSignal = mergeAbortSignals([signal, demand.signal]);
-                    try {
-                        const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
-                        const transport = await captureActionAccountTransport(input.accountLifetime.scope, operationSignal.signal);
-                        try {
-                            const bytes = await readBinary({ ...transport, signal: operationSignal.signal });
-                            assertCurrent(operationSignal.signal);
-                            return encodeBase64(bytes);
-                        } finally {
-                            transport.dispose();
-                        }
-                    } finally {
-                        operationSignal.dispose();
-                    }
+                    return encodeBase64(await read(operation.arguments[0], signal));
                 }
+                assertCurrent(signal);
                 if (operation.operation === 'artifact.blob.release') {
                     const [address] = operation.arguments;
                     if (typeof address === 'string') {
                         staged.get(address)?.release();
                         return address;
                     }
-                    reads.delete(readKey(address.artifactId, address.revision));
+                    releaseRead(address);
                     return address.artifactId;
                 }
                 const { base64, mime, uploadHandle: id, ...destination } = operation.arguments[0];
@@ -174,16 +186,36 @@ export function createHostedWebArtifactBinary(input: Readonly<{
         readJoinedArtifact(context: ActionExecutorContext, request: Readonly<{ artifactId: string; revision?: RequestedArtifactRevision }>) {
             return mountedCaller(context) ? active?.readJoinedArtifact(request.artifactId, request.revision, context.signal) : undefined;
         },
-        captureFor(context: ActionExecutorContext, artifactId: string, exact = false) {
+        captureFor(context: ActionExecutorContext, request: Readonly<{
+            artifactId: string;
+            revision?: RequestedArtifactRevision;
+            projectSourceId?: string;
+        }>) {
+            // Native Project cards also open Work covers. Only Project attachments own binary read demand here.
+            if (input.projectReadsOnly && !request.projectSourceId) return undefined;
             const mount = active;
             const caller = mountedCaller(context);
             if (!mount || !caller || !input.accountLifetime.isCurrent()) return undefined;
-            return mount.captureFor(artifactId, caller, exact, context.signal);
+            return mount.captureFor(request.artifactId, caller, request.revision !== undefined, context.signal);
         },
         consume(uploadHandle: string, destination: ArtifactDestination, context: ActionExecutorContext) {
             const caller = mountedCaller(context);
             if (!active || !caller) throw unavailable();
             return active.consume(uploadHandle, destination, caller, context.signal);
+        },
+        mountedReader(): HostedWebArtifactBinaryClient {
+            return {
+                async read(address, options) {
+                    if (!active) throw unavailable();
+                    return active.read(address, options?.signal);
+                },
+                async releaseRead(address) {
+                    active?.releaseRead(address);
+                },
+                async withStagedUpload() {
+                    throw unavailable();
+                },
+            };
         },
         mount() {
             active?.dispose();

@@ -502,7 +502,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     }
                     const readOnly = 'readOnly' in invocation && invocation.readOnly === true;
                     const view = options?.artifactView?.artifactId === args.artifactId ? options.artifactView : undefined;
-                    const capture = options?.hostedArtifactBinary?.captureFor({ ...context, signal }, args.artifactId, !!args.revision);
+                    const capture = options?.hostedArtifactBinary?.captureFor({ ...context, signal }, args);
                     const opened = context.artifactBinaryTransfer?.opened;
                     const artifact = await (args.revision || readOnly || view || capture || opened ? account.readArtifact : account.fetchArtifact)(args.artifactId, { signal,
                         projectSourceId: args.projectSourceId, revision: args.revision,

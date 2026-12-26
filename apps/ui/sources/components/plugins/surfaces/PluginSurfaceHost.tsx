@@ -2840,12 +2840,23 @@ function PluginSurfaceHostMount(props: Readonly<(
     // client as the declarative and React Native consumers. Its framed
     // lifecycle owns request/cancel/currentness; Data remains the only owner
     // of queries, cursors, snapshots, and Account retirement.
-    const hostedArtifactBinary = React.useMemo(() => accountLifetime && renderer.kind === 'hostedWeb'
+    const nativeArtifactBinaryEnabled = renderer.kind === 'reactNative' && mountedPluginUiDataClient !== null;
+    const hostedArtifactBinary = React.useMemo(() => accountLifetime && (renderer.kind === 'hostedWeb' || nativeArtifactBinaryEnabled)
         ? createHostedWebArtifactBinary({
             accountLifetime,
             pluginId: mountedPluginId,
-            joinedArtifact: props.joinedArtifact,
-        }) : undefined, [accountLifetime, mountedPluginId, mountedSurfaceId, props.joinedArtifact, props.mountInstanceKey, renderer.kind]);
+            joinedArtifact: nativeArtifactBinaryEnabled ? undefined : props.joinedArtifact,
+            projectReadsOnly: nativeArtifactBinaryEnabled,
+        }) : undefined, [accountLifetime, mountedPluginId, mountedSurfaceId, props.joinedArtifact, props.mountInstanceKey, renderer.kind, nativeArtifactBinaryEnabled]);
+    const nativeArtifactBinary = React.useMemo(() => nativeArtifactBinaryEnabled ? hostedArtifactBinary?.mountedReader() : undefined,
+        [hostedArtifactBinary, nativeArtifactBinaryEnabled]);
+    React.useLayoutEffect(() => {
+        if (!nativeArtifactBinary || !hostedArtifactBinary) return;
+        return hostedArtifactBinary.mount().dispose;
+    }, [hostedArtifactBinary, nativeArtifactBinary]);
+    const nativeDataClient = React.useMemo(() => nativeArtifactBinary && mountedPluginUiDataClient
+        ? Object.freeze({ ...mountedPluginUiDataClient, artifactBinary: nativeArtifactBinary })
+        : mountedPluginUiDataClient, [mountedPluginUiDataClient, nativeArtifactBinary]);
     const createMountedHostedWebAccountDataBridge = React.useMemo(
         () => mountedPluginUiDataClient
             ? ({ publish }: Readonly<{ publish: Parameters<typeof createHostedWebAccountDataBridge>[0]['publish'] }>) => (
@@ -4711,7 +4722,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                         serverId: exactArtifactSource?.serverId ?? serverId ?? null,
                     },
                 } : {})}
-                dataClient={mountedPluginUiDataClient}
+                dataClient={nativeDataClient}
                 subscribeResourceInvalidations={controller.subscribeResourceInvalidations}
                 canonicalRenderIdentity={canonicalRenderIdentity}
                 launchInput={mountLaunchInput}

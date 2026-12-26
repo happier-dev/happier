@@ -24,6 +24,7 @@ import {
   defineUiSurface,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
+import { usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui/data';
 import {
   PROJECT_SOURCE_READ_ACTION_ID_V1,
   PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
@@ -591,6 +592,7 @@ export function ProjectDesignPage({
   target,
 }: Readonly<{ hostApi: PluginUiHostApi; target: ProjectTarget }>) {
   const accountScope = useSurfaceContext().accountScope;
+  const artifactBinary = usePluginUiDataClientOrNull()?.artifactBinary;
   const serverId = accountScope?.serverId;
   const execute = useMemo(() => designExecute(hostApi), [hostApi]);
   const project = useMemo(
@@ -673,7 +675,7 @@ export function ProjectDesignPage({
       try {
         const { title, system: parsed } = await readDesignSystemDocument(
           execute,
-          undefined,
+          artifactBinary,
           attachment.ref.artifactId,
           { projectSourceId: current.id },
           { signal: request.signal },
@@ -699,7 +701,7 @@ export function ProjectDesignPage({
         setSystem({ state: 'failed', message });
       }
     },
-    [execute, project.name, project.checkout],
+    [execute, artifactBinary, project.name, project.checkout],
   );
 
   /** Shows the newest Project Source: this page's own read, its own change, or one the App was told about. */
