@@ -63,7 +63,7 @@ it.each([
     const destination = screen.findHostByTestId(`${detail}-destination`);
     expect(destination).not.toBeNull();
     expect(destination!.findAll((node) =>
-      node.children.includes(t('workflows.run.stepIo.triggerNoPayload')),
+      node.children.includes(t('automations.detail.trigger.sourceSession')),
     ).length).toBeGreaterThan(0);
     expect(text).not.toContain('Changed Files');
     expect(text).not.toContain('Context Usage Percent');

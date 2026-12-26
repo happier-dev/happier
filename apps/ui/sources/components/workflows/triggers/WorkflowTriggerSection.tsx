@@ -698,6 +698,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set)),
                     onRemove: () => removeRow(row),
                     payloadless: hasNoBrowsableEventPayload(when),
+                    bringsSession: when !== null && isSessionLifecycleWhen(when),
                     readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
                     historyHref,
@@ -712,7 +713,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 startId: readWorkflowTriggerStartId(item.when), startTitle: title, detail: nativeSourceName ?? null, enabled: item.enabled ?? true, incomplete,
                 onSelectStart: (id) => selectStart(item.when, id, (next) => editPending(item.clientId, next)),
                 onRemove: () => removePending(item.clientId, title),
-                payloadless: hasNoBrowsableEventPayload(item.when), folderSetup,
+                payloadless: hasNoBrowsableEventPayload(item.when), bringsSession: isSessionLifecycleWhen(item.when), folderSetup,
                 readInputSchema: () => readTriggerInputSchema(item.when),
                 renderRows: () => blocks[rows.length + index] })),
     ] : [];

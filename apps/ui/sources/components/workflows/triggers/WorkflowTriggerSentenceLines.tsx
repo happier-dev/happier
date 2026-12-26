@@ -58,6 +58,7 @@ export type WorkflowTriggerSentenceLine = Readonly<{
   /** The trigger's own rows from the When card (`WorkflowTriggerBlock`), opened from its detail chip. */
   renderRows: () => React.ReactNode;
   payloadless?: boolean;
+  bringsSession?: boolean;
   folderSetup?: boolean;
   readInputSchema?: () => PluginJsonSchemaV2 | null;
   renderOutput?: () => React.ReactNode;
@@ -223,6 +224,7 @@ export function WorkflowTriggerSentenceLines(
                 onOpenChange={open => setOpenLineKey(current => open ? line.key : current === line.key ? null : current)}
                 compact={rows}
                 payloadless={line.payloadless}
+                bringsSession={line.bringsSession}
                 folderSetup={line.folderSetup}
                 readInputSchema={line.readInputSchema}
                 renderOutput={line.renderOutput}
@@ -333,6 +335,7 @@ function WorkflowSentenceRowsChip(
     onOpenChange: (open: boolean) => void;
     compact: boolean;
     payloadless?: boolean;
+    bringsSession?: boolean;
     folderSetup?: boolean;
     readInputSchema?: () => PluginJsonSchemaV2 | null;
     renderOutput?: () => React.ReactNode;
@@ -360,7 +363,7 @@ function WorkflowSentenceRowsChip(
 }
 
 /** Canvas, Sentence and List show the same trigger editor and Input/Output owners. */
-export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine, 'sentence' | 'renderRows' | 'readInputSchema' | 'renderOutput' | 'payloadless'> & Readonly<{
+export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine, 'sentence' | 'renderRows' | 'readInputSchema' | 'renderOutput' | 'payloadless' | 'bringsSession'> & Readonly<{
   testID: string;
   title: string;
   glyph: IconName;
@@ -397,7 +400,9 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
             <WorkflowFieldPair
               label={t('workflows.sentence.rows.do')}
               trackKey="destination"
-              note={props.payloadless ? <Text variant="meta" style={styles.note}>{t('workflows.run.stepIo.triggerNoPayload')}</Text> : undefined}
+              note={props.payloadless ? <Text variant="meta" style={styles.note}>
+                {t(props.bringsSession ? 'automations.detail.trigger.sourceSession' : 'workflows.run.stepIo.triggerNoPayload')}
+              </Text> : undefined}
             >
               <Text variant="body">{t('workflows.inputs.runSheetTitle')}</Text>
             </WorkflowFieldPair>
