@@ -237,8 +237,8 @@ async function assertAutomationAccountCiphertextWriteInTx(
     if (refusal) throw new AccountScopedWritePolicyChangedError(refusal.currentness);
 }
 
-function wakeDueScheduleAfterTemplateWriteTx(tx: Tx, existing: AutomationListItem, now: Date): void {
-    // A due cursor can remain parked when its previous template cannot be frozen into a Run.
+function wakeParkedAutomationScheduleTx(tx: Tx, existing: AutomationListItem, now: Date): void {
+    // A due cursor can stay parked until its template or sign-in is ready for a Run.
     if (existing.triggers.some(trigger => trigger.kind === "schedule" && trigger.enabled
         && trigger.nextRunAt !== null && trigger.nextRunAt <= now)) {
         afterTx(tx, emitAutomationScheduleWake);
@@ -6529,7 +6529,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
                 now,
                 ...(presetPoolSelections ? { presetPoolSelections } : {}),
             });
-            if (templateSemanticsWritten) wakeDueScheduleAfterTemplateWriteTx(tx, existing, now);
+            if (templateSemanticsWritten) wakeParkedAutomationScheduleTx(tx, existing, now);
         }
 
         const enabledTransitionMutatedTriggers = (!existing.enabled && effectiveEnabled
@@ -6916,13 +6916,14 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             authentication: params.authentication, automationId: existing.id,
             templateCiphertext: effectiveAutomation.templateCiphertext, assignments: params.input.assignments });
         const assignmentChange = cleanupOnly || deferPlacement ? null : await writeAssignments();
+        const now = new Date();
         if (!definitionChanged && !assignmentChange?.changed && !triggersChanged) {
             // Saved as it is with a new sign-in for another person's computer: this save is what the schedule runs with from now on.
             const hold = (await readScheduleComputerHolds(tx, params.accountId, [existing])).get(existing.id);
             if (hold !== 'sign_in_ended' && hold !== 'signed_out') return existing;
+            if (params.input.enabled) wakeParkedAutomationScheduleTx(tx, existing, now);
         }
 
-        const now = new Date();
         // Channels consent belongs to the pinned View revision. Schedule edits (including
         // pause and re-arm) keep its sealed material and delivery-row key identity.
         const retainsDataViewDelivery = existing.cloudDataViewId !== null && !cloudGrowth && !currentDefinition?.changed
@@ -7168,7 +7169,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             await startSignedIntervalInTx(tx, existing.id, armedWorkflowGrant);
             await ensureAutomationScheduleCursorsTx({ tx, automationId: existing.id, now,
                 ...(presetPoolSelections ? { presetPoolSelections } : {}) });
-            if (currentDefinition?.changed) wakeDueScheduleAfterTemplateWriteTx(tx, existing, now);
+            if (currentDefinition?.changed) wakeParkedAutomationScheduleTx(tx, existing, now);
         }
         // An admitted Growth Run finishes with its own target; a data view Run reads the edited view.
         if (existing.cloudJobKind === 'data_view_run') {

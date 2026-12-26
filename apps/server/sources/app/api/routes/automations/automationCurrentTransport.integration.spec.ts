@@ -20,6 +20,8 @@ import { endAccountSignIn } from "@/app/auth/endAccountSignIn";
 import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { endSignInWithoutFullMachineAccess } from "@/app/machines/machineAccessCustody";
 import { admitDueAutomationScheduleTriggerTx } from "@/app/automations/automationRunQueueService";
+import { subscribeAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
+import { runAutomationScheduleWorkerPass } from "@/app/automations/automationScheduleWorker";
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
 import {
@@ -372,9 +374,19 @@ describe("Automation current transport and retained 0.2 data", () => {
             await signIn();
             expect(await hold()).toEqual([[triggerId, "sign_in_ended"]]);
             expect(await startsWhenDue()).toBe(false);
-            await saveAsItIs();
+            const wokenPasses: ReturnType<typeof runAutomationScheduleWorkerPass>[] = [];
+            const unsubscribe = subscribeAutomationScheduleWake(() => {
+                wokenPasses.push(runAutomationScheduleWorkerPass({ now: new Date() }));
+            });
+            try {
+                await saveAsItIs();
+            } finally {
+                unsubscribe();
+                await Promise.all(wokenPasses);
+            }
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+            await db.automationRun.deleteMany({ where: { automationId: automation.id } });
             expect(await hold()).toBeUndefined();
-            expect(await startsWhenDue()).toBe(true);
             const saved = await read();
             await saveAsItIs();
             expect((await read()).templateVersion).toBe(saved.templateVersion);
