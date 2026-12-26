@@ -290,7 +290,9 @@ export const designPanelResultActions = {
                 reviews.push({ variant, variantIndex, basis: rendered.has(key) ? 'rendered' : 'structure',
                     notes: projectNotePublications(variant, frames, notes).map(note => ({ note, variantIndex })) });
             }
-            return { variants, critique: { status: 'completed', reviews } };
+            return { variants, critique: remaining.size === 0
+                ? { status: 'completed', reviews }
+                : { status: 'failed', reason: 'invalid_output', reviews } };
         }),
         resultSchema: designPanelJsonSchema(DesignPanelSummarySchema),
     },

@@ -44,15 +44,12 @@ export const DesignPanelJudgeNotesSchema = z.strictObject({
 export interface DesignNotePublication extends z.output<typeof DiscussionCreateInputV1Schema> {}
 const notePublication: $ZodType<DesignNotePublication> = DiscussionCreateInputV1Schema;
 
-const designPanelAcceptedReviews = z.strictObject({
-    status: z.literal('completed'),
-    reviews: z.array(z.strictObject({
-        variant: DesignPanelVariantRefSchema,
-        basis: z.enum(['rendered', 'structure']),
-        variantIndex: z.number().int().nonnegative(),
-        notes: z.array(z.strictObject({ note: notePublication, variantIndex: z.number().int().nonnegative() })),
-    })),
-});
+const designPanelAcceptedReviews = z.array(z.strictObject({
+    variant: DesignPanelVariantRefSchema,
+    basis: z.enum(['rendered', 'structure']),
+    variantIndex: z.number().int().nonnegative(),
+    notes: z.array(z.strictObject({ note: notePublication, variantIndex: z.number().int().nonnegative() })),
+}));
 
 export const DesignPanelVariantOutcomesSchema = z.array(z.discriminatedUnion('status', [
     z.strictObject({ index: z.number().int().nonnegative(), status: z.literal('completed'),
@@ -241,8 +238,8 @@ export const DesignPanelJudgeOutcomesSchema = z.array(z.discriminatedUnion('stat
 export const DesignPanelSummarySchema = z.strictObject({
     variants: DesignPanelVariantOutcomesSchema,
     critique: z.union([
-        designPanelAcceptedReviews,
-        z.strictObject({ status: z.literal('failed'), reason: z.string() }),
+        z.strictObject({ status: z.literal('completed'), reviews: designPanelAcceptedReviews }),
+        z.strictObject({ status: z.literal('failed'), reason: z.string(), reviews: designPanelAcceptedReviews.optional() }),
     ]).optional(),
 });
 

@@ -1024,10 +1024,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                         reviewFailure = text;
                         render();
                     });
-                return;
             }
-            if (critique?.status !== 'completed') return;
-            for (const { variant: judged, basis } of critique.reviews) {
+            for (const { variant: judged, basis } of critique?.reviews ?? []) {
                 const outcome = summary.variants.find(row => row.status === 'completed'
                     && designPanelVariantRevisionKey(row.results.variant.variant) === designPanelVariantRevisionKey(judged));
                 if (outcome) reviewTargets.set(outcome.index, { variant: judged, basis, state: 'unread' });
