@@ -6,6 +6,7 @@ import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, Managed
 import type { MachinePoolResolveInputV1 } from '@happier-dev/protocol/machines/pools';
 import type { ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -16,6 +17,7 @@ import { listActionOperations } from '@/sync/ops/actionOperations';
 import { machineCollectBugReportDiagnostics } from '@/sync/ops/machines';
 import { readsManagedLogFromComputer } from '@/sync/ops/actions/managedProvisionerAction';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import { isManagedHomeOwnedControlV1, type ManagedControllerAccessV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ActionOperationActionInputSchemasV1, ActionOperationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -36,7 +38,7 @@ import type { UiManagedMachineEnrollmentDependencies } from './managedMachineEnr
 import { isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1,
     readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { isOrdinaryMachineSetupNativeActionIdV1, isMachineSetupCombinedActionIdV1, isMachineSetupOperationActionIdV1,
-    MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1,
+    MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_REMOVE_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1,
     SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -181,6 +183,12 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             ...(reviewedParent ? { reviewedParent } : {}),
         }) : null;
         if (requester && !requester.success) return failure('admission_unavailable');
+        if (actionId === MACHINE_SETUP_REMOVE_ACTION_ID_V1 && context.surface === 'ui' && isPresentUserHostInvocation(context)) {
+            const operation = getActionSpec(actionId).operation;
+            if (operation) actionOperationPresentationCoordinator.register({
+                serverId: account.serverId, accountId: account.accountId, requestId, onStart: operation.presentation.onStart,
+            });
+        }
         const execution = validateExecution(await executeOriginalAccountMachineAction({ account, actionId, input: selected,
             machineId: selected.machineId, requestId, authority: context.authority,
             machineTarget: addressedContext.externalActionTarget,

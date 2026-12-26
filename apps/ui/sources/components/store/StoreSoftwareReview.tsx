@@ -8,7 +8,7 @@ import type { MachineSetupRecipeItemV1, MachineSetupV1 } from '@happier-dev/prot
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
-import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
+import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import type { MachineSetupPreparedApply, MachineSetupPreparedRemove } from '@/components/settings/machines/managed/machineSetupReview';
 import { describeMachineSetupPlanFailure, MachineSetupPlanReview, MachineSetupReviewFooter } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -153,7 +153,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         return;
       }
       onClose();
-      openActionOperationDetail({
+      actionOperationPresentationCoordinator.openDetailOnStart({
         serverId: props.scope.serverId,
         operationId: output.data.operationId,
       });

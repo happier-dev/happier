@@ -107,7 +107,18 @@ export function createActionOperationPresentationCoordinator(deps: Readonly<{
         deps.markPresented(operation);
     };
 
+    function presentOnce(address: ActionOperationAddress, present: () => void): void {
+        const key = actionOperationAddressKey({ ...address,
+            serverId: resolveServerProfileScopeIdForIdentifier(address.serverId) || address.serverId });
+        if (presentedOperationIds.has(key)) return;
+        presentedOperationIds.add(key);
+        present();
+    }
+
     return Object.freeze({
+        openDetailOnStart(address: ActionOperationAddress): void {
+            presentOnce(address, () => deps.openDetail(address));
+        },
         register(registration: ActionOperationPresentationRegistration): void {
             const requestKey = presentationRequestKey(registration);
             const recoverySurface = registration.readNewSessionRecoverySurface
@@ -126,14 +137,15 @@ export function createActionOperationPresentationCoordinator(deps: Readonly<{
             if (!requestKey) return;
             const registration = registrationsByRequestKey.get(requestKey);
             if (!registration) return;
-            const operationKey = actionOperationAddressKey(actionOperationAddress(operation.serverId, snapshot.operationId));
+            const address = actionOperationAddress(operation.serverId, snapshot.operationId);
+            const operationKey = actionOperationAddressKey(address);
             requestKeyByOperationKey.set(operationKey, requestKey);
             latestOperationByRequestKey.set(requestKey, operation);
             if (presentedRequestKeys.has(requestKey)) acknowledgePresented(operation);
-            if (presentedOperationIds.has(operationKey)) return;
-            presentedOperationIds.add(operationKey);
-            if (registration.onStart === 'detail') deps.openDetail(actionOperationAddress(operation.serverId, snapshot.operationId));
-            if (registration.onStart === 'activity') registration.origin?.collapse?.();
+            presentOnce(address, () => {
+                if (registration.onStart === 'detail') deps.openDetail(address);
+                if (registration.onStart === 'activity') registration.origin?.collapse?.();
+            });
         },
         open(operation: QualifiedActionOperation): void {
             if (!normalizeActionOperationServerId(operation.serverId)) return;

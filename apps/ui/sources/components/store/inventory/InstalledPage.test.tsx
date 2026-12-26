@@ -178,7 +178,11 @@ it('names installed Software by its declared recipe and toolchain titles, never 
     expect(page.getTextContent()).not.toMatch(/\bffmpeg\b|\bmise\b/);
 });
 
-it.each([2, 1])('reviews removal of one explicit installed Software Machine (%i installations)', async count => {
+it.each([
+    { count: 2, outcome: 'approval' },
+    { count: 1, outcome: 'cancel' },
+    { count: 1, outcome: 'password before the receipt' },
+])('reviews removal of one explicit installed Software Machine ($count installations, $outcome)', async ({ count, outcome }) => {
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
     const { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
         ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
@@ -259,11 +263,18 @@ it.each([2, 1])('reviews removal of one explicit installed Software Machine (%i 
         } });
     }
     const removals: unknown[] = [];
-    account.home.answer(home.serverId, '/v1/actions/machines.setup.remove', { select: input => {
+    const receipt = createDeferred<void>();
+    let removalRequestId: string | undefined;
+    account.home.answer(home.serverId, '/v1/actions/machines.setup.remove', { select: async input => {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(input);
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.success ? request.data.envelope : input);
         removals.push(envelope.input);
-        // Genuine Home transport boundary stops at its ordinary approval receipt; no removal runs.
+        removalRequestId = envelope.requestId;
+        if (outcome === 'password before the receipt') {
+            await receipt.promise;
+            return { body: { v: 1, actionId: 'machines.setup.remove', requestId: envelope.requestId,
+                execution: { ok: true, result: { operationId: 'software-removal-operation' } } } };
+        }
         return { body: { v: 1, actionId: 'machines.setup.remove', requestId: envelope.requestId,
             execution: { ok: true, result: { kind: 'approval_request_created', actionId: 'machines.setup.remove', artifactId: 'software-removal-approval' } } } };
     } });
@@ -316,7 +327,45 @@ it.each([2, 1])('reviews removal of one explicit installed Software Machine (%i 
     expect(modal.findByTestId(switchId)?.props.value).toBe(true);
     expect(modal.findByType(MachineSetupPlanReview).props.prepared.input.removalPlans[0].plan.steps[0].executable).toBe('remove-owned');
     const reviewedInput = modal.findByType(MachineSetupPlanReview).props.prepared.input;
-    if (count > 1) {
+    if (outcome === 'password before the receipt') {
+        const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+        const { consumeActionOperationSnapshotPush } = await import('@/sync/domains/actionOperations/consumeActionOperationSnapshotPush');
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
+        onTestFinished(() => { actionOperationStore.reset(); actionOperationPresentationCoordinator.reset(); });
+        try {
+            await modal.pressByTestIdAsync('store.software.review.remove');
+            await waitForHomeGovernance(() => expect(removals).toEqual([reviewedInput]));
+            const operation = ActionOperationSnapshotV1Schema.parse({
+                version: 1, operationId: 'software-removal-operation', requestId: removalRequestId,
+                revision: 3, actionId: 'machines.setup.remove', state: 'running',
+                scope: { accountId: scope.accountId, machineId: selected }, title: 'Remove software',
+                createdAt: 1_000, startedAt: 1_001, cancellation: 'supported',
+                domainRef: { kind: 'machineSetup', serverId: home.serverId, machineId: selected,
+                    setupTask: { id: 'removal-task', taskKind: 'machine.setup.remove.v1',
+                        prompt: { kind: 'sudo.password', adminUsername: 'ops.admin' } } },
+            });
+            await act(async () => {
+                await consumeActionOperationSnapshotPush({
+                    update: { type: 'action-operation-updated', machineId: selected, content: { t: 'plain', v: operation } },
+                    accountEncryptionMode: 'plain', accountId: scope.accountId, sourceServerId: home.serverId,
+                    store: actionOperationStore, readSnapshot: async () => ({ kind: 'found', operation }),
+                    onSnapshot: actionOperationPresentationCoordinator.observe,
+                });
+            });
+            expect(show).toHaveBeenCalledTimes(2);
+            const detail = show.mock.calls[1]![0];
+            expect(detail.props).toMatchObject({ serverId: home.serverId, operationId: 'software-removal-operation' });
+            const details = await renderScreen(<detail.component {...detail.props} onClose={() => {}} />);
+            await waitForHomeGovernance(() => {
+                expect(details.findHostByTestId('action-operation-sudo-password')?.props.secureTextEntry).toBe(true);
+            });
+        } finally {
+            receipt.resolve();
+        }
+        await waitForHomeGovernance(() => expect(close).toHaveBeenCalledOnce());
+        expect(show).toHaveBeenCalledTimes(2);
+    } else if (count > 1) {
         expect(removals).toEqual([]);
         await modal.pressByTestIdAsync('store.software.review.remove');
         await waitForHomeGovernance(() => expect(removals).toEqual([reviewedInput]));
