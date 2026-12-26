@@ -4,6 +4,8 @@ import { Linking, View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildUsageLimitIssueFingerprint, readUsageLimitIssueFailureIdentity } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { VisibleUsageLimitFailureContext } from '../usageLimitRecovery/VisibleUsageLimitFailureContext';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
@@ -80,6 +82,7 @@ function cursorFailureRow(action: unknown): Message {
 
 describe('MessageView runtime failure rows', () => {
     it.each([
+        ['usage_limit', null, null, null],
         ['opencode_provider_session_error', 'model_not_found', null, null],
         ['codex_request_failed', 'permission_denied', null, null],
         ['agent_session_error', 'permission_denied', null, null],
@@ -133,7 +136,23 @@ describe('MessageView runtime failure rows', () => {
             openActionChip, hasActionChip: key => key === SESSION_MODEL_PICKER_CHIP_KEY,
         });
         try {
-            const screen = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, source);
+            const row = <MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />;
+            const screen = await renderScreen(row, source);
+            if (code === 'usage_limit') {
+                // Both an owner and a guest who can steer reach the same recovery controls.
+                const failureIdentity = (candidate: SessionRuntimeIssueV1) =>
+                    readUsageLimitIssueFailureIdentity(buildUsageLimitIssueFingerprint(candidate));
+                const withCard = (identity: string) => <VisibleUsageLimitFailureContext.Provider value={identity}>
+                    {row}
+                </VisibleUsageLimitFailureContext.Provider>;
+                const sameFailure = await renderScreen(withCard(failureIdentity(issue)), source);
+                expect(sameFailure.findByTestId('transcript-event-runtime-issue-details-toggle')).not.toBeNull();
+                expect(sameFailure.findByTestId('transcript-turn-failure-retry')).toBeNull();
+                expect(sameFailure.findByTestId('transcript-turn-failure-edit')).toBeNull();
+                const otherFailure = await renderScreen(withCard(failureIdentity({ ...issue, occurredAt: 2_000 })), source);
+                expect(otherFailure.findByTestId('transcript-turn-failure-retry')).not.toBeNull();
+                expect(otherFailure.findByTestId('transcript-turn-failure-edit')).not.toBeNull();
+            }
             expect(draft).toBe('');
             if (endpointCopy) {
                 const collapsed = screen.getTextContent();

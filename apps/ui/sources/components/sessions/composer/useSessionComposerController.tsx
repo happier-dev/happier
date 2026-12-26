@@ -432,7 +432,7 @@ import { buildSessionUsageLimitRecoveryOperationFailureAlert, isResetCreditNotUs
 import { handleReadyUsageLimitRecoveryResult } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryReadyResult";
 import { normalizeSessionUsageLimitRecoveryOperationResultV1, SessionUsageLimitRecoveryOperationResultV1Schema, type SessionUsageLimitRecoveryOperationResultV1 as SessionUsageLimitRecoveryOperationResult } from "@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1";
 import { presentConnectedServiceQuotaFreshness } from '@/sync/domains/connectedServices/presentConnectedServiceQuotaFreshness';
-import { isSessionUsageLimitRecoveryForIssue, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue, readSessionUsageLimitWaitFromMetadata, readUsageLimitIssueFailureIdentity } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import { AccountUsageResetStatus, AccountUsageResetWait } from "@/components/settings/connectedServices/usage/AccountUsageResetStatus";
 import { quietQuotaGaugeForSessionFailure } from "@/sync/domains/connectedServices/connectedServiceQuotaGauge";
@@ -9648,7 +9648,10 @@ export function useSessionComposerController({
         permissionComposer,
         managedRun,
     };
-    return { composer, view: {
+    const visibleUsageLimitFailure = hasComposerInput && visibleUsageLimitRecoveryPresentation && sessionRuntimeStatusSource.lastRuntimeIssue
+        ? readUsageLimitIssueFailureIdentity(buildUsageLimitIssueFingerprint(sessionRuntimeStatusSource.lastRuntimeIssue))
+        : null;
+    return { composer, visibleUsageLimitFailure, view: {
         companionAddress,
         ownerMetadata,
         machineId,

@@ -192,7 +192,7 @@ export function presentMultiProviderPoolRecovery(
     return { titleKey, body: rows.join('\n'), poolId: recovery.poolId } as const;
 }
 
-function isTemporaryThrottleIssue(issue: SessionRuntimeIssueV1 | null | undefined): boolean {
+export function isTemporaryThrottleIssue(issue: SessionRuntimeIssueV1 | null | undefined): boolean {
     return issue?.temporaryThrottle?.v === 1 && issue.temporaryThrottle.recoverability === 'retry';
 }
 

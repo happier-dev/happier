@@ -1,6 +1,7 @@
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionComposerSeatContext, useSessionComposerSeat } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useSessionManagedWakePresentation, type SessionManagedWakePresentation } from '@/components/sessions/pending/useSessionManagedWakePresentation';
+import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
 import { SessionManagedRunContext } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { Typography } from "@/constants/Typography";
 import { SESSION_PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
@@ -2291,11 +2292,13 @@ function SessionViewLoadedContent({ ownsComposerSeat, ...props }: Omit<React.Com
     // neither the controller nor the loaded frame.
     const presence = useSessionSurfacePresenceSignal();
     const seat = React.useContext(SessionComposerSeatContext);
-    const { composer, view } = useSessionComposerController({ ...props, presence, ownsComposerSeat, readComposerSeatCurrent: seat.get });
+    const { composer, view, visibleUsageLimitFailure } = useSessionComposerController({ ...props, presence, ownsComposerSeat, readComposerSeatCurrent: seat.get });
     return <SessionComposerModelContext.Provider value={composer}>
         <PermissionComposerPlacementContext.Provider value={composer.permissionComposer ?? NO_PERMISSION_COMPOSER}>
             <SessionManagedRunContext.Provider value={composer.managedRun ?? null}>
-                <SessionViewLoadedFrame {...props} {...view} />
+                <VisibleUsageLimitFailureContext.Provider value={visibleUsageLimitFailure}>
+                    <SessionViewLoadedFrame {...props} {...view} />
+                </VisibleUsageLimitFailureContext.Provider>
             </SessionManagedRunContext.Provider>
         </PermissionComposerPlacementContext.Provider>
     </SessionComposerModelContext.Provider>;

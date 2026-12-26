@@ -2,38 +2,49 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildUsageLimitIssueFingerprint, readUsageLimitIssueFailureIdentity } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { readSessionComposerPresentationTargetAtAddress, requestRegisteredSessionComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useSessionModelPickerEntry } from '@/components/sessions/presentation/useSessionModelPickerEntry';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { alertComposerError } from '@/components/sessions/composer/alertComposerFailure';
-import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isUsageLimitedRuntimeIssue, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
+import { isTemporaryThrottleIssue } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
+import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
 
 /** An accepted turn is history. Recovery creates a new input through the transcript's normal submit owner. */
 export function TurnFailureRecovery(props: Readonly<{ issue: SessionRuntimeIssueV1; address: SessionAddress | null }>) {
+    const visibleUsageLimitFailure = React.useContext(VisibleUsageLimitFailureContext);
+    const recoveryIsOnCard = visibleUsageLimitFailure !== null
+        && (isUsageLimitedRuntimeIssue(props.issue) || isTemporaryThrottleIssue(props.issue))
+        && readUsageLimitIssueFailureIdentity(buildUsageLimitIssueFingerprint(props.issue)) === visibleUsageLimitFailure;
+    if (recoveryIsOnCard) return null;
+    return <TurnFailureRecoveryActions {...props} />;
+}
+
+function TurnFailureRecoveryActions({ issue, address }: React.ComponentProps<typeof TurnFailureRecovery>) {
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
     const turns = source.useSessionTurns?.();
     const messages = source.useMessagesById({ textUpdates: false });
-    const picker = useSessionModelPickerEntry(props.address);
+    const picker = useSessionModelPickerEntry(address);
     // A later queued input can already be in history. Only the failed turn's own anchors select its input.
     const { failed, input } = React.useMemo(() => {
         const failed = turns?.find(candidate => candidate.status === 'failed'
-            && candidate.lastRuntimeIssue?.occurredAt === props.issue.occurredAt
-            && candidate.lastRuntimeIssue.code === props.issue.code);
+            && candidate.lastRuntimeIssue?.occurredAt === issue.occurredAt
+            && candidate.lastRuntimeIssue.code === issue.code);
         const seq = failed?.transcriptAnchors?.startUserMessageSeq ?? failed?.transcriptAnchors?.userMessageSeqs?.[0];
         return { failed, input: seq === undefined ? null : Object.values(messages).find(message => message.kind === 'user-text' && message.seq === seq) ?? null };
-    }, [turns, messages, props.issue]);
-    if (!interaction.canSendMessages || !failed || !input || input.kind !== 'user-text' || !props.address) return null;
+    }, [turns, messages, issue]);
+    if (!interaction.canSendMessages || !failed || !input || input.kind !== 'user-text' || !address) return null;
     const text = input.text;
-    const address = props.address;
     const mountedComposer = readSessionComposerPresentationTargetAtAddress(address);
     if (!mountedComposer) return null;
-    const chooseModel = presentSessionRuntimeIssue(props.issue).recoveryAction === 'choose_model';
+    const chooseModel = presentSessionRuntimeIssue(issue).recoveryAction === 'choose_model';
     // The last word of the conversation: a later turn went on from here, also by itself after a limit's reset.
     const newest = !turns?.some(turn => turn.startedAt > failed.startedAt);
     const retry = async () => {
