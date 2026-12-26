@@ -235,8 +235,11 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
     ? readApiTokenGrantDenialMessageV1(refusal.diagnostic.grantReason, refusal.diagnostic.actionId) : undefined;
   const tokenMessage = grantMessage ?? (code === 'invalid_token' && details && typeof details === 'object'
     && 'message' in details && typeof details.message === 'string' ? details.message : undefined);
+  const message = refusal.error === 'invalid_request' && 'diagnostic' in refusal
+    && refusal.diagnostic?.reason === 'machine_operation_capability_unconfirmed'
+    ? 'That Machine is still getting ready. Try again in a moment.' : tokenMessage;
   return { ...failure,
-    ...(tokenMessage === undefined ? {} : { error: tokenMessage }),
+    ...(message === undefined ? {} : { error: message }),
     ...(requestId === undefined ? {} : { requestId }),
     ...(failureCause === undefined ? {} : { failureCause }),
     ...(details === undefined ? {} : { details }),

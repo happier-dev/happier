@@ -5,6 +5,7 @@ import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResponseEnvelopeV1, bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionHttpErrorSchema, ExternalActionResponseEnvelopeV1Schema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
@@ -43,7 +44,7 @@ async function withActionRelayFixture(
 }
 
 async function createActionRelayFixture(options: Readonly<{
-    active?: boolean; withoutInstallation?: boolean; power?: 'stopped' | 'suspended';
+    active?: boolean; withoutInstallation?: boolean; withoutCapabilityPublication?: boolean; power?: 'stopped' | 'suspended';
 }>) {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const installationId = crypto.randomUUID();
@@ -54,8 +55,10 @@ async function createActionRelayFixture(options: Readonly<{
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         installationId: options.withoutInstallation ? null : installationId, installationPublicKey: keys.publicKey,
         active: options.active ?? false,
-        operationProtocolCapabilitiesRevision: 1,
-        operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        ...(options.withoutCapabilityPublication ? {} : {
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        }) } });
     if (options.power) await db.managedMachine.create({ data: {
         homeId, custodianAccountId: account.id, enrolledMachineId: machine.id,
         admittedActionRequestId: crypto.randomUUID(), admittedInput: {}, launch: {}, retention: { kind: 'until-delete' },
@@ -100,6 +103,41 @@ async function createActionRelayFixture(options: Readonly<{
 
 const offline = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
 const missingInstallation = { reason: 'machine_installation_missing', requiredFact: 'machine_installation', remedy: 'register_machine' };
+
+it('explains why the first terminal cannot open before the daemon publishes readiness', async () => {
+    await withActionRelayFixture({ withoutCapabilityPublication: true }, async ({ app, token, machine, connectDaemon, readActive, delivered }) => {
+        const actionId = 'machines.terminal.open';
+        const open = async (requestId: string) => {
+            const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, requestId, target: { kind: 'machine', machineId: machine.id },
+                    input: { serverId: homeId, machineId: machine.id, terminalKey: 'first-terminal',
+                        cols: 91, rows: 33, launch: { kind: 'shell_command', command: 'echo ready' } } } });
+            expect(response.statusCode, response.body).toBe(200);
+            return ExternalActionResponseEnvelopeV1Schema.parse(response.json()).execution;
+        };
+
+        const enrolled = await open(crypto.randomUUID());
+        const daemon = await connectDaemon();
+        await vi.waitFor(async () => expect(await readActive()).toBe(true));
+        const connected = await open(crypto.randomUUID());
+        expect(delivered).toEqual([]);
+
+        const publication = await daemon.emitWithAck(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, {
+            capabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        });
+        expect(publication).toMatchObject({ v: 1, result: 'success' });
+
+        const retryId = crypto.randomUUID();
+        expect(await open(retryId)).toMatchObject({ ok: true, result: { accepted: true } });
+        expect(delivered).toEqual([retryId]);
+        for (const refusal of [connected, enrolled]) {
+            expect(refusal).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+                details: { reason: 'machine_operation_capability_unconfirmed',
+                    requiredFact: 'machine_operation_capability', remedy: 'reconnect_machine' } });
+        }
+    });
+});
 
 it('hands a granted requester\'s model refresh to the shared Machine under their own Account', async () => {
     await withActionRelayFixture({ active: true }, async ({ account, app, token, machine, connectDaemon, delivered }) => {

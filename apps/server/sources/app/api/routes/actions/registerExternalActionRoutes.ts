@@ -2076,6 +2076,8 @@ export function registerExternalActionRoutes(
                         ok: false,
                         errorCode: result.code,
                         error: projectExternalActionHttpFailureV1({ error: 'invalid_request', code: result.code,
+                            ...(result.code === 'target_unavailable' && result.machineAvailabilityDiagnostic
+                                ? { diagnostic: result.machineAvailabilityDiagnostic } : {}),
                             ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }) }).error,
                         ...(result.machineAvailabilityDiagnostic ? { details: result.machineAvailabilityDiagnostic } : {}),
                         ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }),

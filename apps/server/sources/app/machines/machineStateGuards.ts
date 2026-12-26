@@ -10,6 +10,10 @@ export const MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC = {
     reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
 } as const satisfies MachineAvailabilityDiagnosticV1;
 
+export const MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC = {
+    reason: 'machine_operation_capability_unconfirmed', requiredFact: 'machine_operation_capability', remedy: 'reconnect_machine',
+} as const satisfies MachineAvailabilityDiagnosticV1;
+
 /** The stored observation is written by the managed Machine provider owner. */
 export function readManagedMachineDisconnectedDiagnostic(observation: unknown): MachineAvailabilityDiagnosticV1 | undefined {
     const power = observation && typeof observation === 'object' && 'power' in observation ? observation.power : undefined;

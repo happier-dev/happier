@@ -50,7 +50,7 @@ import { isMachineOperationSupportedForRequester, type MachineOperationRequester
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { isMachineRecipientWorkPending, readMachineRecipientEnvelope, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx, readMachineRecipientWorkSummariesInTx } from './machineRecipientWork';
-import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
+import { classifyMachineAvailabilityState, MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
 import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, projectEffectiveMachineAccessClasses, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole, requiresDirectMachineContentGrant, buildDirectGrantRoles } from './machineRole';
 import type { MachinePermissionFacts } from './machineRole';
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, readRestrictedDriveTargetsInTx, type MachineDriveCaller } from './machineDriveReach';
@@ -1515,7 +1515,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         const offline = readMachineOnlineAvailabilityDiagnostic(row, true);
         return { kind: 'denied', code: 'machine_unavailable', diagnostic: offline
             ? readManagedMachineDisconnectedDiagnostic(row.managedResource?.observation) ?? offline
-            : { reason: 'machine_operation_capability_unconfirmed', requiredFact: 'machine_operation_capability', remedy: 'reconnect_machine' } };
+            : MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC };
     }
     if (access.accessState === 'refused') return { kind: 'denied', code: access.reason ?? 'recipient_encryption_incompatible' };
     if (access.accessState !== 'ready') return { kind: 'denied', code: 'recipient_key_pending' };

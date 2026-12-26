@@ -31,7 +31,7 @@ import { projectSessionStopOutcomeV1, type SessionStopResult } from '@happier-de
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import type { Server } from "socket.io";
 
-import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
+import { classifyMachineAvailabilityState, MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC } from "@/app/machines/machineStateGuards";
 import { auth, ApiTokenOperationError, type ExternalActionGrantEvaluationContext, type ExternalActionExecutionAuthorizationMintInput } from "@/app/auth/auth";
 import { admitManagedAcquire, ExternalActionAdmissionUnexpectedError } from '@/app/machines/managed/managedAcquire';
 import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
@@ -412,7 +412,6 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
         replacedByMachineId: true,
         operationProtocolCapabilities: true,
         operationProtocolCapabilitiesRevision: true,
-        active: true,
     } as const;
     const admittedRow = retainedHandoff || finiteRoot
         ? await db.machine.findUnique({
@@ -494,10 +493,11 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
         params.requiredExternalActionExecutionAuthorization === true
         && !hasCurrentExternalActionAuthorization
     ) {
-        // A Machine whose daemon has never published capabilities and is not connected is
-        // unreachable, not outdated; a connected daemon without the leaf needs an update.
-        return machine.operationProtocolCapabilitiesRevision === null && machine.active !== true
-            ? "unavailable" : "external_action_update_required";
+        // The socket can be online before the daemon publishes its first capabilities.
+        return machine.operationProtocolCapabilitiesRevision === null
+            ? { kind: 'unavailable', diagnostic: machineAdmission?.disconnectedDiagnostic
+                ?? MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC }
+            : 'external_action_update_required';
     }
     if (params.requiredSessionInputAdmissionProtocolVersion !== undefined && !supportsMachineSessionInputAdmissionProtocolVersion(
         machine.operationProtocolCapabilities,
