@@ -2397,19 +2397,21 @@ async function walkDeploymentWorkflow(fixtureRun: Awaited<ReturnType<typeof fixt
         const decide = async () => {
             const approval = await fixtureRun.approvalsGet({ artifactId });
             if (approval?.status !== 'open') throw new Error('The acknowledged Approval Request must be open');
-            asks.push(approval.actionId);
-            const operands = JSON.stringify([approval.actionId, approval.actionArgs]);
-            if (askOperands.has(operands)) throw new Error(`Second Approval Request for ${approval.actionId}`);
+            const [actionId, actionInput] = 'actionId' in approval
+                ? [approval.actionId, approval.actionArgs] : [approval.qualifiedActionId, approval.input];
+            asks.push(actionId);
+            const operands = JSON.stringify([actionId, actionInput]);
+            if (askOperands.has(operands)) throw new Error(`Second Approval Request for ${actionId}`);
             askOperands.add(operands);
             const result = await fixtureRun.invokeDeploymentWalkAction(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
                 { artifactId, decision: 'approve' }, (approval.v === 2 ? approval.executionOriginV1.machineId : undefined) ?? host.id);
             expect(result, result.ok ? undefined : result.errorCode).toMatchObject({ ok: true });
             const settled = await fixtureRun.approvalsGet({ artifactId });
-            if (!settled) throw new Error(`No durable approval settlement for ${approval.actionId}`);
+            if (!settled) throw new Error(`No durable approval settlement for ${actionId}`);
             expect(settled).toMatchObject({ decision: { kind: 'approve' } });
             expect(['executed', 'failed', 'outcome_unknown']).toContain(settled.status);
             expect(result).toMatchObject({ ok: true, result: { status: settled.status } });
-            settlements.push({ action: approval.actionId, status: settled.status,
+            settlements.push({ action: actionId, status: settled.status,
                 refusal: settled.execution?.errorCode,
                 failureCause: settled.execution && 'failureCause' in settled.execution ? settled.execution.failureCause : undefined });
         };
