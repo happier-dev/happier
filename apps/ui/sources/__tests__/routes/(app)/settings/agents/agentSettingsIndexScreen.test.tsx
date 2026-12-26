@@ -268,11 +268,12 @@ describe('PluginAgentSettingsIndexScreen', () => {
         await act(async () => { menu?.props.onSelect('askAgent'); });
         await vi.waitFor(() => expect(sessionSettingsEntryState.routerPushSpy).toHaveBeenCalledWith('/settings/machines/add'));
     });
-    it("a phone's page is the collection as grids of marks under its title: the Agent under Ready on this Machine, and the count beside the title", async () => {
+    it("groups a phone's installed Agents by Machine and places the count beside the title", async () => {
         const screen = await renderSettingsView(<Screen />);
         await vi.waitFor(() => expect(findCell(screen, 'Acme Review Provider')).toBeTruthy());
-        const ready = screen.findAllByType(ItemGroup).find(group => group.props.title === 'capabilities.agentsHome.readyTitle');
-        expect(ready?.findAll(node => Array.isArray(node.props.cells)).flatMap(grid => grid.props.cells as readonly CardGridSheetCell[]).map(cell => cell.title))
+        const installed = screen.findAllByType(ItemGroup).flatMap(group => group.findAll(node =>
+            node.props.testID === 'settings-agents-collection.grid.onMachine' && Array.isArray(node.props.cells)));
+        expect(installed.flatMap(grid => grid.props.cells as readonly CardGridSheetCell[]).map(cell => cell.title))
             .toContain('Acme Review Provider');
         const header = screen.findAll(node => node.props?.testID === 'settings.agents.index.header' && node.props.titleAccessory !== undefined)[0];
         expect(header?.props.titleAccessory).toBeTruthy();

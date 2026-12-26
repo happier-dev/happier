@@ -223,15 +223,20 @@ describe('ExternalSessionsBrowseRoute locked Agent scope', () => {
         expect(browseScreenPropsRef.current).toBeNull();
     });
 
-    it('words an unsupported Machine as needing an update', async () => {
+    it.each([
+        { reason: 'update-required', title: 'Update Happier on Devin box' },
+        { reason: 'not-supported', title: 'External sessions are unavailable here' },
+    ])('shows the specific Browse refusal for $reason', async ({ reason, title }) => {
         daemonProjectionState.phase = 'unsupported';
+        daemonProjectionState.failureReason = reason;
         const Route = (await import('@/app/(app)/external/browse')).default;
 
         const screen = await renderScreen(<Route />);
 
         const state = screen.findByTestId('external-sessions-browse-route-projection-failed');
         expect(state?.props.kind).toBe('unavailable');
-        expect(state?.props.title).toBe('Update Happier on Devin box');
+        expect(state?.props.title).toBe(title);
+        expect(state?.props.diagnosticCode).toBe(reason);
     });
 
     it('keeps Browse mounted when a refresh fails but the projection was retained', async () => {
