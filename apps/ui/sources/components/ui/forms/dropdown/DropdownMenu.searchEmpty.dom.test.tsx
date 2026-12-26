@@ -72,7 +72,7 @@ it('says a search found nothing in the search\'s own words, and keeps its empty 
     }
 });
 
-it('clears the search tooltip on keyboard open and keeps menu rows pointer-reachable', { timeout: 300_000 }, async () => {
+it('clears input help when focus moves to the Filter menu and keeps menu rows pointer-reachable', { timeout: 300_000 }, async () => {
     const container = document.createElement('div');
     container.style.cssText = 'position:fixed;top:100px;left:100px;width:272px';
     document.body.append(container);
@@ -99,13 +99,16 @@ it('clears the search tooltip on keyboard open and keeps menu rows pointer-reach
     try {
         await act(async () => root.render(<SearchWithMenu />));
         const trigger = container.querySelector<HTMLButtonElement>('[data-testid="filter-trigger"]')!;
+        const input = container.querySelector<HTMLInputElement>('input');
+        if (!input) throw new Error('Search input is missing');
         await act(async () => {
-            trigger.focus();
-            trigger.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+            input.focus();
+            input.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
         });
         await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('Search agents'));
         await layout();
         await act(async () => {
+            trigger.focus();
             trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', bubbles: true }));
         });
         expect(document.querySelector('[role="tooltip"]')).toBeNull();
