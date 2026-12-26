@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import * as fsPromisesActual from "node:fs/promises";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -69,7 +69,6 @@ registerHooks({
 });
 
 const { assertSharedDatabaseMigrationsApplied } = await import("./utils/server/shared_database_migration_gate.mjs");
-const { reclaimQaIdentityPayloads } = await import("./utils/stack/cli_identity_retention.mjs");
 const { reclaimAbandonedBuildStaging } = await import("./utils/fs/abandoned_build_staging.mjs");
 
 test("T8: assertSharedDatabaseMigrationsApplied stats expected migration.sql files concurrently", async (t) => {
@@ -109,37 +108,6 @@ test("T8: assertSharedDatabaseMigrationsApplied stats expected migration.sql fil
         const res = await assertSharedDatabaseMigrationsApplied({ serverDir, env });
         assert.equal(res.expectedMigrations.length, 10);
         assert.ok(tracker.maxInFlight >= 8, `expected parallel migration.sql stat >= 8, got ${tracker.maxInFlight}`);
-    } finally {
-        tracker.activeFilter = null;
-    }
-});
-
-test("T9: reclaimQaIdentityPayloads inspects and reclaims retired identities concurrently", async (t) => {
-    const root = await mkdtemp(join(tmpdir(), "happier-w83-cli-retention-"));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const stackDir = join(root, "agent-qa-w83");
-    const old = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
-    await mkdir(stackDir, { recursive: true });
-    await writeFile(join(stackDir, "KEEP_IDENTITIES"), "# none\n");
-    await writeFile(join(stackDir, "stack.runtime.json"), "{}");
-
-    const ids = Array.from({ length: 6 }, (_, i) => `retired-${i}`);
-    for (const id of ids) {
-        const home = join(stackDir, "cli-identities", id);
-        await mkdir(join(home, "tools"), { recursive: true });
-        await writeFile(join(home, "tools", "bin"), "x");
-        await utimes(join(home, "tools", "bin"), old, old);
-        await utimes(join(home, "tools"), old, old);
-        await utimes(join(home, ""), old, old);
-    }
-
-    tracker.inFlight = 0;
-    tracker.maxInFlight = 0;
-    tracker.activeFilter = (op, p) => op === "lstat" && String(p).endsWith("/tools");
-    try {
-        const res = await reclaimQaIdentityPayloads({ stackDir, apply: true });
-        assert.equal(res.removed.length, 6);
-        assert.ok(tracker.maxInFlight >= 6, `expected parallel identity lstat >= 6, got ${tracker.maxInFlight}`);
     } finally {
         tracker.activeFilter = null;
     }

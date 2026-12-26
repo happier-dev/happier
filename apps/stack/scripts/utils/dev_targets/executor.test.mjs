@@ -11,7 +11,7 @@ import { resolveDevTargetMutagenRuntime } from './mutagen_runtime.mjs';
 import { readyDevTargetSyncResult as readyListResult } from '../../testkit/core/dev_target_sync.mjs';
 
 import {
-  DevTargetSourceNotReadyError, inspectDevTargetSync, prepareDevTargetSourceCommand,
+  DevTargetSourceNotReadyError, inspectDevTargetStorage, inspectDevTargetSync, prepareDevTargetSourceCommand,
   runDevTargetDependencyBootstrap, runDevTargetCommand, syncDevTarget,
 } from './executor.mjs';
 
@@ -23,6 +23,22 @@ const target = {
   repoDir: '/home/dev/happier',
   cliHomeDir: '/home/dev/.happier/linux',
 };
+
+test('worker storage status reports live disk space without a timer record', async () => {
+  const disk = {
+    admitted: true, reason: 'ready', commandClass: 'runtime-build',
+    filesystems: [{ availableBytes: 200_000_000_000, totalBytes: 1_000_000_000_000 }],
+  };
+  const status = await inspectDevTargetStorage({ target }, {
+    runCaptureResult: async ({ args }) => ({
+      ok: true,
+      out: JSON.stringify(args.at(-1).includes('worker_disk_budget.mjs')
+        ? disk
+        : { disk: { state: 'observed', ...disk }, maintenance: { state: 'stale' } }),
+    }),
+  });
+  assert.deepEqual(status, { state: 'observed', disk: { state: 'observed', ...disk } });
+});
 
 test('a placed reload runs its admitted tooling', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-placed-reload-' });

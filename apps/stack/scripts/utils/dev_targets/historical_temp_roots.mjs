@@ -522,5 +522,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.error(stderr);
       process.exitCode = status;
     }
-  } else console.error(JSON.stringify(await reapHistoricalTempRoots(process.argv[2])));
+  } else {
+    throw new Error('Unknown temporary storage operation: ' + process.argv[2]);
+  }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

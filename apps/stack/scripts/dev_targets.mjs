@@ -598,7 +598,6 @@ async function main() {
         formatSyncStatus(target, status),
         ...(storage.state === 'observed' ? [] : [`[dev-targets] ${target.name} storage\t${storage.state}${storage.error ? '\t' + storage.error : ''}`]),
         ...(storage.disk ? [`[dev-targets] ${target.name} disk\t${storage.disk.state}\t${storage.disk.state === 'observed' ? `${storage.disk.reason}; ${storage.disk.commandClass}; ${storage.disk.filesystems.map(fs => `free=${fs.availableBytes}/${fs.totalBytes}`).join('; ')}` : storage.disk.error}`] : []),
-        ...(storage.maintenance ? [`[dev-targets] ${target.name} maintenance\t${storage.maintenance.state}${storage.maintenance.finishedAt ? `\t${storage.maintenance.finishedAt}` : ''}${storage.maintenance.failures?.length ? `\t${storage.maintenance.failures.join('; ')}` : storage.maintenance.error ? `\t${storage.maintenance.error}` : ''}`] : []),
         ...powerPolicy.results.map(result => `[dev-targets] ${target.name} ${result.role} power\t${result.ok ? 'ok' : 'failed'}${result.detail ? '\t' + result.detail : ''}`),
         ...(managedRuntime
           ? [`[dev-targets] ${target.name} managed ${target.managedRuntime.kind}\t${managedRuntime.status}\t${managedRuntime.ok ? 'ok' : 'failed'}`]

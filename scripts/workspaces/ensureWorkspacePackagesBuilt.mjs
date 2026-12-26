@@ -1421,13 +1421,12 @@ function sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies
 
 const WORKSPACE_PACKAGE_OUTPUT_RETENTION_MS = 12 * 60 * 60 * 1000;
 
-export async function reclaimRetiredPackageOutput(publishing, name, { apply = true, now = Date.now() } = {}) {
+export async function reclaimRetiredPackageOutput(publishing, name, { now = Date.now() } = {}) {
   if (!/^[a-f0-9]{64}$/.test(name) || name === basename(publishing)) return;
   const entry = join(dirname(publishing), name);
   const cutoff = now - WORKSPACE_PACKAGE_OUTPUT_RETENTION_MS;
   const isExpired = () => isDirectoryTreeOlderThan(entry, cutoff);
   if (!await isExpired()) return;
-  if (!apply) return 'candidate';
   try {
     // Recheck the last read under the same lease used by every hit and publisher.
     return await withWorkspaceBundleLock(async ({ assertOwned }) => {
@@ -1441,24 +1440,6 @@ export async function reclaimRetiredPackageOutput(publishing, name, { apply = tr
     if (error.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
     return 'candidate';
   }
-}
-
-/** Explicit maintenance uses the same expiry and entry lock as publication. */
-export async function reclaimWorkspacePackageOutputs({ cacheDir, apply = false, now = Date.now() }) {
-  const result = { candidates: [], removed: [] };
-  const entries = await readdir(cacheDir, { withFileTypes: true }).catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-    return [];
-  });
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const outcome = await reclaimRetiredPackageOutput(join(cacheDir, 'maintenance'), entry.name, { apply, now });
-    if (!outcome) continue;
-    const path = join(cacheDir, entry.name);
-    result.candidates.push(path);
-    if (outcome === 'removed') result.removed.push(path);
-  }
-  return result;
 }
 
 const SHARED_PACKAGE_OUTPUT_LATEST_DIR = '_latest';

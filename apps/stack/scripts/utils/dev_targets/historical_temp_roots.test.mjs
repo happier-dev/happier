@@ -14,6 +14,21 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+test('historical controller sweep reclaims individual trees while the shared container stays current', async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-controller-retention-' });
+  const temp = join(root, 'tmp'), proc = join(root, 'proc');
+  await mkdir(proc);
+  const tree = join(temp, 'happier-commit-tree', 'trees', 'tree-abandoned');
+  await mkdir(tree, { recursive: true });
+  const old = new Date(Date.now() - 49 * 3600000);
+  await utimes(tree, old, old);
+  await writeFile(join(temp, 'happier-commit-tree', 'report.lock'), 'current');
+  const result = await reapHistoricalTempRoots(temp, proc);
+  assert.equal(result.reclaimedRoots, 1);
+  await assert.rejects(access(tree), { code: 'ENOENT' });
+  assert.equal(await access(join(temp, 'happier-commit-tree', 'report.lock')), undefined);
+});
+
 test('a host process census leaves the caller answering requests while it runs', { skip: process.platform !== 'linux' }, async t => {
   // The repo-dev launcher serves its Home proxy on the same event loop that asks for this census.
   const server = createHttpServer((_request, response) => response.end('ok'));

@@ -26,6 +26,20 @@ exec /bin/ps "$@"
   return { ...env, PATH: `${join(root, 'bin')}:${env.PATH}` };
 }
 
+test('an unsupported custody operation cannot start a run', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'unknown-custody-operation-' });
+  const { binDir } = writeFakeBin({ root, name: 'mktemp', content: '#!/bin/sh\nexit 1\n' });
+  const records = join(root, 'remote-exec');
+  const result = spawnSync('/bin/bash', [custody, 'unknown', join(records, 'run.pid'), 'run', '/usr/bin/true'], {
+    env: { ...process.env, TMPDIR: root, PATH: `${binDir}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 64, result.stderr);
+  await assert.rejects(access(records), { code: 'ENOENT' });
+});
+
 test('cancelling an already retired wait leaves the same execution available for recovery', {
   skip: process.platform === 'win32',
 }, async t => {

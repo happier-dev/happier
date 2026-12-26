@@ -305,12 +305,6 @@ reap_test_temp_roots() {
   done
 }
 
-if [ "$mode" = reap-temp-roots ]; then
-  # Explicit maintenance shares the custody owner, never its process-cancel
-  # path. Unknown UID or same-UID visibility retains historical candidates.
-  exec node "${BASH_SOURCE[0]%/*}/historical_temp_roots.mjs" "${TMPDIR:-/tmp}"
-fi
-
 if [ "$mode" = reap-test-temp-roots ] || [ "$mode" = list-abandoned-test-temp-roots ]; then
   reap_test_temp_roots
   exit 0
@@ -334,6 +328,12 @@ if [ "$mode" = cancel ]; then
   cancel_record "${1:-custody_cancel}"
   exit $?
 fi
+
+if [ "$mode" != run ]; then
+  printf '[hstack-exec] unknown custody operation: %s\n' "$mode" >&2
+  exit 64
+fi
+
 # Linux uses the disk-backed root already swept by worker disk maintenance.
 # Explicit TMPDIR remains caller-owned; never relocate an active scratch tree.
 command_temp=

@@ -1,102 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import * as scratch from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 
 function fixtureRoot(t) {
   const root = mkdtempSync(join(tmpdir(), 'happier-transform-cache-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
-
-test('the controller cache cap evicts older transforms and preserves IPC and foreign files', { skip: process.platform !== 'linux' }, async t => {
-  const root = fixtureRoot(t);
-  const cache = join(root, `tsx-${process.geteuid()}`);
-  mkdirSync(cache);
-  const transform = (id, seconds) => {
-    const file = join(cache, `20000-${id.repeat(40)}`);
-    writeFileSync(file, 'fixture');
-    utimesSync(file, seconds, seconds);
-    return file;
-  };
-  const oldest = transform('a', 1);
-  const warmer = transform('b', 2);
-  const newest = transform('c', 3);
-  const alias = join(cache, `20000-${'d'.repeat(40)}`);
-  symlinkSync(newest, alias);
-  const foreign = join(cache, 'foreign-file');
-  writeFileSync(foreign, 'other');
-  const socket = join(cache, '123.pipe');
-  const server = createServer().listen(socket);
-  await once(server, 'listening');
-  t.after(() => server.close());
-  const allocated = statSync(newest).blocks * 512;
-
-  scratch.trimTsxTransformCache(root, { maxEntries: 2, maxBytes: 3 * allocated });
-  assert.equal(existsSync(oldest), false);
-  assert.equal(existsSync(warmer), true);
-  scratch.trimTsxTransformCache(root, { maxEntries: 2, maxBytes: allocated });
-  assert.equal(existsSync(warmer), false);
-  for (const file of [newest, alias, foreign, socket]) assert.equal(existsSync(file), true, file);
-});
-
-test('cache trim bounds each pass and converges on the newest transforms', { skip: process.platform !== 'linux' }, t => {
-  const root = fixtureRoot(t);
-  const cache = join(root, `tsx-${process.geteuid()}`);
-  mkdirSync(cache);
-  const names = Array.from({ length: 9 }, (_, i) => `20000-${String(i).repeat(40)}`);
-  for (const [i, name] of names.entries()) {
-    const file = join(cache, name);
-    writeFileSync(file, 'fixture');
-    utimesSync(file, i + 1, i + 1);
-  }
-  const trim = () => scratch.trimTsxTransformCache(root, { maxEntries: 2 });
-  const first = trim();
-  assert.equal(first.partial, true);
-  assert.equal(first.removed, 2);
-  assert.equal(readdirSync(cache).length, 7);
-  for (let i = 0; i < 3; i++) trim();
-  assert.deepEqual(readdirSync(cache).sort(), names.slice(-2));
-  assert.equal(trim().removed, 0);
-});
-
-test('a trim protects transforms written or read in the last two hours even above both caps', { skip: process.platform !== 'linux' }, t => {
-  const root = fixtureRoot(t);
-  const cache = join(root, `tsx-${process.geteuid()}`);
-  mkdirSync(cache);
-  const now = Date.now() / 1000;
-  const recent = now - 119 * 60;
-  const old = now - 121 * 60;
-  for (const [id, atime, mtime] of [['a', old, old], ['b', recent, old], ['c', old, recent]]) {
-    const file = join(cache, `20000-${id.repeat(40)}`);
-    writeFileSync(file, 'fixture');
-    utimesSync(file, atime, mtime);
-  }
-  const trim = () => scratch.trimTsxTransformCache(root, { maxEntries: 2, maxBytes: 0 });
-  assert.equal(trim().removed, 1);
-  assert.equal(trim().removed, 0);
-  assert.deepEqual(readdirSync(cache).sort(), ['b', 'c'].map(id => `20000-${id.repeat(40)}`));
-});
-
-test('recent transforms at the start of the directory do not hide old transforms from every trim', { skip: process.platform !== 'linux' }, t => {
-  const root = fixtureRoot(t);
-  const cache = join(root, `tsx-${process.geteuid()}`);
-  mkdirSync(cache);
-  for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) {
-    writeFileSync(join(cache, `20000-${id.repeat(40)}`), 'fixture');
-  }
-  const [first, second, third, fourth, ...expired] = readdirSync(cache);
-  const recent = [first, second, third, fourth];
-  for (const file of expired) utimesSync(join(cache, file), 1, 1);
-  scratch.trimTsxTransformCache(root, { maxEntries: 2 });
-  assert.deepEqual(readdirSync(cache).sort(), recent.sort());
-});
 
 test('Action routing uses current catalog bindings without retaining tsx transforms', { skip: process.platform !== 'linux' }, t => {
   const root = fixtureRoot(t);

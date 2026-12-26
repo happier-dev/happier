@@ -679,8 +679,7 @@ A Linux x64 computer can build Linux ARM64 daemon support with npm, Python, make
 separately from host build tools and cross-builds the terminal's `node-pty` addon. Other daemon
 cross-target pairs require a matching native computer.
 
-In current 0.3 development, `dev-targets status` also shows each worker's free disk space and the
-result of its last clean-up.
+In current 0.3 development, `dev-targets status` also shows each worker's free disk space.
 
 Current development source ties routed POSIX commands to the controller's lifetime. Linux controller
 disconnect or exit terminates the command's process group, including its descendants; interactive

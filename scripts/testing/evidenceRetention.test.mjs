@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { sweepE2eRunLogs, sweepProjectScratch } from './evidenceRetention.mjs';
+import { sweepE2eRunLogs } from './evidenceRetention.mjs';
 
 const now = Date.now();
 const old = new Date(now - 49 * 60 * 60 * 1000);
@@ -77,35 +77,9 @@ test('expired E2E runs can remove owned read-only tool directories', {
   assert.equal(existsSync(run), false);
 });
 
-test('scratch sweep only removes old generated artifacts and preserves records, archives, data and live writes', t => {
-  const { root, put } = fixture(t);
-  const kept = [
-    'area/report.md', 'area/REPORT.MD', 'area/BOARD.old.log', 'area/TRACKING.json',
-    'area/lanes/OWNER.log', 'area/parked/changes.log', 'worktree-archive-1114/screenshot.png',
-    'area/reports/OWNER.log', 'area/session/transcript.log', 'area/data.sqlite', 'area/briefs/old-vitest.log',
-    'area/state.json', 'area/source.ts', 'area/unknown.log', 'area/session.stdout.log', 'worktree/.git/config', 'worktree/output.log',
-    'postgres/PG_VERSION', 'postgres/log.png', 'area/fresh.png',
-  ];
-  for (const path of kept) put(path, path.endsWith('fresh.png') ? new Date(now) : old);
-  put('area/expired.png');
-  put('area/profile.cpuprofile');
-  put('area/old-vitest.log');
-  const preview = sweepProjectScratch(root, { now, dryRun: true });
-  assert.deepEqual(preview.removed.sort(), ['area/expired.png', 'area/profile.cpuprofile', 'area/old-vitest.log'].map(path => join(root, path)).sort());
-  assert.equal(readFileSync(join(root, 'area/expired.png'), 'utf8'), 'evidence');
-  const result = sweepProjectScratch(root, { now });
-  assert.deepEqual(result.removed.sort(), preview.removed.sort());
-  for (const path of result.removed) assert.equal(existsSync(path), false, path);
-  assert.deepEqual(sweepProjectScratch(root, { now }).removed, []);
-  for (const path of kept) assert.ok(existsSync(join(root, path)), path);
-  symlinkSync(join(root, 'area'), join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
-  assert.deepEqual(sweepProjectScratch(join(root, 'linked'), { now }).removed, []);
-});
-
-test('operator commands default to preview and apply only the requested checkout evidence kind', t => {
+test('the E2E operator command defaults to preview and applies only to its run log root', t => {
   const { root, put } = fixture(t);
   const screenshot = put('.project/tmp/old.png');
-  put('.project/tmp/report.md');
   const failureLog = put('.project/logs/e2e/old-run/failure.log');
   utimesSync(dirname(failureLog), old, old);
   const invoke = (...args) => {
@@ -114,16 +88,11 @@ test('operator commands default to preview and apply only the requested checkout
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
-  const preview = invoke('--kind=scratch');
+  const preview = invoke('--kind=e2e');
   assert.equal(preview.dryRun, true);
-  assert.deepEqual(preview.removed, [screenshot]);
+  assert.deepEqual(preview.removed, [dirname(failureLog)]);
+  assert.ok(existsSync(failureLog));
+  assert.deepEqual(invoke('--kind=e2e', '--apply').removed, preview.removed);
   assert.ok(existsSync(screenshot));
-  assert.ok(existsSync(failureLog));
-  assert.deepEqual(invoke('--kind=scratch', '--apply').removed, preview.removed);
-  assert.equal(existsSync(screenshot), false);
-  assert.ok(existsSync(join(root, '.project/tmp/report.md')));
-  assert.ok(existsSync(failureLog));
-  assert.deepEqual(invoke('--kind=e2e', '--dry-run').removed, [dirname(failureLog)]);
-  invoke('--kind=e2e', '--apply');
   assert.equal(existsSync(failureLog), false);
 });

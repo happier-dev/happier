@@ -119,12 +119,12 @@ export async function prepareDevTargetSourceCommand(options, dependencies = {}) 
   return status;
 }
 
-/** Read-only: free disk space on the worker and what its last daily clean-up did. */
+/** Read-only: free disk space on the worker. */
 export async function inspectDevTargetStorage({ target, env = process.env },
   { runCaptureResult: capture = defaultRunCaptureResult } = {}) {
   if (target.platform === 'windows') return { state: 'unsupported' };
   const remoteCommand = buildRemoteExecCommand(target, {
-    executionId: randomUUID(), commandArgs: ['node', './apps/stack/scripts/utils/dev_targets/worker_maintenance_record.mjs'],
+    executionId: randomUUID(), commandArgs: ['node', './apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs', '--minimum-free-bytes=0'],
     environment: { HAPPIER_STACK_PM_CACHE_BASE_DIR: `${target.cliHomeDir.replace(/[\\/]+$/, '')}/cache` },
   });
   try {
@@ -132,7 +132,7 @@ export async function inspectDevTargetStorage({ target, env = process.env },
       remoteCommand, tty: false, sshArgs: target.sshConfigFile ? ['-F', target.sshConfigFile] : [],
     }), env });
     if (!result?.ok) return { state: 'unavailable', error: result?.err || 'worker storage observation failed' };
-    return { state: 'observed', ...JSON.parse(result.out) };
+    return { state: 'observed', disk: { state: 'observed', ...JSON.parse(result.out) } };
   } catch (error) {
     return { state: 'unavailable', error: error instanceof Error ? error.message : String(error) };
   }

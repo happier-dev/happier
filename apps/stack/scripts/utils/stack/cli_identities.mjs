@@ -40,7 +40,7 @@ export function resolveCliHomeDirForIdentity({ cliHomeDir, identity }) {
 /**
  * Named CLI identities of any Stack on a POSIX host share one UID-scoped V8
  * compile cache instead of filling one per identity Home. The env and directory
- * names predate non-QA Stacks; the CLI consumer and reclaimToolCaches read them.
+ * names predate non-QA Stacks; the CLI consumer still reads them.
  */
 export function configureStackCliIdentityCompileCache({ env, cliHomeDir, cliIdentity = env.HAPPIER_STACK_CLI_IDENTITY }) {
   const uid = process.getuid?.();

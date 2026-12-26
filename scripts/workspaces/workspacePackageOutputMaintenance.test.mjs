@@ -22,6 +22,7 @@ test('workspace output maintenance reuses expiry and preserves publishing, recen
     writeFileSync(join(dir, 'output'), 'preserve valid output');
   }
   for (const dir of [current, expired, leased, foreign]) {
+    utimesSync(join(dir, 'output'), new Date(0), new Date(0));
     utimesSync(dir, new Date(0), new Date(0));
   }
   await withWorkspaceBundleLock(async () => {

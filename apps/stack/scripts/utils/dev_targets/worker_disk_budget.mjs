@@ -195,12 +195,13 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
       : `worker disk headroom below host floor after measured additional writes (${minimumFreeBytes} + ${requiredAdditionalBytes} bytes)` };
 }
 
-// The hourly clean-up. Age and a missing process do not prove that nobody
+// QA provisioning cleanup. Age and a missing process do not prove that nobody
 // synchronizes into a checkout any more, so this never removes a whole checkout.
-export async function maintainWorkerDisk({ additionalScratchRoots = [], procRoot = '/proc', ownerUid = process.getuid(), ...options }) {
+export async function maintainWorkerDisk({ additionalScratchRoots = [], procRoot = '/proc', ...options }) {
   const { cacheBaseDir, scratchRoot = tmpdir() } = options;
   const reclamation = [];
   if (process.platform === 'linux') {
+    const ownerUid = process.getuid();
     reclamation.push({ kind: 'runtime-build', ...await reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, ownerUid) });
     const scratch = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null };
     // Keep sweeping the former CLI-home scratch parent alongside the
@@ -227,7 +228,7 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
       // Linux command scratch and historical source-runtime jobs use this
       // persistent system temp root under the same custody policy.
       additionalScratchRoots: process.platform === 'linux' ? ['/var/tmp'] : [],
-      ...(value('owner-uid') ? { ownerUid: Number(value('owner-uid')) } : {}) };
+    };
     if (!options.cacheBaseDir) throw new Error('configured worker cache owner unavailable');
     const result = args.includes('--maintenance') ? await maintainWorkerDisk(options) : await inspectWorkerDiskBudget(options);
     process.stdout.write(JSON.stringify(result) + '\n');
@@ -245,8 +246,4 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
   }
 }
 
-async function main() {
-  await runWorkerDiskBudgetCommand();
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void runWorkerDiskBudgetCommand();
