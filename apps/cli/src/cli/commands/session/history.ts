@@ -117,6 +117,16 @@ async function waitForHistoryFollowPoll(signal: AbortSignal | undefined): Promis
   });
 }
 
+function isHistoryHomeUnreachable(result: Extract<NormalizedCliActionExecuteResult, { ok: false }>): boolean {
+  const cause = result.failureCause;
+  if (result.errorCode === 'server_unreachable') return true;
+  return result.errorCode === 'action_failed'
+    && cause?.phase === 'dispatch'
+    && cause.errorClass === 'HttpStatusError'
+    && cause.errorCode === null
+    && (cause.httpStatus === 502 || cause.httpStatus === 503 || cause.httpStatus === 504);
+}
+
 async function followSessionHistory(params: Readonly<{
   sessionId: string;
   format: 'compact' | 'raw';
@@ -133,40 +143,57 @@ async function followSessionHistory(params: Readonly<{
   const { followTranscriptSourceWithFiniteActions } = await import(
     '@happier-dev/agents/runtime/facets/transcriptSource'
   );
+  let waitingForHome = false;
+  const actionContext = { surface: 'cli', defaultSessionId: null } as const;
+
+  async function read(
+    action: 'transcript.follow' | 'session.status.get',
+    input: { sessionId: string; cursor?: string; leaseId?: string },
+  ): Promise<Extract<NormalizedCliActionExecuteResult, { ok: true }> | null> {
+    while (!params.signal?.aborted) {
+      const result = normalizeActionExecuteResult(await params.executor.execute(action, input, actionContext));
+      if (result.ok) {
+        if (waitingForHome && !params.signal?.aborted) {
+          waitingForHome = false;
+          console.error('Home is back. Following session history.');
+        }
+        return result;
+      }
+      if (!isHistoryHomeUnreachable(result)) throwNormalizedActionError(result);
+      if (params.signal?.aborted) break;
+      if (!waitingForHome) {
+        waitingForHome = true;
+        console.error('Waiting for Home to reconnect…');
+      }
+      await waitForHistoryFollowPoll(params.signal);
+    }
+    return null;
+  }
+
   return await followTranscriptSourceWithFiniteActions({
     initialCursor: params.initialCursor,
     leaseId,
     follow: async ({ cursor, leaseId: activeLeaseId }) => {
-      const normalized = normalizeActionExecuteResult(await params.executor.execute(
-        'transcript.follow',
-        { sessionId: params.sessionId, cursor, leaseId: activeLeaseId },
-        { surface: 'cli', defaultSessionId: null },
-      ));
-      if (!normalized.ok) {
-        throwNormalizedActionError(normalized);
-      }
-      return readFollowPage(normalized.data);
+      const result = await read('transcript.follow', { sessionId: params.sessionId, cursor, leaseId: activeLeaseId });
+      return result ? readFollowPage(result.data) : { items: [], nextCursor: null, truncated: false };
     },
     release: async ({ leaseId: activeLeaseId }) => {
       const normalized = normalizeActionExecuteResult(await params.releaseExecutor.execute(
         'transcript.unfollow',
         { sessionId: params.sessionId, leaseId: activeLeaseId },
-        { surface: 'cli', defaultSessionId: null },
+        actionContext,
       ));
       if (!normalized.ok) {
+        if (waitingForHome && params.signal?.aborted && isHistoryHomeUnreachable(normalized)) {
+          console.error('Could not release the session history follow while Home was unreachable.');
+          return;
+        }
         throwNormalizedActionError(normalized);
       }
     },
     isSessionActive: async () => {
-      const normalized = normalizeActionExecuteResult(await params.executor.execute(
-        'session.status.get',
-        { sessionId: params.sessionId },
-        { surface: 'cli', defaultSessionId: null },
-      ));
-      if (!normalized.ok) {
-        throwNormalizedActionError(normalized);
-      }
-      return isSessionActive(normalized.data);
+      const result = await read('session.status.get', { sessionId: params.sessionId });
+      return result !== null && isSessionActive(result.data);
     },
     waitForNextPoll: async () => await waitForHistoryFollowPoll(params.signal),
     shouldContinue: () => !params.signal?.aborted,

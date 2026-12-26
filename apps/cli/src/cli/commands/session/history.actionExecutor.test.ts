@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ok } from '@happier-dev/cli-common/output';
 
-import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
+import { captureConsoleJsonOutput, captureConsoleLogAndMuteStdout, captureConsoleText } from '@/testkit/logger/captureOutput';
 import { cmdSessionHistory } from './history';
 import { handleSessionCommand } from './handleSessionCommand';
 
@@ -350,6 +350,59 @@ describe('happier session history (action executor)', () => {
     }
   });
 
+  it.each([true, false])('resumes at the last cursor after Home returns (jsonl: %s)', async (jsonl) => {
+    const page = (seq: number, name: string) => ({
+      ok: true,
+      result: {
+        ok: true,
+        items: [{
+          id: name, seq, createdAt: 123, role: 'assistant', kind: 'assistant_message',
+          raw: { role: 'agent', content: { type: 'text', text: name } },
+        }],
+        nextCursor: `cursor-${seq}`,
+      },
+    });
+    const refusal = {
+      ok: false, errorCode: 'action_failed', error: 'Access was withdrawn',
+      failureCause: { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: 'access_removed', httpStatus: 503 },
+    };
+    execute
+      .mockResolvedValueOnce(page(1, 'before-outage'))
+      .mockResolvedValueOnce({
+        ok: false, errorCode: 'action_failed', error: 'Bad Gateway',
+        failureCause: { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 502 },
+      })
+      .mockResolvedValueOnce({ ok: false, errorCode: 'server_unreachable', error: 'Home unavailable' })
+      .mockResolvedValueOnce(page(2, 'after-outage'))
+      .mockResolvedValueOnce(refusal)
+      .mockResolvedValueOnce({ ok: true, result: { ok: true, released: true } });
+
+    const output = captureConsoleLogAndMuteStdout();
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(cmdSessionHistory(['history', 'sess-1', '--follow', ...(jsonl ? ['--jsonl'] : [])], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: null }),
+      })).rejects.toMatchObject({ message: expect.stringMatching(/^Access was withdrawn/u) });
+
+      const followCalls = execute.mock.calls.filter(([action]) => action === 'transcript.follow');
+      expect(followCalls.map(([, input]) => input.cursor))
+        .toEqual(['tail', 'cursor-1', 'cursor-1', 'cursor-1', 'cursor-2']);
+      expect(new Set(followCalls.map(([, input]) => input.leaseId)).size).toBe(1);
+      expect(execute.mock.calls.map(([action]) => action).at(-1)).toBe('transcript.unfollow');
+      const notices = stderr.mock.calls.map(([line]) => line);
+      expect(notices).toEqual([expect.stringMatching(/waiting.*Home/i), expect.stringMatching(/Home.*back/i)]);
+      expect(output.logs).toHaveLength(2);
+      if (jsonl) {
+        expect(output.logs.map((line) => JSON.parse(line).text)).toEqual(['before-outage', 'after-outage']);
+      } else {
+        expect(output.logs).toEqual([expect.stringContaining('before-outage'), expect.stringContaining('after-outage')]);
+      }
+    } finally {
+      output.restore();
+      stderr.mockRestore();
+    }
+  });
+
   it.each([true, false])('reports one follow refusal and releases the lease with diagnostics supplied: %s', async (withDiagnostics) => {
     const diagnostics = withDiagnostics ? {
       failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: null },
@@ -359,8 +412,8 @@ describe('happier session history (action executor)', () => {
     execute
       .mockResolvedValueOnce({
         ok: false,
-        errorCode: 'server_unreachable',
-        error: 'daemon unavailable',
+        errorCode: 'target_unavailable',
+        error: 'permission was denied',
         ...diagnostics,
       })
       .mockResolvedValueOnce({ ok: true, result: { ok: true, released: true } });
@@ -385,17 +438,17 @@ describe('happier session history (action executor)', () => {
         v: 1,
         ok: false,
         kind: 'session_history',
-        error: { code: 'server_unreachable', message: 'daemon unavailable', ...diagnostics },
+        error: { code: 'target_unavailable', message: 'permission was denied', ...diagnostics },
       }]);
 
       execute
-        .mockResolvedValueOnce({ ok: false, errorCode: 'server_unreachable', error: 'daemon unavailable', ...diagnostics })
+        .mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable', error: 'permission was denied', ...diagnostics })
         .mockResolvedValueOnce({ ok: true, result: { ok: true, released: true } });
       await expect(handleSessionCommand(['history', 'sess-1', '--follow'], {
         readCredentialsFn: async () => ({ token: 'token_test', encryption: null }),
       })).rejects.toHaveProperty('message', withDiagnostics
-        ? expect.stringMatching(/daemon unavailable.*\n.*server_unreachable.*execution_authorization.*custodian_only.*follow-request-1125.*No effect attempted/u)
-        : 'daemon unavailable');
+        ? expect.stringMatching(/permission was denied.*\n.*target_unavailable.*execution_authorization.*custodian_only.*follow-request-1125.*No effect attempted/u)
+        : 'permission was denied');
     } finally {
       output.restore();
     }
