@@ -1223,7 +1223,7 @@ export const pl = {
     machines_driveReach_set: "Ustaw zakres dostępu agentów do dysków maszyny",
     account_machineDriveReach_get: "Odczytaj domyślny zakres dostępu agentów do dysków",
     account_machineDriveReach_set: "Ustaw domyślny zakres dostępu agentów do dysków",
-    deployments_health_monitorPlacement_set: "Ustaw, gdzie działa monitor stanu",
+    deployments_health_monitorPlacement_set: "Ustaw monitor stanu Home",
     billing_alwaysOn_addOns_set: "Ustaw liczbę jednostek dodatku Always-On na miesiąc",
     teams_billing_portal_open: "Otwórz portal rozliczeń zespołu",
     teams_billing_checkout_open: "Przejdź do płatności za zespół",
