@@ -30,6 +30,28 @@ beforeEach(async () => {
 afterAll(() => preflight.dispose());
 
 describe('New Session inventory failure diagnostics', () => {
+    it('says that the agent stopped before it could list models', async () => {
+        const stopped = SessionRuntimeFailureCauseV1Schema.parse({
+            phase: 'client_start', failureReason: 'unknown', code: 'plugin_managed_service_establishment_failed',
+            actionCause: { phase: 'managed_service.health', errorClass: 'Error',
+                errorCode: 'plugin_managed_server_process_exited', httpStatus: null },
+        });
+        preflight.setCapabilityResponder(async () => ({ ok: true, result: AgentModelsProbeObservationSchema.parse({
+            source: 'unavailable', availableModels: [], supportsFreeform: false, refreshError: true, failureCause: stopped,
+        }) }));
+        const mounted = await renderHook(() => useNewSessionPreflightModelsState({
+            backendTarget: { kind: 'backend', backendId: 'opencode' }, selectedMachineId: 'machine-1',
+            capabilityServerId: preflight.serverId, cwd: '/repo',
+        }));
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(mounted.getCurrent().probe).toMatchObject({ failed: true, failureCause: stopped });
+            });
+            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(t('localServices.actions.failure.namedStartFailed', { service: 'OpenCode' }));
+        } finally { await mounted.unmount(); }
+    });
+
     it('presents the missing native CLI guidance and reason from a model observation', async () => {
         const missingCli = SessionRuntimeFailureCauseV1Schema.parse({
             phase: 'client_start', failureReason: 'unknown', code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
