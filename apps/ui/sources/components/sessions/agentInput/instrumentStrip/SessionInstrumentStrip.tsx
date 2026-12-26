@@ -403,6 +403,10 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
         instrumentStripStyles.connectionText,
         connectionStatusColor === undefined ? null : { color: connectionStatusColor },
     ], [connectionStatusColor]);
+    // A plugin's failure is a sentence, not a gauge: beside the Session's own status it takes two fifths of the line at most.
+    const failureSummaryMaxWidth = props.connectionStatus && availableWidth !== null ? Math.round(availableWidth * 0.4) : undefined;
+    const failureSummaryTextStyle = React.useMemo(() => failureSummaryMaxWidth === undefined ? connectionTextStyle
+        : [connectionTextStyle, { maxWidth: failureSummaryMaxWidth }], [connectionTextStyle, failureSummaryMaxWidth]);
     const hasStatus = props.connectionStatus
         || workBadges.length > 0
         || collapsibleInstruments.length > 0
@@ -499,7 +503,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
             <View style={[instrumentStripStyles.spacer, props.connectionStatus ? instrumentStripStyles.spacerBesideLine : null]} />
 
             <View style={instrumentStripStyles.cluster}>
-                <SurfaceStateSummaryTextStyleContext.Provider value={connectionTextStyle}>
+                <SurfaceStateSummaryTextStyleContext.Provider value={failureSummaryTextStyle}>
                     {isCollapsed && collapsibleInstruments.length > 0 ? (
                         <CollapsedInstrumentsChip instruments={buildCollapsibleInstruments(false)} />
                     ) : (

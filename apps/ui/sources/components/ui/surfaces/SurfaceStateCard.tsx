@@ -258,6 +258,8 @@ function SurfaceStateSummary(props: Readonly<{ title: string; card: SurfaceState
                     accessibilityLabel={props.title}
                     autoFocusOnOpen
                     placement="top"
+                    edgePadding={{ horizontal: 8, vertical: 8 }}
+                    maxWidthCap={360}
                     backdrop={false}
                     portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'auto' }}
                     onRequestClose={close}

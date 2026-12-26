@@ -781,4 +781,34 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
     expect(chip.right).toBeLessThanOrEqual(frame.right + 0.5);
     expect(chip.left).toBeGreaterThanOrEqual(sentence.right - 0.5);
   });
+
+  it('keeps the Session status readable beside the sentence of a plugin that failed', async () => {
+    const STATUS = 'Beendet, um Speicher freizugeben';
+    const FAILURE = 'PRs & Issues kann nicht geöffnet werden';
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width: 358 }}>
+          <SessionInstrumentStrip
+            connectionStatus={{ text: STATUS, color: '#888', dotColor: '#888' }}
+            statusRegions={[{
+              emphasis: 'prominent',
+              node: <SurfaceStateCard key="failed" testID="failed" kind="failed" title={FAILURE} summaryTitle={FAILURE} />,
+            }]}
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 400, height: 300 },
+      texts: [STATUS, FAILURE],
+      settle: (replay) => act(replay),
+    });
+    const failure = layout.rect('failed-summary');
+    expect(failure.width).toBeGreaterThan(100);
+    expect(layout.rect('agent-input-connection-status-text').width).toBeGreaterThanOrEqual(failure.width);
+  });
 });
