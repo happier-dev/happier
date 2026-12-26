@@ -22,6 +22,7 @@ vi.mock('@hugeicons/react-native', () => ({
 
 import { SessionUsageLimitRecoveryBanner } from './SessionUsageLimitRecoveryBanner';
 import { buildSessionUsageLimitRecoveryPresentation } from './sessionUsageLimitRecoveryPresentation';
+import { translateUsageLimitRecoveryPresentationKey } from './translateUsageLimitRecoveryPresentationKey';
 
 describe('overload recovery countdown', () => {
     const appState = createReactNativeAppStateEmitter();
@@ -190,10 +191,12 @@ describe('overload recovery countdown', () => {
             featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', nowMs: now,
             recoveryState: { status: 'waiting', issueFingerprint: 'temporary-throttle:test', armedAtMs: now,
                 nextCheckAtMs: now + 30_000, attemptCount: 0, resetAtMs: null },
-            settings: { v: 1, mode: 'ask' }, translate: t,
+            settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryPresentationKey,
         });
-        expect(presentation).not.toBeNull();
-        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner {...presentation!.banner}
+        if (!presentation) throw new Error('Expected a recovery card');
+        const { testID, title: cardTitle, body, temporaryThrottle, resetAtMs } = presentation.banner;
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID={testID} title={cardTitle} body={body}
+            temporaryThrottle={temporaryThrottle} resetAtMs={resetAtMs}
             runtimeIssue={issue} accountLabel="Fixture Account" />);
         expect(screen.getTextContent()).toContain(`${title} — retrying in 30 seconds · attempt 1`);
         expect(screen.getTextContent()).toContain(accountLine);

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildUsageLimitIssueFingerprint, readUsageLimitIssueFailureIdentity } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { VisibleUsageLimitFailureContext } from '../usageLimitRecovery/VisibleUsageLimitFailureContext';
+import type { SessionUsageLimitRecoveryTranslate } from '../usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
@@ -177,11 +178,12 @@ describe('MessageView runtime failure rows', () => {
                 </VisibleUsageLimitFailureContext.Provider>;
                 if (connectedThrottle) {
                     const { buildSessionUsageLimitRecoveryPresentation } = await import('../usageLimitRecovery/sessionUsageLimitRecoveryPresentation');
+                    const translateKey: SessionUsageLimitRecoveryTranslate = (key, ..._params) => key;
                     const present = (armedAtMs: number | null) => buildSessionUsageLimitRecoveryPresentation({
                         featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed',
                         recoveryState: armedAtMs === null ? null : { status: 'waiting', issueFingerprint: 'temporary-throttle:retry',
                             armedAtMs, nextCheckAtMs: 36_000, resetAtMs: null, attemptCount: 0 },
-                        settings: { v: 1, mode: 'ask' }, translate: key => key,
+                        settings: { v: 1, mode: 'ask' }, translate: translateKey,
                     });
                     expect(present(1_001)?.banner.mode).toBe('cancel');
                     expect(present(999)).toBeNull();

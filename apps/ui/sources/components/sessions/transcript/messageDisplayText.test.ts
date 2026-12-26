@@ -308,14 +308,14 @@ describe('rows about what the provider refused', () => {
     it('keeps the host-projected reason from a Grok hook denial', () => {
         const reason = 'QA policy: BLOCKME prompts are not allowed';
         const text = `Grok turn failed: ${reason}`;
-        const meta = { source: 'runtime', runtimeIssueHasNativeReason: true,
+        const meta: AgentTextMessage['meta'] = { source: 'runtime', runtimeIssueHasNativeReason: true,
             runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'acp_turn_failed',
                 source: 'agent_session_error', occurredAt: 100, agentId: 'grok', sanitizedPreview: 'Provider session failed' } };
         expect(resolveTranscriptMessageDisplayText(agent({ meta, text })).text).toContain(reason);
     });
 
     it('shows model overload even when the provider supplied no display text', () => {
-        const meta = { source: 'runtime',
+        const meta: AgentTextMessage['meta'] = { source: 'runtime',
             runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'claude_server_error',
                 source: 'agent_status_error', occurredAt: 100, agentId: 'claude',
                 usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'provider', recoverability: 'wait',
