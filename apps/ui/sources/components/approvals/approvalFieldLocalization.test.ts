@@ -2,10 +2,14 @@ import { afterAll, expect, it } from 'vitest';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
+import { readBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 
 import { nameApprovalReferenceLabel, presentRequestFields, toSharedFieldRow } from './approvalFieldRows';
 import { describeApprovalRequestFields } from './approvalFieldValues';
 import fixtures from './approvalFieldLocalization.fixtures.json';
+
+// These words match English only when the field owner supplies German copy explicitly.
+const authoredGermanCognates = new Set(['Definition', 'Domain', 'Hostname', 'Start', 'Tool', 'Workflow']);
 
 const sameInGerman = new Set([
     'Agent', 'App', 'Board', 'Branch', 'Commit', 'Controller', 'Home', 'ID', 'Name', 'Phase', 'Plugin', 'Port', 'Prompt',
@@ -61,6 +65,7 @@ it('introduces no English fallback in readable German approval fields', async ()
         const { knownEnglish } = request;
         return Array.from(readApprovalWords(request)).flatMap(([path, word]) => {
             if (!/\p{L}/u.test(word) || word !== english[index]?.get(path) || sameInGerman.has(word)) return [];
+            if (authoredGermanCognates.has(word) && readBuiltinInputFieldTitle(word, 'de') === word) return [];
             if (knownEnglish && typeof knownEnglish === 'object' && Reflect.get(knownEnglish, path) === word) return [];
             return [`${request.actionId} ${path}: ${word}`];
         });

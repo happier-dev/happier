@@ -412,6 +412,18 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Width": "widgetFrame.groupWidth",
   "Your Account": "managedMachines.identity.receiptYourAccount",
   "Zone id": "projects.deployments.domainIngressZoneId",
+  "Can use": "projects.sources.canUse",
+  "Domain": "projects.deployments.domainFieldHost",
+  "From": "projects.scripts.setup.from",
+  "Full width": "sessionBoard.width.full",
+  "Hostname": "settings.relayAccess.fields.hostnameLabel",
+  "Local folder": "projects.deployments.review.localFolder",
+  "Private": "files.sourceControlOperations.update.publish.visibility.private",
+  "Review": "settingsKeyboard.groupReview",
+  "Sites": "browserShell.loginImport.sitesTitle",
+  "Switch account now": "session.usageLimitRecovery.actions.switchAccountNow",
+  "Tool": "tools.common.unknownToolTitle",
+  "Workflow": "sessionsList.sectionIcons.workflow",
 };
 
 /** Looks up the host's UI copy without falling back when asked for one specific locale. */
