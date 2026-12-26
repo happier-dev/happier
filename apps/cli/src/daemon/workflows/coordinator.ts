@@ -1644,6 +1644,7 @@ async function executeBodyFrame(params: Readonly<{
   context: ExecutionContext;
   parentKey: string;
   memberOrdinal: string;
+  failStopReason?: string;
   onFrameStarted?: (frameKey: string) => Promise<void>;
   afterBlocks?: (frameKey: string) => Promise<void>;
 }>): Promise<void> {
@@ -1670,6 +1671,10 @@ async function executeBodyFrame(params: Readonly<{
     ? [...params.blocks, params.owner.repetition.evaluator] : params.blocks;
   params.frame.scope = params.scope;
   if (existing) {
+    // On reclaim, a sibling closed by this container cannot become the cause
+    // of its fail-stop. The branch that caused the stop still replays its failure.
+    if (existing.lifecycle === 'cancelled' && params.failStopReason !== undefined
+      && existing.reason === params.failStopReason) return;
     const failure = persistedFailure(existing, params.context.automationCause);
     if (failure) throw failure;
   }
@@ -2440,6 +2445,7 @@ async function executeBlock(
             context: branchContext,
             parentKey: containerKey,
             memberOrdinal: String(block.branches.indexOf(branch)),
+            ...(block.failurePolicy === 'fail_stop' ? { failStopReason } : {}),
             onFrameStarted: async () => await advance(block.branches.indexOf(branch) + 1),
           });
           if (branchFrame.collectedFailures) frame.collectedFailures = true;
@@ -4922,6 +4928,7 @@ async function executeLoop(
             context: itemContext,
             parentKey: loopKey,
             memberOrdinal: String(index),
+            ...(repetition.failurePolicy === 'fail_stop' ? { failStopReason } : {}),
             onFrameStarted: async () => await advanceMemberFrontier(index + 1),
           });
           if (itemFrame.collectedFailures) frame.collectedFailures = true;

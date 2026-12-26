@@ -5083,7 +5083,20 @@ describe('composed fresh-process reconstruction over durable rows', () => {
         acceptedEnvelope: await sealDirectAccepted({ runId, definition, directory }),
       });
 
-      const first = sessionInputBoundary({ bad: 'failed' });
+      let markGoodObserving!: () => void;
+      const goodObserving = new Promise<void>(resolve => { markGoodObserving = resolve; });
+      const first = sessionInputBoundary({ bad: 'failed' }, {
+        onObserve: async (label, signal) => {
+          if (failurePolicy !== 'fail_stop') return;
+          if (label === 'bad') await goodObserving;
+          if (label === 'good') {
+            if (!signal) throw new Error('Expected the branch cancellation signal');
+            markGoodObserving();
+            if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+            signal.throwIfAborted();
+          }
+        },
+      });
       const lossy = storageLosingFirstSettlement(kit);
       const claim = {
         runId, attempt: 0, expectedRevision: kit.run().revision,
@@ -5103,6 +5116,11 @@ describe('composed fresh-process reconstruction over durable rows', () => {
       expect(kit.run().state).toBe('running');
       expect(rowFor(kit, 'fan')?.lifecycle)
         .toBe(failurePolicy === 'collect_outcomes' ? 'completed' : 'needs_attention');
+      if (failurePolicy === 'fail_stop') {
+        const closedSibling = kit.rows().find(({ index }) => index.parentRecordId === rowFor(kit, 'fan')?.id
+          && index.memberOrdinal === '0');
+        expect(closedSibling?.index.lifecycle).toBe('cancelled');
+      }
 
       const second = sessionInputBoundary();
       const replacement = workflowDaemonProcess({ storage: kit, sessionInput: second, directory });
