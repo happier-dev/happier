@@ -193,49 +193,25 @@ function PathDrillDownButton(props: Readonly<{
 }
 
 function buildSavedPathOptions(
-    kind: 'favorite' | 'project',
-    favorites: ReadonlyArray<PathSelectionListFavorite>,
+    kind: 'favorite' | 'project' | 'recent',
+    entries: ReadonlyArray<PathSelectionListFavorite>,
     machineHomeDir: string,
     onCommit: (path: string) => void,
     favoriteAccessory: FavoriteAccessoryFactory,
     rootTestId: string,
 ): ReadonlyArray<SelectionListOption> {
-    return favorites
+    return entries
         .filter((entry) => entry && typeof entry.path === 'string' && entry.path.trim().length > 0)
         .map((entry) => {
             const absolutePath = resolveAbsolutePath(entry.path, machineHomeDir);
             const optionId = `${kind}:${absolutePath}`;
             const accessoryTestIdPrefix = `${rootTestId}:path-root:option:${optionId}`;
+            const displayPath = formatPathRelativeToHome(absolutePath, machineHomeDir);
+            const label = entry.label ?? displayPath;
             return {
                 id: optionId,
-                label: entry.label ?? formatPathRelativeToHome(absolutePath, machineHomeDir),
-                subtitle: formatPathRelativeToHome(absolutePath, machineHomeDir),
-                labelEllipsizeMode: 'head',
-                subtitleEllipsizeMode: 'head',
-                onSelect: () => onCommit(entry.path),
-                autocompleteValue: entry.path,
-                rightAccessory: favoriteAccessory(entry.path, accessoryTestIdPrefix),
-            } satisfies SelectionListOption;
-        });
-}
-
-function buildRecentOptions(
-    recents: ReadonlyArray<PathSelectionListRecent>,
-    machineHomeDir: string,
-    onCommit: (path: string) => void,
-    favoriteAccessory: FavoriteAccessoryFactory,
-    rootTestId: string,
-): ReadonlyArray<SelectionListOption> {
-    return recents
-        .filter((entry) => entry && typeof entry.path === 'string' && entry.path.trim().length > 0)
-        .map((entry) => {
-            const absolutePath = resolveAbsolutePath(entry.path, machineHomeDir);
-            const optionId = `recent:${absolutePath}`;
-            const accessoryTestIdPrefix = `${rootTestId}:path-root:option:${optionId}`;
-            return {
-                id: optionId,
-                label: formatPathRelativeToHome(absolutePath, machineHomeDir),
-                subtitle: formatPathRelativeToHome(absolutePath, machineHomeDir),
+                label,
+                subtitle: label === displayPath ? undefined : displayPath,
                 labelEllipsizeMode: 'head',
                 subtitleEllipsizeMode: 'head',
                 onSelect: () => onCommit(entry.path),
@@ -694,9 +670,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                 kind: 'static',
                 id: 'recent',
                 title: t('newSession.pathPicker.recentTitle'),
-                options: buildRecentOptions(visibleRecents, machineHomeDir, onCommit, renderFavoriteAccessoryStatic, ROOT_TEST_ID),
-                // RUX-9.2: same — recent rows have path subtitles.
-                disableSubtitleRanking: true,
+                options: buildSavedPathOptions('recent', visibleRecents, machineHomeDir, onCommit, renderFavoriteAccessoryStatic, ROOT_TEST_ID),
             },
             {
                 kind: 'static',

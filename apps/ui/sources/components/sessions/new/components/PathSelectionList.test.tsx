@@ -273,13 +273,14 @@ describe('PathSelectionList', () => {
         }
     });
 
-    it('renders favorites and recent sections rooted under the path-selection-list testID', async () => {
+    it('shows each saved path once and keeps a distinct project name beside its path', async () => {
         const { PathSelectionList } = await import('./PathSelectionList');
 
         const screen = await renderScreen(
             <PathSelectionList
                 initialValue=""
                 favorites={[{ path: '/Users/leeroy/fav-one' }]}
+                projects={[{ path: '/Users/leeroy/repo', label: 'Shop' }, { path: '/Users/leeroy/api', label: '~/api' }]}
                 recents={[{ path: '/Users/leeroy/recent-one', lastUsedAt: 1 }]}
                 machineHomeDir="/Users/leeroy"
                 machineId="m-1"
@@ -295,6 +296,13 @@ describe('PathSelectionList', () => {
         expect(screen.findByTestId('path-selection-list:section:recent')).not.toBeNull();
         expect(screen.findByTestId('path-selection-list:path-root:option:favorite:/Users/leeroy/fav-one')).not.toBeNull();
         expect(screen.findByTestId('path-selection-list:path-root:option:recent:/Users/leeroy/recent-one')).not.toBeNull();
+        for (const [kind, folder] of [['favorite', 'fav-one'], ['recent', 'recent-one'], ['project', 'repo'], ['project', 'api']]) {
+            const row = screen.findHostByTestId(`path-selection-list:path-root:option:${kind}:/Users/leeroy/${folder}`);
+            expect(row).not.toBeNull();
+            const text = screen.getTextContent(row!);
+            if (folder === 'repo') expect(text).toContain('Shop');
+            expect(text.match(new RegExp(`~/${folder}`, 'g'))).toHaveLength(1);
+        }
         act(() => screen.tree.unmount());
     });
 
