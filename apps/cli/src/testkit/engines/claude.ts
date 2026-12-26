@@ -35,6 +35,8 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
   let sessionId = '';
   let turnRunning = false;
   let promptUuid: string | undefined;
+  let previousPromptUuid: string | undefined;
+  let recordedStop: ((requestId: string | undefined) => Promise<void>) | undefined;
   let recordedPermission: string | undefined;
   let started = false;
   let refusal: string | null = null;
@@ -70,6 +72,7 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
       const text = readText(record.message?.content);
       if (turnRunning) { steers.push(text); unread.push({ uuid: record.uuid, text }); return; }
       turnRunning = true;
+      previousPromptUuid = promptUuid;
       promptUuid = record.uuid;
       if (refusal !== null) { void sdk.exitWith({ exitCode: 1, signal: null, stderr: refusal }); return; }
       // The hooks answer over the same stdio, so the vendor does not hold its input for them.
@@ -81,6 +84,12 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
       })();
     } else if (record.type === 'control_request' && record.request?.subtype === 'interrupt') {
       stops += 1;
+      if (recordedStop) {
+        const replayStop = recordedStop;
+        recordedStop = undefined;
+        await replayStop(record.request_id);
+        return;
+      }
       const held = unread;
       unread = [];
       if (record.request.cancel_queued) for (const { uuid } of held) {
@@ -180,20 +189,26 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
     },
     refuseStart(reason) { refusal = reason; },
     loseNextAnswer() { answerLost = true; },
-    async replay(frames) {
+    async replay(frames, onStop) {
       if (recordedPermission) {
         const answer = await readPermissionAnswer(recordedPermission);
         if (answer.behavior !== 'allow') throw new Error('The recorded child tool was not approved');
         recordedPermission = undefined;
       }
-      for (const record of fillRecording<WireRecord>(frames, {
-        conversation: sessionId, workspace: cwd, file: join(cwd, 'sample-file'),
-        ...(promptUuid === undefined ? {} : { prompt: promptUuid }),
-      })) {
-        if (record.type === 'result') turnRunning = false;
-        if (record.type === 'control_request' && record.request?.subtype === 'can_use_tool') recordedPermission = record.request_id;
-        await sdk.emit(record);
-      }
+      const emit = async (interrupt?: string) => {
+        for (const record of fillRecording<WireRecord>(frames, {
+          conversation: sessionId, workspace: cwd, file: join(cwd, 'sample-file'),
+          ...(promptUuid === undefined ? {} : { prompt: promptUuid }),
+          ...(previousPromptUuid === undefined ? {} : { previousPrompt: previousPromptUuid }),
+          ...(interrupt === undefined ? {} : { interrupt }),
+        })) {
+          if (record.type === 'result') turnRunning = false;
+          if (record.type === 'control_request' && record.request?.subtype === 'can_use_tool') recordedPermission = record.request_id;
+          await sdk.emit(record);
+        }
+      };
+      if (onStop) recordedStop = emit;
+      else await emit();
     },
     hitUsageLimit: () => result({ is_error: true, api_error_status: 429, result: "You've hit your limit · resets 5pm (UTC)" }),
   } });
