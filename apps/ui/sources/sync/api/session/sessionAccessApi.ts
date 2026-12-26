@@ -201,6 +201,16 @@ function shareSessionKeyUnavailable(kind: MissingShareSessionKey, status?: numbe
         : new SessionAccessApiError('session_data_key_unavailable', status);
 }
 
+export async function readPublicLinkPreparationSnapshot(params: Parameters<typeof readSessionShareSnapshot>[0]) {
+    const snapshot = await readSessionShareSnapshot(params);
+    const { session, servedKeyRow } = snapshot;
+    // Never refresh an envelope on open. A present copy may still be recoverable at creation.
+    const missing = !servedKeyRow?.dataEncryptionKey || !params.authority.context.encryption;
+    const failure = session.encryptionMode !== 'plain' && missing && classifyMissingShareSessionKey(snapshot) === 'historical'
+        ? new HistoricalSessionSharingError() : undefined;
+    return { session, failure };
+}
+
 async function materializeSessionGrant(params: Readonly<{
     authority: ServerAccountRequestAuthority;
     check(): void;

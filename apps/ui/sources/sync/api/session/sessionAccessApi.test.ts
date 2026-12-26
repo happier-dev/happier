@@ -1488,6 +1488,12 @@ describe('Session access exact Account transport', () => {
             sessionId: 'same',
             availability: 'available',
         });
+        if (sharing === 'public link' && accountEncryption === 'plain') {
+            const preparation = await client.readPublicVisualNetworkConsequence();
+            expect(preparation).toMatchObject({ status: 'unavailable', failure: { name: 'HistoricalSessionSharingError', code: 'session_data_key_unavailable' } });
+            expect(env.request.mock.calls.map(([url]) => new URL(url).pathname))
+                .not.toContain('/v1/sessions/same/messages');
+        }
         const attempt = sharing === 'public link'
             ? client.createPublicLink({ isConsentRequired: false, networkOff: true })
             : client.set({

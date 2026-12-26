@@ -211,7 +211,7 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
                 ? visuals.result : null;
             const current = await prepareNetworkConsequence();
             assertCurrent();
-            if (current.status !== 'ready') throw new HappyError(t('session.collaboration.pane.linkNetworkUnknown'), true);
+            if (current.status !== 'ready') throw current.failure ?? new HappyError(t('session.collaboration.pane.linkNetworkUnknown'), true);
             if (!reviewed || !hasSamePublicLinkNetworkConsequence(reviewed, current)) {
                 throw new HappyError(t('approvals.staleFailure'), true, { code: 'approval_stale' });
             }
@@ -310,6 +310,8 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
     const networkConsequenceStatus = visuals.epoch === epoch && !visuals.loading && visuals.result?.status === 'ready'
         ? 'ready' as const : visuals.epoch === epoch && !visuals.loading && visuals.result?.status === 'unavailable'
             ? 'unavailable' as const : 'loading' as const;
+    const preparationFailure = visuals.epoch === epoch && !visuals.loading && visuals.result?.status === 'unavailable' && visuals.result.failure
+        ? presentSessionAccessFailure(visuals.result.failure) : null;
     const networkPolicyLabel = networkConsequenceStatus === 'ready' && visuals.result?.status === 'ready'
         ? describePublicLinkNetworkConsequence(visuals.result)
         : networkConsequenceStatus === 'unavailable' ? t('session.collaboration.pane.linkNetworkUnknown') : t('common.loading');
@@ -325,7 +327,7 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
         pendingApproval: currentPendingApproval,
         openPendingApproval: approval.openPendingApproval,
         shareableServerUrl,
-        networkPolicyLabel, networkConsequenceStatus, prepareNetworkConsequence,
+        preparationFailure, networkPolicyLabel, networkConsequenceStatus, prepareNetworkConsequence,
         reload, create, remove,
     };
 }

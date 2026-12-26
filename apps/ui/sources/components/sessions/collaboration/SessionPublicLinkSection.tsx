@@ -177,6 +177,7 @@ export function SessionPublicLinkSection(props: Readonly<{
             pendingApproval={link.pendingApproval !== null}
             onRetry={link.reload}
             onOpenPendingApproval={link.openPendingApproval}
+            preparationFailure={link.preparationFailure}
             networkPolicyLabel={link.networkPolicyLabel}
             networkConsequenceStatus={link.networkConsequenceStatus}
             onPrepareNetworkConsequence={link.prepareNetworkConsequence}
@@ -204,6 +205,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     urlLabel?: string;
     description?: string;
     grantsLabel?: string;
+    preparationFailure?: PublicLinkCardFailure | null;
     networkPolicyLabel?: string;
     networkConsequenceStatus?: 'loading' | 'ready' | 'unavailable';
     defaultNetworkOff?: boolean;
@@ -266,12 +268,13 @@ export function SessionPublicLinkCard(props: Readonly<{
     // could only fail. The refusal lives with this open card: a fresh open (or a Home change) asks the
     // Home once more, so a repaired Home needs no remembered flag to recover.
     const homeNotReady = useHomePublicLinksNotReady(props.canConfigureIsolation === false ? null : props.configurationScope?.serverId ?? null);
-    const setupBlocked = props.canConfigureIsolation !== false
+    const isolationBlocked = props.canConfigureIsolation !== false
         && (homeNotReady || mutationFailure?.code === 'public_share_isolation_unavailable');
-    const shownFailure = mutationFailure ?? (homeNotReady
+    const setupBlocked = isolationBlocked || !!props.preparationFailure;
+    const shownFailure = props.preparationFailure ?? mutationFailure ?? (homeNotReady
         ? (props.presentFailure ?? presentSessionAccessFailure)(new SessionAccessApiError('public_share_isolation_unavailable')) : null);
     const mutationsDisabled = props.readOnly || props.pendingApproval || busy;
-    const creationDisabled = mutationsDisabled || (!networkOff && props.networkConsequenceStatus !== undefined
+    const creationDisabled = mutationsDisabled || setupBlocked || (!networkOff && props.networkConsequenceStatus !== undefined
         && props.networkConsequenceStatus !== 'ready');
     const configure = () => {
         setNetworkOff(props.defaultNetworkOff ?? publicShare?.networkOff ?? false);
@@ -364,7 +367,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             linkMark={<Icon name="link" size={15} color={theme.colors.text.secondary} />}
             statusMark={active ? <StatusDot color={theme.colors.state.success.foreground} size={6} /> : null}
             notices={<>{props.notice}{shownFailure ? <PublicLinkFailureNotice
-                scope={setupBlocked ? props.configurationScope : undefined}
+                scope={isolationBlocked && !props.preparationFailure ? props.configurationScope : undefined}
                 failure={shownFailure}
                 kind={mutationFailure ? 'error' : 'unavailable'}
             /> : null}{props.failed ? (

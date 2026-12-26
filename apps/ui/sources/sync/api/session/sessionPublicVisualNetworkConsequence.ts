@@ -13,11 +13,13 @@ import { openSessionSurfaceItemRecord } from '@/sync/domains/sessionSystemRecord
 import { createSessionSystemRecordTransport } from '@/sync/domains/sessionSystemRecords/transport';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
-import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 
+import { readPublicLinkPreparationSnapshot } from './sessionAccessApi';
+import type { HistoricalSessionSharingError } from './sessionAccessHttpFailure';
+
 export type SessionPublicVisualNetworkConsequence = Readonly<{ status: 'ready'; visualCount: number; networkVisualCount: number;
-    policies: readonly UiSurfaceNetworkPolicyV1[] }> | Readonly<{ status: 'unavailable' }>;
+    policies: readonly UiSurfaceNetworkPolicyV1[] }> | Readonly<{ status: 'unavailable'; failure?: HistoricalSessionSharingError }>;
 
 function publicItemNetwork(item: SessionSurfaceItemV1): UiSurfaceNetworkPolicyV1 | null {
     if (item.source.kind === 'widget' && item.source.instance.definition.kind === 'inline') {
@@ -41,10 +43,10 @@ export async function readSessionPublicVisualNetworkConsequence(options: Readonl
             const encryptionCurrentness = captureEncryptionGenerationCurrentness(authority.context.encryption, { serverId: options.scope.serverId });
             const assertCurrent = () => { check(); if (!encryptionCurrentness.isCurrent()) throw new Error('Public visual encryption scope retired'); };
             assertCurrent();
-            const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: options.sessionId,
-                isCurrent: () => { assertCurrent(); return true; } });
+            const { session, failure } = await readPublicLinkPreparationSnapshot({ authority, sessionId: options.sessionId, check: assertCurrent, signal });
             assertCurrent();
             if (session.access?.capabilities.readTranscript !== true) return { status: 'unavailable' as const };
+            if (failure) return { status: 'unavailable' as const, failure };
             const encryption = authority.context.encryption?.getSessionEncryption(options.sessionId) ?? null;
             const contentContext: SessionStoredContentContext = session.encryptionMode === 'plain'
                 ? { mode: 'plain' } : { mode: 'e2ee', encryption };
