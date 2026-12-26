@@ -40,7 +40,7 @@ const { createRealtimeToolBarrierForVoiceHandlers } = await import('../tools/def
 const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
 const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGlobalSessionId');
-const { VoiceBrowserWorkCard } = await import('@/components/voice/presence/VoiceBrowserWorkCard');
+const { VoiceBrowserWorkCard, resolveVoiceBrowserWorkAnnouncement } = await import('@/components/voice/presence/VoiceBrowserWorkCard');
 const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
 const { storage } = await import('@/sync/domains/state/storage');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -723,6 +723,73 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await card.unmount();
     });
 
+    it.each([
+        { source: 'Voice card', clicked: false, confirmed: false },
+        { source: 'Voice card', clicked: true, confirmed: true },
+        { source: 'Browser toolbar', clicked: true, confirmed: true },
+        { source: 'Browser toolbar', clicked: true, confirmed: false },
+    ])('$source takes over while the click is sending (clicked: $clicked, confirmed: $confirmed)', async ({ source, clicked, confirmed }) => {
+        const { feature, machine, page, sent, site, work } = draft;
+        const reached = createDeferred<void>();
+        const release = createDeferred<void>();
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => { void feature.controlSharedWork('stop'); }} />);
+        let deciding: ReturnType<typeof draft.tool> | undefined;
+        let taking: Promise<unknown> | undefined;
+        try {
+            allowSpokenApproval(true);
+            await act(async () => { await draft.fill('#to', 'nora@example.test'); });
+            let asked!: Awaited<ReturnType<typeof draft.askToSend>>;
+            await act(async () => { asked = await draft.askToSend(); });
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-send')).not.toBeNull());
+            draft.readOut();
+            await draft.personSpeaks();
+            if (confirmed) site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
+            page.beforeReply(method => {
+                if (clicked ? method !== 'Runtime.evaluate' || sent.length === 0 : method !== 'Page.createIsolatedWorld') return;
+                page.beforeReply(undefined);
+                reached.resolve();
+                return release.promise;
+            });
+            await act(async () => {
+                deciding = draft.tool('approval_request_decide', { artifactId: asked.artifactId, decision: 'approve' });
+                await reached.promise;
+            });
+            expect(work.read()?.phase).toBe('sending');
+            expect(sent).toHaveLength(Number(clicked));
+            if (source === 'Voice card') await card.pressByTestIdAsync('voice-browser-work-take');
+            else taking = machine.recordHumanInput({ ...page, authority: 'present_user' });
+            await vi.waitFor(() => expect(machine.getStatus(page)).toMatchObject({ controller: 'human', interruptionSettling: true }));
+            await act(async () => {
+                release.resolve();
+                await deciding;
+                await taking;
+            });
+            expect(await deciding).toMatchObject(confirmed
+                ? { status: 'success', output: { status: 'sent' }, summary: t('voiceSurface.browserFormSent') }
+                : { status: 'error', errorCode: clicked ? 'outcome_unknown' : 'user_canceled',
+                    summary: clicked ? `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}` : t('voicePresence.browserWork.notSent') });
+            const outcome = t(confirmed ? 'voicePresence.browserWork.sent'
+                : clicked ? 'voicePresence.browserWork.unconfirmed' : 'voicePresence.browserWork.notSent');
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-hand-back')).not.toBeNull());
+            expect(card.getTextContent()).toContain(outcome);
+            expect(resolveVoiceBrowserWorkAnnouncement(work.read())).toContain(outcome);
+            if (clicked && !confirmed) expect(card.getTextContent()).toContain(t('browserTool.clickedPage'));
+            expect(machine.getStatus(page)).toMatchObject({ controller: 'human', interruptionSettling: false, uncertain: false });
+            await card.pressByTestIdAsync('voice-browser-work-hand-back');
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-hand-back')).toBeNull());
+            await draft.answer(asked.artifactId);
+            expect(work.read()?.review).toBeNull();
+            expect(sent).toHaveLength(Number(clicked));
+            expect(draft.asks).toEqual([]);
+        } finally {
+            page.beforeReply(undefined);
+            release.resolve();
+            await deciding;
+            await taking;
+            await card.unmount();
+        }
+    });
+
     it('does not call a step done while its own approval is still open', async () => {
         await home.setActionPolicy(draft.serverId, 'browser.automation.setValue', 'voice', 'ask');
         expect(await draft.fill('#to', 'nora@example.test')).toMatchObject({ ok: true, kind: 'approval_request_created' });
@@ -844,6 +911,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const card = answerBy === 'card' ? await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />) : null;
         const answer = async (id: string) => {
             if (card) {
+                await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-send')).not.toBeNull());
                 await card.pressByTestIdAsync('voice-browser-work-send');
             } else {
                 draft.readOut();

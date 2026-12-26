@@ -37,6 +37,7 @@ export async function createReviewedFormPage() {
   page.Element.prototype.scrollIntoView = () => {};
   const listeners = new Set<(message: unknown) => void | Promise<void>>();
   const emit = async (message: unknown) => { for (const listener of [...listeners]) await listener(message); };
+  let beforeReply: ((method: string) => Promise<void> | undefined) | undefined;
   const client: LoopbackWebSocketJsonClientV1 = {
     closed: new Promise<void>(() => {}),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -50,6 +51,8 @@ export async function createReviewedFormPage() {
         : method === 'Page.getNavigationHistory' ? { currentIndex: 0, entries: [{ url: 'https://mail.example.test/', title: 'Mail' }] }
         : method === 'Runtime.evaluate' ? { result: { value: (0, eval)(String(params?.expression)) as unknown } }
         : snapshotReadBoundaryFixture({ method }) ?? {};
+      const pending = beforeReply?.(method);
+      if (pending) await pending;
       await emit({ id, result });
     },
   };
@@ -69,6 +72,8 @@ export async function createReviewedFormPage() {
     adapter,
     readGeneration,
     timeline,
+    /** Delay an acknowledgement from the page while keeping the real CDP client and Machine running. */
+    beforeReply(hook: typeof beforeReply) { beforeReply = hook; },
     /** Chromium commits another document in this tab, and reports it whenever it is ready. */
     async commitPage(url: string, html: string) {
       page.document.body.innerHTML = html;

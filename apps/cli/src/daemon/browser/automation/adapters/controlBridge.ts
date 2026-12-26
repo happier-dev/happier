@@ -518,11 +518,15 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     handle: BrowserSidecarCdpPageHandle, locator: string, form: BrowserReviewedFormV1, context: BrowserAutomationAdapterExecutionContext,
   ): Promise<BrowserAutomationCdpInputResult> {
     let last = BrowserInteractionResultV1Schema.parse({ kind: 'submission', outcome: 'unconfirmed', messages: [] });
-    while (!context.signal?.aborted && (context.deadlineMs === undefined || Date.now() < context.deadlineMs)) {
+    // An acknowledged activation gets one look even if Take over stopped further observation.
+    const { signal, ...scope } = context;
+    const look = signal?.aborted ? scope : context;
+    do {
+      if (context.deadlineMs !== undefined && Date.now() >= context.deadlineMs) break;
       try {
-        const contextId = await reviewedWorld(handle, context);
+        const contextId = await reviewedWorld(handle, look);
         const seen = contextId === null ? null
-          : record(evaluateValue(await evaluate(handle, reviewedOutcomeExpression(locator, form), context, contextId)));
+          : record(evaluateValue(await evaluate(handle, reviewedOutcomeExpression(locator, form), look, contextId)));
         const parsed = BrowserInteractionResultV1Schema.safeParse({ kind: 'submission', outcome: seen?.outcome, messages: seen?.messages });
         if (parsed.success) last = parsed.data;
         if (seen?.settled === true) break;
@@ -530,9 +534,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         // A navigation replaces the document mid-look; the next look reads the new one.
       }
       // Direct seam callers have no containing action; they get a single look.
-      if (context.deadlineMs === undefined) break;
+      if (signal?.aborted || context.deadlineMs === undefined) break;
       await delay(Math.min(100, Math.max(0, context.deadlineMs - Date.now())));
-    }
+    } while (!signal?.aborted);
     return { ok: true, interactionResult: last };
   }
 
@@ -1042,7 +1046,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         catch { cleanupFailed = true; }
       }
     }
-    if (command.signal?.aborted) {
+    if (command.signal?.aborted && result.interactionResult?.kind !== 'submission') {
       return { ok: false, errorCode: 'user_canceled', interruptionCompletion: uncertainEffect || cleanupFailed ? 'uncertain' : 'stopped' };
     }
     return uncertainEffect || cleanupFailed

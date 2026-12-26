@@ -170,6 +170,9 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     if (owner === approvalRequestDecideActionId && record(envelope?.details)?.status === 'not_sent') {
       return t('voicePresence.browserWork.notSent');
     }
+    if (owner === approvalRequestDecideActionId && unconfirmed && record(envelope?.details)?.clicked === true) {
+      return `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}`;
+    }
     const message = resolveActionExecutionFailureMessage(entry.result, unknown) ?? unknown;
     if (owner !== approvalRequestDecideActionId || message !== unknown) return message;
     const { decision } = record(entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(entry.args)?.input : entry.args) ?? {};

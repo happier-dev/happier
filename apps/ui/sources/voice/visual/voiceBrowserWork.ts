@@ -80,9 +80,13 @@ const NOT_A_FORM = { ok: false, errorCode: 'unsupported_action', error: 'unsuppo
     reason: 'Nothing was clicked, because this control does not send a form. For a link or any other button, use browser.automation.tap.' } } as const;
 const PAGE_CHANGED: ReadonlySet<string> = new Set(['policy_denied', 'selector_not_found']);
 
-function readInteraction(result: ActionExecuteResult): BrowserInteractionResultV1 | undefined {
+function readPageResult(result: ActionExecuteResult) {
     const parsed = BrowserAutomationActionResultV1Schema.safeParse(result.ok ? result.result : result.details);
-    return parsed.success ? parsed.data.interactionResult : undefined;
+    return parsed.success ? parsed.data : undefined;
+}
+
+function readInteraction(result: ActionExecuteResult): BrowserInteractionResultV1 | undefined {
+    return readPageResult(result)?.interactionResult;
 }
 
 /**
@@ -240,8 +244,14 @@ export function createVoiceBrowserWork(host: Readonly<{
 
     /** The mounted Browser publishes every way the Machine hands back control. A form read also refreshes the Machine's view. */
     function controllerChanged(): void {
-        if (!state || !current || (state.phase !== 'working' && state.phase !== 'review')) return;
+        if (!state || !current || state.phase === 'sending') return;
         const controller = readController();
+        if (state.phase !== 'working' && state.phase !== 'review') {
+            if (!controller) return;
+            const hold = controller.controller === 'human' ? 'taken' : null;
+            if (state.hold !== hold) patch({ hold });
+            return;
+        }
         if (controller?.controller === 'human') {
             if (state.hold === null) patch({ hold: 'taken' });
             return;
@@ -277,7 +287,8 @@ export function createVoiceBrowserWork(host: Readonly<{
     }
 
     async function settleOutcome(next: Submit, result: ActionExecuteResult, by: 'voice' | 'tap', allowReview: boolean): Promise<VoiceBrowserActionResult> {
-        const interaction = readInteraction(result);
+        const page = readPageResult(result);
+        const interaction = page?.interactionResult;
         if (interaction?.kind === 'submission' && interaction.outcome === 'accepted') {
             submit = null;
             patch({ phase: 'accepted', review: null, messages: interaction.messages });
@@ -290,13 +301,21 @@ export function createVoiceBrowserWork(host: Readonly<{
         }
         if (allowReview && !result.ok && PAGE_CHANGED.has(result.errorCode)) return readAndAsk(next, true, by === 'voice' ? 'reply' : 'card');
         if (allowReview && !result.ok && result.errorCode === 'human_interrupted') return interruptSubmit(next, result);
+        if (!result.ok && (page?.status === 'canceled' && page.resultSummary?.completion === 'stopped'
+            || !allowReview && result.errorCode === 'human_interrupted')) {
+            submit = null;
+            patch({ phase: 'refused', review: null, messages: [] });
+            return { ...result, details: { status: 'not_sent' } };
+        }
         if (!result.ok && NOT_CLICKED.has(result.errorCode)) {
             patch({ phase: 'refused', review: null, messages: describeFailure(result) });
             return result;
         }
-        const messages = interaction?.kind === 'submission' ? interaction.messages : [];
-        patch({ phase: 'unconfirmed', review: null, messages });
-        return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: { status: 'unconfirmed', pageMessages: messages } };
+        const clicked = interaction?.kind === 'submission';
+        const pageMessages = clicked ? interaction.messages : [];
+        submit = null;
+        patch({ phase: 'unconfirmed', review: null, messages: clicked ? [t('browserTool.clickedPage'), ...pageMessages] : pageMessages });
+        return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: { status: 'unconfirmed', clicked, pageMessages } };
     }
 
     /** Leave a hold. A draft that was waiting is read and asked again, whatever changed meanwhile. */
@@ -342,17 +361,18 @@ export function createVoiceBrowserWork(host: Readonly<{
         startTurn() { stopped = false; },
         async takeOver() {
             const held = current;
-            if (!state || !held || state.phase === 'sending' || humanHasControl()) return;
+            if (!state || !held || humanHasControl()) return;
+            const sending = state.phase === 'sending';
             holdNextStep();
             withdrawAsked();
-            patch({ phase: 'working', hold: 'paused', review: null, messages: [] });
+            patch(sending ? { hold: 'paused' } : { phase: 'working', hold: 'paused', review: null, messages: [] });
             const result = await host.control('takeControl', held.selection);
-            if (current !== held || !gate) return;
+            if (current !== held || (!sending && !gate)) return;
             if (!result.ok) {
-                patch({ messages: describeFailure(result) });
+                patch(sending ? { hold: null, messages: [...(state?.messages ?? []), ...describeFailure(result)] } : { messages: describeFailure(result) });
                 return;
             }
-            openGate(true);
+            if (!sending) openGate(true);
             patch({ hold: humanHasControl() ? 'taken' : null });
         },
         async handBack() {
@@ -373,6 +393,7 @@ export function createVoiceBrowserWork(host: Readonly<{
                 work.cancel();
                 return { ok: true, result: { status: 'not_sent' } };
             }
+            const alreadyHeld = humanHasControl();
             patch({ phase: 'sending' });
             // Nothing else touches the page until it has answered.
             holdNextStep();
@@ -380,8 +401,10 @@ export function createVoiceBrowserWork(host: Readonly<{
             const result = await next.call('browser.automation.click', { reviewedClick: { ...next.proposal, form: review.form } })
                 .catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const));
             if (submit !== next) return result;
-            const allowReview = gate !== null;
+            const held = humanHasControl();
+            const allowReview = gate !== null && (alreadyHeld || (!held && !state?.hold));
             openGate(true);
+            if (held) patch({ hold: 'taken' });
             return settleOutcome(next, result, by, allowReview);
         },
         readRequest() {

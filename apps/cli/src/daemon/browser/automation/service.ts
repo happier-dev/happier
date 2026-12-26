@@ -362,7 +362,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         requestedBy,
         signal: context?.signal,
         effect,
-        classifyCompletion: (outcome, signal) => outcome.interruptionCompletion === 'stopped' ? 'known'
+        classifyCompletion: (outcome, signal) => outcome.result.interactionResult?.kind === 'submission' || outcome.interruptionCompletion === 'stopped' ? 'known'
           : signal.aborted || outcome.interruptionCompletion === 'uncertain' || outcome.result.status === 'canceled' ? 'unknown' : 'known',
       }) : { ok: true as const, value: readOutcome!, interrupted: context?.signal?.aborted ?? false, reason: undefined };
       if (!execution.ok) {
@@ -371,10 +371,15 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       const outcome = execution.value;
       const completion = outcome.interruptionCompletion ?? 'uncertain';
       if (execution.interrupted) {
+        const controlEpochAfter = owners.getControlEpoch(request);
+        if (outcome.result.interactionResult?.kind === 'submission') {
+          appendTimeline(runtime, { ...outcome.timelineEntry, controlEpochAfter });
+          return { ...outcome.result, controlEpochAfter };
+        }
         const cancelReason = execution.reason === 'view_closed' || execution.reason === 'owner_disconnected'
           ? execution.reason : 'user_canceled';
         const result = BrowserAutomationActionResultV1Schema.parse({ ...outcome.result,
-          status: 'canceled', errorCode: cancelReason, controlEpochAfter: owners.getControlEpoch(request),
+          status: 'canceled', errorCode: cancelReason, controlEpochAfter,
           resultSummary: { ...outcome.result.resultSummary, completion },
         });
         appendTimeline(runtime, BrowserAutomationTimelineEntryV1Schema.parse({ ...outcome.timelineEntry,

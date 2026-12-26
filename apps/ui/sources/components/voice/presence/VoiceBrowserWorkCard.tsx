@@ -43,9 +43,9 @@ export function describeVoiceBrowserStep(step: VoiceBrowserStep): string {
 
 /** The state in words, for the card's title and for the one Voice live region. */
 export function resolveVoiceBrowserWorkTitle(state: VoiceBrowserWorkState): string {
-    if (state.hold === 'taken') return t('browserPresence.youHaveControl');
+    if (state.hold === 'taken' && (state.phase === 'working' || state.phase === 'review')) return t('browserPresence.youHaveControl');
     if (findAskedBrowserStep(state)) return t('voicePresence.captions.needsYou');
-    if (state.hold === 'paused') return t('voicePresence.browserWork.paused');
+    if (state.hold === 'paused' && state.phase === 'working') return t('voicePresence.browserWork.paused');
     switch (state.phase) {
         case 'working': return t('voicePresence.browserWork.working');
         case 'review': return t('voicePresence.browserWork.ready');
@@ -136,20 +136,20 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
             dismiss={{ label: t('common.cancel'), testID: `${TESTID}-cancel`, onPress: onStop }}
         /> : null}
         {phase !== 'review' ? <View style={styles.actions}>
-            {hold === 'taken'
+            {hold === 'taken' && phase !== 'sending'
                 ? <RoundButton size="small" testID={`${TESTID}-hand-back`} title={t('browserPresence.handBack')} onPress={() => run(work.resume())} />
                 : null}
-            {hold === 'paused' ? <>
+            {hold === 'paused' && phase === 'working' ? <>
                 <RoundButton size="small" testID={`${TESTID}-continue`} title={t('common.continue')} onPress={() => run(work.resume())} />
                 <RoundButton size="small" display="secondary" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
             </> : null}
-            {phase === 'working' && !hold ? <>
-                {asked ? null : <RoundButton size="small" display="secondary" testID={`${TESTID}-pause`} title={t('voicePresence.browserWork.pause')} onPress={work.pause} />}
+            {(phase === 'working' || phase === 'sending') && !hold ? <>
+                {phase === 'working' && !asked ? <RoundButton size="small" display="secondary" testID={`${TESTID}-pause`} title={t('voicePresence.browserWork.pause')} onPress={work.pause} /> : null}
                 <RoundButton size="small" display="inverted" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
             </> : null}
             {!stopBeside && (phase === 'working' || phase === 'sending')
                 ? <RoundButton size="small" display="inverted" testID={`${TESTID}-cancel`} title={t('common.stop')} onPress={onStop} /> : null}
-            {phase === 'refused' || phase === 'unconfirmed'
+            {!hold && (phase === 'refused' || phase === 'unconfirmed')
                 ? <RoundButton size="small" display="secondary" testID={`${TESTID}-edit`}
                     title={t(phase === 'refused' ? 'common.edit' : 'browserPresence.takeControl')} onPress={takeOver} /> : null}
             {phase === 'refused'
