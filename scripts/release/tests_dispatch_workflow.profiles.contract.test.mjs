@@ -29,7 +29,7 @@ test('hosted full preserves evolved workspace and home transport coverage withou
   const { result, flags } = runResolver('full');
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(Object.keys(flags).filter((key) => flags[key] === 'true').sort(), [
-    'run_ui_e2e', 'run_workspace_sync_real', 'run_ui', 'run_plugin_workspaces', 'run_server',
+    'run_ui_e2e', 'run_workspace_sync_real', 'run_ui', 'run_shared_packages', 'run_plugin_workspaces', 'run_server',
     'run_home_iroh_real', 'run_cli', 'run_stack', 'run_typecheck', 'run_cli_daemon_e2e',
     'run_e2e_core', 'run_e2e_core_slow', 'run_server_db_contract', 'run_release_contracts',
     'run_installers_smoke', 'run_binary_smoke',
@@ -77,4 +77,10 @@ test('custom release continuity lanes publish and forward their explicit selecti
     assert.equal(workflow.jobs.resolve.outputs[output], '${{ steps.flags.outputs.' + output + ' }}');
     assert.equal(workflow.jobs.tests.with[output], "${{ needs.resolve.outputs." + output + " == 'true' }}");
   }
+});
+
+test('every lane the workflow forwards can be selected by hand', () => {
+  const { flags } = runResolver('full');
+  const forwarded = Object.keys(workflow.jobs.resolve.outputs).filter((key) => key.startsWith('run_'));
+  assert.deepEqual(forwarded.filter((key) => !(key in flags)), []);
 });

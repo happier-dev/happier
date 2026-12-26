@@ -9,9 +9,9 @@ const sharedChecks = [
   'self_host_systemd', 'self_host_launchd', 'self_host_schtasks', 'self_host_daemon',
 ];
 const localChecks = [...baseline, ...sharedChecks, 'build_website', 'build_docs', 'cli_smoke_linux', 'release_assets_e2e'];
-const hostedFast = ['ui', 'ui_e2e', 'plugin_workspaces', 'server', 'cli', 'stack', 'typecheck', 'e2e_core', 'release_contracts', 'installers_smoke', 'binary_smoke'];
+const hostedFast = ['ui', 'ui_e2e', 'shared_packages', 'plugin_workspaces', 'server', 'cli', 'stack', 'typecheck', 'e2e_core', 'release_contracts', 'installers_smoke', 'binary_smoke'];
 const hostedFull = [...hostedFast, 'workspace_sync_real', 'home_iroh_real', 'daemon_e2e', 'e2e_core_slow', 'server_db_contract'];
-const hostedChecks = [...new Set([...hostedFull, ...sharedChecks, 'mobile_e2e_android', 'mobile_e2e_ios', 'providers', 'cli_update_continuity', 'daemon_continuity', 'session_continuity', 'release_assets_docker'])];
+const hostedChecks = [...new Set([...hostedFull, ...sharedChecks, 'mobile_e2e_android', 'mobile_e2e_ios', 'providers', 'build_smoke', 'cli_update_continuity', 'daemon_continuity', 'session_continuity', 'release_assets_docker'])];
 
 /** @type {Record<'local'|'hosted', Record<string, string[]>>} */
 const profiles = {
