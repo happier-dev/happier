@@ -15,6 +15,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { configuration } from '@/configuration';
 import { readStoredCredentials, type AccountE2eeCustodyHolder } from '@/persistence';
+import { ConfiguredHomeGatewayRefusal } from '@/server/homeClientCertificateFiles';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
 import { createHttpStatusError } from './httpStatusError';
@@ -290,8 +291,8 @@ async function performConditionalCurrentnessGet(params: Readonly<{
       }
     }
   } catch (error) {
-    // Home's typed refusal of a signed read is its result, not unavailability.
-    if (error instanceof CredentialRequestRedirectError || error instanceof SignedHomeAuthorizationHttpError) throw error;
+    if (error instanceof CredentialRequestRedirectError || error instanceof SignedHomeAuthorizationHttpError
+        || error instanceof ConfiguredHomeGatewayRefusal) throw error;
     if (params.signal?.aborted) throw error;
     throw new AccountEncryptionCurrentnessUnavailableError(undefined, undefined, { cause: error });
   }

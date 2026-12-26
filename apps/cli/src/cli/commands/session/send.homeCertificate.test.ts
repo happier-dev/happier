@@ -2,11 +2,12 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
 import { writeCredentialsTokenOnly } from '@/persistence';
-import { describeHomeCertificateFailure } from '@/server/homeClientCertificateFiles';
+import { describeHomeCertificateFailure, describeHomeGatewayRefusal } from '@/server/homeClientCertificateFiles';
 import { addServerProfile } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -16,11 +17,20 @@ import { createEphemeralTlsServerFixture } from '../../../../../../packages/test
 it.each([
   { name: 'expired certificate', reason: 'expired', configured: true },
   { name: 'HTTP 400 with a valid certificate', reason: undefined, configured: true },
+  ...([400, 401, 403] as const).map(status => ({
+    name: `HTTP ${status} reading Account currentness for a full Session ID`,
+    reason: undefined, configured: true, status, fullId: true,
+  } as const)),
+  { name: 'HTTP 401 with a valid certificate', reason: undefined, configured: true, status: 401 },
+  { name: 'HTTP 403 with a valid certificate', reason: undefined, configured: true, status: 403 },
+  { name: 'HTTP 401 without a configured certificate', reason: undefined, configured: false, status: 401 },
+  { name: 'HTTP 403 from the Home', reason: undefined, configured: true, status: 403, marked: true },
   { name: 'HTTP 400 without a configured certificate', reason: undefined, configured: false },
   { name: 'HTTP 400 from the Home', reason: undefined, configured: true, marked: true },
   { name: 'HTTP 400 from a Home route that names only a reason code', reason: undefined, configured: true, reasonCode: true },
 ] as const)('reports the failure from Session send with $name', async scenario => {
   const { reason, configured } = scenario;
+  const status = 'status' in scenario ? scenario.status : 400;
   const marked = 'marked' in scenario;
   const fromHome = marked || 'reasonCode' in scenario;
   const server = await createEphemeralTlsServerFixture();
@@ -31,13 +41,24 @@ it.each([
   const paths: string[] = [];
   const homePath = '/happier';
   const featuresPath = `${homePath}/v1/features`;
-  // An unmarked 400 comes from the gateway. A marked reply models one forwarded from the Home.
+  const sessionId = 'cm12345678901234567890123';
+  const currentnessPath = `${homePath}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`;
+  // Hold Session detail valid so the full-ID cases isolate the parallel Account read.
   const gateway = createServer({ key, cert, ca: clientCa, requestCert: true, rejectUnauthorized: configured }, (request, response) => {
     const path = request.url ?? '';
     paths.push(path);
-    if (fromHome) response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify(
+    if ('fullId' in scenario && path === `${homePath}/v2/sessions/${sessionId}`) {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ session: {
+        id: sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: true, activeAt: 1, archivedAt: null,
+        encryptionMode: 'plain', metadataVersion: 0, agentState: null, agentStateVersion: 0,
+        pendingCount: 0, pendingVersion: 0, share: null, metadata: '{}', dataEncryptionKey: null,
+      } }));
+      return;
+    }
+    if (fromHome) response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(
       marked ? { error: 'present_user_required' } : { ok: false, reasonCode: 'invalid_request' }));
-    else response.writeHead(path === featuresPath || !path.endsWith('/v1/features') ? 400 : 404).end();
+    else response.writeHead(path === featuresPath || !path.endsWith('/v1/features') ? status : 404,
+      { 'content-type': 'text/html' }).end(`<h1>Gateway returned ${status}</h1>`);
   });
   const trusted = getCACertificates('default');
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
@@ -57,9 +78,10 @@ it.each([
       await writeCredentialsTokenOnly({ token: 'fixture-token' });
 
       const { handleSessionCommand } = await import('./index');
-      const argv = ['send', 'sess_certificate_test', 'x'];
+      const argv = ['send', 'fullId' in scenario ? sessionId : 'sess_certificate_test', 'x'];
       const expected = reason ? describeHomeCertificateFailure(reason, profile.id)
-        : marked ? 'Review and approve this Action in the Happier app.' : 'HTTP 400';
+        : marked ? 'Review and approve this Action in the Happier app.'
+          : configured && !fromHome ? describeHomeGatewayRefusal(status) : `HTTP ${status}`;
       const output = captureConsoleText();
       try {
         await handleSessionCommand(argv);
@@ -83,12 +105,13 @@ it.each([
           failureCause: { errorCode: 'client_certificate_unavailable', nativeErrorReason: reason,
             httpStatus: null },
         } : configured && !fromHome ? {
-          failureCause: { errorCode: 'home_readiness_refused', nativeErrorReason: 'gateway_refusal', httpStatus: 400 },
+          failureCause: { errorCode: 'home_readiness_refused', nativeErrorReason: 'gateway_refusal', httpStatus: status },
         } : marked ? { code: 'present_user_required', message: expected }
-          : { failureCause: { httpStatus: 400 } } });
+          : { failureCause: { httpStatus: status } } });
       } finally {
         json.restore();
       }
+      if ('fullId' in scenario) expect(paths).toContain(currentnessPath);
       const readinessPaths = paths.filter(path => path.endsWith('/v1/features'));
       if (reason === 'expired') expect(paths).toEqual([]);
       else expect(readinessPaths).toEqual([]);

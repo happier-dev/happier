@@ -196,7 +196,7 @@ function settleManagedResponse(response: AxiosResponse<unknown>, managed: Manage
 
 /** A structured answer keeps its own reason: several Home routes name only a reason code. A gateway's page is text or empty. */
 function assertHomeGatewayResponse(status: number, data: unknown, homeUrl?: string): void {
-  if (status !== 400 || !homeUrl || (typeof data === 'object' && data !== null)) return;
+  if (!homeUrl || (typeof data === 'object' && data !== null)) return;
   const refusal = readConfiguredHomeGatewayRefusal(homeUrl, status);
   if (refusal) throw refusal;
 }

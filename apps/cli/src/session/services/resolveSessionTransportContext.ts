@@ -21,6 +21,7 @@ import { readCliAccountPredecessorHistory } from '@/api/client/accountKvJsonTran
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import { ConfiguredHomeGatewayRefusal } from '@/server/homeClientCertificateFiles';
 import type {
     SessionEncryptionContext,
     SessionStoredContentEncryptionMode,
@@ -217,6 +218,7 @@ export async function resolveSessionTransportContext(
         if (error instanceof SignedHomeAuthorizationHttpError) {
             throw params.actionRequestId ? Object.assign(error, { requestId: params.actionRequestId }) : error;
         }
+        if (error instanceof ConfiguredHomeGatewayRefusal) throw error;
         const { kind, statusCode } = classifyServerEndpointError(error);
         const authenticationFailed = kind === 'auth_failed';
         if (authenticationFailed || kind === 'network' || kind === 'timeout' || kind === 'server_error'
