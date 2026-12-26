@@ -10562,6 +10562,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         ownerReadyBody: "Владелец сеанса теперь может его возобновить.",
         accountReached: ({ account }: { account: string }) => `Аккаунт ${account} достиг лимита использования`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier автоматически повторит попытку в ${time}${duration ? ` (${duration})` : ''}.`,
+        resetAt: ({ time }: { time: string }) => `Сброс в ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 сброс использования" : `${count} сбросов использования`;
           return expiresAt ? `${label} доступен. Ближайший истекает ${expiresAt}.` : `${label} доступен.`;

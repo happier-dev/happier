@@ -76,6 +76,9 @@ import { TranscriptEventRow, TranscriptFailureNotice, TranscriptFollowSourceNoti
 import { projectWorkerCardDelivery } from '@/components/sessions/transcript/events/followWorkerCardDelivery';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import { isRuntimeIssueMessageMeta, readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { nowServerMs } from '@/sync/runtime/time';
 import { TurnFailureRecovery } from '@/components/sessions/transcript/events/TurnFailureRecovery';
 import { TeamCredentialDenialRecovery } from '@/components/sessions/transcript/events/TeamCredentialDenialRecovery';
 import { AgentAuthRequiredRecovery } from '@/components/sessions/transcript/events/AgentAuthRequiredRecovery';
@@ -977,18 +980,25 @@ function TranscriptTextNoticeRow(props: Readonly<{
   const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
   const repeatCount = useTranscriptRuntimeIssueRepeatCount(props.message.id);
   const sessionRestart = transcriptSource.useSessionRestart?.();
+  const runtimeIssue = props.tone === 'failure' && props.message.kind === 'agent-text' ? readRuntimeIssueMessageMeta(props.message.meta) : null;
+  const resetAtMs = isUsageLimitedRuntimeIssue(runtimeIssue) ? runtimeIssue.usageLimit?.resetAtMs ?? null : null;
+  const serverOffsetMs = resetAtMs === null ? 0 : nowServerMs() - Date.now();
+  const localResetAtMs = resetAtMs === null ? null : resetAtMs - serverOffsetMs;
+  const readResetWake = React.useCallback((now: number) =>
+    localResetAtMs !== null && localResetAtMs > now ? localResetAtMs : null, [localResetAtMs]);
+  const localNowMs = useSessionListRuntimeDeadlineNowMs(readResetWake, localResetAtMs !== null && localResetAtMs > Date.now());
   // The row reads what Find and copy read: the display owner's text (a decided approval reads as its receipt).
   const messageText = props.displayText ?? resolveTranscriptMessageDisplayText(props.message, {
     accountActorViewerScope: props.accountActorViewerScope,
     sessionRestart,
+    nowMs: localNowMs + serverOffsetMs,
   }).text ?? '';
   // One row stands for a run of identical failures; the suffix keeps Find's ranges over the text intact.
   const displayText = repeatCount === null ? messageText
     : `${messageText} · ${t('session.transcriptFailureRepeated', { count: repeatCount })}`;
   const event = React.useMemo<AgentEvent>(() => ({ type: 'message', message: displayText }), [displayText]);
   const sessionAddress = transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null;
-  // A refused Team credential or a missing native Agent sign-in adds its recovery under the shared display text; Find and copy keep that text.
-  const runtimeIssue = props.tone === 'failure' && props.message.kind === 'agent-text' ? readRuntimeIssueMessageMeta(props.message.meta) : null;
+  // Recovery sits below the display text that Find and copy read.
   const recovery = runtimeIssue?.source === 'team_credential'
     ? <TeamCredentialDenialRecovery issue={runtimeIssue} address={sessionAddress} />
     : runtimeIssue?.source === 'auth_error' ? <AgentAuthRequiredRecovery issue={runtimeIssue} /> : runtimeIssue?.failureCause?.phase === 'turn' ? <TurnFailureRecovery issue={runtimeIssue} address={sessionAddress} /> : null;

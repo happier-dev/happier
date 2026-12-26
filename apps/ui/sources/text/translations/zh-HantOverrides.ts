@@ -8426,6 +8426,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               ownerReadyBody: '工作階段擁有者現在可以恢復此工作階段。',
               accountReached: ({ account }: { account: string }) => `${account} 已達到使用上限`,
               retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier 將於 ${time}${duration ? ` (${duration})` : ''} 自動重試。`,
+              resetAt: ({ time }: { time: string }) => `已於 ${time} 重設`,
               resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
                 const label = `${count} 個使用重設`;
                 return expiresAt ? `${label}可用。最早到期時間為 ${expiresAt}。` : `${label}可用。`;

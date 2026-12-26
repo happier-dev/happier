@@ -9862,6 +9862,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         ownerReadyBody: "Właściciel sesji może ją teraz wznowić.",
         accountReached: ({ account }: { account: string }) => `Konto ${account} osiągnęło limit użycia`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier automatycznie ponowi próbę o ${time}${duration ? ` (${duration})` : ''}.`,
+        resetAt: ({ time }: { time: string }) => `Zresetowano o ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 reset użycia" : `${count} resetów użycia`;
           return expiresAt ? `${label} dostępny. Najwcześniej wygasa ${expiresAt}.` : `${label} dostępny.`;

@@ -28,18 +28,20 @@ describe('overload recovery countdown', () => {
     beforeAll(() => { restoreAppState = appState.install(AppState); });
     afterAll(() => { restoreAppState?.(); });
     afterEach(async () => { await act(async () => { appState.emit('active'); }); vi.useRealTimers(); });
+    const futureReset = () => Date.now() + 60 * 60 * 1000;
     it('shows the typed quota cause and reset, opens account recovery, and discloses the request ID only under Details', async () => {
+        const resetAtMs = futureReset();
         const runtimeIssue = SessionRuntimeIssueV1Schema.parse({
             v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
             agentId: 'codex', occurredAt: 1_700_000_000_000, sanitizedPreview: 'Usage limit reached',
             failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'UsageLimitExceeded',
                 requestId: 'req-session-quota-fixture', retryable: false },
-            usageLimit: { v: 1, recoverability: 'wait', quotaScope: 'account', resetAtMs: 1_794_056_400_000,
+            usageLimit: { v: 1, recoverability: 'wait', quotaScope: 'account', resetAtMs,
                 retryAfterMs: null, connectedService: { serviceId: 'openai-codex', profileId: 'exhausted-profile', groupId: null } },
         });
         const openAccountSwitcher = vi.fn();
         const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
-            title="Usage limit" body="Wait and resume" runtimeIssue={runtimeIssue} resetAtMs={1_794_056_400_000} onUseAnotherAccount={openAccountSwitcher} />);
+            title="Usage limit" body="Wait and resume" runtimeIssue={runtimeIssue} resetAtMs={resetAtMs} onUseAnotherAccount={openAccountSwitcher} />);
         expect(screen.getTextContent()).toContain('Resets');
         expect(screen.getTextContent()).not.toContain('req-session-quota-fixture');
         await act(async () => { screen.pressByTestId('recovery-switch-account'); });
@@ -77,10 +79,11 @@ describe('overload recovery countdown', () => {
         expect(calls).toEqual([expected]);
     });
     it('keeps one primary and one secondary action while no wait runs, and names the account and its reset in the description', async () => {
+        const resetAtMs = futureReset();
         const runtimeIssue = SessionRuntimeIssueV1Schema.parse({
             v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
             agentId: 'codex', occurredAt: 1_700_000_000_000, sanitizedPreview: 'Usage limit reached',
-            usageLimit: { v: 1, recoverability: 'wait', quotaScope: 'account', resetAtMs: 1_794_056_400_000,
+            usageLimit: { v: 1, recoverability: 'wait', quotaScope: 'account', resetAtMs,
                 retryAfterMs: null, connectedService: { serviceId: 'openai-codex', profileId: 'exhausted-profile', groupId: null } },
         });
         const hide = { key: 'hide', testID: 'recovery-hide', label: 'Hide', accessibilityLabel: 'Hide', variant: 'quiet' as const, onPress: vi.fn() };
@@ -89,7 +92,7 @@ describe('overload recovery countdown', () => {
             { key: 'remember', testID: 'recovery-remember', label: 'Always wait and resume', accessibilityLabel: 'Always wait and resume', onPress: vi.fn() },
         ];
         const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
-            title="Usage limit reached" body="Wait and resume" runtimeIssue={runtimeIssue} resetAtMs={1_794_056_400_000} accountLabel="Leeroy Brun"
+            title="Usage limit reached" body="Wait and resume" runtimeIssue={runtimeIssue} resetAtMs={resetAtMs} accountLabel="Leeroy Brun"
             actionTestID="recovery-primary" actionLabel="Resume when limit resets" onActionPress={vi.fn()}
             secondaryActions={[hide, ...candidates]} onUseAnotherAccount={vi.fn()} />);
         expect(screen.getTextContent()).toContain('Leeroy Brun');
@@ -109,13 +112,26 @@ describe('overload recovery countdown', () => {
     it('shows the reset it is given, and says when the provider gave none', async () => {
         const banner = (resetAtMs?: number | null) => <SessionUsageLimitRecoveryBanner testID="recovery"
             title="Usage limit reached" body="Wait and resume" resetAtMs={resetAtMs} />;
-        const screen = await renderScreen(banner(1_794_056_400_000));
+        const screen = await renderScreen(banner(futureReset()));
         expect(screen.getTextContent()).toContain('Resets');
         await act(async () => { screen.tree.update(banner(null)); });
         expect(screen.getTextContent()).toContain(t('usage.board.plans.resetNotGiven').slice(1));
         // An overload is not a usage limit: it has no reset to speak of.
         await act(async () => { screen.tree.update(banner()); });
         expect(screen.getTextContent()).not.toContain(t('usage.board.plans.resetNotGiven'));
+    });
+    it('moves an elapsed reset out of the card body into Details', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(Math.max(Date.now(), sessionListRuntimeClock.getNowMs()));
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
+            title="Usage limit" body="" accountLabel="Fixture Account" resetAtMs={Date.now() + 2_000} />);
+        expect(screen.getTextContent()).toContain('resets');
+        await act(async () => { vi.advanceTimersByTime(2_000); });
+        expect(screen.getTextContent()).toContain('Fixture Account');
+        expect(screen.getTextContent()).not.toContain('resets');
+        expect(screen.getTextContent()).not.toContain('Reset at');
+        await screen.pressByTestIdAsync('recovery-details-toggle');
+        expect(screen.getTextContent()).toContain('Reset at');
     });
     it('offers the Session\'s account recovery itself and does not repeat a generic runtime preview', async () => {
         const runtimeIssue = SessionRuntimeIssueV1Schema.parse({

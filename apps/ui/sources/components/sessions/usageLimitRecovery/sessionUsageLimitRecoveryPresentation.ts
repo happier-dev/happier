@@ -19,7 +19,7 @@ export { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol
 import type { AgentInputStatusBadge, AgentInputStatusBadgeTone } from '@/components/sessions/agentInput/agentInputContracts';
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { formatMoment } from '@/utils/datetime/formatMoment';
-import { isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { hasSessionUsageLimitResetElapsed, isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { t } from '@/text';
 
@@ -249,13 +249,6 @@ function readUsageLimitResetAtMs(
 ): number | null {
     if (recoveryState) return recoveryState.resetAtMs;
     return readNumberField((issue as { usageLimit?: unknown }).usageLimit, 'resetAtMs');
-}
-
-export function hasSessionUsageLimitResetElapsed(resetAtMs: number | null, nowMs: number | null | undefined): boolean {
-    return resetAtMs !== null
-        && typeof nowMs === 'number'
-        && Number.isFinite(nowMs)
-        && nowMs >= resetAtMs;
 }
 
 function isExhaustedGroupRecoveryForIssue(

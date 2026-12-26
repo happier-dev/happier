@@ -9343,6 +9343,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 ownerReadyBody: 'El propietari de la sessió ja la pot reprendre.',
                 accountReached: ({ account }: { account: string }) => `${account} ha arribat al límit d’ús`,
                 retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier ho tornarà a provar automàticament a les ${time}${duration ? ` (${duration})` : ''}.`,
+                resetAt: ({ time }: { time: string }) => `S’ha restablert a les ${time}`,
                 resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
                     const label = count === 1 ? '1 restabliment d’ús' : `${count} restabliments d’ús`;
                     return expiresAt ? `${label} disponible. El primer caduca el ${expiresAt}.` : `${label} disponible.`;

@@ -81,6 +81,28 @@ function cursorFailureRow(action: unknown): Message {
 }
 
 describe('MessageView runtime failure rows', () => {
+    it('updates the live usage-limit row when its reported reset passes', async () => {
+        vi.useFakeTimers();
+        try {
+            const { sessionListRuntimeClock } = await import('@/hooks/session/sessionListRuntimeClock');
+            vi.setSystemTime(Math.max(Date.now(), sessionListRuntimeClock.getNowMs()));
+            const { MessageView } = await import('./MessageView');
+            const now = Date.now();
+            const failure = projectPersistedRows([{ id: 'expiring-limit', data: { type: 'message', message: 'Provider failed' },
+                meta: { source: 'runtime', runtimeIssueV1: {
+                    v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+                    occurredAt: now, usageLimit: { v: 1, quotaScope: 'account', recoverability: 'wait', resetAtMs: now + 2_000, retryAfterMs: null },
+                } } }])[0]!;
+            const source = createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'home-a', messages: [failure] });
+            const screen = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, source);
+            expect(screen.getTextContent()).toContain('Usage.board.plans.capacityResets');
+            await act(async () => { vi.advanceTimersByTime(2_000); });
+            expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.title');
+            expect(screen.getTextContent()).not.toContain('Usage.board.plans.capacityResets');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
     it.each([
         ['usage_limit', null, null, null],
         ['opencode_provider_session_error', 'model_not_found', null, null],

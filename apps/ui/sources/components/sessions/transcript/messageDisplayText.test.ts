@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 import { resolveTranscriptMessageDisplayText } from './messageDisplayText';
@@ -154,11 +154,22 @@ describe('resolveTranscriptMessageDisplayText', () => {
                 usageLimit: { v: 1, resetAtMs: 1794056400000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } },
         });
         const message = agent({ meta: normalized?.meta, text: 'codex turn failed: Usage limit reached' });
-        const issue = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta));
-        const text = resolveTranscriptMessageDisplayText(message).text;
-        expect(text).toBe(formatSessionFailureLine([issue.summary, issue.reset]));
-        expect(text).not.toContain('codex turn failed');
-        expect(text).not.toContain('Try another connected account');
+        const resetAtMs = 1794056400000;
+        const now = vi.spyOn(Date, 'now').mockReturnValue(resetAtMs - 1);
+        try {
+            const issue = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta));
+            expect(issue.reset).toBeTruthy();
+            const text = resolveTranscriptMessageDisplayText(message).text;
+            expect(text).toBe(formatSessionFailureLine([issue.summary, issue.reset]));
+            expect(text).not.toContain('codex turn failed');
+            expect(text).not.toContain('Try another connected account');
+            now.mockReturnValue(resetAtMs);
+            expect(resolveTranscriptMessageDisplayText(message).text).toBe(formatSessionFailureLine([issue.summary]));
+            const stored = agent({ text: 'Usage limit reached · Resets 11:55 AM.' });
+            expect(resolveTranscriptMessageDisplayText(stored).text).toBe(stored.text);
+        } finally {
+            now.mockRestore();
+        }
     });
 
     it('gives rendering, Find and copy the same named Team refusal instead of the native fallback', () => {

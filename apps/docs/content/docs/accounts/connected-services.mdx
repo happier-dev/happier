@@ -468,7 +468,8 @@ Happier manages the wait even when the Agent has no separate quota-check command
 A reported reset or retry-after determines when it can try to continue. When
 Codex or Claude reports several exhausted windows, Happier waits for the last
 of those windows to reset. The Session card shows the reset it is waiting for,
-and a newer check replaces that time. When a used-up limit came without a reset
+and a newer check replaces that time. After the reset time passes, the card
+shows the time in **Details**. When a used-up limit came without a reset
 time, the Session card, the usage popover, the Limits card and Plans say so. At
 the scheduled time Happier checks again if the
 Agent supports a quota check. Without reliable timing, the wait stays active

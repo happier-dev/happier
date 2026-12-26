@@ -10059,6 +10059,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 ownerReadyBody: 'Der Eigentümer der Session kann sie jetzt fortsetzen.',
                 accountReached: ({ account }: { account: string }) => `${account} hat das Nutzungslimit erreicht`,
                 retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier versucht es um ${time}${duration ? ` (${duration})` : ''} automatisch erneut.`,
+                resetAt: ({ time }: { time: string }) => `Zurückgesetzt um ${time}`,
                 resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
                     const label = count === 1 ? '1 Nutzungs-Reset' : `${count} Nutzungs-Resets`;
                     return expiresAt ? `${label} verfügbar. Der erste läuft ab ${expiresAt}.` : `${label} verfügbar.`;

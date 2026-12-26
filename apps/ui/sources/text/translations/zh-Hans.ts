@@ -9715,6 +9715,7 @@ export const zhHans: TranslationStructure = {
         ownerReadyBody: "会话所有者现在可以恢复此会话。",
         accountReached: ({ account }: { account: string }) => `${account} 已达到使用上限`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier 将于 ${time}${duration ? ` (${duration})` : ''} 自动重试。`,
+        resetAt: ({ time }: { time: string }) => `已于 ${time} 重置`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = `${count} 个使用重置`;
           return expiresAt ? `${label}可用。最早到期时间为 ${expiresAt}。` : `${label}可用。`;

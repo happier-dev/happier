@@ -9868,6 +9868,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         ownerReadyBody: "Le propriétaire de la session peut la reprendre maintenant.",
         accountReached: ({ account }: { account: string }) => `${account} a atteint sa limite d’utilisation`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier réessaiera automatiquement à ${time}${duration ? ` (${duration})` : ''}.`,
+        resetAt: ({ time }: { time: string }) => `Réinitialisé à ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 réinitialisation d’usage" : `${count} réinitialisations d’usage`;
           return expiresAt ? `${label} disponibles. La plus proche expire ${expiresAt}.` : `${label} en attente.`;

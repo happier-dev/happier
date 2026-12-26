@@ -10025,6 +10025,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         ownerReadyBody: "El propietario de la sesión ya puede reanudarla.",
         accountReached: ({ account }: { account: string }) => `${account} alcanzó su límite de uso`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier lo reintentará automáticamente a las ${time}${duration ? ` (${duration})` : ''}.`,
+        resetAt: ({ time }: { time: string }) => `Restablecido a las ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 restablecimiento de uso" : `${count} restablecimientos de uso`;
           return expiresAt ? `${label} disponible. El primero vence el ${expiresAt}.` : `${label} disponible.`;

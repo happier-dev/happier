@@ -10660,6 +10660,7 @@ const enSession = {
       ownerReadyBody: 'The session owner can resume this session now.',
       accountReached: ({ account }: { account: string }) => `${account} reached its usage limit`,
       retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier will retry automatically at ${time}${duration ? ` (${duration})` : ''}.`,
+      resetAt: ({ time }: { time: string }) => `Reset at ${time}`,
       resetCreditSummary: ({
         count,
         expiresAt,

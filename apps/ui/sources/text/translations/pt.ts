@@ -10124,6 +10124,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         ownerReadyBody: "O proprietário da sessão já pode retomá-la.",
         accountReached: ({ account }: { account: string }) => `${account} atingiu o limite de uso`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `O Happier tentará novamente de forma automática às ${time}${duration ? ` (${duration})` : ''}.`,
+        resetAt: ({ time }: { time: string }) => `Redefinido às ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 reinício de uso" : `${count} reinícios de uso`;
           return expiresAt ? `${label} disponível. O primeiro expira em ${expiresAt}.` : `${label} disponível.`;

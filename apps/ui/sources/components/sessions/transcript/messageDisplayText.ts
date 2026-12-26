@@ -35,7 +35,9 @@ export {
     stripLegacyAttachmentsBlock,
 } from './userMessageDisplayText';
 
-export type TranscriptMessageDisplayOptions = UserTextMessageDisplayOptions & Readonly<{
+type TranscriptMessageBodyOptions = UserTextMessageDisplayOptions & Readonly<{ nowMs?: number }>;
+
+export type TranscriptMessageDisplayOptions = TranscriptMessageBodyOptions & Readonly<{
     debugInformationEnabled?: boolean;
     thinkingDisplayMode?: Settings['sessionThinkingDisplayMode'];
 }>;
@@ -75,7 +77,7 @@ function rowSaysOnlyTheCode(issue: SessionRuntimeIssueV1, text: string): boolean
 /** Body preprocessing is shared with copy selection, which has its own eligibility contract. */
 export function prepareTranscriptMessageBody(
     message: UserTextMessage | AgentTextMessage,
-    options: UserTextMessageDisplayOptions = {},
+    options: TranscriptMessageBodyOptions = {},
 ): Pick<TranscriptMessageDisplayText, 'text' | 'isVoiceAgentTurn'> {
     if (message.kind === 'user-text') {
         return prepareUserTextMessageBody(message, options);
@@ -94,7 +96,7 @@ export function prepareTranscriptMessageBody(
     const agentAuth = !message.isThinking
         ? presentSessionAgentAuthRequired(runtimeIssue)
         : null;
-    const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: options.sessionRestart }) : null;
+    const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: options.sessionRestart, nowMs: options.nowMs }) : null;
     const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;
     // Every failure row reads as one line through the line owner: what failed · its cause, ending as a sentence.
     const runtimeFailure = !message.isThinking && isEmbedWindowContext() && isRuntimeIssueMessageMeta(message.meta)

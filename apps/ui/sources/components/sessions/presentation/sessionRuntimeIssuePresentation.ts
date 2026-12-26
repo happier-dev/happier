@@ -31,6 +31,7 @@ import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcq
 import { teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { nowServerMs } from '@/sync/runtime/time';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
@@ -293,6 +294,13 @@ export function presentSessionTeamCredentialBindingRejection(reason: SessionTeam
         default:
             return t(`session.startFailure.teamCredentialBinding.${reason}`);
     }
+}
+
+export function hasSessionUsageLimitResetElapsed(resetAtMs: number | null, nowMs: number | null | undefined): boolean {
+    return resetAtMs !== null
+        && typeof nowMs === 'number'
+        && Number.isFinite(nowMs)
+        && nowMs >= resetAtMs;
 }
 
 export function presentSessionStartupFailureCause(
@@ -669,6 +677,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     appliedProviderBinding?: Pick<SessionProviderBindingMetadataV1, 'connectionId' | 'displaySnapshot'> | null;
     /** The surface has no Session the person can restart: a reviewer, a Workflow step or a Run. */
     sessionRestart?: 'unavailable';
+    nowMs?: number;
 }>): Readonly<{
     message: string | null;
     /**
@@ -711,8 +720,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         || modelReconciliationReason === 'model_selection_required'
         || modelReconciliationReason === 'model_selection_invalid'
         ? 'choose_model' as const : null;
-    const resetAtMs = issue?.usageLimit?.resetAtMs;
-    const resetDate = resetAtMs == null ? null : new Date(resetAtMs);
+    const resetAtMs = issue?.usageLimit?.resetAtMs ?? null;
+    const resetNowMs = resetAtMs === null ? null : context?.nowMs ?? nowServerMs();
     // A refused model change happens in a running Session, so it is never a start failure: its title, then the
     // cause with its next step. The Agent's own words stay in Details.
     const refusedByAgent = presentModelChangeRefusedByAgent(modelTransition, issue?.failureCause);
@@ -783,9 +792,9 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ].filter(line => line !== null) : [],
         message: message && requestId ? `${message}\n${t('session.startFailure.requestId', { id: requestId })}` : message,
         recovery: issue?.usageLimit?.connectedService ? t('session.usageLimitRecovery.actions.switchAccountNow') : null,
-        reset: resetDate !== null && Number.isFinite(resetDate.getTime())
-            // Said the way the usage page says a reset: a time today, a weekday this week, else a date.
-            ? t('usage.board.plans.capacityResets', { time: formatMoment(resetDate.getTime(), Date.now()) })
+        reset: resetAtMs !== null && resetNowMs !== null && !hasSessionUsageLimitResetElapsed(resetAtMs, resetNowMs)
+            && Number.isFinite(new Date(resetAtMs).getTime())
+            ? t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, resetNowMs) })
             : null,
     };
 }

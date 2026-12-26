@@ -8,7 +8,7 @@ const ALWAYS_FOCUSED = Object.freeze({ get: () => true, subscribe: () => () => {
 import { HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { DisclosedCodeText, useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
-import { presentSessionRuntimeIssue, presentSessionStartupFailureCause, type SessionActivationFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { hasSessionUsageLimitResetElapsed, presentSessionRuntimeIssue, presentSessionStartupFailureCause, type SessionActivationFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
 import { nowServerMs } from '@/sync/runtime/time';
 import { t } from '@/text';
@@ -42,7 +42,8 @@ type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
 export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, resetAtMs, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, onSwitchAccountNow, onManagePool, hasPinnedPool, accountRecoveryIsPrimary, waiting, deliveryRecovery, accountLabel, ...props }: Props) {
     const issue = presentSessionRuntimeIssue(runtimeIssue);
     // The title owns the limit; a cause line only adds a localized cause, never the runtime's generic preview.
-    const localizedCause = runtimeIssue ? presentSessionStartupFailureCause(runtimeIssue.code, runtimeIssue) : null;
+    const localizedCause = runtimeIssue && runtimeIssue.failureCause?.code !== 'usage_limit'
+        ? presentSessionStartupFailureCause(runtimeIssue.code, runtimeIssue) : null;
     const accountRecoveryLabel = issue.recovery
         ?? (hasPinnedPool || onManagePool || deliveryRecovery === 'choose_account'
             ? t('session.pendingActivation.actions.chooseAccount') : null);
@@ -56,17 +57,26 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
     const overloadDeadline = temporaryThrottle?.nextCheckAtMs ?? null;
     const deadline = overloadDeadline ?? quotaRetryAtMs;
     const serverOffsetMs = nowServerMs() - Date.now();
+    const resetDeadline = resetAtMs ?? null;
     const readNextWake = React.useCallback((localNowMs: number) => {
-        if (deadline === null) return null;
-        const remainingMs = deadline - (localNowMs + serverOffsetMs);
-        if (remainingMs <= 0) return null;
-        if (overloadDeadline !== null) return localNowMs + (remainingMs % 1_000 || 1_000);
-        const nextWakeAtMs = readResetCountdownWakeAtMs(localNowMs + serverOffsetMs, deadline);
-        return nextWakeAtMs === null ? null : nextWakeAtMs - serverOffsetMs;
-    }, [deadline, overloadDeadline, serverOffsetMs]);
+        const nowMs = localNowMs + serverOffsetMs;
+        const resetWake = resetDeadline !== null && !hasSessionUsageLimitResetElapsed(resetDeadline, nowMs) ? resetDeadline : null;
+        if (deadline === null || deadline <= nowMs) return resetWake === null ? null : resetWake - serverOffsetMs;
+        const retryWake = overloadDeadline !== null
+            ? nowMs + ((deadline - nowMs) % 1_000 || 1_000)
+            : readResetCountdownWakeAtMs(nowMs, deadline);
+        const nextWake = retryWake === null ? resetWake : resetWake === null ? retryWake : Math.min(retryWake, resetWake);
+        return nextWake === null ? null : nextWake - serverOffsetMs;
+    }, [deadline, overloadDeadline, resetDeadline, serverOffsetMs]);
     const localNowMs = useSessionListRuntimeDeadlineNowMs(readNextWake,
-        viewed && focused && deadline !== null && deadline > nowServerMs());
+        viewed && focused && readNextWake(Date.now()) !== null);
     const nowMs = localNowMs + serverOffsetMs;
+    const resetElapsed = hasSessionUsageLimitResetElapsed(resetDeadline, nowMs);
+    const details = [
+        resetDeadline !== null && resetElapsed
+            ? t('session.usageLimitRecovery.banner.resetAt', { time: formatMoment(resetDeadline, nowMs) }) : null,
+        issue.details,
+    ].filter(Boolean).join('\n');
     const seconds = overloadDeadline === null ? 0 : Math.max(0, Math.ceil((overloadDeadline - nowMs) / 1_000));
     const attempt = (temporaryThrottle?.attemptCount ?? 0) + (overloadDeadline !== null ? 1 : 0);
     const quotaDuration = quotaRetryAtMs !== null && quotaRetryAtMs > nowMs
@@ -76,7 +86,7 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         ? t('session.usageLimitRecovery.banner.retryAt', { time: formatMoment(quotaRetryAtMs, nowMs), duration: quotaDuration })
         : props.body;
     const accountLine = [accountLabel ? t('session.usageLimitRecovery.banner.accountReached', { account: accountLabel }) : null,
-        resetAtMs === undefined ? null : resetAtMs === null ? t('usage.board.plans.resetNotGiven')
+        resetAtMs === undefined || resetElapsed ? null : resetAtMs === null ? t('usage.board.plans.resetNotGiven')
             : t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, nowMs) })]
         .filter(Boolean).join(' · ');
     const body = [localizedCause !== props.title ? localizedCause : null,
@@ -102,11 +112,11 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         ...(recoveryAction ? [recoveryAction] : [])];
     return <WarningActionBanner
         {...props}
-        content={<>{props.content}{issue.details ? <>
+        content={<>{props.content}{details ? <>
             <HappierDisclosureToggle testID={`${props.testID}-details-toggle`} label={t('common.details')}
                 open={detailsOpen} onPress={() => setDetailsOpen(open => !open)}
                 caret={disclosure.renderCaret(detailsOpen)} renderLabel={disclosure.renderLabel} focusColor={disclosure.focusColor} />
-            {detailsOpen ? <DisclosedCodeText testID={`${props.testID}-details-code`}>{issue.details}</DisclosedCodeText> : null}
+            {detailsOpen ? <DisclosedCodeText testID={`${props.testID}-details-code`}>{details}</DisclosedCodeText> : null}
         </> : null}</>}
         onActionPress={accountRecoveryIsPrimary && !switchPool && onUseAnotherAccount ? onUseAnotherAccount : props.onActionPress}
         secondaryActions={secondaryActions}
